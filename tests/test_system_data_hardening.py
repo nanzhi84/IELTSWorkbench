@@ -7,14 +7,12 @@ import re
 import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from conftest import (
     APP_SOURCES,
     CLI_BIN,
-    REPO_ROOT,
     compile_and_run_swift,
     create_attachment,
     db_indexes,
@@ -287,7 +285,9 @@ class TestP0BackupVerifyAndMigrationSafety:
         assert manifest["file_count"] == 2
         by_rel = {e["relative_path"]: e for e in manifest["entries"]}
         assert set(by_rel.keys()) == {"attachments/audio/sample_clip.mp3", "attachments/images/chart_1.png"}
-        assert by_rel["attachments/audio/sample_clip.mp3"]["sha256"] == hashlib.sha256(att_audio.read_bytes()).hexdigest()
+        assert (
+            by_rel["attachments/audio/sample_clip.mp3"]["sha256"] == hashlib.sha256(att_audio.read_bytes()).hexdigest()
+        )
         assert by_rel["attachments/images/chart_1.png"]["size_bytes"] == att_img.stat().st_size
 
         # Verify valid snapshot via db-verify-backup
@@ -530,39 +530,51 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
-                "VALUES ('2026-12-10', 'reading', '剑18 Test 1 Passage 1', 12, 7.5);"
-            ).lastrowid)
-            q_id = int(conn.execute(
-                "INSERT INTO question_items (log_id, q_num, part, question_type, user_answer, correct_answer, is_correct, options_json, evidence_anchor_json) "
-                "VALUES (?, 1, 1, 'tfng', 'TRUE', 'TRUE', 1, '[]', '{\"part\":1,\"block_id\":\"p1_b1\"}');",
-                (log_id,),
-            ).lastrowid)
-            w_id = int(conn.execute(
-                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json) "
-                "VALUES ('2026-12-10', 'task2', 'C18 T1 W2', 'Prompt', 'Cities grow fast.', 3, 1800, 'graded', 6.5, 6.5, 6.5, 6.5, 6.5, '{}');"
-            ).lastrowid)
-            s_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json) "
-                "VALUES ('2026-12-10', 'Work', 'part1', 'graded', 6.5, 6.5, 6.5, 6.5, 6.5, '{}');"
-            ).lastrowid)
-            t_id = int(conn.execute(
-                "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question, user_transcript, analysis_json) "
-                "VALUES (?, 1, 1, 'q1', 'What do you do?', 'I work as an engineer.', '{}');",
-                (s_id,),
-            ).lastrowid)
+            log_id = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                    "VALUES ('2026-12-10', 'reading', '剑18 Test 1 Passage 1', 12, 7.5);"
+                ).lastrowid
+            )
+            q_id = int(
+                conn.execute(
+                    "INSERT INTO question_items (log_id, q_num, part, question_type, user_answer, correct_answer, is_correct, options_json, evidence_anchor_json) "
+                    "VALUES (?, 1, 1, 'tfng', 'TRUE', 'TRUE', 1, '[]', '{\"part\":1,\"block_id\":\"p1_b1\"}');",
+                    (log_id,),
+                ).lastrowid
+            )
+            w_id = int(
+                conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json) "
+                    "VALUES ('2026-12-10', 'task2', 'C18 T1 W2', 'Prompt', 'Cities grow fast.', 3, 1800, 'graded', 6.5, 6.5, 6.5, 6.5, 6.5, '{}');"
+                ).lastrowid
+            )
+            s_id = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json) "
+                    "VALUES ('2026-12-10', 'Work', 'part1', 'graded', 6.5, 6.5, 6.5, 6.5, 6.5, '{}');"
+                ).lastrowid
+            )
+            t_id = int(
+                conn.execute(
+                    "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question, user_transcript, analysis_json) "
+                    "VALUES (?, 1, 1, 'q1', 'What do you do?', 'I work as an engineer.', '{}');",
+                    (s_id,),
+                ).lastrowid
+            )
             conn.execute(
                 "INSERT INTO practice_materials (log_id, part, title, content_blocks_json, question_groups_json) "
-                "VALUES (?, 1, 'Passage 1', '[{\"id\":\"p1_b1\",\"text\":\"The measurement must be precise.\"}]', '[]');",
+                'VALUES (?, 1, \'Passage 1\', \'[{"id":"p1_b1","text":"The measurement must be precise."}]\', \'[]\');',
                 (log_id,),
             )
-            valid_cloze_payload = json.dumps({
-                "schema_version": 1,
-                "template": "The measurement must be {{1}}.",
-                "blanks": [{"index": 1, "answer": "precise", "accepted": ["precise"]}],
-                "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1_b1"]},
-            })
+            valid_cloze_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "template": "The measurement must be {{1}}.",
+                    "blanks": [{"index": 1, "answer": "precise", "accepted": ["precise"]}],
+                    "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1_b1"]},
+                }
+            )
             conn.execute(
                 "INSERT INTO review_drills (skill, log_id, question_item_id, sort_order, payload_json, review_status) "
                 "VALUES ('reading', ?, ?, 1, ?, 'pending');",
@@ -580,8 +592,13 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
 
         # Now inject invalid data across all 7 tables and verify agy-lint catches each and exits non-zero
         with open_conn(db_path) as conn:
-            conn.execute("UPDATE practice_logs SET practiced_date = 'not-a-date', band_score = 11.0 WHERE id = ?;", (log_id,))
-            conn.execute("UPDATE question_items SET options_json = '{bad_json', evidence_anchor_json = 'not_json' WHERE id = ?;", (q_id,))
+            conn.execute(
+                "UPDATE practice_logs SET practiced_date = 'not-a-date', band_score = 11.0 WHERE id = ?;", (log_id,)
+            )
+            conn.execute(
+                "UPDATE question_items SET options_json = '{bad_json', evidence_anchor_json = 'not_json' WHERE id = ?;",
+                (q_id,),
+            )
             conn.execute("UPDATE writing_submissions SET review_json = '{broken' WHERE id = ?;", (w_id,))
             conn.execute("UPDATE speaking_sessions SET band_overall = 9.5 WHERE id = ?;", (s_id,))
             conn.execute("UPDATE speaking_turns SET analysis_json = '[invalid' WHERE id = ?;", (t_id,))
@@ -595,8 +612,13 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
         assert report["ok"] is False and report["error_count"] >= 7
         tables_with_errors = {i["table"] for i in report["issues"] if i["severity"] == "error"}
         assert {
-            "practice_logs", "question_items", "writing_submissions",
-            "speaking_sessions", "speaking_turns", "review_drills", "study_clips",
+            "practice_logs",
+            "question_items",
+            "writing_submissions",
+            "speaking_sessions",
+            "speaking_turns",
+            "review_drills",
+            "study_clips",
         }.issubset(tables_with_errors)
 
     def test_agy_lint_reports_clean_outdated_schema_on_synthetic_v12_db(self, tmp_path: Path) -> None:
@@ -605,7 +627,9 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
 
         res = run_cli_raw(["agy-lint", "--db", str(v12_db)], db_path=v12_db)
         assert res.returncode == 1, f"Expected exit 1 for outdated schema, got rc={res.returncode}, stderr={res.stderr}"
-        assert res.stderr.strip() == "", f"Expected clean JSON report without SQLite crash on stderr, got: {res.stderr!r}"
+        assert res.stderr.strip() == "", (
+            f"Expected clean JSON report without SQLite crash on stderr, got: {res.stderr!r}"
+        )
 
         report = json.loads(res.stdout)
         assert report["ok"] is False
@@ -681,18 +705,22 @@ print("OK")
                         "VALUES (?, 1, ?, ?, ?, ?);",
                         (idx, turn_order, f"s{idx}_q{turn_order}", f"Q {idx}.{turn_order}", f"Ans {idx}.{turn_order}"),
                     )
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
-                "VALUES ('2026-12-10', 'reading', '剑18 Test 1 Passage 1', 10, 6.5);"
-            ).lastrowid)
-            q_id = int(conn.execute(
-                "INSERT INTO question_items (log_id, q_num, part, question_type, user_answer, correct_answer, is_correct) "
-                "VALUES (?, 1, 1, 'gap_fill', 'wrong', 'precise', 0);",
-                (log_id,),
-            ).lastrowid)
+            log_id = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                    "VALUES ('2026-12-10', 'reading', '剑18 Test 1 Passage 1', 10, 6.5);"
+                ).lastrowid
+            )
+            q_id = int(
+                conn.execute(
+                    "INSERT INTO question_items (log_id, q_num, part, question_type, user_answer, correct_answer, is_correct) "
+                    "VALUES (?, 1, 1, 'gap_fill', 'wrong', 'precise', 0);",
+                    (log_id,),
+                ).lastrowid
+            )
             conn.execute(
                 "INSERT INTO practice_materials (log_id, part, title, content_blocks_json, question_groups_json) "
-                "VALUES (?, 1, 'Passage 1', '[{\"id\":\"p1_b1\",\"text\":\"The measurement must be precise.\"}]', '[]');",
+                'VALUES (?, 1, \'Passage 1\', \'[{"id":"p1_b1","text":"The measurement must be precise."}]\', \'[]\');',
                 (log_id,),
             )
             conn.commit()
@@ -824,12 +852,15 @@ struct ObsHardeningProbe {{
         by_table = {t["name"]: t for t in health["tables"]}
         with open_conn(db_path) as conn:
             try:
-                table_only = int(conn.execute("SELECT SUM(pgsize) FROM dbstat WHERE name = 'obs_ui_events';").fetchone()[0] or 0)
+                table_only = int(
+                    conn.execute("SELECT SUM(pgsize) FROM dbstat WHERE name = 'obs_ui_events';").fetchone()[0] or 0
+                )
                 with_indexes = int(
                     conn.execute(
                         "SELECT SUM(d.pgsize) FROM dbstat d JOIN sqlite_master m ON m.name = d.name "
                         "WHERE m.tbl_name = 'obs_ui_events' AND m.type IN ('table', 'index');"
-                    ).fetchone()[0] or 0
+                    ).fetchone()[0]
+                    or 0
                 )
             except sqlite3.OperationalError:
                 table_only, with_indexes = 0, 0
@@ -887,6 +918,7 @@ class TestP2QueryPlansMemoryPurgeLocksAndModularSplit:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
+
             def plan_text(sql: str) -> str:
                 return " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
 
@@ -986,7 +1018,9 @@ struct P2RuntimeProbe {{
     def test_database_manager_modular_split_structure(self) -> None:
         data_dir = APP_SOURCES / "Data"
         core_lines = (data_dir / "DatabaseManager.swift").read_text(encoding="utf-8").splitlines()
-        assert len(core_lines) < 1600, f"DatabaseManager.swift should stay concise after split, got {len(core_lines)} lines"
+        assert len(core_lines) < 1600, (
+            f"DatabaseManager.swift should stay concise after split, got {len(core_lines)} lines"
+        )
         expected_extensions = [
             "DatabaseManager+ConnectionPool.swift",
             "DatabaseManager+SchemaMigration.swift",

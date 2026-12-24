@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from conftest import APP_SOURCES, VIEWS_DIR, compile_and_run_swift, extract_method_body
@@ -12,6 +11,7 @@ CLIPS_DIR = VIEWS_DIR / "Clips"
 SETTINGS_DIR = VIEWS_DIR / "Settings"
 SHARED_DIR = VIEWS_DIR / "Shared"
 REVIEW_DIR = VIEWS_DIR / "Review"
+
 
 class TestWorkbenchPreferencesRuntime:
     def test_shortcut_configuration_conflicts_swaps_persistence_and_appkit_matching(self, tmp_path: Path) -> None:
@@ -284,6 +284,7 @@ struct PreferencesProbe {
         )
         assert stdout.strip().splitlines()[-1] == "OK"
 
+
 class TestSettingsAndShortcutContracts:
     def test_sidebar_bottom_settings_entry_and_app_commands(self) -> None:
         ctrl_raw = (APP_DIR / "WorkbenchController.swift").read_text(encoding="utf-8")
@@ -350,18 +351,34 @@ class TestSettingsAndShortcutContracts:
             ("ClipDetailPaneView", clips_detail),
         ):
             for stale_tip in (
-                '"返回词句 Esc"', '"清除 Esc"', '"搜索 ⌘F"', '"查词 ⌘D"',
-                '"重播 ⌘R"', '"重播 R"', '"提示 Tab"', '"提示 H"',
-                '"揭晓 Space"', '"揭晓 ⌥Space"', '"没想起 1"', '"记住了 2"', '"下一题 Enter"',
-                '"取消 Esc"', '"保存 ⌘↩"', '"朗读 R"',
+                '"返回词句 Esc"',
+                '"清除 Esc"',
+                '"搜索 ⌘F"',
+                '"查词 ⌘D"',
+                '"重播 ⌘R"',
+                '"重播 R"',
+                '"提示 Tab"',
+                '"提示 H"',
+                '"揭晓 Space"',
+                '"揭晓 ⌥Space"',
+                '"没想起 1"',
+                '"记住了 2"',
+                '"下一题 Enter"',
+                '"取消 Esc"',
+                '"保存 ⌘↩"',
+                '"朗读 R"',
             ):
                 assert stale_tip not in src, f"Stale hardcoded shortcut tooltip {stale_tip} found in {label}"
 
     def test_review_and_verification_handlers_wired_to_preferences_store(self) -> None:
-        verification_sprint = (REVIEW_DIR / "Verification" / "ReviewVerificationSprintView.swift").read_text(encoding="utf-8")
+        verification_sprint = (REVIEW_DIR / "Verification" / "ReviewVerificationSprintView.swift").read_text(
+            encoding="utf-8"
+        )
         listening_view = (REVIEW_DIR / "ListeningReviewView.swift").read_text(encoding="utf-8")
         reading_view = (REVIEW_DIR / "ReadingReviewView.swift").read_text(encoding="utf-8")
-        objective_questions_column = (REVIEW_DIR / "Components" / "ObjectiveReviewQuestionsColumn.swift").read_text(encoding="utf-8")
+        objective_questions_column = (REVIEW_DIR / "Components" / "ObjectiveReviewQuestionsColumn.swift").read_text(
+            encoding="utf-8"
+        )
         speaking_view = (REVIEW_DIR / "SpeakingReviewView.swift").read_text(encoding="utf-8")
         writing_view = (REVIEW_DIR / "WritingReviewView.swift").read_text(encoding="utf-8")
         review_helpers = (REVIEW_DIR / "ReviewHelpers.swift").read_text(encoding="utf-8")
@@ -383,7 +400,9 @@ class TestSettingsAndShortcutContracts:
         assert (
             "WorkbenchPreferencesStore.shared" in reading_view
             or "ObjectiveReviewNavigation.nextQuestionForKeyEvent(" in reading_view
-        ), "ReadingReviewView must consume WorkbenchPreferencesStore.shared directly or via ObjectiveReviewNavigation.nextQuestionForKeyEvent"
+        ), (
+            "ReadingReviewView must consume WorkbenchPreferencesStore.shared directly or via ObjectiveReviewNavigation.nextQuestionForKeyEvent"
+        )
         assert "static func nextQuestionForKeyEvent(" in objective_questions_column
         assert "prefs.matches(.nextItem, event: event)" in objective_questions_column
         assert "prefs.matches(.previousItem, event: event)" in objective_questions_column
@@ -409,7 +428,13 @@ class TestSettingsAndShortcutContracts:
             assert tok in settings_raw, f"SettingsView missing Stage 1/2 UX or observability token: {tok}"
         assert "matchesCancel(event, isTextInputFocused:" in verification_sprint
         assert "matchesBlankSwitch(event, isTextInputFocused:" in verification_sprint
-        assert "matchesCancel(event, isTextInputFocused:" in (CLIPS_DIR / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
-        assert "matchesCancel(event, isTextInputFocused: true)" in (CLIPS_DIR / "ClipsNoteEditor.swift").read_text(encoding="utf-8")
-        assert "matchesCancel(event, isTextInputFocused:" in (CLIPS_DIR / "VocabClipsView.swift").read_text(encoding="utf-8")
+        assert "matchesCancel(event, isTextInputFocused:" in (
+            CLIPS_DIR / "ClipConsolidationSprintView.swift"
+        ).read_text(encoding="utf-8")
+        assert "matchesCancel(event, isTextInputFocused: true)" in (CLIPS_DIR / "ClipsNoteEditor.swift").read_text(
+            encoding="utf-8"
+        )
+        assert "matchesCancel(event, isTextInputFocused:" in (CLIPS_DIR / "VocabClipsView.swift").read_text(
+            encoding="utf-8"
+        )
         assert "isTextInputFocused:" in (SHARED_DIR / "LocalDictionaryPopover.swift").read_text(encoding="utf-8")

@@ -7,6 +7,7 @@ from typing import Any
 from conftest import APP_SOURCES, REPO_ROOT, run_cli_json
 from test_design_system_lint import strip_css_and_swift_comments, strip_swift_comments_and_strings
 
+
 def _parse_dict(
     definition: str,
     queried_term: str,
@@ -17,6 +18,7 @@ def _parse_dict(
     if menu_title is not None:
         body["menu_title"] = menu_title
     return run_cli_json("dictionary-parse", payload=body, timeout=15.0)
+
 
 class TestOxfordBilingualParsing:
     def test_deliberate_lettered_sections_and_per_section_pronunciations(self) -> None:
@@ -45,12 +47,17 @@ class TestOxfordBilingualParsing:
         assert entry["sections"][0]["senses"][0]["marker"] == "①"
         assert "故意的" in entry["sections"][0]["senses"][0]["definition"]
         assert entry["sections"][0]["senses"][1]["marker"] == "②"
-        assert entry["sections"][0]["senses"][1]["examples"] == ["she has a deliberate way of talking 她说起话来不紧不慢的"]
-        assert _parse_dict(
-            raw,
-            "deliberate",
-            accent="en-US",
-        )["entry"]["sections"][0]["pronunciation"] == "AmE /dəˈlɪb(ə)rət/ · BrE /dɪˈlɪb(ə)rət/"
+        assert entry["sections"][0]["senses"][1]["examples"] == [
+            "she has a deliberate way of talking 她说起话来不紧不慢的"
+        ]
+        assert (
+            _parse_dict(
+                raw,
+                "deliberate",
+                accent="en-US",
+            )["entry"]["sections"][0]["pronunciation"]
+            == "AmE /dəˈlɪb(ə)rət/ · BrE /dɪˈlɪb(ə)rət/"
+        )
 
     def test_workforce_deterred_compromise_and_identical_ipa_dedup(self) -> None:
         wf = _parse_dict(
@@ -83,13 +90,21 @@ class TestOxfordBilingualParsing:
             "D. to compromise oneself reflexive verb 使自己受到损害 shǐ zìjǐ shòudào sǔnhài",
             "compromise",
         )["entry"]
-        assert [s["label"] for s in cp["sections"]] == ["noun", "intransitive verb", "transitive verb", "reflexive verb"]
+        assert [s["label"] for s in cp["sections"]] == [
+            "noun",
+            "intransitive verb",
+            "transitive verb",
+            "reflexive verb",
+        ]
         assert cp["sections"][3]["grammar_note"] == "to compromise oneself"
 
-        assert _parse_dict(
-            "instinct | BrE ˈɪnstɪŋ(k)t, AmE ˈɪnstɪŋ(k)t | noun ① 本能 běnnéng",
-            "instinct",
-        )["entry"]["pronunciation"] == "/ˈɪnstɪŋ(k)t/"
+        assert (
+            _parse_dict(
+                "instinct | BrE ˈɪnstɪŋ(k)t, AmE ˈɪnstɪŋ(k)t | noun ① 本能 běnnéng",
+                "instinct",
+            )["entry"]["pronunciation"]
+            == "/ˈɪnstɪŋ(k)t/"
+        )
         sched = _parse_dict("schedule BrE /ˈʃɛdjuːl/ NAmE /ˈskɛdʒuːl/ noun 时间表", "schedule")["entry"]
         assert sched["format"] == "oxford_bilingual"
         assert sched["pronunciation"] == "BrE /ˈʃɛdjuːl/ · AmE /ˈskɛdʒuːl/"
@@ -112,6 +127,7 @@ class TestOxfordBilingualParsing:
         assert entry["sections"][1]["label"] == "transitive verb"
         assert entry["sections"][1]["grammar_note"] == "[go on sth]"
         assert "出去" not in json.dumps(entry["sections"], ensure_ascii=False)
+
 
 class TestOxfordEnglishParsing:
     def test_noad_glued_syllabified_headword_and_multi_pos(self) -> None:
@@ -146,10 +162,15 @@ class TestOxfordEnglishParsing:
         )["entry"]
         assert inst["headword"] == "instinct" and inst["pronunciation"] == "/ˈɪnstɪŋ(k)t/"
         assert [s["label"] for s in inst["sections"]] == ["noun", "adjective", "ORIGIN"]
-        assert inst["sections"][0]["senses"][0]["examples"] == ["birds have an instinct to build nests", "maternal instincts."]
+        assert inst["sections"][0]["senses"][0]["examples"] == [
+            "birds have an instinct to build nests",
+            "maternal instincts.",
+        ]
         assert inst["sections"][1]["pronunciation"] == "/ɪnˈstɪŋkt/"
 
-        nov = _parse_dict("novice | ˈnɒvɪs | noun a person new to and inexperienced in a job or situation.", "novice")["entry"]
+        nov = _parse_dict("novice | ˈnɒvɪs | noun a person new to and inexperienced in a job or situation.", "novice")[
+            "entry"
+        ]
         assert nov["format"] == "oxford_english"
         assert nov["pronunciation"] == "/ˈnɒvɪs/"
         assert nov["sections"][0]["label"] == "noun"
@@ -175,6 +196,7 @@ class TestOxfordEnglishParsing:
         combined = json.dumps(entry["sections"], ensure_ascii=False)
         assert "with regard to the particular aspect specified" in combined
         assert "in the long term" not in combined
+
 
 class TestFallbackAndQueryUtilities:
     def test_lossless_generic_fallback_and_empty_input(self) -> None:
@@ -208,11 +230,15 @@ class TestFallbackAndQueryUtilities:
 
     def test_extract_term_from_webkit_lookup_menu_titles(self) -> None:
         for title, expected in (
-            ("查询“deliberate”", "deliberate"), ("Look Up “give up”", "give up"),
-            ('Look Up "workforce"', "workforce"), ("查询「刻意」", "刻意"),
-            ("Look Up", None), ("查询", None),
+            ("查询“deliberate”", "deliberate"),
+            ("Look Up “give up”", "give up"),
+            ('Look Up "workforce"', "workforce"),
+            ("查询「刻意」", "刻意"),
+            ("Look Up", None),
+            ("查询", None),
         ):
             assert _parse_dict("", "", menu_title=title)["menu_title_term"] == expected
+
 
 class TestLocalDictionaryPopoverContracts:
     def test_zero_show_definition_calls_remain_anywhere_in_app_sources(self) -> None:
@@ -228,8 +254,10 @@ class TestLocalDictionaryPopoverContracts:
         webview_code = strip_swift_comments_and_strings(webview_raw)
 
         for token in (
-            "var onPresentLocalDictionaryLookup", "onPresentLocalDictionaryLookup = nil",
-            "LocalDictionaryFormatter.extractTermFromLookupMenuTitle", "handleLocalDictionaryLookUpMenuItem",
+            "var onPresentLocalDictionaryLookup",
+            "onPresentLocalDictionaryLookup = nil",
+            "LocalDictionaryFormatter.extractTermFromLookupMenuTitle",
+            "handleLocalDictionaryLookUpMenuItem",
         ):
             assert token in webview_code
         assert "IELTSLocalDictionaryLookUp" in webview_raw
@@ -250,8 +278,10 @@ class TestLocalDictionaryPopoverContracts:
         practice_path = APP_SOURCES / "Views" / "Practice" / "PracticeStudioView.swift"
         practice_code = strip_swift_comments_and_strings(practice_path.read_text(encoding="utf-8"))
         for token in (
-            "controller.onPresentLocalDictionaryLookup =", "LocalDictionaryPopoverPresenter.shared.present(",
-            "LocalDictionaryPopoverPresenter.shared.dismiss()", "controller.onPresentLocalDictionaryLookup = nil",
+            "controller.onPresentLocalDictionaryLookup =",
+            "LocalDictionaryPopoverPresenter.shared.present(",
+            "LocalDictionaryPopoverPresenter.shared.dismiss()",
+            "controller.onPresentLocalDictionaryLookup = nil",
         ):
             assert token in practice_code
 
@@ -261,13 +291,23 @@ class TestLocalDictionaryPopoverContracts:
         code = strip_swift_comments_and_strings(raw)
 
         for token in (
-            "DCSCopyTextDefinition", "LocalDictionaryFormatter.dictionaryAppURL", "NSWorkspace.shared.open",
-            "lookupQueue.async", "ViewsMemoryCacheRegistry.shared.registerPurgeHandler", ".transient",
-            "popoverDidClose", "removeEscapeMonitor()", "NSEvent.removeMonitor", "DSChip(", "HangingIconRow(",
+            "DCSCopyTextDefinition",
+            "LocalDictionaryFormatter.dictionaryAppURL",
+            "NSWorkspace.shared.open",
+            "lookupQueue.async",
+            "ViewsMemoryCacheRegistry.shared.registerPurgeHandler",
+            ".transient",
+            "popoverDidClose",
+            "removeEscapeMonitor()",
+            "NSEvent.removeMonitor",
+            "DSChip(",
+            "HangingIconRow(",
         ):
             assert token in code
         for forbidden in ("URLSession", "WKWebView", "wikipedia", "维基百科", "https://", "http://"):
-            assert forbidden.lower() not in uncommented.lower(), f"LocalDictionaryPopover.swift must not reference `{forbidden}`"
+            assert forbidden.lower() not in uncommented.lower(), (
+                f"LocalDictionaryPopover.swift must not reference `{forbidden}`"
+            )
         for forbidden_code in ("Picker(", "FlatTabs(", "DS.Color.hairline", "class ObservabilityLifecycleBridge"):
             assert forbidden_code not in code
 
@@ -279,5 +319,9 @@ class TestLocalDictionaryPopoverContracts:
         clip_host_path = APP_SOURCES / "Views" / "Shared" / "ClipHostContainer.swift"
         assert clip_host_path.is_file()
         clip_host_code = strip_swift_comments_and_strings(clip_host_path.read_text(encoding="utf-8"))
-        for token in ("public struct ClipHostContainer", "public struct DictionaryLookupRequest", "CGPoint(x: 180, y: 180)"):
+        for token in (
+            "public struct ClipHostContainer",
+            "public struct DictionaryLookupRequest",
+            "CGPoint(x: 180, y: 180)",
+        ):
             assert token in clip_host_code

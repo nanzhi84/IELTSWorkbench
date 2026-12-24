@@ -33,9 +33,13 @@ def _run_bridge(
     enable_mutation_observer: bool = False,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "pageUrl": page_url, "html": html, "actions": actions,
-        "initialReadyState": initial_ready_state, "initialBodyNull": initial_body_null,
-        "enableMediaHandler": enable_media_handler, "enableMutationObserver": enable_mutation_observer,
+        "pageUrl": page_url,
+        "html": html,
+        "actions": actions,
+        "initialReadyState": initial_ready_state,
+        "initialBodyNull": initial_body_null,
+        "enableMediaHandler": enable_media_handler,
+        "enableMutationObserver": enable_mutation_observer,
     }
     if page_title is not None:
         payload["pageTitle"] = page_title
@@ -67,16 +71,20 @@ def _nack(fp: str, status: str = "incomplete") -> dict[str, Any]:
 
 def _exhaust_nacks(fp: str) -> list[dict[str, Any]]:
     return [
-        _nack(fp), {"type": "advance", "ms": 1100},
-        _nack(fp), {"type": "advance", "ms": 2100},
-        _nack(fp), {"type": "advance", "ms": 4100},
+        _nack(fp),
+        {"type": "advance", "ms": 1100},
+        _nack(fp),
+        {"type": "advance", "ms": 2100},
+        _nack(fp),
+        {"type": "advance", "ms": 4100},
         _nack(fp),
     ]
 
 
 def _captures(res: dict[str, Any]) -> list[dict[str, Any]]:
     return [
-        m["message"] for m in res["autoCaptureMessages"]
+        m["message"]
+        for m in res["autoCaptureMessages"]
         if isinstance(m.get("message"), dict) and m["message"].get("event") != "autoCaptureFailed"
     ]
 
@@ -231,21 +239,38 @@ class TestAutoCaptureResilience:
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=9981",
             html="<html><head><title>加载中</title></head><body><div>Loading...</div></body></html>",
             actions=[
-                _result_fetch(9981, r_data), {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_tier1"},
-                _fetch("/chuguoapi/ielts/question/getQuestionData?id=4202", {"code": 0, "data": {"questionInfo": {
-                    "id": 4202, "ieltsName": "剑16 Test 1 Part 2",
-                    "audioUrl": "https://chuguo-cos.koocdn.com/ielts/p2.mp3",
-                    "stem": "<p>" + ("listening passage context " * 15) + "</p>",
-                }}}),
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_tier_upgrade"},
-                _result_fetch(9981, r_data), {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_duplicate_same_tier"},
+                _result_fetch(9981, r_data),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_tier1"},
+                _fetch(
+                    "/chuguoapi/ielts/question/getQuestionData?id=4202",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": 4202,
+                                "ieltsName": "剑16 Test 1 Part 2",
+                                "audioUrl": "https://chuguo-cos.koocdn.com/ielts/p2.mp3",
+                                "stem": "<p>" + ("listening passage context " * 15) + "</p>",
+                            }
+                        },
+                    },
+                ),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_tier_upgrade"},
+                _result_fetch(9981, r_data),
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_duplicate_same_tier"},
             ],
         )
         cp = outcome["checkpoints"]
         assert cp["after_tier1"]["messageCount"] == 1
         assert cp["after_tier_upgrade"]["messageCount"] == 2
         assert cp["after_duplicate_same_tier"]["messageCount"] == 2
-        assert any("getQuestionData" in e["url"] for e in outcome["autoCaptureMessages"][1]["message"]["payload"]["network_cache"])
+        assert any(
+            "getQuestionData" in e["url"]
+            for e in outcome["autoCaptureMessages"][1]["message"]["payload"]["network_cache"]
+        )
 
     def test_nack_and_reset_fingerprint_unlock_retry_and_guided_backfill(self) -> None:
         fp = "koolearn:listening:result:9981"
@@ -253,12 +278,18 @@ class TestAutoCaptureResilience:
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=9981",
             html="<html><head><title>剑16 Test 1 Part 2</title></head><body><h1>剑16 Test 1 Part 2</h1></body></html>",
             actions=[
-                _result_fetch(9981), {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "initial_dispatch"},
-                _nack(fp), {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_nack_retry"},
+                _result_fetch(9981),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "initial_dispatch"},
+                _nack(fp),
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_nack_retry"},
                 {"type": "resetFingerprint", "fingerprint": fp},
                 {"type": "pushState", "url": "/ielts/practice/listen/"},
                 {"type": "pushState", "url": "/ielts/listen/result/?id=4202&test=9981"},
-                _result_fetch(9981), {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_backfill_reset"},
+                _result_fetch(9981),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_backfill_reset"},
             ],
         )
         cp = outcome["checkpoints"]
@@ -271,15 +302,29 @@ class TestAutoCaptureResilience:
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=9982",
             html="<html><head><title>剑16 Test 1 Part 2</title></head><body><h1>剑16 Test 1 Part 2</h1></body></html>",
             actions=[
-                _result_fetch(9982), {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "initial"},
-                _nack("koolearn:listening:result:9982", "deferred"), {"type": "checkpoint", "name": "right_after_deferred"},
-                {"type": "advance", "ms": 10000}, {"type": "checkpoint", "name": "after_10s_deferred"},
-                _fetch("/chuguoapi/ielts/question/getQuestionData?id=4202", {"code": 0, "data": {"questionInfo": {
-                    "id": 4202, "ieltsName": "剑16 Test 1 Part 2",
-                    "audioUrl": "https://chuguo-cos.koocdn.com/ielts/p2.mp3",
-                    "stem": "<p>" + ("listening context " * 20) + "</p>",
-                }}}),
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_tier_upgrade"},
+                _result_fetch(9982),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "initial"},
+                _nack("koolearn:listening:result:9982", "deferred"),
+                {"type": "checkpoint", "name": "right_after_deferred"},
+                {"type": "advance", "ms": 10000},
+                {"type": "checkpoint", "name": "after_10s_deferred"},
+                _fetch(
+                    "/chuguoapi/ielts/question/getQuestionData?id=4202",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": 4202,
+                                "ieltsName": "剑16 Test 1 Part 2",
+                                "audioUrl": "https://chuguo-cos.koocdn.com/ielts/p2.mp3",
+                                "stem": "<p>" + ("listening context " * 20) + "</p>",
+                            }
+                        },
+                    },
+                ),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_tier_upgrade"},
             ],
         )
         dcp = deferred["checkpoints"]
@@ -293,22 +338,51 @@ class TestAutoCaptureResilience:
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=9983",
             html="<html><head><title>加载中</title></head><body><div>Loading...</div></body></html>",
             actions=[
-                _result_fetch(9983), {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "initial"},
-                _nack(fp), {"type": "advance", "ms": 1100}, {"type": "checkpoint", "name": "after_retry1"},
-                _nack(fp), {"type": "advance", "ms": 2100}, {"type": "checkpoint", "name": "after_retry2"},
-                _nack(fp), {"type": "advance", "ms": 4100}, {"type": "checkpoint", "name": "after_retry3"},
-                _nack(fp), {"type": "checkpoint", "name": "after_cap_exhausted"},
-                {"type": "advance", "ms": 30000}, {"type": "checkpoint", "name": "after_30s_idle"},
-                _fetch("/chuguoapi/ielts/question/getQuestionData?id=4202", {"code": 0, "data": {"questionInfo": {
-                    "id": 4202, "ieltsName": "剑16 Test 1 Part 2", "stem": "<p>Full stem hydrated late.</p>",
-                }}}),
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_new_network_reset"},
+                _result_fetch(9983),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "initial"},
+                _nack(fp),
+                {"type": "advance", "ms": 1100},
+                {"type": "checkpoint", "name": "after_retry1"},
+                _nack(fp),
+                {"type": "advance", "ms": 2100},
+                {"type": "checkpoint", "name": "after_retry2"},
+                _nack(fp),
+                {"type": "advance", "ms": 4100},
+                {"type": "checkpoint", "name": "after_retry3"},
+                _nack(fp),
+                {"type": "checkpoint", "name": "after_cap_exhausted"},
+                {"type": "advance", "ms": 30000},
+                {"type": "checkpoint", "name": "after_30s_idle"},
+                _fetch(
+                    "/chuguoapi/ielts/question/getQuestionData?id=4202",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": 4202,
+                                "ieltsName": "剑16 Test 1 Part 2",
+                                "stem": "<p>Full stem hydrated late.</p>",
+                            }
+                        },
+                    },
+                ),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_new_network_reset"},
             ],
         )
         icp = incomplete["checkpoints"]
-        assert [icp[k]["captureCount"] for k in (
-            "initial", "after_retry1", "after_retry2", "after_retry3", "after_30s_idle", "after_new_network_reset"
-        )] == [1, 2, 3, 4, 4, 5]
+        assert [
+            icp[k]["captureCount"]
+            for k in (
+                "initial",
+                "after_retry1",
+                "after_retry2",
+                "after_retry3",
+                "after_30s_idle",
+                "after_new_network_reset",
+            )
+        ] == [1, 2, 3, 4, 4, 5]
         assert icp["after_cap_exhausted"]["activeTimers"] == 0
         assert icp["after_cap_exhausted"]["failureCount"] == 1
         assert icp["after_30s_idle"]["failureCount"] == 1
@@ -327,11 +401,16 @@ class TestAutoCaptureResilience:
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=9984",
             html="<html><head><title>剑16 Test 1 Part 2</title></head><body><h1>剑16 Test 1 Part 2</h1></body></html>",
             actions=[
-                _result_fetch(9984), {"type": "advance", "ms": 1000},
-                *_exhaust_nacks(fp), _nack(fp),
+                _result_fetch(9984),
+                {"type": "advance", "ms": 1000},
+                *_exhaust_nacks(fp),
+                _nack(fp),
                 {"type": "checkpoint", "name": "after_exhausted"},
-                {"type": "retryAutoCapture"}, {"type": "checkpoint", "name": "right_after_retry"},
-                _nack(fp, "accepted"), {"type": "advance", "ms": 12000}, {"type": "checkpoint", "name": "after_recovery_accepted"},
+                {"type": "retryAutoCapture"},
+                {"type": "checkpoint", "name": "right_after_retry"},
+                _nack(fp, "accepted"),
+                {"type": "advance", "ms": 12000},
+                {"type": "checkpoint", "name": "after_recovery_accepted"},
             ],
         )
         cp = outcome["checkpoints"]
@@ -346,11 +425,17 @@ class TestAutoCaptureResilience:
             page_url="https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
             html="<html><head><title>剑16 Test 1 Task 2</title></head><body><textarea>Essay body.</textarea></body></html>",
             actions=[
-                _fetch("/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 77801, "status": 1}},
-                       method="POST", requestBody={"questionId": 12452, "content": "Essay body.", "status": 1}),
-                {"type": "advance", "ms": 1000}, *_exhaust_nacks(wfp),
+                _fetch(
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 77801, "status": 1}},
+                    method="POST",
+                    requestBody={"questionId": 12452, "content": "Essay body.", "status": 1},
+                ),
+                {"type": "advance", "ms": 1000},
+                *_exhaust_nacks(wfp),
                 {"type": "checkpoint", "name": "after_writing_exhausted"},
-                {"type": "retryAutoCapture"}, {"type": "checkpoint", "name": "after_writing_retry"},
+                {"type": "retryAutoCapture"},
+                {"type": "checkpoint", "name": "after_writing_retry"},
             ],
         )
         wcp = write_out["checkpoints"]
@@ -370,11 +455,15 @@ class TestAutoCaptureResilience:
             html="<html><head><title>加载中</title></head><body><div>Loading...</div></body></html>",
             enable_mutation_observer=True,
             actions=[
-                {"type": "advance", "ms": 9500}, {"type": "checkpoint", "name": "before_10s"},
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_10s"},
-                {"type": "advance", "ms": 15000}, {"type": "checkpoint", "name": "after_25s"},
+                {"type": "advance", "ms": 9500},
+                {"type": "checkpoint", "name": "before_10s"},
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_10s"},
+                {"type": "advance", "ms": 15000},
+                {"type": "checkpoint", "name": "after_25s"},
                 _result_fetch(88101, [{"userAnswer": ["TRUE"]}]),
-                {"type": "retryAutoCapture"}, {"type": "checkpoint", "name": "after_manual_retry"},
+                {"type": "retryAutoCapture"},
+                {"type": "checkpoint", "name": "after_manual_retry"},
             ],
         )
         tcp = timeout_out["checkpoints"]
@@ -393,8 +482,10 @@ class TestAutoCaptureResilience:
             html="<html><head><title>剑16 Test 1 Part 1</title></head><body><h1>剑16 Test 1 Part 1</h1></body></html>",
             enable_mutation_observer=True,
             actions=[
-                _result_fetch(88102), {"type": "advance", "ms": 1000},
-                _nack("koolearn:listening:result:88102", "accepted"), {"type": "advance", "ms": 15000},
+                _result_fetch(88102),
+                {"type": "advance", "ms": 1000},
+                _nack("koolearn:listening:result:88102", "accepted"),
+                {"type": "advance", "ms": 15000},
             ],
         )
         assert accepted_out["autoCaptureFailureMessages"] == []
@@ -408,7 +499,9 @@ class TestAutoCaptureResilience:
             "https://liuxue.koolearn.com/ielts/newmock/result/?test=55001",
         ):
             non_res = _run_bridge(
-                page_url=url, html="<html><body><div>Page</div></body></html>", enable_mutation_observer=True,
+                page_url=url,
+                html="<html><body><div>Page</div></body></html>",
+                enable_mutation_observer=True,
                 actions=[{"type": "advance", "ms": 15000}, *([_nack("koolearn:listening:result:999")] * 4)],
             )
             assert non_res["autoCaptureFailureMessages"] == [], f"Non-result route {url} emitted failure"
@@ -419,55 +512,75 @@ class TestAutoCaptureResilience:
             prefix = "tl" if is_l else "yd"
             label = f"Part {part_num}" if is_l else f"Passage {part_num}"
             info: dict[str, Any] = {
-                "id": (9100 if is_l else 9200) + part_num, "category": skill,
-                "ieltsName": f"剑18 模考1 {label}", "questionName": label,
+                "id": (9100 if is_l else 9200) + part_num,
+                "category": skill,
+                "ieltsName": f"剑18 模考1 {label}",
+                "questionName": label,
                 "serialNumber": f"ielts--mock1_{prefix}_p{part_num}",
                 "stem": "<p>" + (f"{label} context " * 15) + "</p>",
                 "questionIndex": [{"displayName": str(q)} for q in range(q_start, q_end + 1)],
-                "question": {"children": [
-                    {
-                        "serialNumber": f"mock1_{prefix}_p{part_num}_q{q}",
-                        "questionType": "listening_gap_filling" if is_l else "reading_gap_filling",
-                        "question": {
-                            "stem": f"<p>{q} Blank {{{{response}}}}.</p>",
-                            "validation": {"valid_response": {"value": [f"{'ans' if is_l else 'r'}{q}"]}},
-                        },
-                    }
-                    for q in range(q_start, q_end + 1)
-                ]},
+                "question": {
+                    "children": [
+                        {
+                            "serialNumber": f"mock1_{prefix}_p{part_num}_q{q}",
+                            "questionType": "listening_gap_filling" if is_l else "reading_gap_filling",
+                            "question": {
+                                "stem": f"<p>{q} Blank {{{{response}}}}.</p>",
+                                "validation": {"valid_response": {"value": [f"{'ans' if is_l else 'r'}{q}"]}},
+                            },
+                        }
+                        for q in range(q_start, q_end + 1)
+                    ]
+                },
             }
             if is_l:
                 info["audioUrl"] = f"https://chuguo-cos.koocdn.com/ielts/mock1_p{part_num}.mp3"
-                info["lyric"] = [{"sortNum": 1, "startTime": 0, "endTime": 5000, "entext": f"Part {part_num} audio script."}]
+                info["lyric"] = [
+                    {"sortNum": 1, "startTime": 0, "endTime": 5000, "entext": f"Part {part_num} audio script."}
+                ]
             return {"code": 0, "data": {"questionInfo": info}}
 
         listen_actions: list[dict[str, Any]] = [
-            _result_fetch(55010, [
-                {"childQuestionCode": f"mock1_tl_p{p}_q{q}", "userAnswer": [f"ans{q}"], "userResults": ["1"]}
-                for p in range(1, 5) for q in range((p - 1) * 10 + 1, p * 10 + 1)
-            ]),
+            _result_fetch(
+                55010,
+                [
+                    {"childQuestionCode": f"mock1_tl_p{p}_q{q}", "userAnswer": [f"ans{q}"], "userResults": ["1"]}
+                    for p in range(1, 5)
+                    for q in range((p - 1) * 10 + 1, p * 10 + 1)
+                ],
+            ),
         ]
         for p in range(1, 5):
-            listen_actions.extend([
+            listen_actions.extend(
+                [
+                    _fetch(
+                        f"/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p{p}",
+                        make_part(p, "listen", (p - 1) * 10 + 1, p * 10),
+                    ),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "checkpoint", "name": f"after_part{p}"},
+                ]
+            )
+        listen_actions.extend(
+            [
                 _fetch(
-                    f"/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p{p}",
-                    make_part(p, "listen", (p - 1) * 10 + 1, p * 10),
+                    "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p1",
+                    make_part(1, "listen", 1, 10),
                 ),
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": f"after_part{p}"},
-            ])
-        listen_actions.extend([
-            _fetch("/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p1", make_part(1, "listen", 1, 10)),
-            {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_reclick_part1"},
-        ])
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_reclick_part1"},
+            ]
+        )
         outcome = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/newmock/analysis/listen/?test=55010",
             html="<html><head><title>剑18 模考1 听力解析</title></head><body><h1>剑18 模考1</h1></body></html>",
             actions=listen_actions,
         )
         lcp = outcome["checkpoints"]
-        assert [lcp[k]["captureCount"] for k in (
-            "after_part1", "after_part2", "after_part3", "after_part4", "after_reclick_part1"
-        )] == [1, 2, 3, 4, 4]
+        assert [
+            lcp[k]["captureCount"]
+            for k in ("after_part1", "after_part2", "after_part3", "after_part4", "after_reclick_part1")
+        ] == [1, 2, 3, 4, 4]
         final_payload = outcome["autoCaptureMessages"][3]["message"]["payload"]
         all_urls = [e["url"] for e in final_payload["network_cache"] + final_payload["pinned_cache"]]
         for p in range(1, 5):
@@ -477,13 +590,16 @@ class TestAutoCaptureResilience:
             _result_fetch(55011, [{"childQuestionCode": "mock1_yd_p1_q1", "userAnswer": ["r1"], "userResults": ["1"]}]),
         ]
         for p, qs, qe in ((1, 1, 13), (2, 14, 26), (3, 27, 40)):
-            read_actions.extend([
-                _fetch(
-                    f"/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_yd_p{p}",
-                    make_part(p, "read", qs, qe),
-                ),
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": f"read_p{p}"},
-            ])
+            read_actions.extend(
+                [
+                    _fetch(
+                        f"/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_yd_p{p}",
+                        make_part(p, "read", qs, qe),
+                    ),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "checkpoint", "name": f"read_p{p}"},
+                ]
+            )
         read_out = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/newmock/analysis/read/?test=55011",
             html="<html><head><title>剑18 模考1 阅读解析</title></head><body><h1>剑18 模考1</h1></body></html>",
@@ -509,10 +625,10 @@ class TestAutoCaptureResilience:
         write_ssr = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/write/report/8812",
             html=(
-                '<html><head><title>剑16 Test 1 Task 2</title></head><body>'
+                "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
                 '<div class="writing-prompt">Some people believe public transport should be free.</div>'
                 '<div class="my-answer-warp"><div class="text-box"><p>Free public transit eases congestion.</p>'
-                '</div></div></body></html>'
+                "</div></div></body></html>"
             ),
             initial_ready_state="loading",
             actions=[{"type": "domContentLoaded"}, {"type": "advance", "ms": 1200}],
@@ -524,14 +640,18 @@ class TestAutoCaptureResilience:
         outcome = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
             html=(
-                '<html><head><title>剑16 Test 1 Task 2</title></head><body>'
+                "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
                 '<div class="writing-prompt">Discuss both views on remote work.</div>'
-                '<textarea>Remote work improves flexibility while requiring strong communication.</textarea></body>'
-                '</html>'
+                "<textarea>Remote work improves flexibility while requiring strong communication.</textarea></body>"
+                "</html>"
             ),
             actions=[
-                _fetch("/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 77100, "status": 1}},
-                       method="POST", requestBody={"questionId": 12452, "content": "Remote work...", "status": 1}),
+                _fetch(
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 77100, "status": 1}},
+                    method="POST",
+                    requestBody={"questionId": 12452, "content": "Remote work...", "status": 1},
+                ),
                 {"type": "advance", "ms": 80},
                 {"type": "pushState", "url": "/ielts/practice/write/"},
                 {"type": "advance", "ms": 2000},
@@ -545,17 +665,29 @@ class TestAutoCaptureResilience:
         outcome = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
             html=(
-                '<html><head><title>剑16 Test 1 Task 2</title></head><body>'
+                "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
                 '<div class="writing-prompt">Discuss renewable energy investments.</div>'
-                '<textarea>Renewable energy reduces long-term carbon emissions.</textarea></body></html>'
+                "<textarea>Renewable energy reduces long-term carbon emissions.</textarea></body></html>"
             ),
             actions=[
-                _fetch("/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 88200, "status": "0"}},
-                       useRequestObject=True, method="POST", requestBody={"questionId": 12452, "content": "Draft...", "status": "0"}),
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_draft_request"},
-                _fetch("/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 88201, "status": "1"}},
-                       useRequestObject=True, method="POST", requestBody={"questionId": 12452, "content": "Final essay...", "status": "1"}),
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_submit_request"},
+                _fetch(
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 88200, "status": "0"}},
+                    useRequestObject=True,
+                    method="POST",
+                    requestBody={"questionId": 12452, "content": "Draft...", "status": "0"},
+                ),
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_draft_request"},
+                _fetch(
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 88201, "status": "1"}},
+                    useRequestObject=True,
+                    method="POST",
+                    requestBody={"questionId": 12452, "content": "Final essay...", "status": "1"},
+                ),
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_submit_request"},
             ],
         )
         assert outcome["checkpoints"]["after_draft_request"]["messageCount"] == 0
@@ -571,10 +703,12 @@ class TestAutoCaptureResilience:
                     "/chuguoapi/ielts/mock/getMockReport?testResultId=55001",
                     {"code": 0, "data": {"testResultId": 55001, "labelName": "剑18 模考1"}},
                 ),
-                {"type": "advance", "ms": 2000}, {"type": "checkpoint", "name": "on_summary_hub"},
+                {"type": "advance", "ms": 2000},
+                {"type": "checkpoint", "name": "on_summary_hub"},
                 {"type": "pushState", "url": "/ielts/newmock/analysis/listen/?test=55001"},
                 _result_fetch(55001, [{"userAnswer": ["A"], "userResults": ["1"]}]),
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "on_analysis_listen"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "on_analysis_listen"},
             ],
         )
         assert outcome["checkpoints"]["on_summary_hub"]["messageCount"] == 0
@@ -594,7 +728,9 @@ class TestAutoCaptureResilience:
             *(_fetch(f"/api/question/item/{i}", {"seq": i}) for i in range(1, 21)),
             {"type": "manualCapture", "name": "after_rotation"},
         ]
-        outcome = _run_bridge(page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=90003001", actions=actions)
+        outcome = _run_bridge(
+            page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=90003001", actions=actions
+        )
         cap = outcome["captures"]["after_rotation"]
         assert len(cap["network_cache"]) == 15
         assert not any("9999" in e["url"] for e in cap["network_cache"])
@@ -604,16 +740,16 @@ class TestAutoCaptureResilience:
 class TestDomNoiseEliminationAndProactiveMediaDiscovery:
     def test_hidden_clutter_filtered_and_nested_lyric_wrap_deduplicated_and_multi_chart_extracted(self) -> None:
         html = (
-            '<html><head><title>剑16 Test 1 Task 1</title></head><body>'
+            "<html><head><title>剑16 Test 1 Task 1</title></head><body>"
             '<h1 data-ielts-wb-clutter="1">VIP尊享课程广告</h1><h2 style="display:none">Hidden Promo Heading</h2>'
-            '<h1>Real Passage Heading</h1>'
+            "<h1>Real Passage Heading</h1>"
             '<div class="stem-question"><p>Compare the two charts below.</p>'
             '<img src="https://uploadimg.koolearn.com/ielts/chart1.png" alt="Chart 1" />'
             '<img src="https://uploadimg.koolearn.com/ielts/chart2.png" alt="Chart 2" />'
             '<img src="https://img.koocdn.com/vip-04-banner.png" alt="VIP" /></div>'
-            '<textarea>Overall, both figures increased sharply over the period.</textarea>'
+            "<textarea>Overall, both figures increased sharply over the period.</textarea>"
             '<div class="style_outer_lyric-wrap__abc"><div class="style_inner_lyric-wrap__def">'
-            '<p>Speaker: Good morning everyone.</p></div></div>'
+            "<p>Speaker: Good morning everyone.</p></div></div>"
             "</body></html>"
         )
         dom = _run_bridge(
@@ -628,11 +764,14 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
         ]
         assert len(dom["transcripts"]) == 1 and "Good morning everyone." in dom["transcripts"][0]
 
-    def test_proactive_media_discovery_clones_on_practice_pages_only_and_deduplicates_with_zero_extra_fetches(self) -> None:
+    def test_proactive_media_discovery_clones_on_practice_pages_only_and_deduplicates_with_zero_extra_fetches(
+        self,
+    ) -> None:
         catalog = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/practice/listen/",
             html='<html><body><audio src="https://chuguo-cos.koocdn.com/ielts/catalog_preview.mp3"></audio></body></html>',
-            enable_media_handler=True, actions=[{"type": "advance", "ms": 5000}],
+            enable_media_handler=True,
+            actions=[{"type": "advance", "ms": 5000}],
         )
         assert catalog["mediaDiscoveredMessages"] == []
         assert catalog["activeTimers"] == 0
@@ -646,18 +785,30 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
             ),
             enable_media_handler=True,
             actions=[
-                _fetch("/chuguoapi/ielts/question/getQuestionData?id=4202", {"code": 0, "data": {"questionInfo": {
-                    "audioUrl": "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p2.mp3",
-                    "stem": '<img src="https://uploadimg.koolearn.com/ielts/map1.png" />',
-                }}}),
+                _fetch(
+                    "/chuguoapi/ielts/question/getQuestionData?id=4202",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "audioUrl": "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p2.mp3",
+                                "stem": '<img src="https://uploadimg.koolearn.com/ielts/map1.png" />',
+                            }
+                        },
+                    },
+                ),
                 {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p2.mp3"},
                 {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p3.mp3"},
                 {"type": "manualCapture", "name": "cap"},
             ],
         )
         assert practice["transportStats"] == {"fetchCalls": 1, "xhrCalls": 0}
-        discovered_pairs = [(item["kind"], item["url"]) for entry in practice["mediaDiscoveredMessages"]
-                            if entry["message"]["type"] == "media_discovered" for item in entry["message"]["urls"]]
+        discovered_pairs = [
+            (item["kind"], item["url"])
+            for entry in practice["mediaDiscoveredMessages"]
+            if entry["message"]["type"] == "media_discovered"
+            for item in entry["message"]["urls"]
+        ]
         assert len(discovered_pairs) == len(set(discovered_pairs))
         assert {
             ("image", "https://uploadimg.koolearn.com/ielts/map1.png"),
@@ -675,13 +826,29 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
             html="<html><body><div>Listening Practice</div></body></html>",
             enable_media_handler=True,
             actions=[
-                _fetch("/chuguoapi/ielts/question/getQuestionData?id=4202", {"code": 0, "data": {"questionInfo": {
-                    "id": 4202,
-                    "question": {
-                        "children": [{"questionInfo": {"audioInfo": {"url": "https://chuguo-cos.koocdn.com/ielts/deep_child_p1.mp3"}}}],
-                        "listeningInfos": [{"url": "https://chuguo-cos.koocdn.com/ielts/list_info_p2.mp3"}],
+                _fetch(
+                    "/chuguoapi/ielts/question/getQuestionData?id=4202",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": 4202,
+                                "question": {
+                                    "children": [
+                                        {
+                                            "questionInfo": {
+                                                "audioInfo": {
+                                                    "url": "https://chuguo-cos.koocdn.com/ielts/deep_child_p1.mp3"
+                                                }
+                                            }
+                                        }
+                                    ],
+                                    "listeningInfos": [{"url": "https://chuguo-cos.koocdn.com/ielts/list_info_p2.mp3"}],
+                                },
+                            }
+                        },
                     },
-                }}}),
+                ),
                 _fetch(
                     "/_next/data/build2026/ielts/listen/answer.json?id=4202",
                     {"pageProps": {"question": {"id": 4202, "audioUrl": "/upload/ielts/ssr_part3.mp3"}}},
@@ -700,19 +867,36 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
             html="<html><body><div>Writing Catalog</div></body></html>",
             enable_media_handler=True,
             actions=[
-                _fetch("/_next/data/build2026/ielts/write/answer.json?id=4191", {"pageProps": {"question": {
-                    "id": 4191, "stem": '<p>Chart</p><img src="https://uploadimg.koolearn.com/ielts/spa_chart1.png" />',
-                }}}),
+                _fetch(
+                    "/_next/data/build2026/ielts/write/answer.json?id=4191",
+                    {
+                        "pageProps": {
+                            "question": {
+                                "id": 4191,
+                                "stem": '<p>Chart</p><img src="https://uploadimg.koolearn.com/ielts/spa_chart1.png" />',
+                            }
+                        }
+                    },
+                ),
                 {"type": "checkpoint", "name": "still_on_catalog"},
-                {"type": "pushState", "url": "/ielts/write/answer/?id=4191", "html": "<html><body><div>Hydrating...</div></body></html>"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/write/answer/?id=4191",
+                    "html": "<html><body><div>Hydrating...</div></body></html>",
+                },
                 {"type": "checkpoint", "name": "right_after_pushstate"},
                 {"type": "advance", "ms": 250},
                 {
                     "type": "setHtml",
                     "html": "<html><body><div class='stem-question'><img src='/upload/ielts/hydrated_chart2.png' /></div></body></html>",
                 },
-                {"type": "advance", "ms": 500}, {"type": "checkpoint", "name": "after_hydration_scan"},
-                {"type": "pushState", "url": "/ielts/practice/write/", "html": "<html><body><div>Writing Catalog</div></body></html>"},
+                {"type": "advance", "ms": 500},
+                {"type": "checkpoint", "name": "after_hydration_scan"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/practice/write/",
+                    "html": "<html><body><div>Writing Catalog</div></body></html>",
+                },
                 {"type": "checkpoint", "name": "back_on_catalog"},
             ],
         )
@@ -730,7 +914,10 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
             page_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=4202",
             html="<html><body><div>Listening</div></body></html>",
             enable_media_handler=True,
-            actions=[{"type": "newAudioNoArg"}, {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/ielts/p4.mp3"}],
+            actions=[
+                {"type": "newAudioNoArg"},
+                {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/ielts/p4.mp3"},
+            ],
         )
         calls = outcome["audioCtorCalls"]
         assert len(calls) == 2
@@ -748,15 +935,39 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
             actions=[
                 _fetch(
                     "/chuguoapi/ielts/question/getQuestionData?id=4202",
-                    {"code": 0, "data": {"questionInfo": {"id": 4202, "audioUrl": "https://chuguo-cos.koocdn.com/ielts/active_4202.mp3"}}},
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": 4202,
+                                "audioUrl": "https://chuguo-cos.koocdn.com/ielts/active_4202.mp3",
+                            }
+                        },
+                    },
                 ),
-                _fetch("/_next/data/build2026/ielts/listen/answer.json?id=4203", {"pageProps": {"question": {
-                    "id": 4203, "audioUrl": "https://chuguo-cos.koocdn.com/ielts/hovered_4203.mp3",
-                    "stem": '<img src="https://uploadimg.koolearn.com/ielts/hovered_4203_map.png" />',
-                }}}),
+                _fetch(
+                    "/_next/data/build2026/ielts/listen/answer.json?id=4203",
+                    {
+                        "pageProps": {
+                            "question": {
+                                "id": 4203,
+                                "audioUrl": "https://chuguo-cos.koocdn.com/ielts/hovered_4203.mp3",
+                                "stem": '<img src="https://uploadimg.koolearn.com/ielts/hovered_4203_map.png" />',
+                            }
+                        }
+                    },
+                ),
                 _fetch(
                     "/chuguoapi/ielts/question/getQuestionData?id=4204",
-                    {"code": 0, "data": {"questionInfo": {"id": 4204, "audioUrl": "https://chuguo-cos.koocdn.com/ielts/other_4204.mp3"}}},
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": 4204,
+                                "audioUrl": "https://chuguo-cos.koocdn.com/ielts/other_4204.mp3",
+                            }
+                        },
+                    },
                 ),
                 {"type": "checkpoint", "name": "still_on_4202"},
                 {
@@ -801,9 +1012,12 @@ class TestParserCompletenessAndPrecision:
 
         by_q = {item["q_num"]: item for item in parsed["items"]}
         for q, corr, usr, ok in [
-            (15, "H;h;", "h", True), (16, "G;g;", "F", False),
-            (21, "C", "C", True), (22, "E", "B", False),
-            (23, "practice;practise;", "practise", True), (24, "harbour;harbor;", "harbor", True),
+            (15, "H;h;", "h", True),
+            (16, "G;g;", "F", False),
+            (21, "C", "C", True),
+            (22, "E", "B", False),
+            (23, "practice;practise;", "practise", True),
+            (24, "harbour;harbor;", "harbor", True),
         ]:
             assert by_q[q]["correct_answer"] == corr
             assert by_q[q]["user_answer"] == usr
@@ -814,7 +1028,9 @@ class TestParserCompletenessAndPrecision:
             assert tok in by_q[23]["question_text"]
 
         assert len(parsed["materials"]) >= 1
-        imgs = [u for m in parsed["materials"] for g in m.get("question_groups", []) for u in (g.get("image_urls") or [])]
+        imgs = [
+            u for m in parsed["materials"] for g in m.get("question_groups", []) for u in (g.get("image_urls") or [])
+        ]
         assert "https://uploadimg.koolearn.com/ielts/cam16_t1_p2_map.png" in imgs
         assert not any("vip-04" in u for u in imgs)
 
@@ -834,7 +1050,9 @@ class TestParserCompletenessAndPrecision:
 
     def test_pinned_cache_rescues_structured_parse_when_ring_buffer_evicted_question_data(self) -> None:
         fixture = _load_fixture("koolearn_cam16_listening_resilience_payload.json")
-        fixture["pinned_cache"] = [e for e in fixture["network_cache"] if "getQuestionData" in e["url"] or "getIeltsTreeName" in e["url"]]
+        fixture["pinned_cache"] = [
+            e for e in fixture["network_cache"] if "getQuestionData" in e["url"] or "getIeltsTreeName" in e["url"]
+        ]
         fixture["network_cache"] = [e for e in fixture["network_cache"] if "getTestResultInfoByResultId" in e["url"]]
         parsed = _invoke_cli("parse-capture", fixture)
         assert parsed["mode"] == "structured"
@@ -850,7 +1068,9 @@ class TestParserCompletenessAndPrecision:
             if "getQuestionData" in entry["url"]:
                 qi = entry["body"]["data"]["questionInfo"]
                 qi["audioUrl"] = "/upload/ielts/cam16_t1_p2_rel.mp3"
-                qi["question"]["children"][1]["question"]["stem"] = qi["question"]["children"][1]["question"]["stem"].replace(
+                qi["question"]["children"][1]["question"]["stem"] = qi["question"]["children"][1]["question"][
+                    "stem"
+                ].replace(
                     "https://uploadimg.koolearn.com/ielts/cam16_t1_p2_map.png", "/upload/ielts/cam16_t1_p2_map_rel.png"
                 )
         listening["dom"]["observed_audio_urls"] = ["/upload/ielts/cam16_t1_p2_rel.mp3"]
@@ -889,16 +1109,28 @@ class TestProactiveMediaPersistenceContract:
         fake_mp3 = base64.b64encode(b"ID3\x03\x00\x00\x00\x00\x00\x00\x00" + b"\x00" * 64).decode("ascii")
         rel_path = _invoke_cli(
             "attachment-index",
-            {"action": "save", "kind": "audio", "base64": fake_mp3, "file_extension": "mp3", "remote_url": remote_audio},
+            {
+                "action": "save",
+                "kind": "audio",
+                "base64": fake_mp3,
+                "file_extension": "mp3",
+                "remote_url": remote_audio,
+            },
             env=env,
         )["relative_path"]
         assert rel_path.startswith("attachments/audio/")
-        assert _invoke_cli("attachment-index", {"action": "lookup", "remote_url": remote_audio}, env=env)["relative_path"] == rel_path
-        assert _invoke_cli(
-            "attachment-index",
-            {"action": "lookup", "remote_url": remote_audio.replace("https://", "http://")},
-            env=env,
-        )["relative_path"] == rel_path
+        assert (
+            _invoke_cli("attachment-index", {"action": "lookup", "remote_url": remote_audio}, env=env)["relative_path"]
+            == rel_path
+        )
+        assert (
+            _invoke_cli(
+                "attachment-index",
+                {"action": "lookup", "remote_url": remote_audio.replace("https://", "http://")},
+                env=env,
+            )["relative_path"]
+            == rel_path
+        )
         assert _invoke_cli("attachment-prune", {"minimum_age_seconds": 0}, env=env)["deleted"] == 0
         abs_file = tmp_path / rel_path
         assert abs_file.exists() and abs_file.stat().st_size > 0
@@ -921,14 +1153,23 @@ class TestStage3ZeroManualCaptureStability:
             html="<html><head><title>剑19 Test 1 Listening Part 1</title></head><body><h1>Listening Result</h1></body></html>",
             enable_mutation_observer=True,
             actions=[
-                _fetch("/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=999111", {
-                    "code": 0, "data": {"testResultId": 999111, "score": 8,
-                                        "testResultProcessVos": [{
-                                            "childQuestionCode": "G1",
-                                            "userAnswer": json.dumps(["library"]),
-                                            "userResults": ["1"],
-                                        }]},
-                }),
+                _fetch(
+                    "/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=999111",
+                    {
+                        "code": 0,
+                        "data": {
+                            "testResultId": 999111,
+                            "score": 8,
+                            "testResultProcessVos": [
+                                {
+                                    "childQuestionCode": "G1",
+                                    "userAnswer": json.dumps(["library"]),
+                                    "userResults": ["1"],
+                                }
+                            ],
+                        },
+                    },
+                ),
                 {"type": "advance", "ms": 300},
                 {
                     "type": "pushState",
@@ -936,12 +1177,19 @@ class TestStage3ZeroManualCaptureStability:
                     "html": writing_html,
                     "pageTitle": "剑19 Test 2 Writing Task 2",
                 },
-                _fetch("/chuguoapi/ielts/write/saveUserNote", {"code": 0, "data": {"saved": True}},
-                       method="POST", requestBody={"id": 12452, "status": 1, "content": writing_essay}),
-                {"type": "advance", "ms": 950}, {"type": "manualCapture", "name": "writing_after_submit"},
+                _fetch(
+                    "/chuguoapi/ielts/write/saveUserNote",
+                    {"code": 0, "data": {"saved": True}},
+                    method="POST",
+                    requestBody={"id": 12452, "status": 1, "content": writing_essay},
+                ),
+                {"type": "advance", "ms": 950},
+                {"type": "manualCapture", "name": "writing_after_submit"},
             ],
         )
-        writing_msgs = [c for c in _captures(res) if "/ielts/write/" in str((c.get("payload") or {}).get("source_url", ""))]
+        writing_msgs = [
+            c for c in _captures(res) if "/ielts/write/" in str((c.get("payload") or {}).get("source_url", ""))
+        ]
         assert len(writing_msgs) >= 1
         fp = writing_msgs[-1]["source_fingerprint"]
         manual_fp = res["captures"]["writing_after_submit"]["source_fingerprint"]
@@ -950,29 +1198,59 @@ class TestStage3ZeroManualCaptureStability:
 
     def test_pinned_result_survives_ring_eviction_and_still_triggers_late_question_data(self) -> None:
         actions: list[dict[str, Any]] = [
-            _fetch("/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=881122", {
-                "code": 0, "data": {"testResultId": 881122, "testResultProcessVos": [
-                    {"childQuestionCode": "G-EVICT-1", "userAnswer": json.dumps(["north", "harbour"]), "userResults": ["1", "0"]}
-                ]},
-            }),
+            _fetch(
+                "/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=881122",
+                {
+                    "code": 0,
+                    "data": {
+                        "testResultId": 881122,
+                        "testResultProcessVos": [
+                            {
+                                "childQuestionCode": "G-EVICT-1",
+                                "userAnswer": json.dumps(["north", "harbour"]),
+                                "userResults": ["1", "0"],
+                            }
+                        ],
+                    },
+                },
+            ),
             {"type": "advance", "ms": 200},
-            *(_fetch(f"/api/question/item/{i}", {"code": 0, "data": {"noise": i, "padding": "x" * 128}}) for i in range(24)),
+            *(
+                _fetch(f"/api/question/item/{i}", {"code": 0, "data": {"noise": i, "padding": "x" * 128}})
+                for i in range(24)
+            ),
             {"type": "checkpoint", "name": "before_late_qdata"},
-            _fetch("/chuguoapi/ielts/question/getQuestionData?id=12401", {"code": 0, "data": {"questionInfo": {
-                "questionName": "剑18 Test 4 Listening Part 1", "questionType": "listen",
-                "audioUrl": "https://chuguo-cos.koocdn.com/audio/c18_t4_p1.mp3",
-                "listeningText": "<p>Good morning, welcome to the north harbour desk.</p>",
-                "children": [{"childQuestionCode": "G-EVICT-1", "question": {
-                    "stem": "<p>1 Direction: ___</p><p>2 Location: ___</p>",
-                    "validation": {"valid_response": {"value": ["north", "harbor"]}},
-                }}],
-            }}}),
-            {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_late_qdata"},
+            _fetch(
+                "/chuguoapi/ielts/question/getQuestionData?id=12401",
+                {
+                    "code": 0,
+                    "data": {
+                        "questionInfo": {
+                            "questionName": "剑18 Test 4 Listening Part 1",
+                            "questionType": "listen",
+                            "audioUrl": "https://chuguo-cos.koocdn.com/audio/c18_t4_p1.mp3",
+                            "listeningText": "<p>Good morning, welcome to the north harbour desk.</p>",
+                            "children": [
+                                {
+                                    "childQuestionCode": "G-EVICT-1",
+                                    "question": {
+                                        "stem": "<p>1 Direction: ___</p><p>2 Location: ___</p>",
+                                        "validation": {"valid_response": {"value": ["north", "harbor"]}},
+                                    },
+                                }
+                            ],
+                        }
+                    },
+                },
+            ),
+            {"type": "advance", "ms": 1000},
+            {"type": "checkpoint", "name": "after_late_qdata"},
         ]
         res = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=12401&test=881122",
             html="<html><head><title>剑18 Test 4 Listening Part 1</title></head><body><h1>剑18 Test 4 Part 1</h1></body></html>",
-            enable_mutation_observer=True, actions=actions,
+            enable_mutation_observer=True,
+            actions=actions,
         )
         tier3 = [c for c in _captures(res) if (c.get("bridge_telemetry") or {}).get("completeness_tier", 0) >= 3]
         assert len(tier3) >= 1
@@ -995,26 +1273,58 @@ class TestStage3ZeroManualCaptureStability:
             html='<html><head><title>新东方在线雅思</title></head><body><div class="loading"></div></body></html>',
             enable_mutation_observer=True,
             actions=[
-                _fetch("/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=772233", {
-                    "code": 0, "data": {"testResultId": 772233, "testResultProcessVos": [
-                        {"childQuestionCode": "G-TIER2", "userAnswer": json.dumps(["museum", "bridge"]), "userResults": ["1", "1"]}
-                    ]},
-                }),
-                _fetch("/chuguoapi/ielts/question/getQuestionData?id=12409", {"code": 0, "data": {"questionInfo": {
-                    "questionType": "listen", "children": [{"childQuestionCode": "G-TIER2", "question": {
-                        "stem": "<p>1 Place: ___</p><p>2 Structure: ___</p>",
-                        "validation": {"valid_response": {"value": ["museum", "bridge"]}},
-                    }}],
-                }}}),
-                {"type": "advance", "ms": 1000}, {"type": "checkpoint", "name": "after_tier2"},
+                _fetch(
+                    "/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=772233",
+                    {
+                        "code": 0,
+                        "data": {
+                            "testResultId": 772233,
+                            "testResultProcessVos": [
+                                {
+                                    "childQuestionCode": "G-TIER2",
+                                    "userAnswer": json.dumps(["museum", "bridge"]),
+                                    "userResults": ["1", "1"],
+                                }
+                            ],
+                        },
+                    },
+                ),
+                _fetch(
+                    "/chuguoapi/ielts/question/getQuestionData?id=12409",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "questionType": "listen",
+                                "children": [
+                                    {
+                                        "childQuestionCode": "G-TIER2",
+                                        "question": {
+                                            "stem": "<p>1 Place: ___</p><p>2 Structure: ___</p>",
+                                            "validation": {"valid_response": {"value": ["museum", "bridge"]}},
+                                        },
+                                    }
+                                ],
+                            }
+                        },
+                    },
+                ),
+                {"type": "advance", "ms": 1000},
+                {"type": "checkpoint", "name": "after_tier2"},
                 {"type": "setHtml", "html": hydrated_html, "pageTitle": "剑19 Test 4 Listening Part 1"},
-                {"type": "emitMutation"}, {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_tier3"},
+                {"type": "emitMutation"},
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_tier3"},
             ],
         )
         tiers = [(c.get("bridge_telemetry") or {}).get("completeness_tier", 0) for c in _captures(res)]
         assert 2 in tiers and 3 in tiers
-        assert "result_dom" in (res["checkpoints"]["after_tier2"]["domObserverStats"] or {}).get("bodySubtreeSubscriberIds", [])
-        assert "result_dom" not in (res["checkpoints"]["after_tier3"]["domObserverStats"] or {}).get("bodySubtreeSubscriberIds", [])
+        assert "result_dom" in (res["checkpoints"]["after_tier2"]["domObserverStats"] or {}).get(
+            "bodySubtreeSubscriberIds", []
+        )
+        assert "result_dom" not in (res["checkpoints"]["after_tier3"]["domObserverStats"] or {}).get(
+            "bodySubtreeSubscriberIds", []
+        )
 
     def test_media_downloader_singleflight_user_save_retries_after_proactive_transient_failure_and_supports_ogg(
         self, tmp_path: Path
@@ -1074,8 +1384,12 @@ struct MediaStage3Probe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "media_stage3_probe", swift_src, modules=("IELTSWeb", "IELTSData"), frameworks=WEB_FRAMEWORKS,
-            parse_as_library=True
+            tmp_path,
+            "media_stage3_probe",
+            swift_src,
+            modules=("IELTSWeb", "IELTSData"),
+            frameworks=WEB_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert out.strip() == "OK"
 
@@ -1083,18 +1397,30 @@ struct MediaStage3Probe {{
         big_blob = "A" * 800_000
         actions: list[dict[str, Any]] = []
         for idx in range(1, 16):
-            actions.extend([
-                {"type": "pushState", "url": f"https://liuxue.koolearn.com/ielts/listen/result/?id={50000 + idx}&test={70000 + idx}",
-                 "html": f"<html><head><title>Passage {idx}</title></head><body><h1>Passage {idx}</h1></body></html>",
-                 "pageTitle": f"Passage {idx}"},
-                _fetch(f"/chuguoapi/ielts/question/getQuestionData?id={50000 + idx}",
-                       {"code": 0, "data": {"questionInfo": {"questionName": f"Passage {idx}", "listeningText": big_blob}}}),
-            ])
-        actions.extend([
-            {"type": "checkpoint", "name": "after_15_passages"},
-            {"type": "pruneMemoryCaches"},
-            {"type": "checkpoint", "name": "after_prune"},
-        ])
+            actions.extend(
+                [
+                    {
+                        "type": "pushState",
+                        "url": f"https://liuxue.koolearn.com/ielts/listen/result/?id={50000 + idx}&test={70000 + idx}",
+                        "html": f"<html><head><title>Passage {idx}</title></head><body><h1>Passage {idx}</h1></body></html>",
+                        "pageTitle": f"Passage {idx}",
+                    },
+                    _fetch(
+                        f"/chuguoapi/ielts/question/getQuestionData?id={50000 + idx}",
+                        {
+                            "code": 0,
+                            "data": {"questionInfo": {"questionName": f"Passage {idx}", "listeningText": big_blob}},
+                        },
+                    ),
+                ]
+            )
+        actions.extend(
+            [
+                {"type": "checkpoint", "name": "after_15_passages"},
+                {"type": "pruneMemoryCaches"},
+                {"type": "checkpoint", "name": "after_prune"},
+            ]
+        )
 
         res = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/listen/result/?id=50000&test=70000",
@@ -1110,11 +1436,16 @@ struct MediaStage3Probe {{
         purifier_swift = PURIFIER_SWIFT.read_text(encoding="utf-8")
         ms = purifier_swift.index("public static func makeObserverUserScript(initiallyEnabled: Bool) -> WKUserScript {")
         rs = purifier_swift.index('"""\n', ms) + 4
-        observer_js = purifier_swift[rs : purifier_swift.index('\n        """', rs)].replace("__INITIAL_ENABLED__", "true")
+        observer_js = purifier_swift[rs : purifier_swift.index('\n        """', rs)].replace(
+            "__INITIAL_ENABLED__", "true"
+        )
 
         node_res = subprocess.run(
-            ["node", "-e", PURIFIER_SWIPER_PROBE_JS, observer_js], cwd=str(REPO_ROOT), capture_output=True, text=True,
-            timeout=15
+            ["node", "-e", PURIFIER_SWIPER_PROBE_JS, observer_js],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert node_res.returncode == 0, node_res.stderr
         po = json.loads(node_res.stdout)
@@ -1135,7 +1466,8 @@ struct MediaStage3Probe {{
         obj_res = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/read/result/?id=9901&test=990101",
             html=f"<html><head><title>剑19 Test 1 Passage 1</title></head><body>{option_rows_html}</body></html>",
-            initial_ready_state="loading", enable_mutation_observer=True,
+            initial_ready_state="loading",
+            enable_mutation_observer=True,
             actions=[{"type": "domContentLoaded"}, {"type": "advance", "ms": 1200}],
         )
         obj_caps = _captures(obj_res)
@@ -1147,9 +1479,10 @@ struct MediaStage3Probe {{
                 '<html><head><title>剑19 Test 1 Writing Task 2</title></head><body><div class="write-panel">'
                 '<div class="stem-box">Discuss both views on urban public parks.</div></div>'
                 '<div class="answer-panel"><div class="text-box">'
-                '<p>Urban parks provide vital green space for residents.</p></div></div></body></html>'
+                "<p>Urban parks provide vital green space for residents.</p></div></div></body></html>"
             ),
-            initial_ready_state="loading", enable_mutation_observer=True,
+            initial_ready_state="loading",
+            enable_mutation_observer=True,
             actions=[{"type": "domContentLoaded"}, {"type": "advance", "ms": 1200}],
         )
         write_caps = _captures(write_res)
@@ -1162,7 +1495,8 @@ struct MediaStage3Probe {{
             actions=[
                 _result_fetch(99101, [{"childQuestionCode": "q27", "userAnswer": ["A"]}]),
                 {"type": "injectHostileHeadingNode", "message": "hostile DOM node getter exploded"},
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_dom_exception"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_dom_exception"},
             ],
         )
         assert dom_err["checkpoints"]["after_dom_exception"]["failureCount"] == 1
@@ -1179,8 +1513,10 @@ struct MediaStage3Probe {{
             actions=[
                 {"type": "setFailCapturePostMessage", "enabled": True},
                 _result_fetch(99102, [{"childQuestionCode": "q27", "userAnswer": ["A"]}]),
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_ipc_failure"},
-                {"type": "setFailCapturePostMessage", "enabled": False}, {"type": "retryAutoCapture"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_ipc_failure"},
+                {"type": "setFailCapturePostMessage", "enabled": False},
+                {"type": "retryAutoCapture"},
                 {"type": "checkpoint", "name": "after_ipc_recovery"},
             ],
         )
@@ -1195,8 +1531,11 @@ struct MediaStage3Probe {{
             html="<html><head><title>答题结果</title></head><body><div>End</div></body></html>",
             actions=[
                 {"type": "failNextSetTimeout", "message": "route timer scheduler fault"},
-                {"type": "pushState", "url": "/ielts/read/result/?id=4222&test=99103&source=order",
-                 "html": "<html><head><title>剑16 Test 2 Passage 3</title></head><body><div>Result</div></body></html>"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/read/result/?id=4222&test=99103&source=order",
+                    "html": "<html><head><title>剑16 Test 2 Passage 3</title></head><body><div>Result</div></body></html>",
+                },
                 {"type": "checkpoint", "name": "after_route_exception"},
             ],
         )
@@ -1210,7 +1549,8 @@ struct MediaStage3Probe {{
         no_body = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/read/result/?id=4222&test=99201",
             html="<html><head><title>加载中</title></head><body></body></html>",
-            initial_body_null=True, enable_mutation_observer=True,
+            initial_body_null=True,
+            enable_mutation_observer=True,
             actions=[
                 {"type": "advance", "ms": 9500},
                 {"type": "checkpoint", "name": "before_10s"},
@@ -1225,7 +1565,9 @@ struct MediaStage3Probe {{
         late_body = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/read/result/?id=4222&test=99202",
             html="<html><head><title>加载中</title></head><body><div>Empty skeleton</div></body></html>",
-            initial_ready_state="loading", initial_body_null=True, enable_mutation_observer=True,
+            initial_ready_state="loading",
+            initial_body_null=True,
+            enable_mutation_observer=True,
             actions=[
                 {"type": "domContentLoaded", "mountBody": True},
                 {"type": "advance", "ms": 10500},
@@ -1241,7 +1583,12 @@ struct MediaStage3Probe {{
             actions=[
                 _fetch(
                     "/chuguoapi/ielts/question/getQuestionData?id=4220",
-                    {"code": 0, "data": {"questionInfo": {"id": 4220, "ieltsName": "剑16 Test 2 Passage 1", "stem": "<p>P1</p>"}}},
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {"id": 4220, "ieltsName": "剑16 Test 2 Passage 1", "stem": "<p>P1</p>"}
+                        },
+                    },
                 ),
                 {
                     "type": "pushState",
@@ -1254,7 +1601,9 @@ struct MediaStage3Probe {{
                     "url": "/ielts/read/result/?id=4221&test=90001012&source=order",
                     "html": "<html><head><title>剑16 Test 2 Passage 2</title></head><body><div>Result P2</div></body></html>",
                 },
-                {"type": "pruneMemoryCaches"}, {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_prune_and_capture"},
+                {"type": "pruneMemoryCaches"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_prune_and_capture"},
             ],
         )
         assert prune_res["checkpoints"]["after_prune_and_capture"]["captureCount"] == 1
@@ -1267,33 +1616,51 @@ struct MediaStage3Probe {{
         self, tmp_path: Path
     ) -> None:
         question = {
-            "id": 4222, "category": "read", "ieltsName": "剑16 Test 2 Passage 3", "questionName": "Passage 3",
+            "id": 4222,
+            "category": "read",
+            "ieltsName": "剑16 Test 2 Passage 3",
+            "questionName": "Passage 3",
             "stem": "<p>" + ("Designing Resilient Civic Plazas synthetic passage content. " * 15) + "</p>",
             "questionIndex": [{"displayName": str(q)} for q in range(27, 41)],
-            "question": {"children": [
-                {"serialNumber": f"c16_t2_p3_q{q}", "questionType": "reading_tfng",
-                 "question": {"stem": f"<p>{q} Statement about civic plazas.</p>", "validation": {"valid_response": {"value": ["TRUE"]}}}}
-                for q in range(27, 41)
-            ]},
+            "question": {
+                "children": [
+                    {
+                        "serialNumber": f"c16_t2_p3_q{q}",
+                        "questionType": "reading_tfng",
+                        "question": {
+                            "stem": f"<p>{q} Statement about civic plazas.</p>",
+                            "validation": {"valid_response": {"value": ["TRUE"]}},
+                        },
+                    }
+                    for q in range(27, 41)
+                ]
+            },
         }
         ssr_next_data = {
-            "page": "/ielts/read/result", "query": {"id": "4222", "test": "90001003"},
-            "props": {"pageProps": {
-                "question": question,
-                "testResultInfo": {
-                    "testResultId": 90001003,
-                    "testResultProcessVos": [{
-                        "childQuestionCode": f"c16_t2_p3_q{q}",
-                        "userAnswer": ["TRUE"],
-                        "userResults": ["1"],
-                    } for q in range(27, 41)],
-                },
-            }},
+            "page": "/ielts/read/result",
+            "query": {"id": "4222", "test": "90001003"},
+            "props": {
+                "pageProps": {
+                    "question": question,
+                    "testResultInfo": {
+                        "testResultId": 90001003,
+                        "testResultProcessVos": [
+                            {
+                                "childQuestionCode": f"c16_t2_p3_q{q}",
+                                "userAnswer": ["TRUE"],
+                                "userResults": ["1"],
+                            }
+                            for q in range(27, 41)
+                        ],
+                    },
+                }
+            },
         }
         ssr_res = _run_bridge(
             page_url="https://liuxue.koolearn.com/ielts/read/result/?id=4222&test=90001003&source=order",
             html="<html><head><title>答题结果</title></head><body><div>SSR Shell</div></body></html>",
-            next_data=ssr_next_data, initial_ready_state="loading",
+            next_data=ssr_next_data,
+            initial_ready_state="loading",
             actions=[{"type": "domContentLoaded"}, {"type": "advance", "ms": 1200}],
         )
         captures = _captures(ssr_res)
@@ -1369,7 +1736,11 @@ struct SsrAndHostSyncProbe {{
 }}
 """
             out = compile_and_run_swift(
-                tmp_path, "ssr_and_host_sync_probe", swift_src, modules=("IELTSWeb", "IELTSData"), frameworks=WEB_FRAMEWORKS,
-                parse_as_library=True
+                tmp_path,
+                "ssr_and_host_sync_probe",
+                swift_src,
+                modules=("IELTSWeb", "IELTSData"),
+                frameworks=WEB_FRAMEWORKS,
+                parse_as_library=True,
             )
             assert out.strip() == "OK"

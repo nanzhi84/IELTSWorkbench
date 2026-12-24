@@ -12,7 +12,10 @@ from conftest import (
     run_cli_json,
 )
 
-def _run_swift_data_probe(tmp_path: Path, name: str, swift_code: str, extra_args: list[str] | None = None) -> dict[str, Any]:
+
+def _run_swift_data_probe(
+    tmp_path: Path, name: str, swift_code: str, extra_args: list[str] | None = None
+) -> dict[str, Any]:
     stdout = compile_and_run_swift(
         tmp_path,
         name,
@@ -24,6 +27,7 @@ def _run_swift_data_probe(tmp_path: Path, name: str, swift_code: str, extra_args
         run_timeout=30.0,
     )
     return json.loads(stdout)
+
 
 class TestWritingRevisionAndRichnessResilience:
     def test_writing_shorter_ungraded_revision_overwrites_persisted_essay_and_preserves_graded(
@@ -91,7 +95,12 @@ let d = CapturedWritingDraft(taskType: .task2, testName: "剑18 Test 1 Task 2",
                              captureFingerprint: args[2], sourceUrl: "https://ielts.koolearn.com/writing/1001")
 print(String(data: try JSONSerialization.data(withJSONObject: ["sub_id_after": try db.saveCaptureDraft(.writing(d))]), encoding: .utf8)!)
 """
-        assert _run_swift_data_probe(tmp_path, "writing_phase2", probe_phase2, [str(db_path), fp, essay_tamper])["sub_id_after"] == sub_id
+        assert (
+            _run_swift_data_probe(tmp_path, "writing_phase2", probe_phase2, [str(db_path), fp, essay_tamper])[
+                "sub_id_after"
+            ]
+            == sub_id
+        )
 
         with open_conn(db_path) as conn:
             locked = conn.execute(
@@ -101,7 +110,9 @@ print(String(data: try JSONSerialization.data(withJSONObject: ["sub_id_after": t
             assert locked[:4] == (essay_240, 240, "graded", 7.0)
             assert locked[4] == review_payload
 
-    def test_multipart_missing_part_material_marks_richness_incomplete_and_avoids_aliasing(self, tmp_path: Path) -> None:
+    def test_multipart_missing_part_material_marks_richness_incomplete_and_avoids_aliasing(
+        self, tmp_path: Path
+    ) -> None:
         db_path = tmp_path / "richness_multipart.db"
         init_db(db_path, timeout=15.0)
         fp = "koolearn-listening-2part-fp-001"
@@ -302,13 +313,20 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert res["after_delete_has_uncached_media"] is True
         assert res["speedup_x"] >= 10.0, f"Expected >=10x ReadCache speedup, got {res['speedup_x']:.2f}x"
 
+
 class TestSchemaIndexPruningAndQueryPlans:
     def test_hot_queries_use_covering_or_exact_indexes_without_temp_btree(self, tmp_path: Path) -> None:
         db_path = tmp_path / "plans.db"
         init_db(db_path, timeout=15.0)
         checks = [
-            ("SELECT * FROM practice_logs WHERE skill = 'listening' ORDER BY practiced_date DESC, id DESC;", "idx_logs_skill_date"),
-            ("SELECT log_id, part, COUNT(*), SUM(is_correct) FROM question_items GROUP BY log_id, part;", "idx_qitems_log_part_qnum"),
+            (
+                "SELECT * FROM practice_logs WHERE skill = 'listening' ORDER BY practiced_date DESC, id DESC;",
+                "idx_logs_skill_date",
+            ),
+            (
+                "SELECT log_id, part, COUNT(*), SUM(is_correct) FROM question_items GROUP BY log_id, part;",
+                "idx_qitems_log_part_qnum",
+            ),
             (
                 "SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items WHERE is_correct = 0 OR is_guessed = 1;",
                 "idx_qitems_wrong_or_guessed_cover",
@@ -327,7 +345,10 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "SELECT task_type, COUNT(*), SUM(band_overall) FROM writing_submissions WHERE status = 'graded' GROUP BY task_type;",
                 "idx_writing_status_task",
             ),
-            ("SELECT * FROM study_clips WHERE is_mastered = 0 ORDER BY created_at DESC, id DESC;", "idx_clips_mastered_date"),
+            (
+                "SELECT * FROM study_clips WHERE is_mastered = 0 ORDER BY created_at DESC, id DESC;",
+                "idx_clips_mastered_date",
+            ),
             (
                 "SELECT * FROM study_clips WHERE is_mastered = 0 AND skill = 'reading' ORDER BY created_at DESC, id DESC;",
                 "idx_clips_mastered_date",
@@ -354,7 +375,10 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "SELECT id, practiced_date, task_type, test_name FROM writing_submissions ORDER BY practiced_date DESC, id DESC;",
                 "idx_writing_date_id",
             ),
-            ("SELECT id FROM practice_logs WHERE capture_fingerprint = 'fp-1' LIMIT 1;", "idx_logs_capture_fingerprint"),
+            (
+                "SELECT id FROM practice_logs WHERE capture_fingerprint = 'fp-1' LIMIT 1;",
+                "idx_logs_capture_fingerprint",
+            ),
         ]
         with open_conn(db_path) as conn:
             for sql, expected_index in checks:
@@ -402,9 +426,12 @@ class TestSchemaIndexPruningAndQueryPlans:
                 ).fetchall()
             }
             for removed_idx in (
-                "idx_materials_log", "idx_raw_captures_status",
-                "idx_plans_active_id", "idx_plan_tasks_plan_sort",
-                "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
+                "idx_materials_log",
+                "idx_raw_captures_status",
+                "idx_plans_active_id",
+                "idx_plan_tasks_plan_sort",
+                "idx_obs_ui_events_entity",
+                "idx_obs_perf_samples_session",
             ):
                 assert removed_idx not in existing_indexes, f"Pruned obsolete index still present: {removed_idx}"
             for sql, expected_index in v81_checks:
@@ -422,7 +449,9 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "WHERE event_type IN ('clip_open', 'clip_recall') AND entity_id IS NOT NULL AND entity_id != '' GROUP BY entity_id;",
             ):
                 plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + agg_sql).fetchall())
-                assert "idx_obs_ui_events_type_ts" in plan, f"obs_ui_events summary did not hit idx_obs_ui_events_type_ts:\n{plan}"
+                assert "idx_obs_ui_events_type_ts" in plan, (
+                    f"obs_ui_events summary did not hit idx_obs_ui_events_type_ts:\n{plan}"
+                )
 
     def test_v90_review_drills_partial_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v90_review_drills_plans.db"
@@ -481,6 +510,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
+
 
 class TestStage3RuntimeSpeedupsAndParity:
     def test_dictionary_writing_clips_priority_sort_format_band_and_attachment_store(self, tmp_path: Path) -> None:
@@ -653,11 +683,23 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
 """
         res = _run_swift_data_probe(tmp_path, "runtime_stage3_probe", probe_code, [str(db_path)])
         for k in (
-            "phrasal_ok", "nfd_ok", "noad_ok", "writing_clips_ok", "prio_sort_exact", "prio_high_ok",
-            "loaded_img", "hit_before_delete", "hit_without_stat", "miss_after_purge", "epoch_bumped_on_purge", "purge_all_ok",
+            "phrasal_ok",
+            "nfd_ok",
+            "noad_ok",
+            "writing_clips_ok",
+            "prio_sort_exact",
+            "prio_high_ok",
+            "loaded_img",
+            "hit_before_delete",
+            "hit_without_stat",
+            "miss_after_purge",
+            "epoch_bumped_on_purge",
+            "purge_all_ok",
         ):
             assert res[k] is True, f"Stage 3 runtime check failed: {k}={res[k]}"
-        assert res["dict_us"] < 500.0, f"Expected fast LocalDictionaryFormatter parse (<500 us), got {res['dict_us']:.1f} us"
+        assert res["dict_us"] < 500.0, (
+            f"Expected fast LocalDictionaryFormatter parse (<500 us), got {res['dict_us']:.1f} us"
+        )
         assert res["writing_clips_speedup_x"] >= 5.0
         assert res["band_mismatches"] == 0
 
@@ -679,7 +721,17 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
             },
         )
         parsed = run_cli_json(
-            ["clip-list", "--db", str(db_path), "--mastered", "unmastered", "--priority", "high", "--sort", "priority_first"],
+            [
+                "clip-list",
+                "--db",
+                str(db_path),
+                "--mastered",
+                "unmastered",
+                "--priority",
+                "high",
+                "--sort",
+                "priority_first",
+            ],
             db_path=db_path,
             timeout=15.0,
         )
@@ -847,15 +899,21 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         res = _run_swift_data_probe(tmp_path, "wave2_parity_probe", probe_code, [str(db_path)])
         assert res["date_mismatches"] == 0
         for k in (
-            "pair_parity_ok", "fix_parity_ok", "utc_ok", "countdown_ok", "dedup_same_id",
-            "reinsert_after_delete_ok", "external_dedup_ok", "external_dedup_after_setting_ok",
-            "external_dedup_after_obs_ok", "non_dash_setting_ok", "dash_setting_invalidated_ok",
+            "pair_parity_ok",
+            "fix_parity_ok",
+            "utc_ok",
+            "countdown_ok",
+            "dedup_same_id",
+            "reinsert_after_delete_ok",
+            "external_dedup_ok",
+            "external_dedup_after_setting_ok",
+            "external_dedup_after_obs_ok",
+            "non_dash_setting_ok",
+            "dash_setting_invalidated_ok",
         ):
             assert res[k] is True, f"Wave2 parity failed: {k}={res[k]}"
 
-    def test_stage3_covering_index_split_dashboard_core_and_fstat_checkpoint_invalidation(
-        self, tmp_path: Path
-    ) -> None:
+    def test_stage3_covering_index_split_dashboard_core_and_fstat_checkpoint_invalidation(self, tmp_path: Path) -> None:
         db_path = tmp_path / "stage3_core_fstat.db"
         init_db(db_path, timeout=15.0)
         with open_conn(db_path) as conn:
@@ -934,15 +992,15 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         for k in ("clip_delta_ok", "ext_wal_change_ok", "ext_post_truncate_ok", "token_changed_ok"):
             assert res[k] is True, f"Stage3 core/fstat probe failed: {k}={res[k]}"
 
-    def test_stage3_fast_hash_bounds_dst_rollover_and_external_write_stamp_order(
-        self, tmp_path: Path
-    ) -> None:
+    def test_stage3_fast_hash_bounds_dst_rollover_and_external_write_stamp_order(self, tmp_path: Path) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         util_src = (repo_root / "app" / "Sources" / "Data" / "DataDomainUtilities.swift").read_text(encoding="utf-8")
         assert "fromByteOffset: (n - 8) >> 1" in util_src
         assert "fromByteOffset: n >> 1" not in util_src
 
-        pool_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager+ConnectionPool.swift").read_text(encoding="utf-8")
+        pool_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager+ConnectionPool.swift").read_text(
+            encoding="utf-8"
+        )
         esw_start = pool_src.index("private func executeSerializedWrite<T>(")
         esw_end = pool_src.index("internal func ensureVersionProbeLocked()", esw_start)
         esw_body = pool_src[esw_start:esw_end]
@@ -954,12 +1012,16 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         ref_start = pool_src.index("internal func refreshExternalDataVersionIfNeeded(")
         ref_end = pool_src.index("public func databaseChangeToken() -> String", ref_start)
         ref_body = pool_src[ref_start:ref_end]
-        assert ref_body.index("let stampBefore = probeExternalFileStampLocked()") < ref_body.index("currentDV = try probeConn.queryDataVersion()")
+        assert ref_body.index("let stampBefore = probeExternalFileStampLocked()") < ref_body.index(
+            "currentDV = try probeConn.queryDataVersion()"
+        )
 
         tok_start = pool_src.index("public func databaseChangeToken() -> String")
         tok_end = pool_src.index("public static func hasExternalChange(", tok_start)
         tok_body = pool_src[tok_start:tok_end]
-        assert tok_body.index("let stampBefore = probeExternalFileStampLocked()") < tok_body.index("guard let dv = try probeConn.queryDataVersion()")
+        assert tok_body.index("let stampBefore = probeExternalFileStampLocked()") < tok_body.index(
+            "guard let dv = try probeConn.queryDataVersion()"
+        )
 
         probe_code = """
 import Darwin
@@ -1019,15 +1081,15 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert res["hash_parity_ok"] is True
         assert res["dst_mismatches"] == [], f"DST localYMD mismatches: {res['dst_mismatches']}"
 
-    def test_stage2_db_observability_wiring_and_unified_canonical_identity(
-        self, tmp_path: Path
-    ) -> None:
+    def test_stage2_db_observability_wiring_and_unified_canonical_identity(self, tmp_path: Path) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         db_src = "\n".join(
             p.read_text(encoding="utf-8")
             for p in sorted((repo_root / "app" / "Sources" / "Data").glob("DatabaseManager*.swift"))
         )
-        auditor_src = (repo_root / "app" / "Sources" / "Data" / "CaptureQualityAuditor.swift").read_text(encoding="utf-8")
+        auditor_src = (repo_root / "app" / "Sources" / "Data" / "CaptureQualityAuditor.swift").read_text(
+            encoding="utf-8"
+        )
         assert "CaptureDedupIdentity" not in db_src
         assert "CaptureCanonicalIdentity." in db_src
         assert "public struct CaptureCanonicalIdentity" in auditor_src

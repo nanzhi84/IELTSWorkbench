@@ -17,7 +17,6 @@ from conftest import (
     compile_and_run_swift,
     db_indexes,
     db_tables,
-    extract_brace_block,
     extract_method_body,
     init_db,
     open_conn,
@@ -27,22 +26,42 @@ from conftest import (
 )
 
 EXPECTED_STUDY_CLIPS_COLUMNS = {
-    "id", "selected_text", "context_sentence", "highlight_start", "highlight_end",
-    "note", "meaning", "priority", "skill", "source_test", "source_url",
-    "is_mastered", "mastered_at", "recall_streak", "last_recalled_at", "created_at", "updated_at",
+    "id",
+    "selected_text",
+    "context_sentence",
+    "highlight_start",
+    "highlight_end",
+    "note",
+    "meaning",
+    "priority",
+    "skill",
+    "source_test",
+    "source_url",
+    "is_mastered",
+    "mastered_at",
+    "recall_streak",
+    "last_recalled_at",
+    "created_at",
+    "updated_at",
 }
 EXPECTED_STUDY_CLIPS_INDEXES = {
-    "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_clips_mastered_date",
+    "idx_clips_mastered_priority_date",
+    "idx_clips_skill_source",
 }
+
 
 def _cmd(subcommand: str, payload: dict[str, Any], db_path: Path) -> dict[str, Any]:
     return run_cli_json(subcommand, payload=payload, db_path=db_path, timeout=15.0)
 
+
 def _cli(args: list[str], db_path: Path) -> dict[str, Any]:
     return run_cli_json(args, db_path=db_path, timeout=15.0)
 
+
 def _upsert(db_path: Path, selected_text: str, context_sentence: str, **extra: Any) -> dict[str, Any]:
     return _cmd("clip-upsert", {"selected_text": selected_text, "context_sentence": context_sentence, **extra}, db_path)
+
 
 def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
     init_db(db_path)
@@ -53,34 +72,68 @@ def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
                 "capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
                 (
-                    log["practiced_date"], log["skill"], log["test_name"], log["raw_score"],
-                    log["band_score"], log.get("capture_fingerprint", "")
+                    log["practiced_date"],
+                    log["skill"],
+                    log["test_name"],
+                    log["raw_score"],
+                    log["band_score"],
+                    log.get("capture_fingerprint", ""),
                 ),
             ).lastrowid
             conn.executemany(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, "
                 "is_guessed, auto_error_type, agy_error_type) VALUES (?, ?, ?, ?, 'answer', ?, ?, ?, ?);",
-                [(log_id, it["q_num"], it["part"], "answer" if it["is_correct"] else "wrong",
-                  it["is_correct"], it["is_guessed"], it["auto_error_type"], it["agy_error_type"]) for it in log["items"]],
+                [
+                    (
+                        log_id,
+                        it["q_num"],
+                        it["part"],
+                        "answer" if it["is_correct"] else "wrong",
+                        it["is_correct"],
+                        it["is_guessed"],
+                        it["auto_error_type"],
+                        it["agy_error_type"],
+                    )
+                    for it in log["items"]
+                ],
             )
         for e in seed["writing_submissions"]:
             conn.execute(
                 "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, "
                 "band_overall, tr_score, cc_score, lr_score, gra_score, capture_fingerprint) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-                (e["practiced_date"], e["task_type"], e["test_name"], e["prompt_text"], e["essay_text"], e["word_count"], e["status"],
-                 e["band_overall"], e["tr_score"], e["cc_score"], e["lr_score"], e["gra_score"], e.get("capture_fingerprint", "")),
+                (
+                    e["practiced_date"],
+                    e["task_type"],
+                    e["test_name"],
+                    e["prompt_text"],
+                    e["essay_text"],
+                    e["word_count"],
+                    e["status"],
+                    e["band_overall"],
+                    e["tr_score"],
+                    e["cc_score"],
+                    e["lr_score"],
+                    e["gra_score"],
+                    e.get("capture_fingerprint", ""),
+                ),
             )
         for s in seed["speaking_sessions"]:
             conn.execute(
                 "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, "
                 "lr_score, gra_score, p_score) VALUES (?, ?, 'graded', ?, ?, ?, ?, ?);",
                 (
-                    s["practiced_date"], s["topic_title"], s["band_overall"], s["fc_score"], s["lr_score"],
-                    s["gra_score"], s["p_score"]
+                    s["practiced_date"],
+                    s["topic_title"],
+                    s["band_overall"],
+                    s["fc_score"],
+                    s["lr_score"],
+                    s["gra_score"],
+                    s["p_score"],
                 ),
             )
         conn.commit()
+
 
 class TestStudyClipsSchemaAndMigration:
     def test_fresh_initialization_creates_study_clips_table_indexes_and_fingerprint_columns(
@@ -93,7 +146,9 @@ class TestStudyClipsSchemaAndMigration:
             assert "study_clips" in db_tables(conn)
             assert table_columns(conn, "study_clips") == EXPECTED_STUDY_CLIPS_COLUMNS
             indexes = db_indexes(conn)
-            assert EXPECTED_STUDY_CLIPS_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_STUDY_CLIPS_INDEXES - indexes}"
+            assert EXPECTED_STUDY_CLIPS_INDEXES.issubset(indexes), (
+                f"Missing indexes: {EXPECTED_STUDY_CLIPS_INDEXES - indexes}"
+            )
             assert "capture_fingerprint" in table_columns(conn, "practice_logs")
             assert "capture_fingerprint" in table_columns(conn, "writing_submissions")
 
@@ -130,16 +185,24 @@ class TestStudyClipsSchemaAndMigration:
                         (invalid_skill,),
                     )
 
+
 class TestStudyClipsStorageAndDeduplication:
-    def test_unified_clip_upsert_stores_word_phrase_clause_and_full_sentence(
-        self, tmp_path: Path
-    ) -> None:
+    def test_unified_clip_upsert_stores_word_phrase_clause_and_full_sentence(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         fixture = json.loads((FIXTURES_DIR / "study_clips_sample.json").read_text(encoding="utf-8"))
 
         created_ids: list[int] = []
-        fields = ("selected_text", "context_sentence", "highlight_start", "highlight_end", "note", "skill", "source_test", "source_url")
+        fields = (
+            "selected_text",
+            "context_sentence",
+            "highlight_start",
+            "highlight_end",
+            "note",
+            "skill",
+            "source_test",
+            "source_url",
+        )
         for entry in fixture["clips"]:
             resp = _cmd("clip-upsert", {k: entry[k] for k in fields}, db_path)
             assert resp["inserted"] is True
@@ -160,13 +223,20 @@ class TestStudyClipsStorageAndDeduplication:
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM study_clips;").fetchone()[0] == len(fixture["clips"])
 
-    def test_invalid_or_zero_highlight_offsets_fall_back_to_exact_substring_match(
-        self, tmp_path: Path
-    ) -> None:
+    def test_invalid_or_zero_highlight_offsets_fall_back_to_exact_substring_match(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         fixture = json.loads((FIXTURES_DIR / "study_clips_sample.json").read_text(encoding="utf-8"))
-        fields = ("selected_text", "context_sentence", "highlight_start", "highlight_end", "note", "skill", "source_test", "source_url")
+        fields = (
+            "selected_text",
+            "context_sentence",
+            "highlight_start",
+            "highlight_end",
+            "note",
+            "skill",
+            "source_test",
+            "source_url",
+        )
 
         for case in fixture["fallback_offset_cases"]:
             resp = _cmd("clip-upsert", {k: case[k] for k in fields}, db_path)
@@ -184,17 +254,28 @@ class TestStudyClipsStorageAndDeduplication:
         sentence = "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring."
         meta = {"skill": "reading", "source_test": "剑18 Test 1", "source_url": "/ielts/read/answer/?id=18101"}
 
-        first = _upsert(db_path, "ubiquitous", sentence, highlight_start=31, highlight_end=41, note="adj. 无处不在的", **meta)
+        first = _upsert(
+            db_path, "ubiquitous", sentence, highlight_start=31, highlight_end=41, note="adj. 无处不在的", **meta
+        )
         assert first["inserted"] is True
         first_id = first["id"]
 
-        second = _upsert(db_path, "  UBIQUITOUS  ", f"  {sentence.upper()}  ", highlight_start=0, highlight_end=0, note="", **meta)
+        second = _upsert(
+            db_path, "  UBIQUITOUS  ", f"  {sentence.upper()}  ", highlight_start=0, highlight_end=0, note="", **meta
+        )
         assert second["inserted"] is False
         assert second["id"] == first_id
         assert second["clip"]["note"] == "adj. 无处不在的"
 
-        third = _upsert(db_path, "Ubiquitous", sentence, highlight_start=31, highlight_end=41,
-                        note="adj. 无处不在的；同义替换 prevalent / pervasive", **meta)
+        third = _upsert(
+            db_path,
+            "Ubiquitous",
+            sentence,
+            highlight_start=31,
+            highlight_end=41,
+            note="adj. 无处不在的；同义替换 prevalent / pervasive",
+            **meta,
+        )
         assert third["inserted"] is False
         assert third["id"] == first_id
         assert third["clip"]["note"] == "adj. 无处不在的；同义替换 prevalent / pervasive"
@@ -202,15 +283,13 @@ class TestStudyClipsStorageAndDeduplication:
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM study_clips;").fetchone()[0] == 1
 
-    def test_swift_post_processing_snaps_boundary_slips_on_display_and_upsert(
-        self, tmp_path: Path
-    ) -> None:
+    def test_swift_post_processing_snaps_boundary_slips_on_display_and_upsert(self, tmp_path: Path) -> None:
         db_path = tmp_path / "post_process_clips.db"
         init_db(db_path)
 
         instinct_sent = "Alternative explorations – where experimentation and human instinct lead to progress and new ideas – are effectively discouraged."
         deterred_sent = "Meanwhile, staff are deterred from experimenting and using their own 33, and are therefore prevented from achieving innovation."
-        quote_sent = "'One way of learning about a job is \"legitimate peripheral participation\" – a novice stands next to experts and learns by observation."
+        quote_sent = '\'One way of learning about a job is "legitimate peripheral participation" – a novice stands next to experts and learns by observation.'
 
         display_cases = [
             ("instinct l", instinct_sent, 59, 69, "instinct", 59, 67),
@@ -220,7 +299,15 @@ class TestStudyClipsStorageAndDeduplication:
             ("deterred fro", deterred_sent, 21, 33, "deterred from", 21, 34),
             ("innovation.", deterred_sent, 116, 127, "innovation", 116, 126),
             ('"legitimate peripheral', quote_sent, 36, 58, "legitimate peripheral", 37, 58),
-            ('"legitimate peripheral participation"', quote_sent, 36, 73, '"legitimate peripheral participation"', 36, 73),
+            (
+                '"legitimate peripheral participation"',
+                quote_sent,
+                36,
+                73,
+                '"legitimate peripheral participation"',
+                36,
+                73,
+            ),
         ]
         for raw_sel, sent, raw_s, raw_e, exp_sel, exp_s, exp_e in display_cases:
             resolved = _cmd(
@@ -234,84 +321,145 @@ class TestStudyClipsStorageAndDeduplication:
             assert sent[exp_s:exp_e] == exp_sel
 
         meta = {"skill": "reading", "source_test": "剑16 Test 1 Passage 3", "source_url": "/ielts/read/answer/?id=4219"}
-        first = _upsert(db_path, "instinct l", instinct_sent, highlight_start=59, highlight_end=69, note="n. 本能、直觉", **meta)
+        first = _upsert(
+            db_path, "instinct l", instinct_sent, highlight_start=59, highlight_end=69, note="n. 本能、直觉", **meta
+        )
         assert first["inserted"] is True
         assert first["clip"]["selected_text"] == "instinct"
         assert first["clip"]["highlight_start"] == 59
         assert first["clip"]["highlight_end"] == 67
 
-        second = _upsert(db_path, "instinct", instinct_sent, highlight_start=59, highlight_end=67, note="n. 本能、直觉（同义替换 intuition）", **meta)
+        second = _upsert(
+            db_path,
+            "instinct",
+            instinct_sent,
+            highlight_start=59,
+            highlight_end=67,
+            note="n. 本能、直觉（同义替换 intuition）",
+            **meta,
+        )
         assert second["inserted"] is False
         assert second["id"] == first["id"]
         assert second["clip"]["selected_text"] == "instinct"
         assert second["clip"]["note"] == "n. 本能、直觉（同义替换 intuition）"
 
-    def test_macos_dictionary_phonetic_parser_handles_noad_ode_bilingual_and_inflections(
-        self, tmp_path: Path
-    ) -> None:
+    def test_macos_dictionary_phonetic_parser_handles_noad_ode_bilingual_and_inflections(self, tmp_path: Path) -> None:
         db_path = tmp_path / "phonetic_dummy.db"
         init_db(db_path)
 
         cases = [
             (
-                "noad_instinct", "instinct",
-                "instinct in·stinctnoun | ˈinstiNG(k)t, ˈinztiNG(k)t, ˈinstiNGk(t) | an innate pattern", "en-GB",
-                "/ˈɪnstɪŋ(k)t/", "noad_to_ipa"
+                "noad_instinct",
+                "instinct",
+                "instinct in·stinctnoun | ˈinstiNG(k)t, ˈinztiNG(k)t, ˈinstiNGk(t) | an innate pattern",
+                "en-GB",
+                "/ˈɪnstɪŋ(k)t/",
+                "noad_to_ipa",
             ),
             (
-                "noad_innovation", "innovation",
-                "innovation in·no·va·tion | ˌinəˈvāSHən | noun the action or process of innovating", "en-GB", "/ˌɪnəˈveɪʃən/",
-                "noad_to_ipa"
+                "noad_innovation",
+                "innovation",
+                "innovation in·no·va·tion | ˌinəˈvāSHən | noun the action or process of innovating",
+                "en-GB",
+                "/ˌɪnəˈveɪʃən/",
+                "noad_to_ipa",
             ),
             (
-                "noad_intuition", "intuition",
-                "intuition in·tu·i·tion | ˌinto͞oˈiSHən | noun the ability to understand something", "en-GB", "/ˌɪntuːˈɪʃən/",
-                "noad_to_ipa"
+                "noad_intuition",
+                "intuition",
+                "intuition in·tu·i·tion | ˌinto͞oˈiSHən | noun the ability to understand something",
+                "en-GB",
+                "/ˌɪntuːˈɪʃən/",
+                "noad_to_ipa",
             ),
             (
-                "noad_redundancy", "redundancy", "redundancy re·dun·dan·cy | rəˈdənd(ə)n(t)sē | noun (plural redundancies)",
-                "en-GB", "/rəˈdʌnd(ə)n(t)si/", "noad_to_ipa"
+                "noad_redundancy",
+                "redundancy",
+                "redundancy re·dun·dan·cy | rəˈdənd(ə)n(t)sē | noun (plural redundancies)",
+                "en-GB",
+                "/rəˈdʌnd(ə)n(t)si/",
+                "noad_to_ipa",
             ),
             (
-                "noad_underneath_stressed_vs_unstressed_schwa", "underneath",
-                "underneath un·der·neath | ˌəndərˈnēTH | preposition 1 situated directly below", "en-GB", "/ˌʌndərˈniːθ/",
-                "noad_to_ipa"
+                "noad_underneath_stressed_vs_unstressed_schwa",
+                "underneath",
+                "underneath un·der·neath | ˌəndərˈnēTH | preposition 1 situated directly below",
+                "en-GB",
+                "/ˌʌndərˈniːθ/",
+                "noad_to_ipa",
             ),
             (
-                "noad_inflected_deterred", "deterred",
+                "noad_inflected_deterred",
+                "deterred",
                 "deter de·ter | dəˈtər | verb (deters) (, deterring | dəˈtəriNG |) (, deterred | dəˈtərd, dēˈtərd |) [with object]",
-                "en-GB", "/dəˈtɜːrd/", "noad_to_ipa"
+                "en-GB",
+                "/dəˈtɜːrd/",
+                "noad_to_ipa",
             ),
             (
-                "ode_british_ipa", "novice", "novice | ˈnɒvɪs | noun a person new to and inexperienced in a job or situation.",
-                "en-GB", "/ˈnɒvɪs/", "ipa"
+                "ode_british_ipa",
+                "novice",
+                "novice | ˈnɒvɪs | noun a person new to and inexperienced in a job or situation.",
+                "en-GB",
+                "/ˈnɒvɪs/",
+                "ipa",
             ),
-            ("bilingual_prefers_bre", "schedule", "schedule BrE /ˈʃɛdjuːl/ NAmE /ˈskɛdʒuːl/ noun 时间表", "en-GB", "/ˈʃɛdjuːl/", "ipa"),
             (
-                "bilingual_prefers_name_for_us", "schedule", "schedule BrE /ˈʃɛdjuːl/ NAmE /ˈskɛdʒuːl/ noun 时间表", "en-US",
-                "/ˈskɛdʒuːl/", "ipa"
+                "bilingual_prefers_bre",
+                "schedule",
+                "schedule BrE /ˈʃɛdjuːl/ NAmE /ˈskɛdʒuːl/ noun 时间表",
+                "en-GB",
+                "/ˈʃɛdjuːl/",
+                "ipa",
+            ),
+            (
+                "bilingual_prefers_name_for_us",
+                "schedule",
+                "schedule BrE /ˈʃɛdjuːl/ NAmE /ˈskɛdʒuːl/ noun 时间表",
+                "en-US",
+                "/ˈskɛdʒuːl/",
+                "ipa",
             ),
         ]
         for label, term, definition, accent, expected_ipa, expected_notation in cases:
-            parsed = _cmd("phonetic-parse", {"definition": definition, "queried_term": term, "accent": accent}, db_path)["parsed"]
+            parsed = _cmd(
+                "phonetic-parse", {"definition": definition, "queried_term": term, "accent": accent}, db_path
+            )["parsed"]
             assert parsed is not None, f"{label}: expected parsed pronunciation, got null"
             assert (parsed["ipa"], parsed["source_notation"]) == (expected_ipa, expected_notation), label
 
-        assert _cmd(
-            "phonetic-parse",
-            {"definition": "foo noun 1 a sample entry: first example | second | third example.", "queried_term": "foo", "accent": "en-GB"},
-            db_path,
-        )["parsed"] is None
+        assert (
+            _cmd(
+                "phonetic-parse",
+                {
+                    "definition": "foo noun 1 a sample entry: first example | second | third example.",
+                    "queried_term": "foo",
+                    "accent": "en-GB",
+                },
+                db_path,
+            )["parsed"]
+            is None
+        )
+
 
 class TestStudyClipsFilteringAndLifecycle:
-    def test_clip_list_filters_by_mastered_status_skill_and_source_test(
-        self, tmp_path: Path
-    ) -> None:
+    def test_clip_list_filters_by_mastered_status_skill_and_source_test(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         fixture = json.loads((FIXTURES_DIR / "study_clips_sample.json").read_text(encoding="utf-8"))
-        fields = ("selected_text", "context_sentence", "highlight_start", "highlight_end", "note", "skill", "source_test", "source_url")
-        ids_by_kind = {e["kind"]: _cmd("clip-upsert", {k: e[k] for k in fields}, db_path)["id"] for e in fixture["clips"]}
+        fields = (
+            "selected_text",
+            "context_sentence",
+            "highlight_start",
+            "highlight_end",
+            "note",
+            "skill",
+            "source_test",
+            "source_url",
+        )
+        ids_by_kind = {
+            e["kind"]: _cmd("clip-upsert", {k: e[k] for k in fields}, db_path)["id"] for e in fixture["clips"]
+        }
 
         _cmd("clip-toggle-mastered", {"id": ids_by_kind["word"], "is_mastered": True}, db_path)
 
@@ -345,7 +493,9 @@ class TestStudyClipsFilteringAndLifecycle:
         by_test = _cmd("clip-list", {"mastered": "all", "skill": "reading", "source_test": "剑18 Test 1"}, db_path)
         assert len(by_test["clips"]) == 2 and all(c["source_test"] == "剑18 Test 1" for c in by_test["clips"])
 
-        combined = _cmd("clip-list", {"mastered": "unmastered", "skill": "reading", "source_test": "剑18 Test 1"}, db_path)
+        combined = _cmd(
+            "clip-list", {"mastered": "unmastered", "skill": "reading", "source_test": "剑18 Test 1"}, db_path
+        )
         assert [c["id"] for c in combined["clips"]] == [ids_by_kind["phrase"]]
 
     def test_toggle_mastered_sets_and_clears_mastered_timestamp(self, tmp_path: Path) -> None:
@@ -353,8 +503,14 @@ class TestStudyClipsFilteringAndLifecycle:
         init_db(db_path)
 
         created = _upsert(
-            db_path, "ubiquitous", "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring.",
-            highlight_start=31, highlight_end=41, note="无处不在的", skill="reading", source_test="剑18 Test 1",
+            db_path,
+            "ubiquitous",
+            "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring.",
+            highlight_start=31,
+            highlight_end=41,
+            note="无处不在的",
+            skill="reading",
+            source_test="剑18 Test 1",
             source_url="/ielts/read/answer/?id=18101",
         )
         clip_id = created["id"]
@@ -379,8 +535,14 @@ class TestStudyClipsFilteringAndLifecycle:
         init_db(db_path)
 
         clip_id = _upsert(
-            db_path, "give rise to", "Prolonged coastal erosion can give rise to severe habitat loss across tidal estuaries.",
-            highlight_start=30, highlight_end=42, note="", skill="reading", source_test="剑18 Test 1",
+            db_path,
+            "give rise to",
+            "Prolonged coastal erosion can give rise to severe habitat loss across tidal estuaries.",
+            highlight_start=30,
+            highlight_end=42,
+            note="",
+            skill="reading",
+            source_test="剑18 Test 1",
             source_url="/ielts/read/answer/?id=18102",
         )["id"]
 
@@ -388,7 +550,9 @@ class TestStudyClipsFilteringAndLifecycle:
             conn.execute("UPDATE study_clips SET updated_at = '2026-01-01 00:00:00' WHERE id = ?;", (clip_id,))
             conn.commit()
 
-        updated = _cmd("clip-update-note", {"id": clip_id, "note": "导致，引发（因果替换 trigger / lead to）"}, db_path)["clip"]
+        updated = _cmd(
+            "clip-update-note", {"id": clip_id, "note": "导致，引发（因果替换 trigger / lead to）"}, db_path
+        )["clip"]
         assert updated["id"] == clip_id
         assert updated["note"] == "导致，引发（因果替换 trigger / lead to）"
         assert updated["updated_at"] != "2026-01-01 00:00:00"
@@ -397,20 +561,27 @@ class TestStudyClipsFilteringAndLifecycle:
         after = _cmd("clip-list", {"mastered": "all", "skill": None, "source_test": None}, db_path)
         assert after["total_count"] == 0 and after["clips"] == []
 
-    def test_note_and_meaning_are_strictly_independent_across_cli_and_upsert(
-        self, tmp_path: Path
-    ) -> None:
+    def test_note_and_meaning_are_strictly_independent_across_cli_and_upsert(self, tmp_path: Path) -> None:
         db_path = tmp_path / "note_meaning_separation.db"
         init_db(db_path)
         sentence = "Happiness could be achieved by leading a virtuous life."
 
         created = _upsert(
-            db_path, "virtuous", sentence, highlight_start=41, highlight_end=49,
-            note="第一行：和 virtual 区分\n第二行：听力 Part 4 易拼错", skill="listening",
-            source_test="剑16 Test 1 Part 4", source_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=4203",
+            db_path,
+            "virtuous",
+            sentence,
+            highlight_start=41,
+            highlight_end=49,
+            note="第一行：和 virtual 区分\n第二行：听力 Part 4 易拼错",
+            skill="listening",
+            source_test="剑16 Test 1 Part 4",
+            source_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=4203",
         )
         clip_id = created["id"]
-        assert (created["clip"]["note"], created["clip"]["meaning"]) == ("第一行：和 virtual 区分\n第二行：听力 Part 4 易拼错", "")
+        assert (created["clip"]["note"], created["clip"]["meaning"]) == (
+            "第一行：和 virtual 区分\n第二行：听力 Part 4 易拼错",
+            "",
+        )
 
         m1 = "adj. 有美德的、品行端正的（= moral / righteous）；搭配 lead a virtuous life"
         c1 = _cli(["clip-update", "--id", str(clip_id), "--meaning", m1], db_path)["clip"]
@@ -426,14 +597,18 @@ class TestStudyClipsFilteringAndLifecycle:
         c4 = _cmd("clip-update", {"id": clip_id, "note": "个人联想：Stoicism 核心词"}, db_path)["clip"]
         assert (c4["note"], c4["meaning"]) == ("个人联想：Stoicism 核心词", m2)
 
-        c5 = _upsert(db_path, "VIRTUOUS", sentence, note="复听再确认拼写", skill="listening", source_test="剑16 Test 1 Part 4")
+        c5 = _upsert(
+            db_path, "VIRTUOUS", sentence, note="复听再确认拼写", skill="listening", source_test="剑16 Test 1 Part 4"
+        )
         assert c5["inserted"] is False
         assert c5["id"] == clip_id
         assert c5["clip"]["note"] == "复听再确认拼写"
         assert c5["clip"]["meaning"] == m2
 
         m3 = "adj. 高尚的、有德行的（= noble / moral）"
-        c6 = _upsert(db_path, "virtuous", sentence, note="", meaning=m3, skill="listening", source_test="剑16 Test 1 Part 4")
+        c6 = _upsert(
+            db_path, "virtuous", sentence, note="", meaning=m3, skill="listening", source_test="剑16 Test 1 Part 4"
+        )
         assert c6["inserted"] is False
         assert c6["id"] == clip_id
         assert c6["clip"]["note"] == "复听再确认拼写"
@@ -446,19 +621,21 @@ class TestStudyClipsFilteringAndLifecycle:
         assert item["meaning"] == m3
         assert item["priority"] == 0
 
-    def test_clip_priority_updates_via_cli_preserve_note_meaning_and_recall_state(
-        self, tmp_path: Path
-    ) -> None:
+    def test_clip_priority_updates_via_cli_preserve_note_meaning_and_recall_state(self, tmp_path: Path) -> None:
         db_path = tmp_path / "priority_cli.db"
         init_db(db_path)
         sentence = "AI could affect the number of jobs available in the manufacturing sector."
         note = "我记错了，不是大量而是数量"
 
-        created = _upsert(db_path, "the number of", sentence, note=note, skill="reading", source_test="剑16 Test 1 Passage 3")
+        created = _upsert(
+            db_path, "the number of", sentence, note=note, skill="reading", source_test="剑16 Test 1 Passage 3"
+        )
         clip_id = created["id"]
         assert created["clip"]["priority"] == 0
 
-        recalled = _cmd("clip-record-recall", {"id": clip_id, "passed": True, "now": "2026-12-01 10:00:00"}, db_path)["clip"]
+        recalled = _cmd("clip-record-recall", {"id": clip_id, "passed": True, "now": "2026-12-01 10:00:00"}, db_path)[
+            "clip"
+        ]
         assert (recalled["recall_streak"], recalled["last_recalled_at"]) == (1, "2026-12-01 10:00:00")
 
         p_high = _cli(["clip-update", "--id", str(clip_id), "--priority", "high"], db_path)["clip"]
@@ -470,7 +647,9 @@ class TestStudyClipsFilteringAndLifecycle:
         assert p_high["is_mastered"] is False
 
         meaning = "……的数量（谓语单数）；对比 a number of（许多，谓语复数）"
-        p_med = _cli(["clip-update", "--db", str(db_path), "--id", str(clip_id), "--meaning", meaning, "--priority=2"], db_path)["clip"]
+        p_med = _cli(
+            ["clip-update", "--db", str(db_path), "--id", str(clip_id), "--meaning", meaning, "--priority=2"], db_path
+        )["clip"]
         assert p_med["priority"] == 2
         assert p_med["meaning"] == meaning
         assert p_med["note"] == note
@@ -488,25 +667,40 @@ class TestStudyClipsFilteringAndLifecycle:
         assert p_back["priority"] == 3
         assert p_back["note"] == note
         assert p_back["recall_streak"] == 1
-        assert _cli(["clip-update-priority", "--id", str(clip_id), "--priority", "unrated"], db_path)["clip"]["priority"] == 0
+        assert (
+            _cli(["clip-update-priority", "--id", str(clip_id), "--priority", "unrated"], db_path)["clip"]["priority"]
+            == 0
+        )
 
         _cli(["clip-update-priority", "--id", str(clip_id), "--priority", "3"], db_path)
-        reup = _upsert(db_path, "the number of", sentence, note="", skill="reading", source_test="剑16 Test 1 Passage 3")
+        reup = _upsert(
+            db_path, "the number of", sentence, note="", skill="reading", source_test="剑16 Test 1 Passage 3"
+        )
         assert reup["inserted"] is False and reup["clip"]["priority"] == 3
 
         for bad_val in ("-1", "4", "urgent"):
-            assert run_cli_raw(["clip-update", "--id", str(clip_id), "--priority", bad_val], db_path=db_path, timeout=15.0).returncode != 0
+            assert (
+                run_cli_raw(
+                    ["clip-update", "--id", str(clip_id), "--priority", bad_val], db_path=db_path, timeout=15.0
+                ).returncode
+                != 0
+            )
 
         c_low = _upsert(db_path, "inward incline", "The wall had an inward incline.", priority=1, skill="reading")["id"]
         c_unrated = _upsert(db_path, "new_unrated", "A new_unrated term clipped today.", skill="reading")["id"]
-        c_medium = _upsert(db_path, "astounding", "The museum holds astounding artefacts.", priority="medium", skill="reading")["id"]
+        c_medium = _upsert(
+            db_path, "astounding", "The museum holds astounding artefacts.", priority="medium", skill="reading"
+        )["id"]
 
-        sorted_list = _cmd("clip-list", {"mastered": "unmastered", "sort": "priority_first", "navigation_mode": True}, db_path)
+        sorted_list = _cmd(
+            "clip-list", {"mastered": "unmastered", "sort": "priority_first", "navigation_mode": True}, db_path
+        )
         assert [c["id"] for c in sorted_list["clips"]] == [clip_id, c_medium, c_unrated, c_low]
         assert [c["priority"] for c in sorted_list["clips"]] == [3, 2, 0, 1]
 
         high_only = _cmd("clip-list", {"mastered": "unmastered", "priority": "high", "navigation_mode": True}, db_path)
         assert [c["id"] for c in high_only["clips"]] == [clip_id] and high_only["total_count"] == 4
+
 
 class TestStudyClipsSkillGroupingAndConsolidation:
     def test_four_skill_source_grouping_isolates_part_collisions_sorts_naturally_and_handles_unclassified(
@@ -523,7 +717,13 @@ class TestStudyClipsSkillGroupingAndConsolidation:
             ("reading", "剑16 Test 1 Passage 1", "underneath", "Fat underneath their skin.", "2026-12-04 23:08:00"),
             ("reading", "剑16 Test 1 Passage 2", "trench", "Ringed by a deep trench.", "2026-12-05 01:26:00"),
             ("reading", "", "unclassified_term", "A manual unclassified_term example.", "2026-12-05 02:30:00"),
-            ("writing", "剑16 C16-T1-T2", "detrimental", "Excessive screen time is detrimental.", "2026-12-05 04:55:00"),
+            (
+                "writing",
+                "剑16 C16-T1-T2",
+                "detrimental",
+                "Excessive screen time is detrimental.",
+                "2026-12-05 04:55:00",
+            ),
             ("writing", "剑16 C16-T1-T1", "households", "Ownership in households rose sharply.", "2026-12-05 04:52:00"),
             ("speaking", "剑16 Test 1 Part 2", "memorable", "A memorable journey I took.", "2026-12-05 05:00:00"),
         ]
@@ -550,12 +750,18 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         assert groups[1]["sources"][-1]["is_unclassified"] is True
         assert groups[1]["sources"][-1]["source_test"] == ""
         assert [(s["source_test"], s["display_name"]) for s in groups[2]["sources"]] == [
-            ("剑16 C16-T1-T1", "剑16 Test 1 Task 1"), ("剑16 C16-T1-T2", "剑16 Test 1 Task 2"),
+            ("剑16 C16-T1-T1", "剑16 Test 1 Task 1"),
+            ("剑16 C16-T1-T2", "剑16 Test 1 Task 2"),
         ]
 
         lp2 = _cmd(
             "clip-list",
-            {"mastered": "unmastered", "skill": "listening", "source_test": "剑16 Test 1 Part 2", "navigation_mode": True},
+            {
+                "mastered": "unmastered",
+                "skill": "listening",
+                "source_test": "剑16 Test 1 Part 2",
+                "navigation_mode": True,
+            },
             db_path,
         )
         assert len(lp2["clips"]) == 1
@@ -570,15 +776,16 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         )
         assert [c["selected_text"] for c in unclassified["clips"]] == ["unclassified_term"]
 
-    def test_ac_three_tier_cooldown_progression_early_practice_and_miss_reset(
-        self, tmp_path: Path
-    ) -> None:
+    def test_ac_three_tier_cooldown_progression_early_practice_and_miss_reset(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ac_cooldown.db"
         init_db(db_path)
 
         c1 = _upsert(
-            db_path, "virtuous", "Happiness could be achieved by leading a virtuous life.", skill="listening",
-            source_test="剑16 Test 1 Part 4"
+            db_path,
+            "virtuous",
+            "Happiness could be achieved by leading a virtuous life.",
+            skill="listening",
+            source_test="剑16 Test 1 Part 4",
         )["id"]
 
         r1 = _cmd("clip-record-recall", {"id": c1, "passed": True, "now": "2026-12-01 10:00:00"}, db_path)
@@ -594,7 +801,11 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         q_early = _cmd("clip-sprint-queue", {"now": "2026-12-02 10:00:00", "include_early_cooldown": True}, db_path)
         assert len(q_early["items"]) == 1 and q_early["items"][0]["is_early_cooldown_practice"] is True
 
-        r_early = _cmd("clip-record-recall", {"id": c1, "passed": True, "is_early_cooldown": True, "now": "2026-12-02 18:00:00"}, db_path)
+        r_early = _cmd(
+            "clip-record-recall",
+            {"id": c1, "passed": True, "is_early_cooldown": True, "now": "2026-12-02 18:00:00"},
+            db_path,
+        )
         assert r_early["transition"]["kept_cooldown_unchanged"] is True
         assert r_early["clip"]["recall_streak"] == 1
         assert r_early["clip"]["last_recalled_at"] == "2026-12-01 10:00:00"
@@ -625,15 +836,26 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         assert r3["transition"]["newly_promoted_to_mastered"] is True
 
         c2 = _upsert(
-            db_path, "premises", "What does the speaker say about the company premises?", skill="listening",
-            source_test="剑16 Test 1 Part 2"
+            db_path,
+            "premises",
+            "What does the speaker say about the company premises?",
+            skill="listening",
+            source_test="剑16 Test 1 Part 2",
         )["id"]
         _cmd("clip-record-recall", {"id": c2, "passed": True, "now": "2026-12-01 10:00:00"}, db_path)
-        missed = _cmd("clip-record-recall", {"id": c2, "passed": False, "is_early_cooldown": True, "now": "2026-12-02 10:00:00"}, db_path)
+        missed = _cmd(
+            "clip-record-recall",
+            {"id": c2, "passed": False, "is_early_cooldown": True, "now": "2026-12-02 10:00:00"},
+            db_path,
+        )
         assert missed["clip"]["recall_streak"] == 0
         assert missed["transition"]["should_requeue_in_sprint"] is True
 
-        retried = _cmd("clip-record-recall", {"id": c2, "passed": True, "had_missed_earlier": True, "now": "2026-12-02 10:05:00"}, db_path)
+        retried = _cmd(
+            "clip-record-recall",
+            {"id": c2, "passed": True, "had_missed_earlier": True, "now": "2026-12-02 10:05:00"},
+            db_path,
+        )
         assert retried["clip"]["recall_streak"] == 1
         assert retried["clip"]["is_mastered"] is False
         assert retried["transition"]["should_requeue_in_sprint"] is False
@@ -652,18 +874,72 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 VALUES (?, ?, ?, 'reading', '剑16 Test 1 Passage 1', ?, ?, ?, ?, ?, ?);
                 """,
                 [
-                    (1, "ancient_mastered", "An ancient_mastered term in context.", 1,
-                     "2026-11-01 10:00:00", 3, "2026-11-05 10:00:00", "2026-11-01 10:00:00", "2026-11-05 10:00:00"),
-                    (2, "older_mastered", "An older_mastered term in context.", 1,
-                     "2026-11-05 10:00:00", 3, "2026-11-08 10:00:00", "2026-11-05 10:00:00", "2026-11-08 10:00:00"),
-                    (3, "recent_mastered", "A recent_mastered term in context.", 1,
-                     "2026-11-20 10:00:00", 3, "2026-11-20 10:00:00", "2026-11-20 10:00:00", "2026-11-20 10:00:00"),
-                    (4, "ready_s2", "A ready_s2 term in context.", 0,
-                     None, 2, "2026-11-20 10:00:00", "2026-11-10 10:00:00", "2026-11-20 10:00:00"),
-                    (5, "ready_s1", "A ready_s1 term in context.", 0,
-                     None, 1, "2026-11-25 10:00:00", "2026-11-11 10:00:00", "2026-11-25 10:00:00"),
-                    (6, "fresh_s0", "A fresh_s0 term in context.", 0,
-                     None, 0, None, "2026-11-29 10:00:00", "2026-11-29 10:00:00"),
+                    (
+                        1,
+                        "ancient_mastered",
+                        "An ancient_mastered term in context.",
+                        1,
+                        "2026-11-01 10:00:00",
+                        3,
+                        "2026-11-05 10:00:00",
+                        "2026-11-01 10:00:00",
+                        "2026-11-05 10:00:00",
+                    ),
+                    (
+                        2,
+                        "older_mastered",
+                        "An older_mastered term in context.",
+                        1,
+                        "2026-11-05 10:00:00",
+                        3,
+                        "2026-11-08 10:00:00",
+                        "2026-11-05 10:00:00",
+                        "2026-11-08 10:00:00",
+                    ),
+                    (
+                        3,
+                        "recent_mastered",
+                        "A recent_mastered term in context.",
+                        1,
+                        "2026-11-20 10:00:00",
+                        3,
+                        "2026-11-20 10:00:00",
+                        "2026-11-20 10:00:00",
+                        "2026-11-20 10:00:00",
+                    ),
+                    (
+                        4,
+                        "ready_s2",
+                        "A ready_s2 term in context.",
+                        0,
+                        None,
+                        2,
+                        "2026-11-20 10:00:00",
+                        "2026-11-10 10:00:00",
+                        "2026-11-20 10:00:00",
+                    ),
+                    (
+                        5,
+                        "ready_s1",
+                        "A ready_s1 term in context.",
+                        0,
+                        None,
+                        1,
+                        "2026-11-25 10:00:00",
+                        "2026-11-11 10:00:00",
+                        "2026-11-25 10:00:00",
+                    ),
+                    (
+                        6,
+                        "fresh_s0",
+                        "A fresh_s0 term in context.",
+                        0,
+                        None,
+                        0,
+                        None,
+                        "2026-11-29 10:00:00",
+                        "2026-11-29 10:00:00",
+                    ),
                 ],
             )
             conn.commit()
@@ -713,31 +989,50 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         init_db(db_path)
 
         listening_id = _upsert(
-            db_path, "virtuous", "· Happiness could be achieved by leading a virtuous life.", skill="listening",
-            source_test="剑16 Test 1 Part 4"
+            db_path,
+            "virtuous",
+            "· Happiness could be achieved by leading a virtuous life.",
+            skill="listening",
+            source_test="剑16 Test 1 Part 4",
         )["id"]
         reading_id = _upsert(
-            db_path, "instinct", "Alternative explorations where human instinct leads to progress are discouraged.",
-            skill="reading", source_test="剑16 Test 1 Passage 3"
+            db_path,
+            "instinct",
+            "Alternative explorations where human instinct leads to progress are discouraged.",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 3",
         )["id"]
-        short_ctx_id = _upsert(db_path, "intuition", "C intuition", skill="reading", source_test="剑16 Test 1 Passage 3")["id"]
+        short_ctx_id = _upsert(
+            db_path, "intuition", "C intuition", skill="reading", source_test="剑16 Test 1 Passage 3"
+        )["id"]
         writing_cue_id = _upsert(
-            db_path, "electrical appliances", "The charts show changes in ownership of electrical appliances in households.",
-            note="家用电器", skill="writing", source_test="剑16 Test 1 Task 1"
+            db_path,
+            "electrical appliances",
+            "The charts show changes in ownership of electrical appliances in households.",
+            note="家用电器",
+            skill="writing",
+            source_test="剑16 Test 1 Task 1",
         )["id"]
         writing_no_cue_id = _upsert(
-            db_path, "households", "The charts show changes in ownership of electrical appliances in households.",
-            skill="writing", source_test="剑16 Test 1 Task 1"
+            db_path,
+            "households",
+            "The charts show changes in ownership of electrical appliances in households.",
+            skill="writing",
+            source_test="剑16 Test 1 Task 1",
         )["id"]
         long_phrase_id = _upsert(
             db_path,
             "tombs were rectangular monuments made of dried clay brick",
             "Prior to Djoser's reign, tombs were rectangular monuments made of dried clay brick, which covered underground passages where the deceased person was buried.",
-            skill="reading", source_test="剑16 Test 1 Passage 2",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 2",
         )["id"]
         full_sentence_id = _upsert(
-            db_path, "NB You may use any letter more than once.", "NB You may use any letter more than once.", skill="reading",
-            source_test="剑16 Test 1 Passage 3"
+            db_path,
+            "NB You may use any letter more than once.",
+            "NB You may use any letter more than once.",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 3",
         )["id"]
 
         assert _cmd("clip-resolve-mode", {"id": listening_id}, db_path)["mode"] == "audio_dictation"
@@ -760,11 +1055,21 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         assert sent_res["has_distinct_context_sentence"] is False
 
         standalone_word_id = _upsert(
-            db_path, "decorate", "decorate", note="记不住拼写", meaning="v. 装饰、布置、粉刷", skill="listening",
-            source_test="剑16 Test 1 Part 1"
+            db_path,
+            "decorate",
+            "decorate",
+            note="记不住拼写",
+            meaning="v. 装饰、布置、粉刷",
+            skill="listening",
+            source_test="剑16 Test 1 Part 1",
         )["id"]
         standalone_phrase_id = _upsert(
-            db_path, "give rise to", "give rise to", meaning="引发、导致", skill="writing", source_test="剑16 Test 1 Task 2"
+            db_path,
+            "give rise to",
+            "give rise to",
+            meaning="引发、导致",
+            skill="writing",
+            source_test="剑16 Test 1 Task 2",
         )["id"]
         with open_conn(db_path) as conn:
             standalone_empty_ctx_id = conn.execute(
@@ -772,12 +1077,15 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 "VALUES ('ubiquitous', '', 'adj. 无处不在的', 'reading', '剑16 Test 1 Passage 1');"
             ).lastrowid
             conn.commit()
-        standalone_punct_id = _upsert(db_path, "innovation.", "innovation.", skill="reading", source_test="剑16 Test 1 Passage 3")["id"]
+        standalone_punct_id = _upsert(
+            db_path, "innovation.", "innovation.", skill="reading", source_test="剑16 Test 1 Passage 3"
+        )["id"]
         near_full_id = _upsert(
             db_path,
             "Rapid urbanisation has placed unprecedented strain on municipal water network",
             "Rapid urbanisation has placed unprecedented strain on municipal water networks.",
-            skill="reading", source_test="剑18 Test 2",
+            skill="reading",
+            source_test="剑18 Test 2",
         )["id"]
 
         for req, (exp_full, exp_distinct, exp_mode, exp_typing) in [
@@ -801,11 +1109,14 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         )["masked"]
         assert masked == "常见搭配 human ___，原文常写 ___，注意区分 distinct。"
 
-        assert _cmd(
-            "clip-eval-answer",
-            {"input": "  Being   INTENDED for. ", "expected": "being intended for"},
-            db_path,
-        )["is_correct"] is True
+        assert (
+            _cmd(
+                "clip-eval-answer",
+                {"input": "  Being   INTENDED for. ", "expected": "being intended for"},
+                db_path,
+            )["is_correct"]
+            is True
+        )
         bad_eval = _cmd("clip-eval-answer", {"input": "virtous", "expected": "virtuous"}, db_path)
         assert bad_eval["is_correct"] is False
         assert any(seg["kind"] == "missing" and "u" in seg["text"] for seg in bad_eval["diff_segments"])
@@ -819,60 +1130,73 @@ class TestStudyClipsSkillGroupingAndConsolidation:
             "deliberate and focussed manipulation",
             "In other studies, such as one by Alison Ames in 2008, polar bears showed deliberate and focussed manipulation.",
             meaning="有意识且专注的操控/摆弄（deliberate = 有意的；focussed = 专注的；manipulation = 操控）",
-            skill="reading", source_test="剑16 Test 1 Passage 1",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 1",
         )["id"]
         clip_5w_id = _upsert(
             db_path,
             "dislodge a piece of meat",
             "The bear used a tree branch to dislodge a piece of meat hung out of reach.",
             meaning="把一块肉弄下来",
-            skill="reading", source_test="剑16 Test 1 Passage 1",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 1",
         )["id"]
         clip_6w_id = _upsert(
             db_path,
             "keen to uncover the historical background",
             "In several parts of the world, a growing number of residents are keen to uncover the historical background of their homes.",
             meaning="热衷于发掘……的历史背景",
-            skill="writing", source_test="剑16 Test 1 Task 2",
+            skill="writing",
+            source_test="剑16 Test 1 Task 2",
         )["id"]
         standalone_4w_id = _upsert(
             db_path,
             "deliberate and focussed manipulation",
             "deliberate and focussed manipulation",
             meaning="有意识且专注的操控/摆弄",
-            skill="writing", source_test="剑16 Test 1 Passage 1",
+            skill="writing",
+            source_test="剑16 Test 1 Passage 1",
         )["id"]
         standalone_6w_id = _upsert(
             db_path,
             "fosters a stronger sense of belonging",
             "fosters a stronger sense of belonging",
             meaning="增强归属感",
-            skill="writing", source_test="剑16 Test 1 Task 2",
+            skill="writing",
+            source_test="剑16 Test 1 Task 2",
         )["id"]
         exact_49c = "deliberate focused manipulation experimentation x"
         exact_50c = "deliberate focused manipulation experimentation xx"
         assert len(exact_49c) == 49 and len(exact_50c) == 50
         clip_49c_id = _upsert(
-            db_path, exact_49c, f"Researchers repeatedly recorded {exact_49c} across multiple trials.",
-            skill="reading", source_test="剑16 Test 1 Passage 1",
+            db_path,
+            exact_49c,
+            f"Researchers repeatedly recorded {exact_49c} across multiple trials.",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 1",
         )["id"]
         clip_50c_id = _upsert(
-            db_path, exact_50c, f"Researchers repeatedly recorded {exact_50c} across multiple trials.",
-            skill="reading", source_test="剑16 Test 1 Passage 1",
+            db_path,
+            exact_50c,
+            f"Researchers repeatedly recorded {exact_50c} across multiple trials.",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 1",
         )["id"]
         clip_7w_id = _upsert(
             db_path,
             "It can be said without exaggeration that",
             "Egyptologist Verner writes that It can be said without exaggeration that this complex is a milestone.",
             meaning="毫不夸张地说……",
-            skill="reading", source_test="剑16 Test 1 Passage 2",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 2",
         )["id"]
         standalone_7w_id = _upsert(
             db_path,
             "It can be said without exaggeration that",
             "It can be said without exaggeration that",
             meaning="毫不夸张地说……",
-            skill="reading", source_test="剑16 Test 1 Passage 2",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 2",
         )["id"]
 
         for req, (exp_mode, exp_typing, exp_full, exp_cloze) in [
@@ -898,7 +1222,10 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         prompt_body = extract_method_body(sprint_src, r"private func promptingStageBody\b[^{]*\{")
         assert "if activeMode == .sentenceRecall {" in prompt_body
         assert "DSChip(activeMode.displayName, tone: .muted)" in prompt_body
-        assert "let showsClozeContext = !cache.metadata.isFullSentence && cache.metadata.hasUsableClozeContext" in prompt_body
+        assert (
+            "let showsClozeContext = !cache.metadata.isFullSentence && cache.metadata.hasUsableClozeContext"
+            in prompt_body
+        )
         assert "if showsClozeContext {" in prompt_body
         assert "} else if card.hintLevel >= 1 {" in prompt_body
 
@@ -912,38 +1239,86 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         init_db(db_path)
 
         cases = [
-            ("modesty", "n. 谦逊（形容词 modest「谦虚的」= humble / unassuming）", "n. 谦逊（形容词 ___「谦虚的」= humble / unassuming）"),
+            (
+                "modesty",
+                "n. 谦逊（形容词 modest「谦虚的」= humble / unassuming）",
+                "n. 谦逊（形容词 ___「谦虚的」= humble / unassuming）",
+            ),
             (
                 "impartiality",
                 "n. 公正（形容词 impartial = unbiased，反义 partiality / bias；impartiality ↔ objectivity）",
                 "n. 公正（形容词 ___ = unbiased，反义 ___ / bias；___ ↔ objectivity）",
             ),
-            ("justice", "n. 正义（= fairness / equity，反义 injustice「不公」，形容词 just「公正的」）", "n. 正义（= fairness / equity，反义 ___「不公」，形容词 ___「公正的」）"),
-            ("fertility", "n. 生育力（形容词 fertile，反义 infertility / barrenness；soil fertility）", "n. 生育力（形容词 ___，反义 ___ / barrenness；soil ___）"),
+            (
+                "justice",
+                "n. 正义（= fairness / equity，反义 injustice「不公」，形容词 just「公正的」）",
+                "n. 正义（= fairness / equity，反义 ___「不公」，形容词 ___「公正的」）",
+            ),
+            (
+                "fertility",
+                "n. 生育力（形容词 fertile，反义 infertility / barrenness；soil fertility）",
+                "n. 生育力（形容词 ___，反义 ___ / barrenness；soil ___）",
+            ),
             (
                 "integration",
                 "n. 融合（动词 integrate = combination / blending，反义 segregation）",
                 "n. 融合（动词 ___ = combination / blending，反义 segregation）",
             ),
-            ("inhabit", "v. 栖息于（= live in；名词 inhabitant「居民」、habitat「栖息地」）", "v. 栖息于（= live in；名词 ___「居民」、___「栖息地」）"),
-            ("plentiful", "adj. 丰富的（= abundant / ample，名词 plenty，反义 scarce）", "adj. 丰富的（= abundant / ample，名词 ___，反义 scarce）"),
-            ("markedly", "adv. 显著地（= remarkably / noticeably，形容词 marked「显著的」）", "adv. 显著地（= remarkably / noticeably，形容词 ___「显著的」）"),
+            (
+                "inhabit",
+                "v. 栖息于（= live in；名词 inhabitant「居民」、habitat「栖息地」）",
+                "v. 栖息于（= live in；名词 ___「居民」、___「栖息地」）",
+            ),
+            (
+                "plentiful",
+                "adj. 丰富的（= abundant / ample，名词 plenty，反义 scarce）",
+                "adj. 丰富的（= abundant / ample，名词 ___，反义 scarce）",
+            ),
+            (
+                "markedly",
+                "adv. 显著地（= remarkably / noticeably，形容词 marked「显著的」）",
+                "adv. 显著地（= remarkably / noticeably，形容词 ___「显著的」）",
+            ),
             ("conscious", "adj. 有意识的（= deliberate；反义 unconscious）", "adj. 有意识的（= deliberate；反义 ___）"),
-            ("occupation", "n. 职业（= job / profession）；区分动词 occupy 与名词 occupants", "n. 职业（= job / profession）；区分动词 ___ 与名词 ___"),
+            (
+                "occupation",
+                "n. 职业（= job / profession）；区分动词 occupy 与名词 occupants",
+                "n. 职业（= job / profession）；区分动词 ___ 与名词 ___",
+            ),
             ("intrusion", "n. 侵入（= interference，动词 intrude）", "n. 侵入（= interference，动词 ___）"),
             ("continuity", "n. 连续性（同根词 continue / continuous）", "n. 连续性（同根词 ___ / ___）"),
-            ("genetic", "adj. 基因的（同根词 gene / genome）；genetic structure", "adj. 基因的（同根词 ___ / ___）；___ structure"),
+            (
+                "genetic",
+                "adj. 基因的（同根词 gene / genome）；genetic structure",
+                "adj. 基因的（同根词 ___ / ___）；___ structure",
+            ),
             ("burial", "n. 埋葬（动词 bury）；burial structures", "n. 埋葬（动词 ___）；___ structures"),
             ("robbers", "n. 盗贼（= thieves，动词 rob）", "n. 盗贼（= thieves，动词 ___）"),
             ("Stoicism", "n. 斯多葛学派；形容词 Stoic", "n. 斯多葛学派；形容词 ___"),
             ("unfolds", "v. 展开（原形 unfold，= develops / emerges）", "v. 展开（原形 ___，= develops / emerges）"),
-            ("sheds", "搭配 shed light on = 阐明（= clarify / reveal）", "搭配 ___ light on = 阐明（= clarify / reveal）"),
+            (
+                "sheds",
+                "搭配 shed light on = 阐明（= clarify / reveal）",
+                "搭配 ___ light on = 阐明（= clarify / reveal）",
+            ),
             ("thieves", "n. 盗贼（单数 thief → thieves，= robbers）", "n. 盗贼（单数 ___ → ___，= robbers）"),
             ("lorries", "n. 卡车（单数 lorry；美式 trucks）", "n. 卡车（单数 ___；美式 trucks）"),
-            ("artefacts", "n. 人工制品（美式拼作 artifacts，= historical objects）", "n. 人工制品（美式拼作 ___，= historical objects）"),
+            (
+                "artefacts",
+                "n. 人工制品（美式拼作 artifacts，= historical objects）",
+                "n. 人工制品（美式拼作 ___，= historical objects）",
+            ),
             ("stylised", "adj. 风格化的（美式 stylized，反义 realistic）", "adj. 风格化的（美式 ___，反义 realistic）"),
-            ("worshipped", "v. 崇拜（原形 worship，美式 worshiped，= revered）", "v. 崇拜（原形 ___，美式 ___，= revered）"),
-            ("archaeologists", "n. 考古学家（学科 archaeology，形容词 archaeological，美式 archeologist）", "n. 考古学家（学科 ___，形容词 ___，美式 ___）"),
+            (
+                "worshipped",
+                "v. 崇拜（原形 worship，美式 worshiped，= revered）",
+                "v. 崇拜（原形 ___，美式 ___，= revered）",
+            ),
+            (
+                "archaeologists",
+                "n. 考古学家（学科 archaeology，形容词 archaeological，美式 archeologist）",
+                "n. 考古学家（学科 ___，形容词 ___，美式 ___）",
+            ),
             (
                 "steep slope",
                 "n. 陡坡（steep「陡峭的」↔ gradual，slope「斜坡」= incline / hillside）",
@@ -954,9 +1329,21 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 "v. 阻止（deter sb from doing = discourage sb from doing）",
                 "v. 阻止（___ sb from doing = discourage sb from doing）",
             ),
-            ("came about", "v. 发生（原形 come about，= happened；never came about）", "v. 发生（原形 ___ about，= happened；never ___）"),
-            ("edging down to", "小幅缓降至（原形 edge down to，反义 edge up to）", "小幅缓降至（原形 ___ down to，反义 ___ up to）"),
-            ("the number of", "……的数量（中心词是 number；切忌与 a number of 混淆）", "……的数量（中心词是 ___；切忌与 a ___ of 混淆）"),
+            (
+                "came about",
+                "v. 发生（原形 come about，= happened；never came about）",
+                "v. 发生（原形 ___ about，= happened；never ___）",
+            ),
+            (
+                "edging down to",
+                "小幅缓降至（原形 edge down to，反义 edge up to）",
+                "小幅缓降至（原形 ___ down to，反义 ___ up to）",
+            ),
+            (
+                "the number of",
+                "……的数量（中心词是 number；切忌与 a number of 混淆）",
+                "……的数量（中心词是 ___；切忌与 a ___ of 混淆）",
+            ),
             (
                 "symbiotic relationship",
                 "n. 共生关系（symbiotic = 共生的，名词 symbiosis，= mutually dependent relationship）",
@@ -967,20 +1354,56 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 "v. 装饰（= adorn / embellish，名词 decoration）；拆音节 de-co-rate（词根 decor，读 /ˈdekəreɪt/）",
                 "v. 装饰（= adorn / embellish，名词 ___）；拆音节 ___（词根 ___，读 ___）",
             ),
-            ("cemetery", "n. 墓地（= graveyard），注意拼写全为 e（ce-me-te-ry）", "n. 墓地（= graveyard），注意拼写全为 e（___）"),
+            (
+                "cemetery",
+                "n. 墓地（= graveyard），注意拼写全为 e（ce-me-te-ry）",
+                "n. 墓地（= graveyard），注意拼写全为 e（___）",
+            ),
             (
                 "apprenticeship",
                 "n. 学徒期（词根 apprentice + -ship，拼写 ap-pren-tice-ship，finish an apprenticeship）",
                 "n. 学徒期（词根 ___ + -ship，拼写 ___，finish an ___）",
             ),
-            ("fragile", "adj. 易碎的（= delicate / vulnerable），英音读 /ˈfrædʒaɪl/", "adj. 易碎的（= delicate / vulnerable），英音读 ___"),
-            ("virtuous", "adj. 有美德的（名词 virtue，注意区分 virtual，发音 /ˈvɜːtʃuəs/）", "adj. 有美德的（名词 ___，注意区分 virtual，发音 ___）"),
-            ("astounding", "adj. 令人震惊的（= astonishing / remarkable，动词 astound）", "adj. 令人震惊的（= astonishing / remarkable，动词 ___）"),
-            ("deceased", "adj. 已故的（= dead / late；区分 diseased 与 decreased）", "adj. 已故的（= dead / late；区分 diseased 与 decreased）"),
-            ("capable machines", "注意形近词！capable = 有能力的（不是 capital「资本」）", "注意形近词！___ = 有能力的（不是 capital「资本」）"),
-            ("steel industry", "n. 钢铁工业（steel，注意与 steal 同音不同拼）", "n. 钢铁工业（___，注意与 steal 同音不同拼）"),
-            ("tributes", "n. 致敬（pay tribute to；注意勿混 distribute）", "n. 致敬（pay ___ to；注意勿混 distribute）"),
-            ("outlive", "v. 活得更久（out- + live，= outlast，同类 outweigh / outnumber）", "v. 活得更久（out- + ___，= outlast，同类 outweigh / outnumber）"),
+            (
+                "fragile",
+                "adj. 易碎的（= delicate / vulnerable），英音读 /ˈfrædʒaɪl/",
+                "adj. 易碎的（= delicate / vulnerable），英音读 ___",
+            ),
+            (
+                "virtuous",
+                "adj. 有美德的（名词 virtue，注意区分 virtual，发音 /ˈvɜːtʃuəs/）",
+                "adj. 有美德的（名词 ___，注意区分 virtual，发音 ___）",
+            ),
+            (
+                "astounding",
+                "adj. 令人震惊的（= astonishing / remarkable，动词 astound）",
+                "adj. 令人震惊的（= astonishing / remarkable，动词 ___）",
+            ),
+            (
+                "deceased",
+                "adj. 已故的（= dead / late；区分 diseased 与 decreased）",
+                "adj. 已故的（= dead / late；区分 diseased 与 decreased）",
+            ),
+            (
+                "capable machines",
+                "注意形近词！capable = 有能力的（不是 capital「资本」）",
+                "注意形近词！___ = 有能力的（不是 capital「资本」）",
+            ),
+            (
+                "steel industry",
+                "n. 钢铁工业（steel，注意与 steal 同音不同拼）",
+                "n. 钢铁工业（___，注意与 steal 同音不同拼）",
+            ),
+            (
+                "tributes",
+                "n. 致敬（pay tribute to；注意勿混 distribute）",
+                "n. 致敬（pay ___ to；注意勿混 distribute）",
+            ),
+            (
+                "outlive",
+                "v. 活得更久（out- + live，= outlast，同类 outweigh / outnumber）",
+                "v. 活得更久（out- + ___，= outlast，同类 outweigh / outnumber）",
+            ),
             (
                 "underneath",
                 "prep. 在下面（= beneath / under）；underneath their skin = under the skin",
@@ -997,9 +1420,12 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         init_db(db_path)
 
         occ_id = _upsert(
-            db_path, "occupation",
+            db_path,
+            "occupation",
             "Workers may need to switch to a different occupation within 15 years, and all workers will adapt as their occupations evolve.",
-            meaning="n. 职业（= job / profession）", skill="reading", source_test="剑16 Test 1 Passage 3",
+            meaning="n. 职业（= job / profession）",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 3",
         )["id"]
         occ_res = _cmd("clip-resolve-mode", {"id": occ_id}, db_path)
         assert occ_res["mode"] == "context_cloze" and occ_res["has_usable_cloze_context"] is True
@@ -1007,17 +1433,23 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         assert "as their ___ evolve." in occ_res["cloze"]["after"]
 
         corp_id = _upsert(
-            db_path, "corporate revolution",
+            db_path,
+            "corporate revolution",
             "Just as the industrial revolution changed farming, the corporate revolution enabled mass production.",
-            meaning="n. 企业革命", skill="reading", source_test="剑16 Test 1 Passage 3",
+            meaning="n. 企业革命",
+            skill="reading",
+            source_test="剑16 Test 1 Passage 3",
         )["id"]
         corp_res = _cmd("clip-resolve-mode", {"id": corp_id}, db_path)
         assert corp_res["mode"] == "context_cloze" and "industrial revolution" in corp_res["cloze"]["before"]
 
         bank_id = _upsert(
-            db_path, "modesty",
+            db_path,
+            "modesty",
             "A opinions B confidence C view D modesty E problems F objectivity G fairness H experiences I range J reasons",
-            meaning="n. 谦逊（形容词 modest = humble）", skill="reading", source_test="剑16 Test 2 Passage 3",
+            meaning="n. 谦逊（形容词 modest = humble）",
+            skill="reading",
+            source_test="剑16 Test 2 Passage 3",
         )["id"]
         bank_res = _cmd("clip-resolve-mode", {"id": bank_id}, db_path)
         assert bank_res["has_usable_cloze_context"] is False and bank_res["mode"] == "audio_dictation"
@@ -1040,28 +1472,138 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 VALUES (?, ?, ?, ?, 'reading', '剑16 Test 1 Passage 1', ?, ?, ?, ?, ?, ?);
                 """,
                 [
-                    (10, "old_low_mastered", "An old_low_mastered term.", 1, 1, "2026-10-01 10:00:00",
-                     3, "2026-10-02 10:00:00", "2026-10-01 10:00:00", "2026-10-02 10:00:00"),
-                    (11, "high_mastered", "A high_mastered term.", 3, 1, "2026-11-01 10:00:00",
-                     3, "2026-11-05 10:00:00", "2026-11-01 10:00:00", "2026-11-05 10:00:00"),
-                    (20, "low_due_s2", "A low_due_s2 jargon term.", 1, 0, None,
-                     2, "2026-11-10 10:00:00", "2026-11-30 09:50:00", "2026-11-10 10:00:00"),
-                    (21, "low_fresh", "A low_fresh jargon term.", 1, 0, None,
-                     0, None, "2026-11-30 09:55:00", "2026-11-30 09:55:00"),
-                    (22, "unrated_fresh", "An unrated_fresh clip.", 0, 0, None,
-                     0, None, "2026-11-29 10:00:00", "2026-11-29 10:00:00"),
-                    (23, "med_fresh", "A med_fresh clip.", 2, 0, None,
-                     0, None, "2026-11-28 10:00:00", "2026-11-28 10:00:00"),
-                    (24, "med_due_s1", "A med_due_s1 clip.", 2, 0, None,
-                     1, "2026-11-25 10:00:00", "2026-11-20 10:00:00", "2026-11-25 10:00:00"),
-                    (25, "high_fresh", "A high_fresh clip.", 3, 0, None,
-                     0, None, "2026-11-15 10:00:00", "2026-11-15 10:00:00"),
-                    (26, "high_due_s1", "A high_due_s1 clip.", 3, 0, None,
-                     1, "2026-11-26 10:00:00", "2026-11-14 10:00:00", "2026-11-26 10:00:00"),
-                    (27, "high_due_s2", "A high_due_s2 clip.", 3, 0, None,
-                     2, "2026-11-20 10:00:00", "2026-11-13 10:00:00", "2026-11-20 10:00:00"),
-                    (28, "high_cooling", "A high_cooling clip.", 3, 0, None,
-                     1, "2026-11-29 10:00:00", "2026-11-29 10:00:00", "2026-11-29 10:00:00"),
+                    (
+                        10,
+                        "old_low_mastered",
+                        "An old_low_mastered term.",
+                        1,
+                        1,
+                        "2026-10-01 10:00:00",
+                        3,
+                        "2026-10-02 10:00:00",
+                        "2026-10-01 10:00:00",
+                        "2026-10-02 10:00:00",
+                    ),
+                    (
+                        11,
+                        "high_mastered",
+                        "A high_mastered term.",
+                        3,
+                        1,
+                        "2026-11-01 10:00:00",
+                        3,
+                        "2026-11-05 10:00:00",
+                        "2026-11-01 10:00:00",
+                        "2026-11-05 10:00:00",
+                    ),
+                    (
+                        20,
+                        "low_due_s2",
+                        "A low_due_s2 jargon term.",
+                        1,
+                        0,
+                        None,
+                        2,
+                        "2026-11-10 10:00:00",
+                        "2026-11-30 09:50:00",
+                        "2026-11-10 10:00:00",
+                    ),
+                    (
+                        21,
+                        "low_fresh",
+                        "A low_fresh jargon term.",
+                        1,
+                        0,
+                        None,
+                        0,
+                        None,
+                        "2026-11-30 09:55:00",
+                        "2026-11-30 09:55:00",
+                    ),
+                    (
+                        22,
+                        "unrated_fresh",
+                        "An unrated_fresh clip.",
+                        0,
+                        0,
+                        None,
+                        0,
+                        None,
+                        "2026-11-29 10:00:00",
+                        "2026-11-29 10:00:00",
+                    ),
+                    (
+                        23,
+                        "med_fresh",
+                        "A med_fresh clip.",
+                        2,
+                        0,
+                        None,
+                        0,
+                        None,
+                        "2026-11-28 10:00:00",
+                        "2026-11-28 10:00:00",
+                    ),
+                    (
+                        24,
+                        "med_due_s1",
+                        "A med_due_s1 clip.",
+                        2,
+                        0,
+                        None,
+                        1,
+                        "2026-11-25 10:00:00",
+                        "2026-11-20 10:00:00",
+                        "2026-11-25 10:00:00",
+                    ),
+                    (
+                        25,
+                        "high_fresh",
+                        "A high_fresh clip.",
+                        3,
+                        0,
+                        None,
+                        0,
+                        None,
+                        "2026-11-15 10:00:00",
+                        "2026-11-15 10:00:00",
+                    ),
+                    (
+                        26,
+                        "high_due_s1",
+                        "A high_due_s1 clip.",
+                        3,
+                        0,
+                        None,
+                        1,
+                        "2026-11-26 10:00:00",
+                        "2026-11-14 10:00:00",
+                        "2026-11-26 10:00:00",
+                    ),
+                    (
+                        27,
+                        "high_due_s2",
+                        "A high_due_s2 clip.",
+                        3,
+                        0,
+                        None,
+                        2,
+                        "2026-11-20 10:00:00",
+                        "2026-11-13 10:00:00",
+                        "2026-11-20 10:00:00",
+                    ),
+                    (
+                        28,
+                        "high_cooling",
+                        "A high_cooling clip.",
+                        3,
+                        0,
+                        None,
+                        1,
+                        "2026-11-29 10:00:00",
+                        "2026-11-29 10:00:00",
+                        "2026-11-29 10:00:00",
+                    ),
                 ],
             )
             conn.commit()
@@ -1096,8 +1638,18 @@ class TestStudyClipsSkillGroupingAndConsolidation:
 
         sprint_src = (VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
         for forbidden in (
-            "sprintModePreference", "sprintMuted", "modePreferenceRaw", "modePreference", "isMuted",
-            "clips-sprint-settings-menu", "m7:mode", "m7:mute", "静音", "高频优先", "按权重优先", "mode_pref",
+            "sprintModePreference",
+            "sprintMuted",
+            "modePreferenceRaw",
+            "modePreference",
+            "isMuted",
+            "clips-sprint-settings-menu",
+            "m7:mode",
+            "m7:mute",
+            "静音",
+            "高频优先",
+            "按权重优先",
+            "mode_pref",
         ):
             assert forbidden not in sprint_src, f"ClipConsolidationSprintView must not retain {forbidden!r}"
 
@@ -1111,15 +1663,21 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         assert "static func accentOptionItems(" not in menu_builders_src
         assert "static func accentMenuGroup(" not in menu_builders_src
 
-        menu_model_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuModel.swift").read_text(encoding="utf-8")
+        menu_model_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuModel.swift").read_text(
+            encoding="utf-8"
+        )
         init_body = extract_method_body(menu_model_src, r"init\s*\(\s*nodes\s*:\s*\[DesktopMenuNode\]\s*\)\s*\{")
         assert "anyCheck = true" not in init_body, "Unchecked .toggle rows must not force a leading check gutter"
         assert "anyCheck = anyCheck || row.isChecked" in init_body
         assert "static func rowLeadingPadding(hasCheckGutter: Bool) -> CGFloat" in menu_model_src
         assert "compactMinWidth" in menu_model_src
 
-        menu_view_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuView.swift").read_text(encoding="utf-8")
-        row_body = extract_method_body(menu_view_src, r"private func rowView\s*\(\s*for\s+row\s*:\s*DesktopMenuRowModel\s*\)[^{]*\{")
+        menu_view_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuView.swift").read_text(
+            encoding="utf-8"
+        )
+        row_body = extract_method_body(
+            menu_view_src, r"private func rowView\s*\(\s*for\s+row\s*:\s*DesktopMenuRowModel\s*\)[^{]*\{"
+        )
         assert "if state.model.needsCheckGutter {" in row_body
         assert "DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: state.model.needsCheckGutter)" in row_body
 
@@ -1194,10 +1752,9 @@ struct DesktopMenuGutterProbe {
         )
         assert stdout.strip().splitlines()[-1] == "OK"
 
+
 class TestDashboardFourSkillDiagnostics:
-    def test_empty_database_defaults_weakest_skill_to_listening_with_empty_breakdowns(
-        self, tmp_path: Path
-    ) -> None:
+    def test_empty_database_defaults_weakest_skill_to_listening_with_empty_breakdowns(self, tmp_path: Path) -> None:
         db_path = tmp_path / "empty_ielts.db"
         init_db(db_path)
 
@@ -1209,20 +1766,23 @@ class TestDashboardFourSkillDiagnostics:
         assert diag["speaking_criteria"]["session_count"] == 0
         assert diag["recent_speaking"] == []
 
-    def test_four_skill_dataset_computes_accurate_breakdowns_and_ignores_ungraded_essays(
-        self, tmp_path: Path
-    ) -> None:
+    def test_four_skill_dataset_computes_accurate_breakdowns_and_ignores_ungraded_essays(self, tmp_path: Path) -> None:
         db_path = tmp_path / "four_skill.db"
-        _seed_four_skill_database(db_path, json.loads((FIXTURES_DIR / "dashboard_four_skill_seed.json").read_text(encoding="utf-8")))
+        _seed_four_skill_database(
+            db_path, json.loads((FIXTURES_DIR / "dashboard_four_skill_seed.json").read_text(encoding="utf-8"))
+        )
 
         diag = _cmd("dashboard-diagnostics", {}, db_path)
         assert diag["weakest_skill"] == "listening"
 
         l_errors = diag["listening_errors"]
         assert [(e["error_type"], e["count"]) for e in l_errors] == [
-            ("lost_track", 5), ("distractor_trap", 4), ("spelling_form", 3), ("paraphrase_miss", 2),
+            ("lost_track", 5),
+            ("distractor_trap", 4),
+            ("spelling_form", 3),
+            ("paraphrase_miss", 2),
         ]
-        for err, exp_pct in zip(l_errors, (5 / 15, 4 / 15, 3 / 15, 2 / 15)):
+        for err, exp_pct in zip(l_errors, (5 / 15, 4 / 15, 3 / 15, 2 / 15), strict=True):
             assert err["percentage"] == pytest.approx(exp_pct, abs=0.01)
 
         l_parts = {p["part"]: p for p in diag["listening_parts"]}
@@ -1232,9 +1792,12 @@ class TestDashboardFourSkillDiagnostics:
 
         r_errors = diag["reading_errors"]
         assert [(e["error_type"], e["count"]) for e in r_errors] == [
-            ("tfng_logic", 4), ("paraphrase_miss", 3), ("locator_miss", 2), ("long_sentence", 1),
+            ("tfng_logic", 4),
+            ("paraphrase_miss", 3),
+            ("locator_miss", 2),
+            ("long_sentence", 1),
         ]
-        for err, exp_pct in zip(r_errors, (0.4, 0.3, 0.2, 0.1)):
+        for err, exp_pct in zip(r_errors, (0.4, 0.3, 0.2, 0.1), strict=True):
             assert err["percentage"] == pytest.approx(exp_pct, abs=0.01)
 
         r_passages = {p["part"]: p for p in diag["reading_passages"]}
@@ -1267,9 +1830,7 @@ class TestDashboardFourSkillDiagnostics:
         assert recent_s[-1]["topic_title"] == "Lifelong Skill Learning"
         assert recent_s[-1]["band_overall"] == pytest.approx(7.0, abs=1e-4)
 
-    def test_reading_diagnostics_caps_at_top_four_and_includes_guessed_lucky_items(
-        self, tmp_path: Path
-    ) -> None:
+    def test_reading_diagnostics_caps_at_top_four_and_includes_guessed_lucky_items(self, tmp_path: Path) -> None:
         db_path = tmp_path / "reading_top4.db"
         init_db(db_path)
 
@@ -1288,18 +1849,22 @@ class TestDashboardFourSkillDiagnostics:
             conn.executemany(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, "
                 "is_guessed, auto_error_type, agy_error_type) VALUES (?, ?, ?, ?, 'TRUE', ?, ?, ?, '');",
-                [(log_id, q, part, "TRUE" if ok else "FALSE", ok, guessed, err) for q, (part, ok, guessed, err) in enumerate(spec, 1)],
+                [
+                    (log_id, q, part, "TRUE" if ok else "FALSE", ok, guessed, err)
+                    for q, (part, ok, guessed, err) in enumerate(spec, 1)
+                ],
             )
             conn.commit()
 
         r_errors = _cmd("dashboard-diagnostics", {}, db_path)["reading_errors"]
         assert [(e["error_type"], e["count"]) for e in r_errors] == [
-            ("tfng_logic", 5), ("guessed_lucky", 4), ("paraphrase_miss", 3), ("detail_trap", 2),
+            ("tfng_logic", 5),
+            ("guessed_lucky", 4),
+            ("paraphrase_miss", 3),
+            ("detail_trap", 2),
         ]
 
-    def test_weakest_skill_selects_lowest_active_skill_across_partial_and_full_profiles(
-        self, tmp_path: Path
-    ) -> None:
+    def test_weakest_skill_selects_lowest_active_skill_across_partial_and_full_profiles(self, tmp_path: Path) -> None:
         cases = [
             (
                 "partial.db",
@@ -1365,6 +1930,7 @@ class TestDashboardFourSkillDiagnostics:
                 conn.commit()
             assert _cmd("dashboard-diagnostics", {}, db)["weakest_skill"] == expected
 
+
 class TestCaptureFingerprintLookup:
     def test_fingerprint_lookup_detects_practice_and_writing_records_and_ignores_empty_key(
         self, tmp_path: Path
@@ -1390,8 +1956,10 @@ class TestCaptureFingerprintLookup:
             conn.commit()
 
         for fp, exists in [
-            ("koolearn:result:9981", True), ("koolearn:writing:note-4412", True),
-            ("koolearn:result:never-seen", False), ("", False),
+            ("koolearn:result:9981", True),
+            ("koolearn:writing:note-4412", True),
+            ("koolearn:result:never-seen", False),
+            ("", False),
         ]:
             assert _cmd("capture-fingerprint-exists", {"fingerprint": fp}, db_path) == {"exists": exists}
 
@@ -1403,20 +1971,42 @@ class TestCaptureFingerprintLookup:
 
         payload_first = {
             "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4217&test=90002001",
-            "page_title": "剑16 Test 1 Passage 1", "skill_hint": "reading",
+            "page_title": "剑16 Test 1 Passage 1",
+            "skill_hint": "reading",
             "source_fingerprint": "koolearn:reading:result:90002001",
             "dom": {"title": "剑16 Test 1 Passage 1"},
-            "network_cache": [{
-                "url": "https://liuxue.koolearn.com/api/read/report?testResultId=90002001",
-                "method": "GET", "status": 200,
-                "body": {"code": 0, "data": {
-                    "paperName": "剑16 Test 1 Passage 1", "skill": "reading",
-                    "questions": [
-                        {"q_num": 1, "part": 1, "correct_answer": "FALSE", "user_answer": "FALSE", "is_correct": True, "is_guessed": False},
-                        {"q_num": 2, "part": 1, "correct_answer": "game", "user_answer": "agile", "is_correct": False, "is_guessed": False},
-                    ],
-                }},
-            }],
+            "network_cache": [
+                {
+                    "url": "https://liuxue.koolearn.com/api/read/report?testResultId=90002001",
+                    "method": "GET",
+                    "status": 200,
+                    "body": {
+                        "code": 0,
+                        "data": {
+                            "paperName": "剑16 Test 1 Passage 1",
+                            "skill": "reading",
+                            "questions": [
+                                {
+                                    "q_num": 1,
+                                    "part": 1,
+                                    "correct_answer": "FALSE",
+                                    "user_answer": "FALSE",
+                                    "is_correct": True,
+                                    "is_guessed": False,
+                                },
+                                {
+                                    "q_num": 2,
+                                    "part": 1,
+                                    "correct_answer": "game",
+                                    "user_answer": "agile",
+                                    "is_correct": False,
+                                    "is_guessed": False,
+                                },
+                            ],
+                        },
+                    },
+                }
+            ],
         }
         first_res = _cmd("save-capture", payload_first, db_path)
         assert first_res["mode"] == "objective"
@@ -1448,22 +2038,24 @@ class TestCaptureFingerprintLookup:
             assert conn.execute(
                 "SELECT agy_error_type, agy_diagnosis FROM question_items WHERE log_id = ? AND q_num = 2;",
                 (first_id,),
-            ).fetchone() == (
-                "paraphrase_miss", "错过 similar to 与 appeared to be 同义替换"
-            )
+            ).fetchone() == ("paraphrase_miss", "错过 similar to 与 appeared to be 同义替换")
+
 
 class TestClipMeaningRoutingContract:
-
-    def test_selection_clip_draft_and_database_manager_forward_meaning_independently(
-        self, tmp_path: Path
-    ) -> None:
+    def test_selection_clip_draft_and_database_manager_forward_meaning_independently(self, tmp_path: Path) -> None:
         models_src = (APP_SOURCES / "Data" / "Models.swift").read_text(encoding="utf-8")
         draft_body = extract_method_body(models_src, r"public struct SelectionClipDraft\b[^{]*\{")
-        for tok in ("public var meaning: String", 'meaning: String = ""', 'decodeIfPresent(String.self, forKey: .meaning) ?? ""'):
+        for tok in (
+            "public var meaning: String",
+            'meaning: String = ""',
+            'decodeIfPresent(String.self, forKey: .meaning) ?? ""',
+        ):
             assert tok in draft_body
 
         db_src = (APP_SOURCES / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
-        upsert_body = extract_method_body(db_src, r"public func upsertStudyClip\s*\(\s*_\s+draft\s*:\s*SelectionClipDraft\s*\)[^{]*\{")
+        upsert_body = extract_method_body(
+            db_src, r"public func upsertStudyClip\s*\(\s*_\s+draft\s*:\s*SelectionClipDraft\s*\)[^{]*\{"
+        )
         assert "note: draft.note" in upsert_body and "meaning: draft.meaning" in upsert_body
 
         db_path = tmp_path / "meaning_routing.db"
@@ -1473,19 +2065,29 @@ class TestClipMeaningRoutingContract:
         meta = {"skill": "writing", "source_test": "剑16 Test 1 Task 2"}
 
         first = _upsert(
-            db_path, "keen to uncover the historical background", sentence, highlight_start=66, highlight_end=107, note="",
-            meaning=hint, **meta
+            db_path,
+            "keen to uncover the historical background",
+            sentence,
+            highlight_start=66,
+            highlight_end=107,
+            note="",
+            meaning=hint,
+            **meta,
         )
         assert first["inserted"] is True and (first["clip"]["note"], first["clip"]["meaning"]) == ("", hint)
 
-        with_note = _upsert(db_path, "keen to uncover the historical background", sentence, note="大作文开头段可用", meaning="", **meta)
+        with_note = _upsert(
+            db_path, "keen to uncover the historical background", sentence, note="大作文开头段可用", meaning="", **meta
+        )
         assert with_note["inserted"] is False
         assert with_note["id"] == first["id"]
         assert with_note["clip"]["note"] == "大作文开头段可用"
         assert with_note["clip"]["meaning"] == hint
 
         enriched_hint = f"{hint}；搭配 be keen to do sth."
-        reclipped = _upsert(db_path, "keen to uncover the historical background", sentence, note="", meaning=enriched_hint, **meta)
+        reclipped = _upsert(
+            db_path, "keen to uncover the historical background", sentence, note="", meaning=enriched_hint, **meta
+        )
         assert reclipped["inserted"] is False
         assert reclipped["id"] == first["id"]
         assert reclipped["clip"]["note"] == "大作文开头段可用"
@@ -1501,25 +2103,41 @@ class TestClipMeaningRoutingContract:
         assert "note: noteHint" not in to_draft_body
         assert "meaning: noteHint" in to_draft_body
 
-        decorate_body = extract_method_body(text_view_src, r"private static func decorateAttributedStringWithRanges\s*\([^{]*\{")
+        decorate_body = extract_method_body(
+            text_view_src, r"private static func decorateAttributedStringWithRanges\s*\([^{]*\{"
+        )
         assert ".toolTip" not in decorate_body
 
         tracking_body = extract_method_body(text_view_src, r"public override func updateTrackingAreas\s*\(\s*\)[^{]*\{")
-        for tok in ("guard !clippableRanges.isEmpty else { return }", ".mouseMoved", ".mouseEnteredAndExited", ".inVisibleRect"):
+        for tok in (
+            "guard !clippableRanges.isEmpty else { return }",
+            ".mouseMoved",
+            ".mouseEnteredAndExited",
+            ".inVisibleRect",
+        ):
             assert tok in tracking_body
         for tok in (
-            "hoverSink.handleClippableTargetHover(", "hoverSink?.handleClippableTargetHoverExit(",
-            "hoverSink.handleClippableTargetClick(", "dismissHoverPreviewIfNeeded(reason: .dragSelectionStart)",
+            "hoverSink.handleClippableTargetHover(",
+            "hoverSink?.handleClippableTargetHoverExit(",
+            "hoverSink.handleClippableTargetClick(",
+            "dismissHoverPreviewIfNeeded(reason: .dragSelectionStart)",
             "dismissHoverPreviewIfNeeded(reason: .contextMenu)",
         ):
             assert tok in text_view_src
 
         overlay_src = (VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift").read_text(encoding="utf-8")
         for tok in (
-            "public final class SelectionClipHostBox: ObservableObject", "extension SelectionClipHostController: ReviewClipHoverSink",
-            "hoverOpenDelayNs", "hoverTargetExitGraceNs", "hoverPopoverExitGraceNs", "setPointerInsidePopover(",
-            "pinActiveDraft()", "NSWindow.didResignKeyNotification", "NSScrollView.willStartLiveScrollNotification",
-            "SelectionPopoverPlacement.estimatedHeight(for: draft)", "controller.setPointerInsidePopover(isInside)",
+            "public final class SelectionClipHostBox: ObservableObject",
+            "extension SelectionClipHostController: ReviewClipHoverSink",
+            "hoverOpenDelayNs",
+            "hoverTargetExitGraceNs",
+            "hoverPopoverExitGraceNs",
+            "setPointerInsidePopover(",
+            "pinActiveDraft()",
+            "NSWindow.didResignKeyNotification",
+            "NSScrollView.willStartLiveScrollNotification",
+            "SelectionPopoverPlacement.estimatedHeight(for: draft)",
+            "controller.setPointerInsidePopover(isInside)",
         ):
             assert tok in overlay_src
 
@@ -1534,8 +2152,13 @@ class TestClipMeaningRoutingContract:
 
         popover_src = (VIEWS_DIR / "Shared" / "SelectionClipPopoverView.swift").read_text(encoding="utf-8")
         for tok in (
-            "static func estimatedHeight(for draft: SelectionClipDraft)", "draft.meaning",
-            "Text(trimmedMeaning)", "text: $note", "isAlreadyClipped", "DSSecondaryButton(", "onPinInteraction?()",
+            "static func estimatedHeight(for draft: SelectionClipDraft)",
+            "draft.meaning",
+            "Text(trimmedMeaning)",
+            "text: $note",
+            "isAlreadyClipped",
+            "DSSecondaryButton(",
+            "onPinInteraction?()",
         ):
             assert tok in popover_src
 
@@ -1557,7 +2180,7 @@ class TestClipMeaningRoutingContract:
                 draft_calls += 1
                 depth, end_idx = 0, match.end() - 1
                 for idx in range(match.end() - 1, len(content)):
-                    depth += (1 if content[idx] == "(" else (-1 if content[idx] == ")" else 0))
+                    depth += 1 if content[idx] == "(" else (-1 if content[idx] == ")" else 0)
                     if depth == 0:
                         end_idx = idx
                         break
@@ -1616,9 +2239,25 @@ class TestClipsStage1UIPolishContracts:
 
         menu_builders_src = (clips_dir / "ClipsMenuBuilders.swift").read_text(encoding="utf-8")
         action_menu_body = extract_method_body(menu_builders_src, r"enum ClipActionMenuBuilder\s*\{")
-        for forbidden_speak in ("朗读", "m6:speak", "onPlayTerm", "onPlaySentence", "isFullSentence", "hasContextSentence"):
+        for forbidden_speak in (
+            "朗读",
+            "m6:speak",
+            "onPlayTerm",
+            "onPlaySentence",
+            "isFullSentence",
+            "hasContextSentence",
+        ):
             assert forbidden_speak not in action_menu_body
-        for expected_menu_tok in ('"m6:priority"', '"权重"', '"m6:master"', '"标记已掌握"', '"m6:reset"', '"重置巩固进度"', '"m6:delete"', '"删除"'):
+        for expected_menu_tok in (
+            '"m6:priority"',
+            '"权重"',
+            '"m6:master"',
+            '"标记已掌握"',
+            '"m6:reset"',
+            '"重置巩固进度"',
+            '"m6:delete"',
+            '"删除"',
+        ):
             assert expected_menu_tok in action_menu_body
 
         callback_box_body = extract_method_body(vocab_src, r"private final class ClipsBrowseCallbackBox\s*\{")
@@ -1683,7 +2322,12 @@ class TestClipsStage1UIPolishContracts:
         for swift_file in sorted(clips_dir.glob("*.swift")):
             raw = swift_file.read_text(encoding="utf-8")
             assert "//" not in raw and "/*" not in raw, f"{swift_file.name} should remain clean and comment-free"
-        for name in ("VocabClipsView.swift", "ClipDetailPaneView.swift", "ClipConsolidationSprintView.swift", "ClipsNoteEditor.swift"):
+        for name in (
+            "VocabClipsView.swift",
+            "ClipDetailPaneView.swift",
+            "ClipConsolidationSprintView.swift",
+            "ClipsNoteEditor.swift",
+        ):
             src = (clips_dir / name).read_text(encoding="utf-8")
             assert "@Environment(\\.accessibilityReduceMotion)" in src, f"{name} must observe accessibilityReduceMotion"
 
@@ -1901,12 +2545,18 @@ class TestClipToggleAndUnclipBehavior:
         init_db(db_path)
 
         c1 = _upsert(
-            db_path, "rose steadily", "Subway ridership rose steadily from 1990 to 2010.",
-            skill="reading", source_test="剑18 Test 1 Passage 1",
+            db_path,
+            "rose steadily",
+            "Subway ridership rose steadily from 1990 to 2010.",
+            skill="reading",
+            source_test="剑18 Test 1 Passage 1",
         )
         c2 = _upsert(
-            db_path, "rose steadily", "Electricity demand rose steadily over the decade.",
-            skill="reading", source_test="剑18 Test 2 Passage 1",
+            db_path,
+            "rose steadily",
+            "Electricity demand rose steadily over the decade.",
+            skill="reading",
+            source_test="剑18 Test 2 Passage 1",
         )
         exact_del = _cmd(
             "clip-delete-matching",
@@ -1923,16 +2573,25 @@ class TestClipToggleAndUnclipBehavior:
         assert remaining == [c2["id"]]
 
         s1 = _upsert(
-            db_path, "working solo", "I find working solo keeps me focused.",
-            skill="speaking", source_test="剑16 Test 1 Part 1",
+            db_path,
+            "working solo",
+            "I find working solo keeps me focused.",
+            skill="speaking",
+            source_test="剑16 Test 1 Part 1",
         )
         s2 = _upsert(
-            db_path, "working solo", "Honestly, working solo helps me finish faster.",
-            skill="speaking", source_test="剑16 Test 1 Part 1",
+            db_path,
+            "working solo",
+            "Honestly, working solo helps me finish faster.",
+            skill="speaking",
+            source_test="剑16 Test 1 Part 1",
         )
         s_other = _upsert(
-            db_path, "working solo", "Sometimes working solo feels quiet.",
-            skill="speaking", source_test="剑17 Test 2 Part 1",
+            db_path,
+            "working solo",
+            "Sometimes working solo feels quiet.",
+            skill="speaking",
+            source_test="剑17 Test 2 Part 1",
         )
         source_del = _cmd(
             "clip-delete-matching",
@@ -1949,25 +2608,32 @@ class TestClipToggleAndUnclipBehavior:
         assert sorted(source_del["deleted_ids"]) == sorted([s1["id"], s2["id"]])
         with open_conn(db_path) as conn:
             speaking_ids = [
-                r[0] for r in conn.execute("SELECT id FROM study_clips WHERE skill = 'speaking' ORDER BY id;").fetchall()
+                r[0]
+                for r in conn.execute("SELECT id FROM study_clips WHERE skill = 'speaking' ORDER BY id;").fetchall()
             ]
         assert speaking_ids == [s_other["id"]]
 
         with open_conn(db_path) as conn:
-            sub16_id = int(conn.execute(
-                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
-                "VALUES ('2026-12-10', 'task1', '剑16', 'Line graphs prompt', 'Essay text.', 2, 'graded');"
-            ).lastrowid)
+            sub16_id = int(
+                conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
+                    "VALUES ('2026-12-10', 'task1', '剑16', 'Line graphs prompt', 'Essay text.', 2, 'graded');"
+                ).lastrowid
+            )
             conn.commit()
         w1 = _upsert(
-            db_path, "the proportion of households owning",
+            db_path,
+            "the proportion of households owning",
             "The two line graphs illustrate the proportion of households owning three appliances.",
-            skill="writing", source_test="剑16",
+            skill="writing",
+            source_test="剑16",
         )
         w_other = _upsert(
-            db_path, "the proportion of households owning",
+            db_path,
+            "the proportion of households owning",
             "Another chart shows the proportion of households owning electric cars.",
-            skill="writing", source_test="剑17 Task 1",
+            skill="writing",
+            source_test="剑17 Task 1",
         )
         inspected_before = _cli(
             ["review-switcher-inspect", "--db", str(db_path), "--segment", "writing", "--selected-id", str(sub16_id)],
@@ -1998,9 +2664,11 @@ class TestClipToggleAndUnclipBehavior:
         assert writing_ids == [w_other["id"]]
 
         re_inserted = _upsert(
-            db_path, "the proportion of households owning",
+            db_path,
+            "the proportion of households owning",
             "The two line graphs illustrate the proportion of households owning three appliances.",
-            skill="writing", source_test="剑16 Task 1",
+            skill="writing",
+            source_test="剑16 Task 1",
         )
         assert re_inserted["inserted"] is True
 
@@ -2009,7 +2677,10 @@ class TestClipToggleAndUnclipBehavior:
         overlay_src = (VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift").read_text(encoding="utf-8")
         helpers_src = (VIEWS_DIR / "Review" / "ReviewHelpers.swift").read_text(encoding="utf-8")
 
-        assert 'DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "取消收录", action: onRemove)' in popover_src
+        assert (
+            'DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "取消收录", action: onRemove)'
+            in popover_src
+        )
         assert "let onRemove: () -> Void" in popover_src
         assert "public final class SelectionClipMutationChain" in overlay_src
         assert "public func remove(" in overlay_src
@@ -2139,8 +2810,3 @@ struct ClipToggleRuntimeProbe {{
             run_timeout=30.0,
         )
         assert stdout.strip().splitlines()[-1] == "OK"
-
-
-
-
-

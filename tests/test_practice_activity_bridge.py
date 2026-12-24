@@ -188,8 +188,18 @@ class TestActivitySecurityDenyList:
                 html=html,
                 actions=[
                     {"type": "click", "selector": "#b1"},
-                    {"type": "setInputValue", "selector": "#q1", "value": "TOP_SECRET_CRED", "events": ["input", "change", "blur"]},
-                    {"type": "setInputValue", "selector": "#t1", "value": "Secret text long enough to snapshot easily.", "events": ["input", "blur"]},
+                    {
+                        "type": "setInputValue",
+                        "selector": "#q1",
+                        "value": "TOP_SECRET_CRED",
+                        "events": ["input", "change", "blur"],
+                    },
+                    {
+                        "type": "setInputValue",
+                        "selector": "#t1",
+                        "value": "Secret text long enough to snapshot easily.",
+                        "events": ["input", "blur"],
+                    },
                     {"type": "submitForm", "selector": "#f1"},
                     {
                         "type": "fetch",
@@ -217,7 +227,12 @@ class TestActivitySecurityDenyList:
             actions=[
                 {"type": "mountDxLogin"},
                 {"type": "click", "selector": "#nextBtn"},
-                {"type": "setInputValue", "selector": "#titleNum1", "value": "NEVER_RECORD_DURING_LOGIN", "events": ["input", "change", "blur"]},
+                {
+                    "type": "setInputValue",
+                    "selector": "#titleNum1",
+                    "value": "NEVER_RECORD_DURING_LOGIN",
+                    "events": ["input", "change", "blur"],
+                },
                 {"type": "advance", "ms": 2000},
                 {"type": "checkpoint", "name": "while_dxlogin_open"},
                 {"type": "unmountDxLogin"},
@@ -262,25 +277,42 @@ class TestActivitySecurityDenyList:
             "</body></html>"
         )
         # Note: dxlogin-root is in HTML above so let's test ancestor/field deny-list WITHOUT a visible dxlogin-root blocking the whole page.
-        html_no_global_dx = html.replace('<div class="dxlogin-root"><input id="dx_in" type="text" /><button id="dx_btn">登录</button></div>', "")
+        html_no_global_dx = html.replace(
+            '<div class="dxlogin-root"><input id="dx_in" type="text" /><button id="dx_btn">登录</button></div>', ""
+        )
         sensitive_inputs = [
-            "#uv_in", "#lm_in", "#ab_in", "#cp_in",
-            "#f_pwd", "#f_tel", "#f_email", "#f_hidden",
-            "#f_sms", "#f_otp", "#f_cn_code", "#f_cn_phone", "#f_card", "#f_cvv",
+            "#uv_in",
+            "#lm_in",
+            "#ab_in",
+            "#cp_in",
+            "#f_pwd",
+            "#f_tel",
+            "#f_email",
+            "#f_hidden",
+            "#f_sms",
+            "#f_otp",
+            "#f_cn_code",
+            "#f_cn_phone",
+            "#f_card",
+            "#f_cvv",
         ]
         sensitive_clicks = ["#gt_btn", "#slide_btn", "#pay_btn", "#vip_btn", "#f_pwd"]
         actions: list[dict[str, Any]] = []
         for sel in sensitive_clicks:
             actions.append({"type": "click", "selector": sel})
         for idx, sel in enumerate(sensitive_inputs):
-            actions.append({
-                "type": "setInputValue",
-                "selector": sel,
-                "value": f"SUPER_SECRET_{idx}",
-                "events": ["input", "change", "blur"],
-            })
+            actions.append(
+                {
+                    "type": "setInputValue",
+                    "selector": sel,
+                    "value": f"SUPER_SECRET_{idx}",
+                    "events": ["input", "change", "blur"],
+                }
+            )
         actions.append({"type": "submitForm", "selector": "#loginForm"})
-        actions.append({"type": "setInputValue", "selector": "#titleNum3", "value": "glacier", "events": ["input", "blur"]})
+        actions.append(
+            {"type": "setInputValue", "selector": "#titleNum3", "value": "glacier", "events": ["input", "blur"]}
+        )
         actions.append({"type": "advance", "ms": 2000})
 
         out = _run_activity(html=html_no_global_dx, actions=actions)
@@ -336,7 +368,9 @@ for (const type of ["click", "input", "change", "blur"]) {
 win.dispatchEvent({ type: "pagehide" });
 process.stdout.write(JSON.stringify({ valueReads, textReads, posts: posts.length }));
 """
-        res = subprocess.run([node_bin, "-e", getter_probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        res = subprocess.run(
+            [node_bin, "-e", getter_probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0
+        )
         assert res.returncode == 0, res.stderr
         assert json.loads(res.stdout) == {"valueReads": 0, "textReads": 0, "posts": 0}
 
@@ -408,7 +442,10 @@ class TestWebClickAndOptionCollectors:
         )
         opts = _events_of_kind(out, "web_option_select")
         assert len(opts) == 5
-        assert [(o["payload"]["field_key"], o["payload"]["value"], o["payload"]["checked"], o["payload"]["trigger"]) for o in opts] == [
+        assert [
+            (o["payload"]["field_key"], o["payload"]["value"], o["payload"]["checked"], o["payload"]["trigger"])
+            for o in opts
+        ] == [
             ("q1", "A", True, "change"),
             ("q2", "B", True, "change"),
             ("q2", "B", False, "change"),
@@ -446,7 +483,13 @@ class TestWebInputCommitAndDraftSnapshots:
                 {"type": "setInputValue", "selector": "#titleNum8", "value": "tools", "events": ["input", "blur"]},
                 {"type": "advance", "ms": 2000},
                 # IME composition: must NOT commit while composing, commits on compositionend
-                {"type": "setInputValue", "selector": "#titleNum9", "value": "zh", "events": ["compositionstart", "input"], "isComposing": True},
+                {
+                    "type": "setInputValue",
+                    "selector": "#titleNum9",
+                    "value": "zh",
+                    "events": ["compositionstart", "input"],
+                    "isComposing": True,
+                },
                 {"type": "advance", "ms": 2000},
                 {"type": "checkpoint", "name": "during_ime"},
                 {"type": "setInputValue", "selector": "#titleNum9", "value": long_text, "events": ["compositionend"]},
@@ -459,8 +502,18 @@ class TestWebInputCommitAndDraftSnapshots:
         # At 1600ms, debounce ran at 1500ms and scheduled activityFlush at +1500ms (3000ms), so flush isn't forced yet unless 1500ms passes
         commits = _events_of_kind(out, "web_input_commit")
         assert len(commits) == 4
-        assert commits[0]["payload"] == {"field_key": "titleNum8", "value": "violent", "prev_value": "", "trigger": "debounce"}
-        assert commits[1]["payload"] == {"field_key": "titleNum8", "value": "tools", "prev_value": "violent", "trigger": "blur"}
+        assert commits[0]["payload"] == {
+            "field_key": "titleNum8",
+            "value": "violent",
+            "prev_value": "",
+            "trigger": "debounce",
+        }
+        assert commits[1]["payload"] == {
+            "field_key": "titleNum8",
+            "value": "tools",
+            "prev_value": "violent",
+            "trigger": "blur",
+        }
         assert commits[2]["payload"]["field_key"] == "titleNum9"
         assert commits[2]["payload"]["trigger"] == "compositionend"
         assert len(commits[2]["payload"]["value"]) == 500
@@ -589,7 +642,11 @@ class TestWebSubmitShadowTapAudioAndRoutes:
                     "type": "fetch",
                     "method": "POST",
                     "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
-                    "requestBody": {"questionId": 12452, "content": "Draft autosave paragraph for IELTS writing.", "status": 0},
+                    "requestBody": {
+                        "questionId": 12452,
+                        "content": "Draft autosave paragraph for IELTS writing.",
+                        "status": 0,
+                    },
                     "responseBody": {"code": 0, "data": {"writingNoteId": 55601, "status": 0}},
                 },
                 {"type": "advance", "ms": 2000},
@@ -658,7 +715,10 @@ class TestWebSubmitShadowTapAudioAndRoutes:
                     "type": "fetch",
                     "method": "POST",
                     "url": "/chuguoapi/ielts/study/submitOralAnswer",
-                    "requestBody": {"childQuestionCode": "ielts--c16_ky_t1_p1__1", "recordingUrl": "blob:https://liuxue.koolearn.com/temp-1"},
+                    "requestBody": {
+                        "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+                        "recordingUrl": "blob:https://liuxue.koolearn.com/temp-1",
+                    },
                     "responseBody": {"status": 0, "data": 998877},
                 },
                 # 2. biz failure status=1
@@ -666,7 +726,10 @@ class TestWebSubmitShadowTapAudioAndRoutes:
                     "type": "fetch",
                     "method": "POST",
                     "url": "/chuguoapi/ielts/study/submitOralAnswer",
-                    "requestBody": {"childQuestionCode": "ielts--c16_ky_t1_p1__1", "recordingUrl": "https://cdn.koolearn.com/err.mp3"},
+                    "requestBody": {
+                        "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+                        "recordingUrl": "https://cdn.koolearn.com/err.mp3",
+                    },
                     "responseBody": {"status": 1, "message": "failed"},
                 },
                 # 3. HTTP 500 error
@@ -730,20 +793,63 @@ class TestWebSubmitShadowTapAudioAndRoutes:
             page_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=9001",
             html=html,
             actions=[
-                {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "play", "currentTime": 0, "playbackRate": 1.0},
-                {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "ratechange", "currentTime": 12.5, "playbackRate": 1.25},
-                {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "seeking", "currentTime": 45.0, "playbackRate": 1.25},
-                {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "seeked", "currentTime": 45.0, "playbackRate": 1.25},
-                {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "pause", "currentTime": 68.5, "playbackRate": 1.25},
+                {
+                    "type": "dispatchMediaEvent",
+                    "selector": "#listenAudio",
+                    "event": "play",
+                    "currentTime": 0,
+                    "playbackRate": 1.0,
+                },
+                {
+                    "type": "dispatchMediaEvent",
+                    "selector": "#listenAudio",
+                    "event": "ratechange",
+                    "currentTime": 12.5,
+                    "playbackRate": 1.25,
+                },
+                {
+                    "type": "dispatchMediaEvent",
+                    "selector": "#listenAudio",
+                    "event": "seeking",
+                    "currentTime": 45.0,
+                    "playbackRate": 1.25,
+                },
+                {
+                    "type": "dispatchMediaEvent",
+                    "selector": "#listenAudio",
+                    "event": "seeked",
+                    "currentTime": 45.0,
+                    "playbackRate": 1.25,
+                },
+                {
+                    "type": "dispatchMediaEvent",
+                    "selector": "#listenAudio",
+                    "event": "pause",
+                    "currentTime": 68.5,
+                    "playbackRate": 1.25,
+                },
                 # Detached new window.Audio() instance
-                {"type": "newAudio", "name": "promptAudio", "url": "https://chuguo-cos.koocdn.com/ielts/q1.mp3", "duration": 18.0},
+                {
+                    "type": "newAudio",
+                    "name": "promptAudio",
+                    "url": "https://chuguo-cos.koocdn.com/ielts/q1.mp3",
+                    "duration": 18.0,
+                },
                 {"type": "dispatchMediaEvent", "audioName": "promptAudio", "event": "play", "currentTime": 0},
                 {"type": "dispatchMediaEvent", "audioName": "promptAudio", "event": "ended", "currentTime": 18.0},
                 {"type": "advance", "ms": 2000},
             ],
         )
         audio_events = _events_of_kind(out, "web_audio")
-        assert [e["payload"]["action"] for e in audio_events] == ["play", "ratechange", "seeking", "seeked", "pause", "play", "ended"]
+        assert [e["payload"]["action"] for e in audio_events] == [
+            "play",
+            "ratechange",
+            "seeking",
+            "seeked",
+            "pause",
+            "play",
+            "ended",
+        ]
         # Pause span reflects post-seek play start (45.0) -> pause (68.5)
         assert audio_events[4]["payload"]["start_sec"] == 45.0
         assert audio_events[4]["payload"]["end_sec"] == 68.5
@@ -879,7 +985,10 @@ class TestActivityBatchingFlushAndZeroRegression:
             {
                 "type": "xhr",
                 "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=7742",
-                "responseBody": {"code": 0, "data": {"testResultId": 7742, "paperName": "剑18 Test 1", "correctCount": 31}},
+                "responseBody": {
+                    "code": 0,
+                    "data": {"testResultId": 7742, "paperName": "剑18 Test 1", "correctCount": 31},
+                },
             },
             {"type": "advance", "ms": 1200},
         ]

@@ -1,0 +1,47 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--no-cache]
+        files: ^(scripts|tests)/.*\.py$
+      - id: ruff-format
+        args: [--check]
+        files: ^(scripts|tests)/.*\.py$
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+        files: ^app/scripts/.*\.sh$
+
+  - repo: local
+    hooks:
+      - id: node-check
+        name: node --check (JavaScript syntax)
+        entry: bash -c 'for f in "$@"; do node --check "$f" || exit 1; done' --
+        language: system
+        files: ^(app/Sources/Web/KoolearnCaptureBridge\.js|tests/fixtures/capture_regression/bridge_harness\.js)$
+
+      - id: swiftlint
+        name: SwiftLint (macOS only)
+        entry: >-
+          bash -c 'if [[ "$(uname -s)" != "Darwin" ]]; then exit 0; fi;
+          command -v swiftlint >/dev/null 2>&1 || { echo "swiftlint is required on macOS" >&2; exit 1; };
+          swiftlint lint --strict --config .swiftlint.yml "$@"' --
+        language: system
+        files: ^app/(Sources|Tests)/.*\.swift$
+
+      - id: swift-format
+        name: swift-format lint (macOS only)
+        entry: >-
+          bash -c 'if [[ "$(uname -s)" != "Darwin" ]]; then exit 0; fi;
+          if command -v swift-format >/dev/null 2>&1; then
+            swift-format lint --strict "$@";
+          elif xcrun swift format --help >/dev/null 2>&1; then
+            xcrun swift format lint --strict "$@";
+          else
+            echo "swift-format is required on macOS" >&2; exit 1;
+          fi' --
+        language: system
+        files: ^app/(Sources|Tests)/.*\.swift$

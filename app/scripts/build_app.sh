@@ -246,7 +246,7 @@ resolve_codesign_identity() {
         printf '%s\n' "$CODESIGN_IDENTITY"
         return 0
     fi
-    if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${DEFAULT_CODESIGN_IDENTITY}\""; then
+    if grep -Fq "\"${DEFAULT_CODESIGN_IDENTITY}\"" < <(security find-identity -v -p codesigning 2>/dev/null); then
         printf '%s\n' "$DEFAULT_CODESIGN_IDENTITY"
         return 0
     fi

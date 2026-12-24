@@ -27,127 +27,376 @@ from conftest import (
 EXPECTED_TABLES: dict[str, set[str]] = {
     "settings": {"key", "value"},
     "practice_logs": {
-        "id", "practiced_date", "skill", "test_name", "raw_score", "band_score",
-        "capture_fingerprint", "source_url",
-        "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
+        "id",
+        "practiced_date",
+        "skill",
+        "test_name",
+        "raw_score",
+        "band_score",
+        "capture_fingerprint",
+        "source_url",
+        "canonical_test_key",
+        "canonical_unit_key",
+        "source_entity_id",
+        "attempt_status",
     },
     "question_items": {
-        "id", "log_id", "q_num", "part", "question_type", "question_text", "user_answer", "correct_answer",
-        "is_correct", "is_guessed", "auto_error_type", "agy_error_type", "agy_diagnosis",
-        "group_index", "options_json", "official_explanation", "evidence_anchor_json",
+        "id",
+        "log_id",
+        "q_num",
+        "part",
+        "question_type",
+        "question_text",
+        "user_answer",
+        "correct_answer",
+        "is_correct",
+        "is_guessed",
+        "auto_error_type",
+        "agy_error_type",
+        "agy_diagnosis",
+        "group_index",
+        "options_json",
+        "official_explanation",
+        "evidence_anchor_json",
     },
     "raw_captures": {"id", "source_url", "page_title", "skill_hint", "payload_json", "status", "created_at"},
     "writing_submissions": {
-        "id", "practiced_date", "task_type", "test_name", "prompt_text", "image_paths_json", "essay_text",
-        "word_count", "duration_sec", "status", "band_overall", "tr_score", "cc_score", "lr_score", "gra_score",
-        "review_json", "capture_fingerprint", "source_url",
-        "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
+        "id",
+        "practiced_date",
+        "task_type",
+        "test_name",
+        "prompt_text",
+        "image_paths_json",
+        "essay_text",
+        "word_count",
+        "duration_sec",
+        "status",
+        "band_overall",
+        "tr_score",
+        "cc_score",
+        "lr_score",
+        "gra_score",
+        "review_json",
+        "capture_fingerprint",
+        "source_url",
+        "canonical_test_key",
+        "canonical_unit_key",
+        "source_entity_id",
+        "attempt_status",
     },
     "speaking_sessions": {
-        "id", "practiced_date", "topic_title", "part_scope", "status", "band_overall",
-        "fc_score", "lr_score", "gra_score", "p_score", "review_json",
-        "capture_fingerprint", "source_url",
-        "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
+        "id",
+        "practiced_date",
+        "topic_title",
+        "part_scope",
+        "status",
+        "band_overall",
+        "fc_score",
+        "lr_score",
+        "gra_score",
+        "p_score",
+        "review_json",
+        "capture_fingerprint",
+        "source_url",
+        "canonical_test_key",
+        "canonical_unit_key",
+        "source_entity_id",
+        "attempt_status",
     },
     "speaking_turns": {
-        "id", "session_id", "part", "turn_order", "source_question_key", "examiner_question",
-        "question_audio_url", "question_audio_local_path", "question_audio_duration_sec",
-        "user_audio_url", "user_audio_local_path", "user_audio_duration_sec", "user_transcript",
-        "analysis_json", "model_answer_text", "model_answer_audio_local_path",
+        "id",
+        "session_id",
+        "part",
+        "turn_order",
+        "source_question_key",
+        "examiner_question",
+        "question_audio_url",
+        "question_audio_local_path",
+        "question_audio_duration_sec",
+        "user_audio_url",
+        "user_audio_local_path",
+        "user_audio_duration_sec",
+        "user_transcript",
+        "analysis_json",
+        "model_answer_text",
+        "model_answer_audio_local_path",
         "model_answer_audio_duration_sec",
     },
     "study_clips": {
-        "id", "selected_text", "context_sentence", "highlight_start", "highlight_end", "note", "meaning",
-        "priority", "skill", "source_test", "source_url", "is_mastered", "mastered_at",
-        "recall_streak", "last_recalled_at", "created_at", "updated_at",
+        "id",
+        "selected_text",
+        "context_sentence",
+        "highlight_start",
+        "highlight_end",
+        "note",
+        "meaning",
+        "priority",
+        "skill",
+        "source_test",
+        "source_url",
+        "is_mastered",
+        "mastered_at",
+        "recall_streak",
+        "last_recalled_at",
+        "created_at",
+        "updated_at",
     },
     "practice_materials": {
-        "id", "log_id", "part", "title", "content_blocks_json", "question_groups_json",
-        "audio_url", "audio_local_path",
+        "id",
+        "log_id",
+        "part",
+        "title",
+        "content_blocks_json",
+        "question_groups_json",
+        "audio_url",
+        "audio_local_path",
     },
     "review_drills": {
-        "id", "skill", "log_id", "question_item_id", "writing_submission_id",
-        "speaking_session_id", "speaking_turn_id", "sort_order", "payload_json",
-        "explanation", "review_status", "user_audio_local_path", "user_audio_duration_sec",
-        "user_transcript", "agy_feedback",
+        "id",
+        "skill",
+        "log_id",
+        "question_item_id",
+        "writing_submission_id",
+        "speaking_session_id",
+        "speaking_turn_id",
+        "sort_order",
+        "payload_json",
+        "explanation",
+        "review_status",
+        "user_audio_local_path",
+        "user_audio_duration_sec",
+        "user_transcript",
+        "agy_feedback",
     },
     "obs_sessions": {
-        "session_id", "started_at", "ended_at", "app_version", "build_version",
-        "git_sha", "os_version", "schema_version",
+        "session_id",
+        "started_at",
+        "ended_at",
+        "app_version",
+        "build_version",
+        "git_sha",
+        "os_version",
+        "schema_version",
     },
     "obs_ui_events": {
-        "id", "session_id", "ts", "event_type", "entity_type", "entity_id", "duration_ms", "meta_json",
-        "source", "surface", "control_id", "trace_id",
+        "id",
+        "session_id",
+        "ts",
+        "event_type",
+        "entity_type",
+        "entity_id",
+        "duration_ms",
+        "meta_json",
+        "source",
+        "surface",
+        "control_id",
+        "trace_id",
     },
     "obs_input_events": {
-        "id", "session_id", "ts", "source", "surface", "field_name", "action",
-        "entity_type", "entity_id", "trigger", "content_text", "previous_text",
-        "content_hash", "outcome", "meta_json",
+        "id",
+        "session_id",
+        "ts",
+        "source",
+        "surface",
+        "field_name",
+        "action",
+        "entity_type",
+        "entity_id",
+        "trigger",
+        "content_text",
+        "previous_text",
+        "content_hash",
+        "outcome",
+        "meta_json",
     },
     "obs_audio_play_spans": {
-        "id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger",
-        "skill", "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
-        "bar_surface", "track_kind", "audio_take_id", "audio_local_path", "play_session_id",
-        "track_duration_sec", "wall_listened_ms", "end_reason", "coverage_ratio",
+        "id",
+        "session_id",
+        "ts",
+        "log_id",
+        "part_index",
+        "start_sec",
+        "end_sec",
+        "playback_rate",
+        "trigger",
+        "skill",
+        "entity_type",
+        "entity_id",
+        "speaking_turn_id",
+        "review_drill_id",
+        "bar_surface",
+        "track_kind",
+        "audio_take_id",
+        "audio_local_path",
+        "play_session_id",
+        "track_duration_sec",
+        "wall_listened_ms",
+        "end_reason",
+        "coverage_ratio",
     },
     "obs_audio_events": {
-        "id", "session_id", "ts", "play_session_id", "source", "skill", "bar_surface",
-        "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
-        "track_kind", "audio_take_id", "audio_local_path", "action",
-        "from_sec", "to_sec", "delta_sec", "track_duration_sec", "from_rate", "to_rate",
-        "was_playing", "trigger", "end_reason", "meta_json",
+        "id",
+        "session_id",
+        "ts",
+        "play_session_id",
+        "source",
+        "skill",
+        "bar_surface",
+        "entity_type",
+        "entity_id",
+        "speaking_turn_id",
+        "review_drill_id",
+        "track_kind",
+        "audio_take_id",
+        "audio_local_path",
+        "action",
+        "from_sec",
+        "to_sec",
+        "delta_sec",
+        "track_duration_sec",
+        "from_rate",
+        "to_rate",
+        "was_playing",
+        "trigger",
+        "end_reason",
+        "meta_json",
     },
     "speaking_audio_takes": {
-        "id", "created_at", "obs_session_id", "speaking_session_id", "speaking_turn_id", "review_drill_id",
-        "source_kind", "take_index", "run_id", "is_active", "superseded_by_take_id",
-        "audio_local_path", "audio_url", "audio_sha256", "audio_bytes", "duration_sec",
-        "sample_rate", "channel_count", "transcript", "agy_feedback", "review_status",
+        "id",
+        "created_at",
+        "obs_session_id",
+        "speaking_session_id",
+        "speaking_turn_id",
+        "review_drill_id",
+        "source_kind",
+        "take_index",
+        "run_id",
+        "is_active",
+        "superseded_by_take_id",
+        "audio_local_path",
+        "audio_url",
+        "audio_sha256",
+        "audio_bytes",
+        "duration_sec",
+        "sample_rate",
+        "channel_count",
+        "transcript",
+        "agy_feedback",
+        "review_status",
     },
     "obs_capture_runs": {
-        "id", "run_id", "session_id", "ts", "source_url", "page_kind", "capture_fingerprint", "outcome",
-        "parse_ms", "media_ms", "db_ms", "payload_bytes", "error_code", "error_detail",
-        "raw_capture_id", "quality_json", "anomalies_json", "richness_before", "richness_after", "meta_json",
-        "saved_log_id", "target_table", "attempt_group_id", "parse_source",
+        "id",
+        "run_id",
+        "session_id",
+        "ts",
+        "source_url",
+        "page_kind",
+        "capture_fingerprint",
+        "outcome",
+        "parse_ms",
+        "media_ms",
+        "db_ms",
+        "payload_bytes",
+        "error_code",
+        "error_detail",
+        "raw_capture_id",
+        "quality_json",
+        "anomalies_json",
+        "richness_before",
+        "richness_after",
+        "meta_json",
+        "saved_log_id",
+        "target_table",
+        "attempt_group_id",
+        "parse_source",
     },
     "obs_perf_samples": {"id", "session_id", "ts", "sample_kind", "metric_name", "value", "unit", "meta_json"},
 }
 
 EXPECTED_INDEXES: set[str] = {
-    "idx_logs_skill_date", "idx_logs_date_id", "idx_logs_capture_fingerprint",
-    "idx_logs_status_skill_date", "idx_logs_active_canonical",
-    "idx_writing_capture_fingerprint", "idx_writing_date_id", "idx_writing_status_task",
-    "idx_writing_status_active_date", "idx_writing_active_canonical",
-    "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
-    "idx_speaking_status_active_date", "idx_speaking_active_canonical",
-    "idx_sturns_session", "idx_sturns_session_qkey_uniq",
-    "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
-    "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_logs_skill_date",
+    "idx_logs_date_id",
+    "idx_logs_capture_fingerprint",
+    "idx_logs_status_skill_date",
+    "idx_logs_active_canonical",
+    "idx_writing_capture_fingerprint",
+    "idx_writing_date_id",
+    "idx_writing_status_task",
+    "idx_writing_status_active_date",
+    "idx_writing_active_canonical",
+    "idx_speaking_date_id",
+    "idx_speaking_capture_fingerprint",
+    "idx_speaking_status_date_id",
+    "idx_speaking_status_active_date",
+    "idx_speaking_active_canonical",
+    "idx_sturns_session",
+    "idx_sturns_session_qkey_uniq",
+    "idx_question_items_log_qnum",
+    "idx_qitems_log_part_qnum",
+    "idx_qitems_wrong_or_guessed_cover",
+    "idx_clips_mastered_date",
+    "idx_clips_mastered_priority_date",
+    "idx_clips_skill_source",
     "idx_raw_captures_status_created",
     "idx_obs_sessions_started",
-    "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
-    "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
-    "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
-    "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
-    "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
-    "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
-    "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
-    "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
-    "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
-    "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
-    "idx_review_drills_qitem", "idx_review_drills_sturn",
+    "idx_obs_ui_events_ts",
+    "idx_obs_ui_events_session_ts",
+    "idx_obs_ui_events_type_ts",
+    "idx_obs_ui_events_trace_id",
+    "idx_obs_ui_events_surface_ts",
+    "idx_obs_input_events_ts",
+    "idx_obs_input_events_session_ts",
+    "idx_obs_input_events_entity_ts",
+    "idx_obs_input_events_surface_ts",
+    "idx_obs_audio_spans_log_part",
+    "idx_obs_audio_spans_ts",
+    "idx_obs_audio_spans_session",
+    "idx_obs_audio_events_ts",
+    "idx_obs_audio_events_session_ts",
+    "idx_obs_audio_events_entity_ts",
+    "idx_speaking_audio_takes_turn",
+    "idx_speaking_audio_takes_drill",
+    "idx_speaking_audio_takes_session",
+    "idx_obs_capture_runs_ts",
+    "idx_obs_capture_runs_outcome_ts",
+    "idx_obs_capture_runs_fingerprint",
+    "idx_obs_capture_runs_raw_capture",
+    "idx_obs_capture_runs_session",
+    "idx_obs_capture_runs_group",
+    "idx_obs_perf_samples_kind_metric_ts",
+    "idx_obs_perf_samples_ts",
+    "idx_review_drills_log",
+    "idx_review_drills_writing",
+    "idx_review_drills_speaking",
+    "idx_review_drills_qitem",
+    "idx_review_drills_sturn",
 }
 
 DROPPED_LEGACY_COLUMNS: dict[str, set[str]] = {
     "settings": {"updated_at"},
-    "practice_logs": {"total_questions", "part_breakdown_json", "notes", "writing_submission_id", "speaking_session_id", "created_at"},
+    "practice_logs": {
+        "total_questions",
+        "part_breakdown_json",
+        "notes",
+        "writing_submission_id",
+        "speaking_session_id",
+        "created_at",
+    },
     "question_items": {"created_at", "transcript_excerpt"},
     "practice_materials": {"created_at", "updated_at"},
     "raw_captures": {"linked_log_id"},
     "writing_submissions": {"image_path", "extra_image_paths_json", "feedback_md", "created_at", "graded_at"},
     "speaking_sessions": {"summary_md", "graded_at", "created_at", "updated_at"},
     "speaking_turns": {"turn_feedback", "created_at", "updated_at"},
-    "review_drills": {"drill_kind", "is_passed", "passed_at", "attempt_count", "last_attempt_at", "created_at", "updated_at"},
+    "review_drills": {
+        "drill_kind",
+        "is_passed",
+        "passed_at",
+        "attempt_count",
+        "last_attempt_at",
+        "created_at",
+        "updated_at",
+    },
 }
 
 
@@ -159,16 +408,25 @@ def _open(db_path: Path) -> sqlite3.Connection:
 
 def _insert_sample_speaking_session(conn: sqlite3.Connection) -> tuple[int, dict]:
     sample = json.loads((FIXTURES_DIR / "speaking_session_sample.json").read_text(encoding="utf-8"))
-    sid = int(conn.execute(
-        "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, "
-        "gra_score, p_score, review_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-        (
-            sample["practiced_date"], sample["topic_title"], sample["part_scope"], sample["status"],
-            sample["band_overall"], sample["fc_score"], sample["lr_score"], sample["gra_score"],
-            sample["p_score"], json.dumps(sample["review"], ensure_ascii=False),
-        ),
-    ).lastrowid)
+    sid = int(
+        conn.execute(
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, "
+            "gra_score, p_score, review_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            (
+                sample["practiced_date"],
+                sample["topic_title"],
+                sample["part_scope"],
+                sample["status"],
+                sample["band_overall"],
+                sample["fc_score"],
+                sample["lr_score"],
+                sample["gra_score"],
+                sample["p_score"],
+                json.dumps(sample["review"], ensure_ascii=False),
+            ),
+        ).lastrowid
+    )
     return sid, sample
 
 
@@ -190,7 +448,9 @@ class TestDatabaseInitialization:
                 if table_name in DROPPED_LEGACY_COLUMNS:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
-            assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
+            assert indexes == EXPECTED_INDEXES, (
+                f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
+            )
             assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
             assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
             plan = " | ".join(
@@ -243,7 +503,8 @@ class TestDatabaseInitialization:
             ).lastrowid
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed) "
-                "VALUES (?, 4, 1, '', 'suitcases', 0, 0);", (log_id,),
+                "VALUES (?, 4, 1, '', 'suitcases', 0, 0);",
+                (log_id,),
             )
             conn.commit()
 
@@ -273,7 +534,11 @@ class TestDatabaseInitialization:
         # 1) --help prints usage and exits 0 WITHOUT touching any DB
         help_res = subprocess.run(
             [sys.executable, str(INIT_DB_SCRIPT), "--help"],
-            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+            env=base_env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
         )
         assert help_res.returncode == 0, help_res.stderr
         assert "--db" in help_res.stdout
@@ -282,7 +547,11 @@ class TestDatabaseInitialization:
         # 2) Unknown CLI flags exit with code 2 WITHOUT touching any DB
         bad_res = subprocess.run(
             [sys.executable, str(INIT_DB_SCRIPT), "--bogus-unknown-flag"],
-            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+            env=base_env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
         )
         assert bad_res.returncode == 2
         assert "unrecognized arguments" in bad_res.stderr
@@ -291,7 +560,11 @@ class TestDatabaseInitialization:
         # 3) Empty --db exits with code 2 WITHOUT touching any DB
         empty_res = subprocess.run(
             [sys.executable, str(INIT_DB_SCRIPT), "--db", "   "],
-            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+            env=base_env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
         )
         assert empty_res.returncode == 2
         assert not sentinel_env_db.exists()
@@ -299,7 +572,11 @@ class TestDatabaseInitialization:
         # 4) --db <path> initializes/migrates explicit path and overrides IELTS_DB_PATH
         ok_res = subprocess.run(
             [sys.executable, str(INIT_DB_SCRIPT), "--db", str(cli_target_db)],
-            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+            env=base_env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
         )
         assert ok_res.returncode == 0, ok_res.stderr
         assert str(cli_target_db) in ok_res.stdout
@@ -398,10 +675,17 @@ class TestDatabaseIntegrityConstraints:
             conn.executemany(
                 "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "
                 "analysis_json) VALUES (?, ?, ?, ?, ?, ?);",
-                [(
-                    sid, t["part"], t["turn_order"], t["examiner_question"], t["user_transcript"],
-                    json.dumps(t["analysis"], ensure_ascii=False),
-                ) for t in sample["turns"]],
+                [
+                    (
+                        sid,
+                        t["part"],
+                        t["turn_order"],
+                        t["examiner_question"],
+                        t["user_transcript"],
+                        json.dumps(t["analysis"], ensure_ascii=False),
+                    )
+                    for t in sample["turns"]
+                ],
             )
             conn.commit()
             assert conn.execute("SELECT COUNT(*) FROM speaking_turns;").fetchone()[0] == 3
@@ -426,15 +710,21 @@ class TestDatabaseIntegrityConstraints:
             conn.execute(
                 "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) "
                 "VALUES (?, 2, 'The Step Pyramid of Djoser', "
-                "'[{\"id\":\"A\",\"label\":\"A\",\"text\":\"Pyramids...\"}]');",
+                '\'[{"id":"A","label":"A","text":"Pyramids..."}]\');',
                 (log_id,),
             )
             conn.commit()
             with pytest.raises(sqlite3.IntegrityError):
-                conn.execute("INSERT INTO practice_materials (log_id, part, title) VALUES (?, 2, 'Duplicate Part 2');", (log_id,))
-            conn.execute("INSERT INTO practice_materials (log_id, part, title) VALUES (?, 3, 'Part 3 Material');", (log_id,))
+                conn.execute(
+                    "INSERT INTO practice_materials (log_id, part, title) VALUES (?, 2, 'Duplicate Part 2');", (log_id,)
+                )
+            conn.execute(
+                "INSERT INTO practice_materials (log_id, part, title) VALUES (?, 3, 'Part 3 Material');", (log_id,)
+            )
             conn.commit()
-            assert conn.execute("SELECT COUNT(*) FROM practice_materials WHERE log_id = ?;", (log_id,)).fetchone()[0] == 2
+            assert (
+                conn.execute("SELECT COUNT(*) FROM practice_materials WHERE log_id = ?;", (log_id,)).fetchone()[0] == 2
+            )
 
     def test_deleting_practice_log_cascades_to_practice_materials(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -537,8 +827,7 @@ class TestDatabaseIntegrityConstraints:
                     conn.execute(sql, params)
 
             d_log_only = conn.execute(
-                "INSERT INTO review_drills (skill, log_id, sort_order, payload_json) "
-                "VALUES ('listening', ?, 0, '{}');",
+                "INSERT INTO review_drills (skill, log_id, sort_order, payload_json) VALUES ('listening', ?, 0, '{}');",
                 (log_id,),
             ).lastrowid
             d_qitem = conn.execute(
@@ -570,8 +859,7 @@ class TestDatabaseIntegrityConstraints:
                 (d_sess_only,),
             ).fetchone() == ("pending", "", None, "", "")
             assert conn.execute(
-                "SELECT review_status, user_audio_local_path, user_audio_duration_sec "
-                "FROM review_drills WHERE id = ?;",
+                "SELECT review_status, user_audio_local_path, user_audio_duration_sec FROM review_drills WHERE id = ?;",
                 (d_turn,),
             ).fetchone() == ("submitted", "attachments/audio/retell.m4a", 14.5)
             with pytest.raises(sqlite3.IntegrityError):
@@ -708,9 +996,15 @@ class TestDatabasePathResolutionAndPackaging:
             pytest.skip("IELTSData.swiftmodule not built yet; run swift build --package-path app first")
 
         renamed_repo = tmp_path / "IELTSWorkbench"
-        for d in (renamed_repo / "data", renamed_repo / "app", renamed_repo / "dist" / "IELTSWorkbench.app",
-                  renamed_repo / "IELTSWorkbench.app", tmp_path / "StandaloneApps" / "IELTSWorkbench.app",
-                  tmp_path / "empty_cwd", tmp_path / "fake_home"):
+        for d in (
+            renamed_repo / "data",
+            renamed_repo / "app",
+            renamed_repo / "dist" / "IELTSWorkbench.app",
+            renamed_repo / "IELTSWorkbench.app",
+            tmp_path / "StandaloneApps" / "IELTSWorkbench.app",
+            tmp_path / "empty_cwd",
+            tmp_path / "fake_home",
+        ):
             d.mkdir(parents=True)
         (renamed_repo / "app" / "Package.swift").write_text("// stub\n", encoding="utf-8")
 
@@ -723,9 +1017,13 @@ struct DBPathProbe {{
     static func main() throws {{
         let renamedRepo = {json.dumps(str(renamed_repo))}
         let renamedRepoAppDir = {json.dumps(str(renamed_repo / "app"))}
-        let distApp = URL(fileURLWithPath: {json.dumps(str(renamed_repo / "dist" / "IELTSWorkbench.app"))}, isDirectory: true)
+        let distApp = URL(fileURLWithPath: {
+            json.dumps(str(renamed_repo / "dist" / "IELTSWorkbench.app"))
+        }, isDirectory: true)
         let rootApp = URL(fileURLWithPath: {json.dumps(str(renamed_repo / "IELTSWorkbench.app"))}, isDirectory: true)
-        let standaloneApp = URL(fileURLWithPath: {json.dumps(str(tmp_path / "StandaloneApps" / "IELTSWorkbench.app"))}, isDirectory: true)
+        let standaloneApp = URL(fileURLWithPath: {
+            json.dumps(str(tmp_path / "StandaloneApps" / "IELTSWorkbench.app"))
+        }, isDirectory: true)
         let emptyCwd = {json.dumps(str(tmp_path / "empty_cwd"))}
         let fakeHome = {json.dumps(str(tmp_path / "fake_home"))}
         let overridePath = {json.dumps(str(tmp_path / "explicit_env" / "custom.db"))}
@@ -757,7 +1055,9 @@ struct DBPathProbe {{
     }}
 }}
 """
-        out = compile_and_run_swift(tmp_path, "db_path_probe", swift_code, modules=("IELTSData",), parse_as_library=True)
+        out = compile_and_run_swift(
+            tmp_path, "db_path_probe", swift_code, modules=("IELTSData",), parse_as_library=True
+        )
         assert out.strip() == "OK", f"DBPathProbe failed:\n{out}"
 
 

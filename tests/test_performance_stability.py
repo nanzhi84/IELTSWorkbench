@@ -41,6 +41,7 @@ _OFF_MAIN_ACTOR_HEADER_RE = re.compile(
 )
 _MAIN_QUEUE_ASYNC_RE = re.compile(r"(?:\bDispatchQueue\s*\.\s*main\s*\.\s*async\b|\bonComplete\s*:\s*$)")
 
+
 def _enclosing_brace_headers(code: str, target_offset: int) -> list[str]:
     stack: list[int] = []
     for idx in range(target_offset):
@@ -59,6 +60,7 @@ def _enclosing_brace_headers(code: str, target_offset: int) -> list[str]:
         headers.append(snippet.strip())
     return headers
 
+
 def find_sync_main_thread_db_mutations(source: str, rel_path: str) -> list[str]:
     code = strip_swift_comments_and_strings(source)
     raw_lines = source.splitlines()
@@ -75,8 +77,11 @@ def find_sync_main_thread_db_mutations(source: str, rel_path: str) -> list[str]:
         if not is_offloaded:
             line_no = line_number_at(code, match.start())
             snippet = raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else ""
-            violations.append(f"{rel_path}:{line_no} synchronous MainActor DB mutation `.{match.group(1)}(...)` -> {snippet}")
+            violations.append(
+                f"{rel_path}:{line_no} synchronous MainActor DB mutation `.{match.group(1)}(...)` -> {snippet}"
+            )
     return violations
+
 
 def strip_js_comments_and_strings(source: str) -> str:
     n, out, i = len(source), [], 0
@@ -112,6 +117,7 @@ def strip_js_comments_and_strings(source: str) -> str:
             i = emit(ch, 1)
     return "".join(out)
 
+
 def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
     init_db(db_path, timeout=15.0)
     with open_conn(db_path) as conn:
@@ -121,45 +127,58 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             "Overall, adoption of refrigerators and vacuum cleaners rose rapidly while domestic chores declined sharply. "
             "In 1920, washing machines stood at 40 percent before climbing steadily to 75 percent by 2019."
         )
-        writing_review_json = json.dumps({
-            "overall_verdict": "Clear overview with accurate trend comparisons.",
-            "criteria": [
-                {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
-                {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
-                {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
-                {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
-            ],
-            "paragraphs": [{
-                "index": 1,
-                "role": "overview",
-                "original": writing_essay,
-                "diagnosis": "Replace informal phrasing with precise academic collocations.",
+        writing_review_json = json.dumps(
+            {
+                "overall_verdict": "Clear overview with accurate trend comparisons.",
+                "criteria": [
+                    {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
+                    {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
+                    {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
+                    {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
+                ],
+                "paragraphs": [
+                    {
+                        "index": 1,
+                        "role": "overview",
+                        "original": writing_essay,
+                        "diagnosis": "Replace informal phrasing with precise academic collocations.",
+                        "inline_fixes": [],
+                        "revised": writing_essay,
+                        "upgraded": "The two line graphs illustrate the proportion of households owning three appliances.",
+                        "upgrade_highlights": ["proportion of households"],
+                    }
+                ],
+                "model_essay": [
+                    "The two line graphs compare the proportion of households owning three electrical appliances."
+                ],
+                "clippable_phrases": [],
+                "next_rules": [{"title": "Agreement", "detail": "Check subject-verb agreement in complex clauses."}],
+            },
+            ensure_ascii=False,
+        )
+        speaking_review_json = json.dumps(
+            {
+                "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
+                "criteria": [
+                    {"code": "FC", "score": 6.5, "summary": "Fluent delivery."},
+                    {"code": "LR", "score": 6.5, "summary": "Appropriate vocabulary."},
+                    {"code": "GRA", "score": 6.0, "summary": "Minor tense slips."},
+                    {"code": "P", "score": 6.5, "summary": "Clear pronunciation."},
+                ],
+                "next_rules": [{"title": "Collocations", "detail": "Upgrade study phrases."}],
+            },
+            ensure_ascii=False,
+        )
+        speaking_turn_json = json.dumps(
+            {
+                "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
                 "inline_fixes": [],
-                "revised": writing_essay,
-                "upgraded": "The two line graphs illustrate the proportion of households owning three appliances.",
-                "upgrade_highlights": ["proportion of households"],
-            }],
-            "model_essay": ["The two line graphs compare the proportion of households owning three electrical appliances."],
-            "clippable_phrases": [],
-            "next_rules": [{"title": "Agreement", "detail": "Check subject-verb agreement in complex clauses."}],
-        }, ensure_ascii=False)
-        speaking_review_json = json.dumps({
-            "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
-            "criteria": [
-                {"code": "FC", "score": 6.5, "summary": "Fluent delivery."},
-                {"code": "LR", "score": 6.5, "summary": "Appropriate vocabulary."},
-                {"code": "GRA", "score": 6.0, "summary": "Minor tense slips."},
-                {"code": "P", "score": 6.5, "summary": "Clear pronunciation."},
-            ],
-            "next_rules": [{"title": "Collocations", "detail": "Upgrade study phrases."}],
-        }, ensure_ascii=False)
-        speaking_turn_json = json.dumps({
-            "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
-            "inline_fixes": [],
-            "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
-            "upgrade_highlights": ["consolidated revision notes"],
-            "clippable_phrases": [],
-        }, ensure_ascii=False)
+                "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
+                "upgrade_highlights": ["consolidated revision notes"],
+                "clippable_phrases": [],
+            },
+            ensure_ascii=False,
+        )
 
         for idx in range(1, 11):
             t_num = 1 if idx % 2 == 1 else 2
@@ -171,47 +190,63 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
                 "review_json, capture_fingerprint) "
                 "VALUES (?, ?, ?, ?, ?, ?, 1200, 'graded', ?, 6.0, 6.5, 6.0, 6.0, ?, ?);",
                 (
-                    f"2026-10-{idx:02d}", f"task{t_num}", t_name,
+                    f"2026-10-{idx:02d}",
+                    f"task{t_num}",
+                    t_name,
                     "Summarize the information by selecting and reporting the main features.",
-                    writing_essay, 186 + idx, band, writing_review_json, f"stress-writing-{idx}"
+                    writing_essay,
+                    186 + idx,
+                    band,
+                    writing_review_json,
+                    f"stress-writing-{idx}",
                 ),
             )
 
         for idx in range(1, 11):
             day, band, title = f"2026-10-{10 + idx:02d}", 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
-            sess_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, "
-                "lr_score, gra_score, p_score, review_json) "
-                "VALUES (?, ?, 'graded', ?, ?, ?, 6.0, 6.5, ?);",
-                (day, title, band, band, band, speaking_review_json),
-            ).lastrowid)
+            sess_id = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, "
+                    "lr_score, gra_score, p_score, review_json) "
+                    "VALUES (?, ?, 'graded', ?, ?, ?, 6.0, 6.5, ?);",
+                    (day, title, band, band, band, speaking_review_json),
+                ).lastrowid
+            )
             conn.executemany(
                 "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "
                 "analysis_json) VALUES (?, ?, 1, ?, ?, ?);",
-                [(
-                    sess_id,
-                    p,
-                    f"Part {p} prompt for session {idx}",
-                    f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
-                    speaking_turn_json,
-                ) for p in (1, 2, 3)],
+                [
+                    (
+                        sess_id,
+                        p,
+                        f"Part {p} prompt for session {idx}",
+                        f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
+                        speaking_turn_json,
+                    )
+                    for p in (1, 2, 3)
+                ],
             )
 
         sample_blocks = json.dumps(
-            [{
-                "id": f"p{b}",
-                "label": chr(64 + b),
-                "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks and commuter habits.",
-            } for b in range(1, 5)],
+            [
+                {
+                    "id": f"p{b}",
+                    "label": chr(64 + b),
+                    "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks and commuter habits.",
+                }
+                for b in range(1, 5)
+            ],
             ensure_ascii=False,
         )
         sample_groups = json.dumps(
-            [{
-                "index": 0,
-                "title": "Questions 1–10",
-                "instructions": "Complete the notes below. Write ONE WORD ONLY.",
-                "question_numbers": list(range(1, 11)),
-            }],
+            [
+                {
+                    "index": 0,
+                    "title": "Questions 1–10",
+                    "instructions": "Complete the notes below. Write ONE WORD ONLY.",
+                    "question_numbers": list(range(1, 11)),
+                }
+            ],
             ensure_ascii=False,
         )
         q_rows: list[tuple[Any, ...]] = []
@@ -220,26 +255,41 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             skill = "listening" if idx <= 20 else "reading"
             s_idx = idx if idx <= 20 else idx - 20
             part_no = (s_idx % 4) + 1 if skill == "listening" else (s_idx % 3) + 1
-            test_name = f"剑{15 + (s_idx % 5)} Test {(s_idx % 4) + 1} {'Part' if skill == 'listening' else 'Passage'} {part_no}"
+            test_name = (
+                f"剑{15 + (s_idx % 5)} Test {(s_idx % 4) + 1} {'Part' if skill == 'listening' else 'Passage'} {part_no}"
+            )
             practiced_date = f"2026-{11 if idx <= 30 else 12:02d}-{idx if idx <= 30 else idx - 30:02d}"
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
-                "band_score, capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
-                (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
-            ).lastrowid)
+            log_id = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
+                    "band_score, capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
+                    (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
+                ).lastrowid
+            )
             if idx <= 20:
                 m_rows.append((log_id, part_no, f"Material Title for {test_name}", sample_blocks, sample_groups))
             for q in range(1, 51):
                 is_ok = 1 if (q % 4 != 0) else 0
                 err = "" if is_ok else error_types[(idx + q) % len(error_types)]
                 q_part = ((q - 1) % (4 if skill == "listening" else 3)) + 1
-                q_rows.append((
-                    log_id, q, q_part, "gap_fill" if q % 2 == 0 else "mcq",
-                    f"Question {q} stem regarding urban transit policy.",
-                    f"ans{q}" if is_ok else f"wrong{q}", f"ans{q}", is_ok, 1 if (is_ok and q % 11 == 0) else 0,
-                    err, err, "" if is_ok else f"Missed key paraphrase near item {q}.", 0,
-                    '{"block_id":"p1","quote":"sustainable urban transit networks"}',
-                ))
+                q_rows.append(
+                    (
+                        log_id,
+                        q,
+                        q_part,
+                        "gap_fill" if q % 2 == 0 else "mcq",
+                        f"Question {q} stem regarding urban transit policy.",
+                        f"ans{q}" if is_ok else f"wrong{q}",
+                        f"ans{q}",
+                        is_ok,
+                        1 if (is_ok and q % 11 == 0) else 0,
+                        err,
+                        err,
+                        "" if is_ok else f"Missed key paraphrase near item {q}.",
+                        0,
+                        '{"block_id":"p1","quote":"sustainable urban transit networks"}',
+                    )
+                )
 
         conn.executemany(
             "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, "
@@ -258,12 +308,21 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             term = f"collocation_{idx:03d}"
             sentence = f"Researchers emphasize that {term} significantly improves empirical accuracy in study {idx}."
             hs = sentence.index(term)
-            clip_rows.append((
-                term, sentence, hs, hs + len(term), f"Usage note for {term}" if idx % 3 == 0 else "",
-                f"学术搭配 #{idx}（用于高频替换与精准表达）", skills[idx % 4],
-                f"剑{15 + (idx % 5)} Test {(idx % 4) + 1} Passage {(idx % 3) + 1}",
-                f"https://ielts.koolearn.com/practice/{idx}", 1 if idx % 5 == 0 else 0, idx % 3,
-            ))
+            clip_rows.append(
+                (
+                    term,
+                    sentence,
+                    hs,
+                    hs + len(term),
+                    f"Usage note for {term}" if idx % 3 == 0 else "",
+                    f"学术搭配 #{idx}（用于高频替换与精准表达）",
+                    skills[idx % 4],
+                    f"剑{15 + (idx % 5)} Test {(idx % 4) + 1} Passage {(idx % 3) + 1}",
+                    f"https://ielts.koolearn.com/practice/{idx}",
+                    1 if idx % 5 == 0 else 0,
+                    idx % 3,
+                )
+            )
         conn.executemany(
             "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, "
             "meaning, skill, source_test, source_url, is_mastered, recall_streak) "
@@ -276,10 +335,16 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
         return {
             t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0])
             for t in (
-                "practice_logs", "question_items", "practice_materials", "writing_submissions",
-                "speaking_sessions", "speaking_turns", "study_clips",
+                "practice_logs",
+                "question_items",
+                "practice_materials",
+                "writing_submissions",
+                "speaking_sessions",
+                "speaking_turns",
+                "study_clips",
             )
         }
+
 
 class TestPerformanceStressFixtureBuilder:
     def test_sync_main_thread_mutation_analyzer_catches_sync_and_allows_offload(self) -> None:
@@ -322,23 +387,33 @@ class TestPerformanceStressFixtureBuilder:
         prod_sha_before = hashlib.sha256(prod_db.read_bytes()).hexdigest() if prod_db.is_file() else None
         counts = build_stress_sqlite_db(tmp_path / "stress_ielts.db")
         assert counts == {
-            "practice_logs": 40, "question_items": 2000, "study_clips": 500, "writing_submissions": 10,
-            "speaking_sessions": 10, "speaking_turns": 30, "practice_materials": 20,
+            "practice_logs": 40,
+            "question_items": 2000,
+            "study_clips": 500,
+            "writing_submissions": 10,
+            "speaking_sessions": 10,
+            "speaking_turns": 30,
+            "practice_materials": 20,
         }
         if prod_sha_before is not None:
             assert hashlib.sha256(prod_db.read_bytes()).hexdigest() == prod_sha_before
+
 
 class TestPhase2StaticPerformanceContracts:
     def test_views_have_zero_synchronous_main_thread_db_mutations(self) -> None:
         all_violations = [
             v
             for swift_file in sorted(VIEWS_DIR.rglob("*.swift"))
-            for v in find_sync_main_thread_db_mutations(swift_file.read_text(encoding="utf-8"), str(swift_file.relative_to(REPO_ROOT)))
+            for v in find_sync_main_thread_db_mutations(
+                swift_file.read_text(encoding="utf-8"), str(swift_file.relative_to(REPO_ROOT))
+            )
         ]
         assert not all_violations, "Found synchronous MainActor SQLite mutations:\n" + "\n".join(all_violations)
 
     def test_koolearn_webview_has_crash_recovery_weak_handler_and_isolated_progress(self) -> None:
-        code = strip_swift_comments_and_strings((APP_SOURCES / "Web" / "KoolearnWebView.swift").read_text(encoding="utf-8"))
+        code = strip_swift_comments_and_strings(
+            (APP_SOURCES / "Web" / "KoolearnWebView.swift").read_text(encoding="utf-8")
+        )
         for pat in (
             r"\bfunc\s+webViewWebContentProcessDidTerminate\s*\(",
             r"\bWKScriptMessageHandler\b",
@@ -351,7 +426,9 @@ class TestPhase2StaticPerformanceContracts:
 
         ctrl_match = re.search(r"\bclass\s+KoolearnWebController\b[^{]*\{", code)
         assert ctrl_match is not None
-        assert not re.search(r"@Published[^\n]*\bvar\s+estimatedProgress\b", extract_brace_block(code, ctrl_match.end() - 1))
+        assert not re.search(
+            r"@Published[^\n]*\bvar\s+estimatedProgress\b", extract_brace_block(code, ctrl_match.end() - 1)
+        )
 
     def test_writing_draft_paper_caches_inline_diffs_and_avoids_per_row_geometry_reader(self) -> None:
         for path in (
@@ -367,7 +444,10 @@ class TestPhase2StaticPerformanceContracts:
                 assert "ReviewInlineDiffBuilder.nsInlineDiff" not in body
 
     def test_review_hot_paths_have_no_uncached_regex_compilation(self) -> None:
-        for rel in ("app/Sources/Views/Review/ReviewHelpers.swift", "app/Sources/Views/Review/Components/SourceTextSurface.swift"):
+        for rel in (
+            "app/Sources/Views/Review/ReviewHelpers.swift",
+            "app/Sources/Views/Review/Components/SourceTextSurface.swift",
+        ):
             code = strip_swift_comments_and_strings((REPO_ROOT / rel).read_text(encoding="utf-8"))
             lines = code.splitlines()
             em = re.search(r"\bfunc\s+highlightedExcerpt\b[^{]*\{", code)
@@ -375,13 +455,19 @@ class TestPhase2StaticPerformanceContracts:
                 assert "NSRegularExpression(" not in extract_brace_block(code, em.end() - 1)
             for m in re.finditer(r"\bNSRegularExpression\s*\(", code):
                 line_no = line_number_at(code, m.start())
-                combined = "\n".join(lines[max(0, line_no - 4) : line_no]) + "\n" + "\n".join(_enclosing_brace_headers(code, m.start()))
+                combined = (
+                    "\n".join(lines[max(0, line_no - 4) : line_no])
+                    + "\n"
+                    + "\n".join(_enclosing_brace_headers(code, m.start()))
+                )
                 assert re.search(r"\bstatic\s+let\b|(?:RegexCache|regexCache|NSCache)", combined), (
                     f"{rel}:{line_no} constructs uncached NSRegularExpression on hot path"
                 )
 
     def test_koolearn_capture_bridge_avoids_reflow_storms_and_deduplicates_ipc(self) -> None:
-        code = strip_js_comments_and_strings((APP_SOURCES / "Web" / "KoolearnCaptureBridge.js").read_text(encoding="utf-8"))
+        code = strip_js_comments_and_strings(
+            (APP_SOURCES / "Web" / "KoolearnCaptureBridge.js").read_text(encoding="utf-8")
+        )
         assert len(re.findall(r"\.\s*innerText\b", code)) <= 3
         assert "MutationObserver" in code
         assert "clearTimeout" in code
@@ -395,38 +481,60 @@ class TestPhase2StaticPerformanceContracts:
         for token in ("sqlite3_reset", "sqlite3_clear_bindings", "deinit", "sqlite3_finalize"):
             assert token in code
         deinit_bodies = [extract_brace_block(code, m.end() - 1) for m in re.finditer(r"\bdeinit\s*\{", code)]
-        assert any(any(k in body or k in body.lower() for k in (
-            "sqlite3_finalize",
-            "finalize",
-            "close()",
-            "clearStatementCache",
-        )) for body in deinit_bodies)
+        assert any(
+            any(
+                k in body or k in body.lower()
+                for k in (
+                    "sqlite3_finalize",
+                    "finalize",
+                    "close()",
+                    "clearStatementCache",
+                )
+            )
+            for body in deinit_bodies
+        )
 
-        close_bodies = [extract_brace_block(code, m.end() - 1) for m in re.finditer(r"\bfunc\s+close\s*\(\s*\)\s*\{", code)]
+        close_bodies = [
+            extract_brace_block(code, m.end() - 1) for m in re.finditer(r"\bfunc\s+close\s*\(\s*\)\s*\{", code)
+        ]
         if close_bodies:
             assert any(
-                (cp := b.find("clearStatementCache") if "clearStatementCache" in b else b.find("sqlite3_finalize")) != -1
-                and (cl := b.find("sqlite3_close")) != -1 and cp < cl
+                (cp := b.find("clearStatementCache") if "clearStatementCache" in b else b.find("sqlite3_finalize"))
+                != -1
+                and (cl := b.find("sqlite3_close")) != -1
+                and cp < cl
                 for b in close_bodies
             )
         for pragma in (
-            "journal_mode", "synchronous", "temp_store", "cache_size", "mmap_size", "foreign_keys", "busy_timeout",
-            "data_version"
+            "journal_mode",
+            "synchronous",
+            "temp_store",
+            "cache_size",
+            "mmap_size",
+            "foreign_keys",
+            "busy_timeout",
+            "data_version",
         ):
             assert re.search(rf"PRAGMA\s+{pragma}\b", source, re.IGNORECASE), f"Missing PRAGMA {pragma}"
         assert len(re.findall(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS", source, re.IGNORECASE)) >= 10
 
     def test_shell_dashboard_and_reicon_perf_hardening(self) -> None:
-        ctrl_code = strip_swift_comments_and_strings((APP_SOURCES / "App" / "WorkbenchController.swift").read_text(encoding="utf-8"))
+        ctrl_code = strip_swift_comments_and_strings(
+            (APP_SOURCES / "App" / "WorkbenchController.swift").read_text(encoding="utf-8")
+        )
         assert "WorkbenchToastStore" in ctrl_code and "WorkbenchDashboardStore" in ctrl_code
         charts_src = (VIEWS_DIR / "Dashboard" / "DashboardCharts.swift").read_text(encoding="utf-8")
         assert "DashboardPreparedModel" in strip_swift_comments_and_strings(charts_src)
-        reicon_code = strip_swift_comments_and_strings((VIEWS_DIR / "DesignSystem" / "Reicon.swift").read_text(encoding="utf-8"))
+        reicon_code = strip_swift_comments_and_strings(
+            (VIEWS_DIR / "DesignSystem" / "Reicon.swift").read_text(encoding="utf-8")
+        )
         assert re.search(r"scaledCGPath|scaledPathCache|ScaledPathKey", reicon_code)
 
     def test_koolearn_purifier_title_num_placeholder_no_phantom_bar(self) -> None:
         purifier_src = (APP_SOURCES / "Web" / "KoolearnPurifier.swift").read_text(encoding="utf-8")
-        place = re.search(r'html\.ielts-wb-pure\s+\[class\*="style_title-num-place__"\]\s*\{([^}]*)\}', purifier_src, re.DOTALL)
+        place = re.search(
+            r'html\.ielts-wb-pure\s+\[class\*="style_title-num-place__"\]\s*\{([^}]*)\}', purifier_src, re.DOTALL
+        )
         assert place is not None
         p_body = place.group(1)
         assert re.search(r"background\s*:\s*transparent\s*!important", p_body)
@@ -442,6 +550,7 @@ class TestPhase2StaticPerformanceContracts:
         assert re.search(r"position\s*:\s*fixed\s*!important", bar.group(1))
         assert re.search(r"bottom\s*:\s*0\s*!important", bar.group(1))
 
+
 class TestPhase2QuantitativeBenchmarks:
     def test_cli_bench_achieves_target_speedups_and_zero_concurrency_errors(self, tmp_path: Path) -> None:
         stress_db = tmp_path / "bench_stress.db"
@@ -449,7 +558,9 @@ class TestPhase2QuantitativeBenchmarks:
         assert counts["study_clips"] == 500 and counts["question_items"] == 2000
 
         res = run_cli_raw(["bench", "--db", str(stress_db), "--iterations", "50"], db_path=stress_db, timeout=60.0)
-        assert res.returncode == 0, f"ielts-cli bench failed (rc={res.returncode}):\nstdout: {res.stdout}\nstderr: {res.stderr}"
+        assert res.returncode == 0, (
+            f"ielts-cli bench failed (rc={res.returncode}):\nstdout: {res.stdout}\nstderr: {res.stderr}"
+        )
         payload = json.loads(res.stdout)
         assert payload.get("external_cache_invalidation_verified") is True
 

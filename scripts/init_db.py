@@ -343,22 +343,46 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_logs_date_id", "practice_logs(practiced_date DESC, id DESC)", False),
     ("idx_logs_capture_fingerprint", "practice_logs(capture_fingerprint)", False),
     ("idx_logs_status_skill_date", "practice_logs(attempt_status, skill, practiced_date DESC, id DESC)", False),
-    ("idx_logs_active_canonical", "practice_logs(skill, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
+    (
+        "idx_logs_active_canonical",
+        "practice_logs(skill, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'",
+        True,
+    ),
     ("idx_writing_capture_fingerprint", "writing_submissions(capture_fingerprint)", False),
     ("idx_writing_date_id", "writing_submissions(practiced_date DESC, id DESC)", False),
-    ("idx_writing_status_task", "writing_submissions(status, task_type, band_overall, tr_score, cc_score, lr_score, gra_score)", False),
+    (
+        "idx_writing_status_task",
+        "writing_submissions(status, task_type, band_overall, tr_score, cc_score, lr_score, gra_score)",
+        False,
+    ),
     ("idx_writing_status_active_date", "writing_submissions(attempt_status, practiced_date DESC, id DESC)", False),
-    ("idx_writing_active_canonical", "writing_submissions(task_type, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
+    (
+        "idx_writing_active_canonical",
+        "writing_submissions(task_type, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'",
+        True,
+    ),
     ("idx_speaking_date_id", "speaking_sessions(practiced_date DESC, id DESC)", False),
     ("idx_speaking_capture_fingerprint", "speaking_sessions(capture_fingerprint)", False),
     ("idx_speaking_status_date_id", "speaking_sessions(status, practiced_date DESC, id DESC)", False),
     ("idx_speaking_status_active_date", "speaking_sessions(attempt_status, practiced_date DESC, id DESC)", False),
-    ("idx_speaking_active_canonical", "speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
+    (
+        "idx_speaking_active_canonical",
+        "speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'",
+        True,
+    ),
     ("idx_sturns_session", "speaking_turns(session_id, part, turn_order)", False),
-    ("idx_sturns_session_qkey_uniq", "speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != ''", True),
+    (
+        "idx_sturns_session_qkey_uniq",
+        "speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != ''",
+        True,
+    ),
     ("idx_question_items_log_qnum", "question_items(log_id, q_num)", True),
     ("idx_qitems_log_part_qnum", "question_items(log_id, part, q_num, is_correct)", False),
-    ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1", False),
+    (
+        "idx_qitems_wrong_or_guessed_cover",
+        "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1",
+        False,
+    ),
     ("idx_clips_mastered_date", "study_clips(is_mastered, created_at DESC, id DESC)", False),
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", False),
     ("idx_clips_skill_source", "study_clips(skill, source_test)", False),
@@ -391,8 +415,16 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", False),
     ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", False),
     ("idx_review_drills_log", "review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL", False),
-    ("idx_review_drills_writing", "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL", False),
-    ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", False),
+    (
+        "idx_review_drills_writing",
+        "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL",
+        False,
+    ),
+    (
+        "idx_review_drills_speaking",
+        "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL",
+        False,
+    ),
     ("idx_review_drills_qitem", "review_drills(question_item_id) WHERE question_item_id IS NOT NULL", False),
     ("idx_review_drills_sturn", "review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL", False),
 )
@@ -527,7 +559,9 @@ def _merge_duplicate_speaking_turns(conn: sqlite3.Connection) -> None:
             for idx in (6, 9, 14):
                 if keeper[idx] is None and dup[idx] is not None:
                     keeper[idx] = dup[idx]
-            conn.execute("UPDATE review_drills SET speaking_turn_id = ? WHERE speaking_turn_id = ?;", (keeper_id, dup_id))
+            conn.execute(
+                "UPDATE review_drills SET speaking_turn_id = ? WHERE speaking_turn_id = ?;", (keeper_id, dup_id)
+            )
             conn.execute("DELETE FROM speaking_turns WHERE id = ?;", (dup_id,))
 
         conn.execute(
@@ -540,8 +574,18 @@ def _merge_duplicate_speaking_turns(conn: sqlite3.Connection) -> None:
             WHERE id = ?;
             """,
             (
-                keeper[3], keeper[4], keeper[5], keeper[6], keeper[7], keeper[8],
-                keeper[9], keeper[10], keeper[11], keeper[12], keeper[13], keeper[14],
+                keeper[3],
+                keeper[4],
+                keeper[5],
+                keeper[6],
+                keeper[7],
+                keeper[8],
+                keeper[9],
+                keeper[10],
+                keeper[11],
+                keeper[12],
+                keeper[13],
+                keeper[14],
                 keeper_id,
             ),
         )
@@ -714,7 +758,9 @@ def init_db(db_path: Path | None = None) -> Path:
             added_cols = _apply_v12_to_v13_column_upgrades(conn)
             if (0 < tx_uv < 1300) or added_cols:
                 _merge_duplicate_speaking_turns(conn)
-                conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
+                conn.execute(
+                    "UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);"
+                )
             _apply_v14_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:

@@ -17,6 +17,7 @@ MAIN_WINDOW_SWIFT = APP_SOURCES / "App" / "MainWindowView.swift"
 WORKBENCH_CONTROLLER_SWIFT = APP_SOURCES / "App" / "WorkbenchController.swift"
 LISTEN_PRACTICE_URL = "https://liuxue.koolearn.com/ielts/practice/listen/"
 
+
 def _run_login_harness(
     *,
     page_url: str = LISTEN_PRACTICE_URL,
@@ -46,17 +47,22 @@ def _run_login_harness(
     out["intervalDelays"] = [d["delay"] for d in out["intervalDelays"]]
     return out
 
+
 def _checkpoint(name: str) -> dict[str, Any]:
     return {"type": "checkpoint", "name": name}
+
 
 def _fetch(url: str, body: Any, **kw: Any) -> dict[str, Any]:
     return {"type": "fetch", "url": url, "body": body, **kw}
 
+
 def _xhr(url: str, body: Any, **kw: Any) -> dict[str, Any]:
     return {"type": "xhr", "url": url, "body": body, **kw}
 
+
 def _mutate_html(html: str, added_class: str, **kw: Any) -> dict[str, Any]:
     return {"type": "mutateHtml", "html": html, "addedClass": added_class, **kw}
+
 
 SSR_PRACTICE_HTML = (
     '<div class="style_header-wrap__Wdsd5"><div class="style_login-box__wP3Bh">'
@@ -81,6 +87,7 @@ HYDRATED_PRACTICE_LOGGED_OUT_HTML = (
     '<div class="style_user-panel__ZBg3n style_user-panel-logout__asTUS">'
     '<button class="ant-btn user-login-btn">立即登录</button></div></div>'
 )
+
 
 class TestBridgeLoginStateDetection:
     def test_ssr_initial_login_button_with_placeholder_hydrates_to_logged_in_without_false_logout(
@@ -524,6 +531,7 @@ class TestBridgeLoginStateDetection:
             assert after["lastMessage"]["logged_in"] is False
             assert after["lastMessage"]["confidence"] == "authoritative"
             assert after["cachedNetworkCount"] == 0
+
 
 class TestSwiftLoginStateContracts:
     def test_webview_registers_weak_login_message_handler_and_cookie_observer_with_zero_cookie_reads(

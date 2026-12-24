@@ -47,11 +47,19 @@ DEFAULT_APPEARANCES: tuple[str, ...] = ("light", "dark")
 BATCH_SCENES: tuple[str, ...] = (
     "dashboard",
     "settings",
-    "review-listening", "review-listening-cards",
-    "review-reading", "review-reading-cards",
-    "review-writing", "review-speaking",
-    "clips", "clips-hover", "clips-sprint", "clips-sprint-revealed",
-    "menu-debug", "menu-clips-scope", "menu-practice-more",
+    "review-listening",
+    "review-listening-cards",
+    "review-reading",
+    "review-reading-cards",
+    "review-writing",
+    "review-speaking",
+    "clips",
+    "clips-hover",
+    "clips-sprint",
+    "clips-sprint-revealed",
+    "menu-debug",
+    "menu-clips-scope",
+    "menu-practice-more",
 )
 LIVE_SCENES: tuple[str, ...] = ("practice", "capture-sheet", "clip-popover")
 ALL_SCENES: tuple[str, ...] = (BATCH_SCENES[0], *LIVE_SCENES, *BATCH_SCENES[1:])
@@ -84,9 +92,19 @@ _LIVE_SCENE_ENV: dict[str, dict[str, str]] = {
     "clips-hover": {"IELTS_INITIAL_TAB": "clips"},
     "clips-sprint": {"IELTS_INITIAL_TAB": "clips", "IELTS_INITIAL_CLIPS_SPRINT": "1"},
     "clips-sprint-revealed": {"IELTS_INITIAL_TAB": "clips", "IELTS_INITIAL_CLIPS_SPRINT": "1"},
-    "menu-debug": {"IELTS_INITIAL_TAB": "review", "IELTS_INITIAL_REVIEW": "listening", "IELTS_MENU_DEBUG": "1", "IELTS_INITIAL_MENU_DEBUG": "1"},
+    "menu-debug": {
+        "IELTS_INITIAL_TAB": "review",
+        "IELTS_INITIAL_REVIEW": "listening",
+        "IELTS_MENU_DEBUG": "1",
+        "IELTS_INITIAL_MENU_DEBUG": "1",
+    },
     "menu-clips-scope": {"IELTS_INITIAL_TAB": "clips", "IELTS_MENU_DEBUG": "1", "IELTS_INITIAL_MENU_DEBUG": "1"},
-    "menu-practice-more": {"IELTS_INITIAL_TAB": "practice", "IELTS_PURE_MODE": "1", "IELTS_MENU_DEBUG": "1", "IELTS_INITIAL_MENU_DEBUG": "1"},
+    "menu-practice-more": {
+        "IELTS_INITIAL_TAB": "practice",
+        "IELTS_PURE_MODE": "1",
+        "IELTS_MENU_DEBUG": "1",
+        "IELTS_INITIAL_MENU_DEBUG": "1",
+    },
 }
 
 _PART2_CUE_BULLETS: tuple[str, ...] = (
@@ -96,6 +114,7 @@ _PART2_CUE_BULLETS: tuple[str, ...] = (
     "- what features make it useful in daily life",
     "- and explain how it has made your life or studies easier",
 )
+
 
 @dataclass
 class CaptureRecord:
@@ -113,9 +132,11 @@ class CaptureRecord:
     error_category: str = ""
     pixel_stddev: float | None = None
 
+
 def default_ui_capture_dir(now: datetime | None = None) -> Path:
     ts = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
     return (REPO_ROOT / "artifacts" / f"{ts}-ui-capture").resolve()
+
 
 def parse_size(raw: str) -> tuple[int, int]:
     cleaned = raw.strip().lower()
@@ -126,6 +147,7 @@ def parse_size(raw: str) -> tuple[int, int]:
         raise ValueError(f"Window size too small: {width}x{height} (minimum 640x480)")
     return width, height
 
+
 def parse_png_dimensions(path: Path) -> tuple[int, int]:
     header = path.read_bytes()[:24]
     if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
@@ -133,12 +155,14 @@ def parse_png_dimensions(path: Path) -> tuple[int, int]:
     width, height = struct.unpack(">II", header[16:24])
     return int(width), int(height)
 
+
 def _paeth_predictor(a: int, b: int, c: int) -> int:
     p = a + b - c
     pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
     if pa <= pb and pa <= pc:
         return a
     return b if pb <= pc else c
+
 
 def _channel_max_stddev(channels: list[list[int]]) -> float:
     max_std = 0.0
@@ -150,6 +174,7 @@ def _channel_max_stddev(channels: list[list[int]]) -> float:
         var = sum((v - mean) ** 2 for v in vals) / n
         max_std = max(max_std, math.sqrt(var))
     return max_std
+
 
 def _decode_bmp_stddev(bmp_bytes: bytes) -> float | None:
     if len(bmp_bytes) < 54 or bmp_bytes[:2] != b"BM":
@@ -177,6 +202,7 @@ def _decode_bmp_stddev(bmp_bytes: bytes) -> float | None:
             r_vals.append(bmp_bytes[idx + 2])
     return _channel_max_stddev([r_vals, g_vals, b_vals])
 
+
 def _decode_png_stddev_pure_python(raw: bytes) -> float:
     if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("Invalid PNG header")
@@ -197,7 +223,9 @@ def _decode_png_stddev_pure_python(raw: bytes) -> float:
     if width <= 0 or height <= 0 or not idat_parts:
         raise ValueError("PNG missing IHDR or IDAT")
     if bit_depth != 8 or interlace != 0 or color_type not in (0, 2, 4, 6):
-        raise ValueError(f"Unsupported PNG format for pure-Python decoder (depth={bit_depth}, color={color_type}, interlace={interlace})")
+        raise ValueError(
+            f"Unsupported PNG format for pure-Python decoder (depth={bit_depth}, color={color_type}, interlace={interlace})"
+        )
 
     bpp = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
     row_bytes = width * bpp
@@ -244,6 +272,7 @@ def _decode_png_stddev_pure_python(raw: bytes) -> float:
         prev_row = cur
     return _channel_max_stddev(channels)
 
+
 def compute_png_pixel_stddev(path: Path) -> float:
     width, height = parse_png_dimensions(path)
     if width * height > 65536 and sys.platform == "darwin" and Path("/usr/bin/sips").is_file():
@@ -251,7 +280,9 @@ def compute_png_pixel_stddev(path: Path) -> float:
             bmp_out = Path(td) / "thumb.bmp"
             res = subprocess.run(
                 ["/usr/bin/sips", "-z", "64", "64", "-s", "format", "bmp", str(path), "--out", str(bmp_out)],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True,
+                text=True,
+                timeout=10,
             )
             if res.returncode == 0 and bmp_out.is_file():
                 std = _decode_bmp_stddev(bmp_out.read_bytes())
@@ -259,9 +290,11 @@ def compute_png_pixel_stddev(path: Path) -> float:
                     return round(std, 3)
     return round(_decode_png_stddev_pure_python(path.read_bytes()), 3)
 
+
 def check_png_blank_frame(path: Path, *, min_stddev: float = DEFAULT_MIN_PIXEL_STDDEV) -> tuple[bool, float]:
     stddev = compute_png_pixel_stddev(path)
     return (stddev < min_stddev), stddev
+
 
 def resolve_app_binary(
     explicit: Path | None = None,
@@ -277,6 +310,7 @@ def resolve_app_binary(
         allow_stale=allow_stale,
     )
 
+
 def _clone_directory_isolated(src: Path, dst: Path) -> None:
     if not src.is_dir():
         return
@@ -286,9 +320,11 @@ def _clone_directory_isolated(src: Path, dst: Path) -> None:
             return
     shutil.copytree(src, dst, dirs_exist_ok=True)
 
+
 def _enrich_part2_cue_card(question_text: str) -> str:
     trimmed = question_text.strip()
     return trimmed if (not trimmed or "\n" in trimmed) else "\n".join([trimmed, *_PART2_CUE_BULLETS])
+
 
 def seed_speaking_session(
     db_path: Path,
@@ -318,9 +354,16 @@ def seed_speaking_session(
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
-                    sample["practiced_date"], sample["topic_title"], sample.get("part_scope", "full"),
-                    sample.get("status", "graded"), band,
-                    scores["fc"], scores["lr"], scores["gra"], scores["p"], review_json,
+                    sample["practiced_date"],
+                    sample["topic_title"],
+                    sample.get("part_scope", "full"),
+                    sample.get("status", "graded"),
+                    band,
+                    scores["fc"],
+                    scores["lr"],
+                    scores["gra"],
+                    scores["p"],
+                    review_json,
                 ),
             ).lastrowid
         )
@@ -335,8 +378,12 @@ def seed_speaking_session(
             """,
             [
                 (
-                    session_id, int(t["part"]), int(t["turn_order"]),
-                    _enrich_part2_cue_card(str(t["examiner_question"])) if int(t["part"]) == 2 else str(t["examiner_question"]),
+                    session_id,
+                    int(t["part"]),
+                    int(t["turn_order"]),
+                    _enrich_part2_cue_card(str(t["examiner_question"]))
+                    if int(t["part"]) == 2
+                    else str(t["examiner_question"]),
                     str(t["user_transcript"]),
                     json.dumps(t["analysis"], ensure_ascii=False, separators=(",", ":")) if t.get("analysis") else "",
                     str(t.get("model_answer_text", "")),
@@ -347,6 +394,7 @@ def seed_speaking_session(
 
         conn.commit()
         return {"seeded": True, "speaking_session_id": session_id, "turns_inserted": len(turns)}
+
 
 def prepare_isolated_visual_db(
     work_dir: Path,
@@ -370,7 +418,14 @@ def prepare_isolated_visual_db(
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
     else:
         env = {**os.environ, "IELTS_DB_PATH": str(temp_db)}
-        res = subprocess.run([sys.executable, str(INIT_DB_SCRIPT)], env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
+        res = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT)],
+            env=env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
         if res.returncode != 0:
             raise RuntimeError(f"Failed to initialize fallback temp DB via init_db.py:\n{res.stdout}\n{res.stderr}")
 
@@ -383,7 +438,9 @@ def prepare_isolated_visual_db(
     with closing(sqlite3.connect(str(temp_db), timeout=5.0)) as conn:
         tables = [
             row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';").fetchall()
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+            ).fetchall()
         ]
         counts = {t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0]) for t in sorted(tables)}
 
@@ -395,10 +452,12 @@ def prepare_isolated_visual_db(
         "table_counts": counts,
     }
 
+
 def _base_capture_env(db_path: Path, appearance: str, size: str) -> dict[str, str]:
     env = strip_stale_app_env()
     env.update({"IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": appearance, "IELTS_CAPTURE_SIZE": size})
     return env
+
 
 def build_batch_env(
     *,
@@ -418,6 +477,7 @@ def build_batch_env(
         env["IELTS_PREVIEW_CAPTURE_FIXTURE"] = str(capture_fixture)
     return env
 
+
 def build_live_env(
     *,
     db_path: Path,
@@ -435,13 +495,18 @@ def build_live_env(
         env["IELTS_PREVIEW_CAPTURE_FIXTURE"] = str(capture_fixture)
     return env
 
+
 def _classify_screencapture_failure(stderr_text: str, *, screen_capture_access: bool) -> str:
     if not screen_capture_access:
         return ERR_PERMISSION_DENIED
     lowered = (stderr_text or "").lower()
-    if any(tok in lowered for tok in ("not permitted", "permission denied", "screen recording", "tcc", "authorization", "denied")):
+    if any(
+        tok in lowered
+        for tok in ("not permitted", "permission denied", "screen recording", "tcc", "authorization", "denied")
+    ):
         return ERR_PERMISSION_DENIED
     return ERR_SCREENCAPTURE_FAILED
+
 
 def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]:
     result: dict[str, Any] = {
@@ -466,7 +531,9 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
     try:
         res = subprocess.run(
             ["/usr/bin/swift", str(probe_script), "--preflight"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
     except Exception as exc:
         result["category"] = ERR_SCREENCAPTURE_FAILED
@@ -491,14 +558,16 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
     on_console = bool(info.get("on_console", False))
     screen_locked = bool(info.get("screen_locked", False))
     onscreen_count = int(info.get("onscreen_window_count", 0) or 0)
-    result.update({
-        "screen_capture_access": has_access,
-        "has_display": has_display,
-        "gui_session": gui_session,
-        "on_console": on_console,
-        "screen_locked": screen_locked,
-        "onscreen_window_count": onscreen_count,
-    })
+    result.update(
+        {
+            "screen_capture_access": has_access,
+            "has_display": has_display,
+            "gui_session": gui_session,
+            "on_console": on_console,
+            "screen_locked": screen_locked,
+            "onscreen_window_count": onscreen_count,
+        }
+    )
 
     if not has_access:
         result["category"] = ERR_PERMISSION_DENIED
@@ -510,12 +579,16 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
 
     if screen_locked:
         result["category"] = ERR_SCREENCAPTURE_FAILED
-        result["reason"] = "GUI session screen is locked (CGSSessionScreenIsLocked=true); screencapture cannot capture live windows."
+        result["reason"] = (
+            "GUI session screen is locked (CGSSessionScreenIsLocked=true); screencapture cannot capture live windows."
+        )
         return result
 
     if not has_display or not gui_session:
         result["category"] = ERR_SCREENCAPTURE_FAILED
-        result["reason"] = f"No active GUI display/window-server session available (has_display={has_display}, gui_session={gui_session})."
+        result["reason"] = (
+            f"No active GUI display/window-server session available (has_display={has_display}, gui_session={gui_session})."
+        )
         return result
 
     probe_png = temp_dir / "preflight_probe.png"
@@ -523,15 +596,16 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
     try:
         sc = subprocess.run(
             [str(screencapture_bin), "-x", "-R", "0,0,1,1", str(probe_png)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         if sc.returncode != 0 or not probe_png.is_file():
             err_text = (sc.stderr or sc.stdout or "").strip()
             cat = _classify_screencapture_failure(err_text, screen_capture_access=has_access)
             result["category"] = cat
-            result["reason"] = (
-                f"Pre-flight screencapture probe failed (exit={sc.returncode})"
-                + (f": {err_text}" if err_text else ": could not create image from display/rect.")
+            result["reason"] = f"Pre-flight screencapture probe failed (exit={sc.returncode})" + (
+                f": {err_text}" if err_text else ": could not create image from display/rect."
             )
             return result
         try:
@@ -551,6 +625,7 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
     result["screencapture_probe_ok"] = True
     return result
 
+
 def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> dict[str, Any]:
     cmd = ["/usr/bin/swift", str(probe_script), str(pid), *(["--activate"] if activate else [])]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -560,6 +635,7 @@ def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> d
         return json.loads(res.stdout.strip() or "{}")
     except json.JSONDecodeError:
         return {"screen_capture_access": False, "windows": [], "raw": res.stdout.strip()}
+
 
 def _wait_for_app_windows(
     probe_script: Path,
@@ -579,6 +655,7 @@ def _wait_for_app_windows(
             return last_access, windows
         time.sleep(0.25)
     return last_access, []
+
 
 def run_batch_capture(
     *,
@@ -601,19 +678,31 @@ def run_batch_capture(
     for scene in scenes:
         (subdir / f"{scene}.png").unlink(missing_ok=True)
     env = build_batch_env(
-        db_path=db_path, capture_dir=subdir, appearance=appearance, size=size,
-        scenes=scenes, capture_fixture=capture_fixture,
+        db_path=db_path,
+        capture_dir=subdir,
+        appearance=appearance,
+        size=size,
+        scenes=scenes,
+        capture_fixture=capture_fixture,
     )
 
     def _rec(scene: str, status: str, elapsed_ms: int, **kw: Any) -> CaptureRecord:
         return CaptureRecord(
-            scene=scene, appearance=appearance, size=size, mode="batch",
-            path=str(subdir / f"{scene}.png"), status=status, elapsed_ms=elapsed_ms, **kw,
+            scene=scene,
+            appearance=appearance,
+            size=size,
+            mode="batch",
+            path=str(subdir / f"{scene}.png"),
+            status=status,
+            elapsed_ms=elapsed_ms,
+            **kw,
         )
 
     started = time.monotonic()
     try:
-        proc = subprocess.run([str(binary_path)], env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=timeout_sec)
+        proc = subprocess.run(
+            [str(binary_path)], env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=timeout_sec
+        )
     except subprocess.TimeoutExpired:
         elapsed_ms = int((time.monotonic() - started) * 1000)
         msg = (
@@ -634,20 +723,38 @@ def run_batch_capture(
                 if is_blank:
                     records.append(
                         _rec(
-                            scene, ERR_BLANK_FRAME, elapsed_ms,
-                            pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size,
-                            pixel_stddev=stddev, error_category=ERR_BLANK_FRAME,
+                            scene,
+                            ERR_BLANK_FRAME,
+                            elapsed_ms,
+                            pixel_width=pw,
+                            pixel_height=ph,
+                            file_bytes=png_path.stat().st_size,
+                            pixel_stddev=stddev,
+                            error_category=ERR_BLANK_FRAME,
                             error=f"[{ERR_BLANK_FRAME}] Captured PNG appears blank/solid (pixel_stddev={stddev:.3f} < {DEFAULT_MIN_PIXEL_STDDEV}).",
                         )
                     )
                 else:
-                    records.append(_rec(scene, "ok", elapsed_ms, pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size, pixel_stddev=stddev))
+                    records.append(
+                        _rec(
+                            scene,
+                            "ok",
+                            elapsed_ms,
+                            pixel_width=pw,
+                            pixel_height=ph,
+                            file_bytes=png_path.stat().st_size,
+                            pixel_stddev=stddev,
+                        )
+                    )
             except ValueError as exc:
                 records.append(_rec(scene, "error", elapsed_ms, error=str(exc), error_category="invalid_png"))
         else:
-            msg = f"Expected PNG not produced by batch run (exit={proc.returncode})." + (f" Output: {err_tail}" if err_tail else "")
+            msg = f"Expected PNG not produced by batch run (exit={proc.returncode})." + (
+                f" Output: {err_tail}" if err_tail else ""
+            )
             records.append(_rec(scene, "missing", elapsed_ms, error=msg.strip(), error_category="missing"))
     return records
+
 
 def run_live_scene_capture(
     *,
@@ -664,16 +771,26 @@ def run_live_scene_capture(
     subdir.mkdir(parents=True, exist_ok=True)
     out_png = subdir / f"{scene}.png"
     out_png.unlink(missing_ok=True)
-    env = build_live_env(db_path=db_path, appearance=appearance, size=size, scene=scene, capture_fixture=capture_fixture)
+    env = build_live_env(
+        db_path=db_path, appearance=appearance, size=size, scene=scene, capture_fixture=capture_fixture
+    )
     started = time.monotonic()
 
     def _rec(status: str, **kw: Any) -> CaptureRecord:
         return CaptureRecord(
-            scene=scene, appearance=appearance, size=size, mode="live", path=str(out_png),
-            status=status, elapsed_ms=int((time.monotonic() - started) * 1000), **kw,
+            scene=scene,
+            appearance=appearance,
+            size=size,
+            mode="live",
+            path=str(out_png),
+            status=status,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            **kw,
         )
 
-    proc = subprocess.Popen([str(binary_path)], env=env, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(
+        [str(binary_path)], env=env, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
     try:
         has_access, windows = _wait_for_app_windows(probe_script, proc, timeout_sec=12.0)
         if not windows:
@@ -719,7 +836,13 @@ def run_live_scene_capture(
             min_y = min(int(w["y"]) for w in live_windows)
             max_x = max(int(w["x"]) + int(w["w"]) for w in live_windows)
             max_y = max(int(w["y"]) + int(w["h"]) for w in live_windows)
-            sc_cmd = ["/usr/sbin/screencapture", "-x", "-R", f"{min_x},{min_y},{max_x - min_x},{max_y - min_y}", str(out_png)]
+            sc_cmd = [
+                "/usr/sbin/screencapture",
+                "-x",
+                "-R",
+                f"{min_x},{min_y},{max_x - min_x},{max_y - min_y}",
+                str(out_png),
+            ]
         else:
             sc_cmd = single_cmd
 
@@ -750,8 +873,11 @@ def run_live_scene_capture(
         if is_blank:
             return _rec(
                 ERR_BLANK_FRAME,
-                pixel_width=pw, pixel_height=ph, file_bytes=out_png.stat().st_size,
-                pixel_stddev=stddev, error_category=ERR_BLANK_FRAME,
+                pixel_width=pw,
+                pixel_height=ph,
+                file_bytes=out_png.stat().st_size,
+                pixel_stddev=stddev,
+                error_category=ERR_BLANK_FRAME,
                 error=f"[{ERR_BLANK_FRAME}] Captured PNG appears blank/solid (pixel_stddev={stddev:.3f} < {DEFAULT_MIN_PIXEL_STDDEV}).",
             )
         return _rec("ok", pixel_width=pw, pixel_height=ph, file_bytes=out_png.stat().st_size, pixel_stddev=stddev)
@@ -764,6 +890,7 @@ def run_live_scene_capture(
                 proc.kill()
                 proc.wait(timeout=2.0)
 
+
 def _parse_csv_choice(raw: str, allowed: tuple[str, ...], *, allow_all: bool = False) -> list[str]:
     tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
     if allow_all and (not tokens or tokens == ["all"]):
@@ -772,6 +899,7 @@ def _parse_csv_choice(raw: str, allowed: tuple[str, ...], *, allow_all: bool = F
     if invalid:
         raise ValueError(f"Unsupported value(s) {invalid}; expected subset of {list(allowed)}")
     return list(dict.fromkeys(tokens))
+
 
 def resolve_mode_scenes(raw_scenes: str, mode: str) -> tuple[list[str], list[str], list[str]]:
     tokens = [tok.strip().lower() for tok in raw_scenes.split(",") if tok.strip()]
@@ -796,25 +924,89 @@ def resolve_mode_scenes(raw_scenes: str, mode: str) -> tuple[list[str], list[str
     live_scenes = [s for s in scenes if s in LIVE_SCENES]
     return scenes, batch_scenes, live_scenes
 
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Capture deterministic light/dark visual acceptance screenshots for IELTS Workbench.")
-    parser.add_argument("--out-dir", type=Path, default=None, help="Output directory for PNGs + manifest.json (default: artifacts/<timestamp>-ui-capture)")
-    parser.add_argument("--sizes", default=",".join(DEFAULT_SIZES), help="Comma-separated window sizes (default: 1280x820,1024x680)")
-    parser.add_argument("--appearances", default=",".join(DEFAULT_APPEARANCES), help="Comma-separated appearances: light,dark (default: light,dark)")
-    parser.add_argument("--scenes", default="all", help=f"Comma-separated scenes or 'all' (available: {','.join(ALL_SCENES)})")
-    parser.add_argument("--mode", choices=("auto", "batch", "live"), default="auto", help="Capture mode: 'auto' (batch native + live web), 'batch', or 'live'.")
-    parser.add_argument("--binary", type=Path, default=None, help="Explicit path to IELTSWorkbench executable or .app bundle")
-    parser.add_argument("--source-db", type=Path, default=DEFAULT_SOURCE_DB, help=f"Source SQLite DB to clone read-only (default: {DEFAULT_SOURCE_DB})")
-    parser.add_argument("--speaking-fixture", type=Path, default=DEFAULT_SPEAKING_FIXTURE, help=f"Speaking session JSON fixture (default: {DEFAULT_SPEAKING_FIXTURE})")
-    parser.add_argument("--capture-fixture", type=Path, default=DEFAULT_CAPTURE_FIXTURE, help=f"CaptureSheet JSON fixture (default: {DEFAULT_CAPTURE_FIXTURE})")
-    parser.add_argument("--force-seed-speaking", action="store_true", help="Insert fixture Speaking session even if source DB already has speaking_sessions")
-    parser.add_argument("--practice-settle", type=float, default=3.5, help="Seconds to wait for WKWebView + Purifier in live practice scene (default: 3.5)")
-    parser.add_argument("--live-settle", type=float, default=1.5, help="Seconds to wait for non-practice live scenes (default: 1.5)")
-    parser.add_argument("--batch-timeout", type=float, default=60.0, help="Timeout seconds per (appearance, size) batch invocation (default: 60)")
+    parser = argparse.ArgumentParser(
+        description="Capture deterministic light/dark visual acceptance screenshots for IELTS Workbench."
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Output directory for PNGs + manifest.json (default: artifacts/<timestamp>-ui-capture)",
+    )
+    parser.add_argument(
+        "--sizes", default=",".join(DEFAULT_SIZES), help="Comma-separated window sizes (default: 1280x820,1024x680)"
+    )
+    parser.add_argument(
+        "--appearances",
+        default=",".join(DEFAULT_APPEARANCES),
+        help="Comma-separated appearances: light,dark (default: light,dark)",
+    )
+    parser.add_argument(
+        "--scenes", default="all", help=f"Comma-separated scenes or 'all' (available: {','.join(ALL_SCENES)})"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "batch", "live"),
+        default="auto",
+        help="Capture mode: 'auto' (batch native + live web), 'batch', or 'live'.",
+    )
+    parser.add_argument(
+        "--binary", type=Path, default=None, help="Explicit path to IELTSWorkbench executable or .app bundle"
+    )
+    parser.add_argument(
+        "--source-db",
+        type=Path,
+        default=DEFAULT_SOURCE_DB,
+        help=f"Source SQLite DB to clone read-only (default: {DEFAULT_SOURCE_DB})",
+    )
+    parser.add_argument(
+        "--speaking-fixture",
+        type=Path,
+        default=DEFAULT_SPEAKING_FIXTURE,
+        help=f"Speaking session JSON fixture (default: {DEFAULT_SPEAKING_FIXTURE})",
+    )
+    parser.add_argument(
+        "--capture-fixture",
+        type=Path,
+        default=DEFAULT_CAPTURE_FIXTURE,
+        help=f"CaptureSheet JSON fixture (default: {DEFAULT_CAPTURE_FIXTURE})",
+    )
+    parser.add_argument(
+        "--force-seed-speaking",
+        action="store_true",
+        help="Insert fixture Speaking session even if source DB already has speaking_sessions",
+    )
+    parser.add_argument(
+        "--practice-settle",
+        type=float,
+        default=3.5,
+        help="Seconds to wait for WKWebView + Purifier in live practice scene (default: 3.5)",
+    )
+    parser.add_argument(
+        "--live-settle", type=float, default=1.5, help="Seconds to wait for non-practice live scenes (default: 1.5)"
+    )
+    parser.add_argument(
+        "--batch-timeout",
+        type=float,
+        default=60.0,
+        help="Timeout seconds per (appearance, size) batch invocation (default: 60)",
+    )
     parser.add_argument("--keep-temp-db", action="store_true", help="Preserve isolated temp DB directory on exit")
-    parser.add_argument("--prepare-db-only", action="store_true", help="Only prepare & verify isolated temp DB + Speaking seed, print JSON, and exit")
-    parser.add_argument("--dry-run", action="store_true", help="Print planned isolated DB + invocations without launching the app")
-    parser.add_argument("--allow-stale", action="store_true", help="Allow running against a dist .app bundle whose IELTSGitSHA differs from git HEAD")
+    parser.add_argument(
+        "--prepare-db-only",
+        action="store_true",
+        help="Only prepare & verify isolated temp DB + Speaking seed, print JSON, and exit",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print planned isolated DB + invocations without launching the app"
+    )
+    parser.add_argument(
+        "--allow-stale",
+        action="store_true",
+        help="Allow running against a dist .app bundle whose IELTSGitSHA differs from git HEAD",
+    )
     parser.add_argument("--allow-partial", action="store_true", help="Exit 0 even if some scenes fail or are missing")
     args = parser.parse_args(argv)
 
@@ -831,11 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     git_meta = collect_git_metadata()
-    out_dir = (
-        args.out_dir.expanduser().resolve()
-        if args.out_dir is not None
-        else default_ui_capture_dir()
-    )
+    out_dir = args.out_dir.expanduser().resolve() if args.out_dir is not None else default_ui_capture_dir()
     temp_root = Path(tempfile.mkdtemp(prefix="ielts_visual_qa_"))
     try:
         src_db = args.source_db.expanduser().resolve()
@@ -862,10 +1050,15 @@ def main(argv: list[str] | None = None) -> int:
             plan = {
                 "git_commit": git_meta["git_commit"],
                 "git_dirty": git_meta["git_dirty"],
-                "binary": str(binary_path), "binary_freshness": freshness,
-                "out_dir": str(out_dir), "mode": args.mode,
-                "sizes": sizes, "appearances": appearances,
-                "batch_scenes": batch_scenes, "live_scenes": live_scenes, "isolated_db": db_summary,
+                "binary": str(binary_path),
+                "binary_freshness": freshness,
+                "out_dir": str(out_dir),
+                "mode": args.mode,
+                "sizes": sizes,
+                "appearances": appearances,
+                "batch_scenes": batch_scenes,
+                "live_scenes": live_scenes,
+                "isolated_db": db_summary,
             }
             print(json.dumps(plan, ensure_ascii=False, indent=2))
             return 0
@@ -905,38 +1098,53 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    batch ({len(batch_scenes)} scenes): {', '.join(batch_scenes)}")
                     _log_records(
                         run_batch_capture(
-                            binary_path=binary_path, db_path=temp_db, subdir=subdir,
-                            appearance=appearance, size=size, scenes=batch_scenes,
-                            capture_fixture=capture_fixture, timeout_sec=args.batch_timeout,
+                            binary_path=binary_path,
+                            db_path=temp_db,
+                            subdir=subdir,
+                            appearance=appearance,
+                            size=size,
+                            scenes=batch_scenes,
+                            capture_fixture=capture_fixture,
+                            timeout_sec=args.batch_timeout,
                         )
                     )
                 for live_scene in live_scenes:
                     if live_preflight is not None and not live_preflight["ok"]:
                         cat = str(live_preflight.get("category") or ERR_SCREENCAPTURE_FAILED)
                         reason = str(live_preflight.get("reason") or "Live screen capture pre-flight probe failed.")
-                        _log_records([
-                            CaptureRecord(
-                                scene=live_scene,
-                                appearance=appearance,
-                                size=size,
-                                mode="live",
-                                path=str(subdir / f"{live_scene}.png"),
-                                status=cat,
-                                elapsed_ms=0,
-                                error=f"[{cat}] {reason}",
-                                error_category=cat,
-                            )
-                        ])
+                        _log_records(
+                            [
+                                CaptureRecord(
+                                    scene=live_scene,
+                                    appearance=appearance,
+                                    size=size,
+                                    mode="live",
+                                    path=str(subdir / f"{live_scene}.png"),
+                                    status=cat,
+                                    elapsed_ms=0,
+                                    error=f"[{cat}] {reason}",
+                                    error_category=cat,
+                                )
+                            ]
+                        )
                         continue
                     settle = args.practice_settle if live_scene == "practice" else args.live_settle
                     print(f"    live  ({live_scene}, settle={settle:.1f}s)...")
-                    _log_records([
-                        run_live_scene_capture(
-                            binary_path=binary_path, db_path=temp_db, subdir=subdir,
-                            appearance=appearance, size=size, scene=live_scene,
-                            capture_fixture=capture_fixture, probe_script=probe_script, settle_sec=settle,
-                        )
-                    ])
+                    _log_records(
+                        [
+                            run_live_scene_capture(
+                                binary_path=binary_path,
+                                db_path=temp_db,
+                                subdir=subdir,
+                                appearance=appearance,
+                                size=size,
+                                scene=live_scene,
+                                capture_fixture=capture_fixture,
+                                probe_script=probe_script,
+                                settle_sec=settle,
+                            )
+                        ]
+                    )
 
         total_elapsed_ms = int((time.monotonic() - total_start) * 1000)
         ok_count = sum(1 for r in all_records if r.status == "ok")
@@ -954,12 +1162,18 @@ def main(argv: list[str] | None = None) -> int:
             "git_commit_short": git_meta["git_commit_short"],
             "git_branch": git_meta["git_branch"],
             "git_dirty": git_meta["git_dirty"],
-            "binary": str(binary_path), "binary_freshness": freshness,
-            "mode": args.mode, "sizes": sizes,
-            "appearances": appearances, "scenes": scenes, "isolated_db": db_summary,
+            "binary": str(binary_path),
+            "binary_freshness": freshness,
+            "mode": args.mode,
+            "sizes": sizes,
+            "appearances": appearances,
+            "scenes": scenes,
+            "isolated_db": db_summary,
             "live_preflight": live_preflight,
             "summary": {
-                "total": len(all_records), "ok": ok_count, "failed": failed_count,
+                "total": len(all_records),
+                "ok": ok_count,
+                "failed": failed_count,
                 "elapsed_ms": total_elapsed_ms,
                 "by_status": status_counts,
                 "error_categories": error_category_counts,
@@ -979,6 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Kept isolated temp directory: {temp_root}")
         else:
             shutil.rmtree(temp_root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     sys.exit(main())

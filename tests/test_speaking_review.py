@@ -11,6 +11,7 @@ import pytest
 
 from conftest import APP_SOURCES, FIXTURES_DIR, VIEWS_DIR, open_conn, run_cli_json, run_cli_raw
 
+
 def _write_test_wav(path: Path, duration_sec: float = 0.5, sample_rate: int = 16_000, byte_seed: int = 0) -> Path:
     n_frames = max(160, int(duration_sec * sample_rate))
     frame = bytes([(byte_seed & 0xFF), ((byte_seed >> 8) & 0x7F)])
@@ -21,30 +22,34 @@ def _write_test_wav(path: Path, duration_sec: float = 0.5, sample_rate: int = 16
         wf.writeframes(frame * n_frames)
     return path
 
+
 def _cli(args: list[str], db_path: Path, payload: dict[str, Any] | str | None = None) -> Any:
     if isinstance(payload, str):
         return run_cli_json(args, raw_input=payload, db_path=db_path, timeout=30.0)
     return run_cli_json(args, payload=payload, db_path=db_path, timeout=30.0)
+
 
 def _cli_fail(args: list[str], db_path: Path, payload: dict[str, Any]) -> str:
     res = run_cli_raw(args, payload=payload, db_path=db_path, timeout=30.0)
     assert res.returncode != 0
     return res.stderr
 
+
 def _imp(db_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     return _cli(["speaking-import", "--db", str(db_path)], db_path, payload)
 
+
 def _inspect(db_path: Path, *extra: str) -> dict[str, Any]:
     return _cli(["speaking-review-inspect", "--db", str(db_path), *extra], db_path)
+
 
 def _upd(db_path: Path, sid: int, payload: dict[str, Any], *, strict: bool = True) -> dict[str, Any]:
     args = ["speaking-review-update", "--db", str(db_path), "--id", str(sid)] + (["--strict"] if strict else [])
     return _cli(args, db_path, payload)
 
+
 class TestSpeakingCaptureAndSaveCLI:
-    def test_parse_capture_and_save_capture_all_speaking_fixtures_and_fingerprint_merge(
-        self, tmp_path: Path
-    ) -> None:
+    def test_parse_capture_and_save_capture_all_speaking_fixtures_and_fingerprint_merge(self, tmp_path: Path) -> None:
         db_path = tmp_path / "speaking_fixtures.db"
         fixture_expectations = [
             ("koolearn_speaking_cam16_part1_answer.json", "koolearn:speaking:q:4179", "part1", 4),
@@ -69,7 +74,10 @@ class TestSpeakingCaptureAndSaveCLI:
             assert saved["id"] > 0
             saved_ids[filename] = saved["id"]
 
-        assert saved_ids["koolearn_speaking_cam16_part1_answer.json"] == saved_ids["koolearn_speaking_cam16_part1_my_records.json"]
+        assert (
+            saved_ids["koolearn_speaking_cam16_part1_answer.json"]
+            == saved_ids["koolearn_speaking_cam16_part1_my_records.json"]
+        )
         assert len(set(saved_ids.values())) == 3
 
         fp = "koolearn:speaking:q:4179"
@@ -89,10 +97,9 @@ class TestSpeakingCaptureAndSaveCLI:
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM practice_logs WHERE skill = 'speaking';").fetchone()[0] == 0
 
+
 class TestIncrementalSpeakingMergeAndReviewCLI:
-    def test_incremental_q1_to_q2_merge_rerecord_reset_and_key_collision_guard(
-        self, tmp_path: Path
-    ) -> None:
+    def test_incremental_q1_to_q2_merge_rerecord_reset_and_key_collision_guard(self, tmp_path: Path) -> None:
         db_path = tmp_path / "incremental_speaking.db"
         fp = "koolearn:speaking:q:4179"
 
@@ -104,21 +111,32 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         q1_user_v2_wav = _write_test_wav(tmp_path / "q1_user_v2.wav", 1.4, byte_seed=6)
 
         base_meta = {
-            "source_site": "koolearn", "topic_title": "C16-T1-P1 Work or study",
-            "part_scope": "part1", "practiced_date": "2026-12-07", "capture_fingerprint": fp,
+            "source_site": "koolearn",
+            "topic_title": "C16-T1-P1 Work or study",
+            "part_scope": "part1",
+            "practiced_date": "2026-12-07",
+            "capture_fingerprint": fp,
         }
-        imp1 = _imp(db_path, {
-            **base_meta, "source_url": "https://liuxue.koolearn.com/ielts/speak/4179.html",
-            "questions": [{
-                "part": 1, "turn_order": 1, "source_question_key": "ielts--c16_ky_t1_p1__1",
-                "examiner_question": "Who do you spend most of your time studying with?",
-                "question_audio_url": "https://example.invalid/speaking/prompts/p1_q1.mp3",
-                "question_audio_source_file": str(q1_prompt_wav),
-                "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_1001.mp3",
-                "user_audio_source_file": str(q1_user_v1_wav),
-                "recorded_at": "2026-12-07 23:08:00",
-            }],
-        })
+        imp1 = _imp(
+            db_path,
+            {
+                **base_meta,
+                "source_url": "https://liuxue.koolearn.com/ielts/speak/4179.html",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "ielts--c16_ky_t1_p1__1",
+                        "examiner_question": "Who do you spend most of your time studying with?",
+                        "question_audio_url": "https://example.invalid/speaking/prompts/p1_q1.mp3",
+                        "question_audio_source_file": str(q1_prompt_wav),
+                        "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_1001.mp3",
+                        "user_audio_source_file": str(q1_user_v1_wav),
+                        "recorded_at": "2026-12-07 23:08:00",
+                    }
+                ],
+            },
+        )
         session_id = imp1["id"]
         assert imp1["mode"] == "speaking"
         assert imp1["turn_count"] == 1
@@ -132,40 +150,71 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert q1_before["user_audio_exists"] is True
         assert q1_before["needs_agy_review"] is True
         assert q1_before["user_audio_duration_sec"] == pytest.approx(1.2, abs=0.05)
-        q1_v1_local_path, q1_prompt_local_path = q1_before["user_audio_local_path"], q1_before["question_audio_local_path"]
+        q1_v1_local_path, q1_prompt_local_path = (
+            q1_before["user_audio_local_path"],
+            q1_before["question_audio_local_path"],
+        )
 
-        transcript_v1 = "I usually study alone in library because noisy tables often destract me from finishing my assignments."
+        transcript_v1 = (
+            "I usually study alone in library because noisy tables often destract me from finishing my assignments."
+        )
         model_answer_q1 = (
             "Honestly, I spend the vast majority of my study time on my own, "
             "as working solo keeps me completely focused without getting sidetracked."
         )
-        upd1 = _upd(db_path, session_id, {
-            "status": "recorded",
-            "turns": [{
-                "source_question_key": "ielts--c16_ky_t1_p1__1",
-                "user_transcript": transcript_v1,
-                "analysis": {
-                    "schema_version": 1, "estimated_band": 5.5,
-                    "summary": "主体意思清晰，但存在冠词遗漏与重音偏差。",
-                    "inline_annotations": [
-                        {"original_slice": "study alone in library", "replacement": "study on my own in the library",
-                         "category": "grammar", "note": "单数可数名词 library 前需补定冠词 the"},
-                        {"original_slice": "destract me", "replacement": "distract me", "category": "pronunciation",
-                         "note": "重音应落在第二音节，首音节轻读", "ipa_or_tip": "/dɪˈstrækt/"},
-                    ],
-                    "pronunciation_notes": ["注意 distract 的双音节重音位置"],
-                    "fluency_notes": ["句间停顿略长，可用缓冲词衔接"],
-                    "upgrades": [{"original": "study alone", "upgraded": "working solo",
-                                  "context": "I find working solo keeps me completely focused.", "meaning_hint": "独自学习/工作"}],
-                    "model_answer_highlights": ["vast majority", "getting sidetracked"],
-                    "clippable_phrases": [{"phrase": "getting sidetracked",
-                                           "context": "Working solo keeps me focused without getting sidetracked.",
-                                           "meaning_hint": "分心跑偏"}],
-                },
-                "model_answer_text": model_answer_q1,
-                "model_answer_audio_source_file": str(q1_model_wav),
-            }],
-        })
+        upd1 = _upd(
+            db_path,
+            session_id,
+            {
+                "status": "recorded",
+                "turns": [
+                    {
+                        "source_question_key": "ielts--c16_ky_t1_p1__1",
+                        "user_transcript": transcript_v1,
+                        "analysis": {
+                            "schema_version": 1,
+                            "estimated_band": 5.5,
+                            "summary": "主体意思清晰，但存在冠词遗漏与重音偏差。",
+                            "inline_annotations": [
+                                {
+                                    "original_slice": "study alone in library",
+                                    "replacement": "study on my own in the library",
+                                    "category": "grammar",
+                                    "note": "单数可数名词 library 前需补定冠词 the",
+                                },
+                                {
+                                    "original_slice": "destract me",
+                                    "replacement": "distract me",
+                                    "category": "pronunciation",
+                                    "note": "重音应落在第二音节，首音节轻读",
+                                    "ipa_or_tip": "/dɪˈstrækt/",
+                                },
+                            ],
+                            "pronunciation_notes": ["注意 distract 的双音节重音位置"],
+                            "fluency_notes": ["句间停顿略长，可用缓冲词衔接"],
+                            "upgrades": [
+                                {
+                                    "original": "study alone",
+                                    "upgraded": "working solo",
+                                    "context": "I find working solo keeps me completely focused.",
+                                    "meaning_hint": "独自学习/工作",
+                                }
+                            ],
+                            "model_answer_highlights": ["vast majority", "getting sidetracked"],
+                            "clippable_phrases": [
+                                {
+                                    "phrase": "getting sidetracked",
+                                    "context": "Working solo keeps me focused without getting sidetracked.",
+                                    "meaning_hint": "分心跑偏",
+                                }
+                            ],
+                        },
+                        "model_answer_text": model_answer_q1,
+                        "model_answer_audio_source_file": str(q1_model_wav),
+                    }
+                ],
+            },
+        )
         assert upd1["updated"] is True
         assert upd1["status"] == "recorded"
         assert "linked_log_id" not in upd1
@@ -174,17 +223,24 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert len(upd1["ingested_audio_paths"]) == 1
         q1_model_local_path = upd1["ingested_audio_paths"][0]
 
-        imp2 = _imp(db_path, {
-            **base_meta,
-            "questions": [{
-                "part": 1, "turn_order": 1, "source_question_key": "ielts--c16_ky_t1_p1__2",
-                "examiner_question": "What kinds of things do you study with other people?",
-                "question_audio_url": "https://example.invalid/speaking/prompts/p1_q2.mp3",
-                "question_audio_source_file": str(q2_prompt_wav),
-                "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_2002.mp3",
-                "user_audio_source_file": str(q2_user_wav),
-            }],
-        })
+        imp2 = _imp(
+            db_path,
+            {
+                **base_meta,
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "ielts--c16_ky_t1_p1__2",
+                        "examiner_question": "What kinds of things do you study with other people?",
+                        "question_audio_url": "https://example.invalid/speaking/prompts/p1_q2.mp3",
+                        "question_audio_source_file": str(q2_prompt_wav),
+                        "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_2002.mp3",
+                        "user_audio_source_file": str(q2_user_wav),
+                    }
+                ],
+            },
+        )
         assert imp2["id"] == session_id
         assert imp2["turn_count"] == 2
         assert imp2["recorded_turn_count"] == 2
@@ -202,15 +258,22 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert q1_after_q2["model_answer_audio_duration_sec"] == pytest.approx(1.5, abs=0.05)
         assert q2_turn["user_audio_exists"] is True and q2_turn["needs_agy_review"] is True
 
-        imp3 = _imp(db_path, {
-            **base_meta,
-            "questions": [{
-                "part": 1, "turn_order": 1, "source_question_key": "ielts--c16_ky_t1_p1__1",
-                "examiner_question": "Who do you spend most of your time studying with?",
-                "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_3003.mp3",
-                "user_audio_source_file": str(q1_user_v2_wav),
-            }],
-        })
+        imp3 = _imp(
+            db_path,
+            {
+                **base_meta,
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "ielts--c16_ky_t1_p1__1",
+                        "examiner_question": "Who do you spend most of your time studying with?",
+                        "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_3003.mp3",
+                        "user_audio_source_file": str(q1_user_v2_wav),
+                    }
+                ],
+            },
+        )
         assert (imp3["id"], imp3["turn_count"]) == (session_id, 2)
 
         turns_after = {t["source_question_key"]: t for t in _inspect(db_path, "--id", str(session_id))["turns"]}
@@ -225,76 +288,139 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert q1_rr["model_answer_audio_local_path"] == q1_model_local_path
         assert turns_after["ielts--c16_ky_t1_p1__2"]["user_audio_local_path"] == q2_turn["user_audio_local_path"]
 
-    def test_strict_validation_rejects_misaligned_annotations_and_lenient_turn_ids_decode(
-        self, tmp_path: Path
-    ) -> None:
+    def test_strict_validation_rejects_misaligned_annotations_and_lenient_turn_ids_decode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "strict_speaking.db"
         u_wav = _write_test_wav(tmp_path / "u.wav", 0.8, byte_seed=11)
 
-        session_id = _imp(db_path, {
-            "topic_title": "Strict Alignment Check", "capture_fingerprint": "koolearn:speaking:q:9999:2026-12-07",
-            "questions": [{"part": 1, "turn_order": 1, "source_question_key": "q_strict_1",
-                           "examiner_question": "Do you like reading?", "user_audio_source_file": str(u_wav)}],
-        })["id"]
+        session_id = _imp(
+            db_path,
+            {
+                "topic_title": "Strict Alignment Check",
+                "capture_fingerprint": "koolearn:speaking:q:9999:2026-12-07",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "q_strict_1",
+                        "examiner_question": "Do you like reading?",
+                        "user_audio_source_file": str(u_wav),
+                    }
+                ],
+            },
+        )["id"]
         turn_id = _inspect(db_path, "--id", str(session_id))["turns"][0]["id"]
         strict_args = ["speaking-review-update", "--db", str(db_path), "--id", str(session_id), "--strict"]
 
-        err1 = _cli_fail(strict_args, db_path, {
-            "turns": [{"turn_id": turn_id, "user_transcript": "Yes I enjoy novels.",
-                       "analysis": {"schema_version": 1, "inline_annotations": [
-                           {"original_slice": "nonexistent phrase", "replacement": "real phrase", "category": "lexical"}
-                       ]}}]
-        })
+        err1 = _cli_fail(
+            strict_args,
+            db_path,
+            {
+                "turns": [
+                    {
+                        "turn_id": turn_id,
+                        "user_transcript": "Yes I enjoy novels.",
+                        "analysis": {
+                            "schema_version": 1,
+                            "inline_annotations": [
+                                {
+                                    "original_slice": "nonexistent phrase",
+                                    "replacement": "real phrase",
+                                    "category": "lexical",
+                                }
+                            ],
+                        },
+                    }
+                ]
+            },
+        )
         assert "Strict alignment validation failed" in err1
 
-        err2 = _cli_fail(strict_args, db_path, {
-            "turns": [{"turn_id": turn_id, "user_transcript": "Yes I enjoy novels.", "model_answer_text": "",
-                       "analysis": {"schema_version": 1, "model_answer_highlights": ["avid reader"]}}]
-        })
+        err2 = _cli_fail(
+            strict_args,
+            db_path,
+            {
+                "turns": [
+                    {
+                        "turn_id": turn_id,
+                        "user_transcript": "Yes I enjoy novels.",
+                        "model_answer_text": "",
+                        "analysis": {"schema_version": 1, "model_answer_highlights": ["avid reader"]},
+                    }
+                ]
+            },
+        )
         assert "model_answer_text is empty" in err2
         assert _inspect(db_path, "--id", str(session_id))["turns"][0]["user_transcript"] == ""
 
         err3 = _cli_fail(strict_args, db_path, {"turns": [{"turn_id": 99999, "user_transcript": "Nope"}]})
         assert "99999" in err3
 
-        ok_upd = _upd(db_path, session_id, {
-            "turns": [{
-                "turn_id": str(turn_id), "part": "1", "turn_order": "1",
-                "user_transcript": "Yes, I really enjoy reading mystery novels.",
-                "model_answer_text": "I'm quite an avid reader, especially when it comes to detective fiction.",
-                "model_answer_audio_duration_sec": "11.5",
-                "analysis": {"schema_version": 1, "summary": "表达自然流畅。", "model_answer_highlights": ["avid reader"]},
-            }]
-        })
+        ok_upd = _upd(
+            db_path,
+            session_id,
+            {
+                "turns": [
+                    {
+                        "turn_id": str(turn_id),
+                        "part": "1",
+                        "turn_order": "1",
+                        "user_transcript": "Yes, I really enjoy reading mystery novels.",
+                        "model_answer_text": "I'm quite an avid reader, especially when it comes to detective fiction.",
+                        "model_answer_audio_duration_sec": "11.5",
+                        "analysis": {
+                            "schema_version": 1,
+                            "summary": "表达自然流畅。",
+                            "model_answer_highlights": ["avid reader"],
+                        },
+                    }
+                ]
+            },
+        )
         assert (ok_upd["turns_updated"], ok_upd["alignment_errors"]) == (1, [])
 
+
 class TestDashboardIsolationSwitcherAndPruneProtection:
-    def test_ungraded_speaking_does_not_corrupt_dashboard_and_attachments_survive_prune(
-        self, tmp_path: Path
-    ) -> None:
+    def test_ungraded_speaking_does_not_corrupt_dashboard_and_attachments_survive_prune(self, tmp_path: Path) -> None:
         db_path = tmp_path / "dashboard_isolation.db"
         q_wav = _write_test_wav(tmp_path / "q.wav", 0.4, byte_seed=21)
         u_wav = _write_test_wav(tmp_path / "u.wav", 0.9, byte_seed=22)
         m_wav = _write_test_wav(tmp_path / "m.wav", 1.3, byte_seed=23)
 
-        recorded_id = _imp(db_path, {
-            "source_site": "koolearn", "topic_title": "C16-T1-P1 一起工作/学习的人", "part_scope": "part1",
-            "practiced_date": "2026-12-07", "capture_fingerprint": "koolearn:speaking:q:4179:2026-12-07",
-            "questions": [{
-                "part": 1, "turn_order": 1, "source_question_key": "ielts--c16_ky_t1_p1__1",
-                "examiner_question": "Who do you spend most of your time studying with?",
-                "question_audio_source_file": str(q_wav), "user_audio_source_file": str(u_wav),
-            }],
-        })["id"]
-        _upd(db_path, recorded_id, {
-            "status": "recorded",
-            "turns": [{
-                "source_question_key": "ielts--c16_ky_t1_p1__1",
-                "user_transcript": "I study by myself most of the time.",
-                "model_answer_text": "I mostly study on my own because it helps me stay in the zone.",
-                "model_answer_audio_source_file": str(m_wav),
-            }],
-        })
+        recorded_id = _imp(
+            db_path,
+            {
+                "source_site": "koolearn",
+                "topic_title": "C16-T1-P1 一起工作/学习的人",
+                "part_scope": "part1",
+                "practiced_date": "2026-12-07",
+                "capture_fingerprint": "koolearn:speaking:q:4179:2026-12-07",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "ielts--c16_ky_t1_p1__1",
+                        "examiner_question": "Who do you spend most of your time studying with?",
+                        "question_audio_source_file": str(q_wav),
+                        "user_audio_source_file": str(u_wav),
+                    }
+                ],
+            },
+        )["id"]
+        _upd(
+            db_path,
+            recorded_id,
+            {
+                "status": "recorded",
+                "turns": [
+                    {
+                        "source_question_key": "ielts--c16_ky_t1_p1__1",
+                        "user_transcript": "I study by myself most of the time.",
+                        "model_answer_text": "I mostly study on my own because it helps me stay in the zone.",
+                        "model_answer_audio_source_file": str(m_wav),
+                    }
+                ],
+            },
+        )
 
         with open_conn(db_path) as conn:
             legacy_id = conn.execute(
@@ -349,19 +475,29 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         for key in audio_keys:
             assert Path(t0[key]).exists(), f"Referenced speaking audio was wrongly pruned: {key}"
 
-        graded = _upd(db_path, recorded_id, {
-            "status": "graded", "band_overall": 7.0, "fc_score": 7.0, "lr_score": 7.0, "gra_score": 7.0, "p_score": 7.0,
-            "review": {
-                "schema_version": 1, "executive_diagnosis": "回答自然，结构完整。",
-                "criteria": [
-                    {"code": "FC", "score": 7.0, "summary": "流畅自然", "code_tokens": ["极少停顿"]},
-                    {"code": "LR", "score": 7.0, "summary": "搭配恰当", "code_tokens": ["stay in the zone"]},
-                    {"code": "GRA", "score": 7.0, "summary": "语法准确", "code_tokens": ["复合句稳定"]},
-                    {"code": "P", "score": 7.0, "summary": "重音清晰", "code_tokens": ["语调自然"]},
-                ],
-                "next_rules": [{"title": "Part 1 展开 3 句", "detail": "观点 + 原因 + 细节例子。"}],
+        graded = _upd(
+            db_path,
+            recorded_id,
+            {
+                "status": "graded",
+                "band_overall": 7.0,
+                "fc_score": 7.0,
+                "lr_score": 7.0,
+                "gra_score": 7.0,
+                "p_score": 7.0,
+                "review": {
+                    "schema_version": 1,
+                    "executive_diagnosis": "回答自然，结构完整。",
+                    "criteria": [
+                        {"code": "FC", "score": 7.0, "summary": "流畅自然", "code_tokens": ["极少停顿"]},
+                        {"code": "LR", "score": 7.0, "summary": "搭配恰当", "code_tokens": ["stay in the zone"]},
+                        {"code": "GRA", "score": 7.0, "summary": "语法准确", "code_tokens": ["复合句稳定"]},
+                        {"code": "P", "score": 7.0, "summary": "重音清晰", "code_tokens": ["语调自然"]},
+                    ],
+                    "next_rules": [{"title": "Part 1 展开 3 句", "detail": "观点 + 原因 + 细节例子。"}],
+                },
             },
-        })
+        )
         assert graded["status"] == "graded"
         assert "linked_log_id" not in graded
         assert graded["has_review_json"] is True
@@ -387,18 +523,37 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         assert diag_after["recent_speaking"][0]["topic_title"] == "Legacy AGY Voice Mock"
         assert _inspect(db_path, "--pending")["count"] == 0
 
-        p23_id = _imp(db_path, {
-            "source_site": "koolearn", "topic_title": "C16-T1-P23 一起工作/学习的人", "part_scope": "part2_3",
-            "practiced_date": "2026-12-08", "capture_fingerprint": "koolearn:speaking:q:4180:2026-12-08",
-            "questions": [{
-                "part": 2, "turn_order": 1, "source_question_key": "ielts--c16_ky_t1_p2__1",
-                "examiner_question": "Describe a person you like to work or study with.",
-                "user_audio_source_file": str(u_wav),
-            }],
-        })["id"]
-        _upd(db_path, p23_id, {
-            "status": "graded", "band_overall": 6.0, "fc_score": 6.0, "lr_score": 6.0, "gra_score": 6.0, "p_score": 6.0,
-        })
+        p23_id = _imp(
+            db_path,
+            {
+                "source_site": "koolearn",
+                "topic_title": "C16-T1-P23 一起工作/学习的人",
+                "part_scope": "part2_3",
+                "practiced_date": "2026-12-08",
+                "capture_fingerprint": "koolearn:speaking:q:4180:2026-12-08",
+                "questions": [
+                    {
+                        "part": 2,
+                        "turn_order": 1,
+                        "source_question_key": "ielts--c16_ky_t1_p2__1",
+                        "examiner_question": "Describe a person you like to work or study with.",
+                        "user_audio_source_file": str(u_wav),
+                    }
+                ],
+            },
+        )["id"]
+        _upd(
+            db_path,
+            p23_id,
+            {
+                "status": "graded",
+                "band_overall": 6.0,
+                "fc_score": 6.0,
+                "lr_score": 6.0,
+                "gra_score": 6.0,
+                "p_score": 6.0,
+            },
+        )
         diag_complete = _cli(["dashboard-diagnostics"], db_path)
         assert diag_complete["speaking_criteria"]["session_count"] == 2
         assert len(diag_complete["recent_speaking"]) == 2
@@ -406,93 +561,154 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         assert diag_complete["recent_speaking"][-1]["practiced_date"] == "2026-12-08"
         assert diag_complete["recent_speaking"][-1]["band_overall"] == pytest.approx(6.5)
 
+
 class TestSpeakingAuditAndAttachmentSaveFileCLI:
     def test_obs_audit_draft_speaking_and_attachment_index_save_file(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_speaking.db"
         sample_wav = _write_test_wav(tmp_path / "tts_sample.wav", 0.6, byte_seed=99)
         remote_url = "https://example.invalid/speaking/recordings/ieltsRecord_999.wav"
 
-        rel = _cli(["attachment-index"], db_path, {
-            "action": "save-file", "kind": "audio", "source_path": str(sample_wav),
-            "extension": "wav", "remote_url": remote_url,
-        })["relative_path"]
+        rel = _cli(
+            ["attachment-index"],
+            db_path,
+            {
+                "action": "save-file",
+                "kind": "audio",
+                "source_path": str(sample_wav),
+                "extension": "wav",
+                "remote_url": remote_url,
+            },
+        )["relative_path"]
         assert rel.startswith("attachments/audio/")
         assert rel.endswith(".wav")
         assert (tmp_path / rel).exists()
-        assert _cli(["attachment-index"], db_path, {"action": "lookup", "remote_url": remote_url})["relative_path"] == rel
+        assert (
+            _cli(["attachment-index"], db_path, {"action": "lookup", "remote_url": remote_url})["relative_path"] == rel
+        )
 
         empty_audit = _cli(["obs-audit-draft"], db_path, {"mode": "speaking", "topic_title": "Empty", "questions": []})
         assert any(a["code"] == "empty_speaking_questions" for a in empty_audit["anomalies"])
 
-        uncached_audit = _cli(["obs-audit-draft"], db_path, {
-            "mode": "speaking", "topic_title": "Uncached", "part_scope": "part1",
-            "questions": [{"part": 1, "turn_order": 1, "examiner_question": "Where do you live?",
-                           "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_1.mp3"}],
-        })
+        uncached_audit = _cli(
+            ["obs-audit-draft"],
+            db_path,
+            {
+                "mode": "speaking",
+                "topic_title": "Uncached",
+                "part_scope": "part1",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "examiner_question": "Where do you live?",
+                        "user_audio_url": "https://example.invalid/speaking/recordings/ieltsRecord_1.mp3",
+                    }
+                ],
+            },
+        )
         assert any(a["code"] == "uncached_speaking_user_audio" for a in uncached_audit["anomalies"])
 
-        clean_audit = _cli(["obs-audit-draft"], db_path, {
-            "mode": "speaking", "topic_title": "Clean", "part_scope": "part1", "check_local_media_cache": True,
-            "questions": [{"part": 1, "turn_order": 1, "examiner_question": "Where do you live?",
-                           "question_audio_local_path": rel, "user_audio_local_path": rel}],
-        })
+        clean_audit = _cli(
+            ["obs-audit-draft"],
+            db_path,
+            {
+                "mode": "speaking",
+                "topic_title": "Clean",
+                "part_scope": "part1",
+                "check_local_media_cache": True,
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "examiner_question": "Where do you live?",
+                        "question_audio_local_path": rel,
+                        "user_audio_local_path": rel,
+                    }
+                ],
+            },
+        )
         assert clean_audit["anomalies"] == []
         assert clean_audit["richness_tier"] == 3
         assert clean_audit["metrics"]["kind"] == "speaking_part1"
 
-    def test_strict_empty_json_clearing_and_side_effect_free_multiturn_preflight(
-        self, tmp_path: Path
-    ) -> None:
+    def test_strict_empty_json_clearing_and_side_effect_free_multiturn_preflight(self, tmp_path: Path) -> None:
         db_path = tmp_path / "preflight_guard.db"
         audio_dir = tmp_path / "attachments" / "audio"
         valid_wav = _write_test_wav(tmp_path / "valid_turn1.wav", 0.8, byte_seed=77)
         missing_wav = tmp_path / "does_not_exist.wav"
 
-        err_imp = _cli_fail(["speaking-import", "--db", str(db_path)], db_path, {
-            "source_site": "koolearn", "topic_title": "Preflight Import Check", "part_scope": "part1",
-            "capture_fingerprint": "koolearn:speaking:q:9001:2026-12-07",
-            "questions": [
-                {
-                    "part": 1, "turn_order": 1, "source_question_key": "preflight__1", "examiner_question": "Q1?",
-                    "user_audio_source_file": str(valid_wav)
-                },
-                {
-                    "part": 1, "turn_order": 2, "source_question_key": "preflight__2", "examiner_question": "Q2?",
-                    "user_audio_source_file": str(missing_wav)
-                },
-            ],
-        })
+        err_imp = _cli_fail(
+            ["speaking-import", "--db", str(db_path)],
+            db_path,
+            {
+                "source_site": "koolearn",
+                "topic_title": "Preflight Import Check",
+                "part_scope": "part1",
+                "capture_fingerprint": "koolearn:speaking:q:9001:2026-12-07",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "preflight__1",
+                        "examiner_question": "Q1?",
+                        "user_audio_source_file": str(valid_wav),
+                    },
+                    {
+                        "part": 1,
+                        "turn_order": 2,
+                        "source_question_key": "preflight__2",
+                        "examiner_question": "Q2?",
+                        "user_audio_source_file": str(missing_wav),
+                    },
+                ],
+            },
+        )
         assert "not found" in err_imp and (not audio_dir.exists() or list(audio_dir.iterdir()) == [])
 
-        sid = _imp(db_path, {
-            "source_site": "koolearn", "topic_title": "Preflight Update Check", "part_scope": "part1",
-            "capture_fingerprint": "koolearn:speaking:q:9002:2026-12-07",
-            "questions": [{
-                "part": 1,
-                "turn_order": 1,
-                "source_question_key": "preflight_upd__1",
-                "examiner_question": "Do you enjoy reading?",
-            }],
-        })["id"]
+        sid = _imp(
+            db_path,
+            {
+                "source_site": "koolearn",
+                "topic_title": "Preflight Update Check",
+                "part_scope": "part1",
+                "capture_fingerprint": "koolearn:speaking:q:9002:2026-12-07",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "preflight_upd__1",
+                        "examiner_question": "Do you enjoy reading?",
+                    }
+                ],
+            },
+        )["id"]
 
-        err_upd1 = _cli_fail(["speaking-review-update", "--db", str(db_path), "--id", str(sid), "--strict"], db_path, {
-            "turns": [
-                {"source_question_key": "preflight_upd__1", "model_answer_audio_source_file": str(valid_wav)},
-                {
-                    "source_question_key": "preflight_upd__2",
-                    "examiner_question": "What books do you read?",
-                    "model_answer_audio_source_file": str(missing_wav),
-                },
-            ]
-        })
+        err_upd1 = _cli_fail(
+            ["speaking-review-update", "--db", str(db_path), "--id", str(sid), "--strict"],
+            db_path,
+            {
+                "turns": [
+                    {"source_question_key": "preflight_upd__1", "model_answer_audio_source_file": str(valid_wav)},
+                    {
+                        "source_question_key": "preflight_upd__2",
+                        "examiner_question": "What books do you read?",
+                        "model_answer_audio_source_file": str(missing_wav),
+                    },
+                ]
+            },
+        )
         assert "not found" in err_upd1 and (not audio_dir.exists() or list(audio_dir.iterdir()) == [])
 
-        err_upd2 = _cli_fail(["speaking-review-update", "--db", str(db_path), "--id", str(sid)], db_path, {
-            "turns": [
-                {"source_question_key": "preflight_upd__1", "model_answer_audio_source_file": str(valid_wav)},
-                {"source_question_key": "unmatched_no_question"},
-            ]
-        })
+        err_upd2 = _cli_fail(
+            ["speaking-review-update", "--db", str(db_path), "--id", str(sid)],
+            db_path,
+            {
+                "turns": [
+                    {"source_question_key": "preflight_upd__1", "model_answer_audio_source_file": str(valid_wav)},
+                    {"source_question_key": "unmatched_no_question"},
+                ]
+            },
+        )
         assert "examiner_question" in err_upd2 and (not audio_dir.exists() or list(audio_dir.iterdir()) == [])
 
         for payload in (
@@ -504,45 +720,73 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             assert cleared["has_review_json"] is False
             assert cleared["alignment_errors"] == []
 
+
 class TestSpeakingUpgradeCleanContract:
-    def test_upgrades_persist_without_reason_and_view_renders_pure_two_column_rows(
-        self, tmp_path: Path
-    ) -> None:
+    def test_upgrades_persist_without_reason_and_view_renders_pure_two_column_rows(self, tmp_path: Path) -> None:
         db_path = tmp_path / "speaking_upgrade_clean.db"
         u_wav = _write_test_wav(tmp_path / "u_clean.wav", 0.9, byte_seed=41)
 
-        sid = _imp(db_path, {
-            "source_site": "koolearn", "topic_title": "C16-T1-P1 Work or study", "part_scope": "part1",
-            "practiced_date": "2026-12-08", "capture_fingerprint": "koolearn:speaking:q:4179:2026-12-08",
-            "questions": [{"part": 1, "turn_order": 1, "source_question_key": "upgrade_clean__1",
-                           "examiner_question": "Who do you spend most of your time studying with?",
-                           "user_audio_source_file": str(u_wav)}],
-        })["id"]
+        sid = _imp(
+            db_path,
+            {
+                "source_site": "koolearn",
+                "topic_title": "C16-T1-P1 Work or study",
+                "part_scope": "part1",
+                "practiced_date": "2026-12-08",
+                "capture_fingerprint": "koolearn:speaking:q:4179:2026-12-08",
+                "questions": [
+                    {
+                        "part": 1,
+                        "turn_order": 1,
+                        "source_question_key": "upgrade_clean__1",
+                        "examiner_question": "Who do you spend most of your time studying with?",
+                        "user_audio_source_file": str(u_wav),
+                    }
+                ],
+            },
+        )["id"]
 
         upgrades_payload = [
             {
-                "original": "study alone in library", "upgraded": "study on my own at the library",
+                "original": "study alone in library",
+                "upgraded": "study on my own at the library",
                 "reason": "legacy commentary should be ignored and omitted on re-encode",
-                "context": "To be honest, I prefer to study on my own at the library.", "meaning_hint": "独自在图书馆学习",
+                "context": "To be honest, I prefer to study on my own at the library.",
+                "meaning_hint": "独自在图书馆学习",
             },
             {
-                "original": "", "upgraded": "team up with classmates",
-                "context": "That said, I occasionally team up with classmates before exams.", "meaning_hint": "和同学组队学习",
+                "original": "",
+                "upgraded": "team up with classmates",
+                "context": "That said, I occasionally team up with classmates before exams.",
+                "meaning_hint": "和同学组队学习",
             },
         ]
-        upd = _upd(db_path, sid, {
-            "status": "recorded",
-            "turns": [{
-                "source_question_key": "upgrade_clean__1",
-                "user_transcript": "I usually study alone in library before exams.",
-                "model_answer_text": "To be honest, I prefer to study on my own at the library. That said, I occasionally team up with classmates before exams.",
-                "analysis": {"schema_version": 1, "estimated_band": 5.5, "summary": "立场清晰，表达可进一步升档。", "upgrades": upgrades_payload},
-            }],
-        })
+        upd = _upd(
+            db_path,
+            sid,
+            {
+                "status": "recorded",
+                "turns": [
+                    {
+                        "source_question_key": "upgrade_clean__1",
+                        "user_transcript": "I usually study alone in library before exams.",
+                        "model_answer_text": "To be honest, I prefer to study on my own at the library. That said, I occasionally team up with classmates before exams.",
+                        "analysis": {
+                            "schema_version": 1,
+                            "estimated_band": 5.5,
+                            "summary": "立场清晰，表达可进一步升档。",
+                            "upgrades": upgrades_payload,
+                        },
+                    }
+                ],
+            },
+        )
         assert upd["updated"] is True and upd["alignment_errors"] == []
 
         with open_conn(db_path) as conn:
-            decoded = json.loads(conn.execute("SELECT analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)).fetchone()[0])
+            decoded = json.loads(
+                conn.execute("SELECT analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)).fetchone()[0]
+            )
         assert len(decoded["upgrades"]) == 2
         for item in decoded["upgrades"]:
             assert set(item.keys()) == {"original", "upgraded", "context", "meaning_hint"}
@@ -565,7 +809,9 @@ class TestSpeakingUpgradeCleanContract:
         assert '"原表达：\\(orig)"' in prepared_src
 
         pane_src = (speaking_views / "SpeakingModelAndDiagnosisPaneView.swift").read_text(encoding="utf-8")
-        table_block = pane_src[pane_src.index("private func upgradeComparisonTable(") : pane_src.index("private func upgradeClipContext(")]
+        table_block = pane_src[
+            pane_src.index("private func upgradeComparisonTable(") : pane_src.index("private func upgradeClipContext(")
+        ]
         for absent in ("phrase.reason", "detailMenuTitle", "升档理由"):
             assert absent not in pane_src
         assert "detail:" not in table_block and "reason" not in table_block
@@ -577,7 +823,13 @@ class TestSpeakingUpgradeCleanContract:
         pane_src = (speaking_views / "SpeakingModelAndDiagnosisPaneView.swift").read_text(encoding="utf-8")
         left_src = (speaking_views / "SpeakingUserAttemptPaneView.swift").read_text(encoding="utf-8")
 
-        for token in ("ReviewPaneTitleTabs(", 'primaryTitle: "示范作答"', 'secondaryTitle: "整场诊断"', "Band 7+ 示范", "mirrorMetaSlot("):
+        for token in (
+            "ReviewPaneTitleTabs(",
+            'primaryTitle: "示范作答"',
+            'secondaryTitle: "整场诊断"',
+            "Band 7+ 示范",
+            "mirrorMetaSlot(",
+        ):
             assert token in pane_src
         assert '"示范回答"' not in pane_src
 

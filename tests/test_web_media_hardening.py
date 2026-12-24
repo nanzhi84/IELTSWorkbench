@@ -191,7 +191,9 @@ struct Runner {{
         )
         assert out.strip() == "OK"
         with open_conn(db_path) as conn:
-            events = [(r[0], r[1]) for r in conn.execute("SELECT entity_type, entity_id FROM obs_ui_events;").fetchall()]
+            events = [
+                (r[0], r[1]) for r in conn.execute("SELECT entity_type, entity_id FROM obs_ui_events;").fetchall()
+            ]
         assert ("ipc_security", "rejected_script_message") in events, f"Missing rejected_script_message: {events}"
         assert ("auth", "trigger_login_failed") in events, f"Missing trigger_login_failed: {events}"
 
@@ -413,104 +415,136 @@ process.stdout.write(JSON.stringify({
 
     def test_writing_tab_my_blank_html_and_speaking_my_record_burst_dedup_and_spa_auth_reemit(self) -> None:
         # 1. Writing ?tab=my with blank HTML content ("<p><br></p>") or null list must NOT trigger writing_result
-        writing_blank = run_bridge_harness({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/write/result/?id=4192&tab=my",
-            "html": "<html><head><title>Writing Result</title></head><body><div>Empty</div></body></html>",
-            "enableAutoCaptureHandler": True,
-            "enableMutationObserver": False,
-            "actions": [
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionId=4192",
-                    "body": {"status": 0, "data": {"count": 1, "list": [{"id": 1, "status": 1, "content": "<p><br></p><p>&nbsp;</p>"}]}},
-                },
-                {"type": "advance", "ms": 2000},
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionId=4192",
-                    "body": {"status": 0, "data": {"count": 0, "list": None, "content": "wrapper noise"}},
-                },
-                {"type": "advance", "ms": 2000},
-            ],
-        })
-        assert len(writing_blank["autoCaptureMessages"]) == 0, "Blank HTML / null note list must never trigger writing_result"
+        writing_blank = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/write/result/?id=4192&tab=my",
+                "html": "<html><head><title>Writing Result</title></head><body><div>Empty</div></body></html>",
+                "enableAutoCaptureHandler": True,
+                "enableMutationObserver": False,
+                "actions": [
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionId=4192",
+                        "body": {
+                            "status": 0,
+                            "data": {
+                                "count": 1,
+                                "list": [{"id": 1, "status": 1, "content": "<p><br></p><p>&nbsp;</p>"}],
+                            },
+                        },
+                    },
+                    {"type": "advance", "ms": 2000},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionId=4192",
+                        "body": {"status": 0, "data": {"count": 0, "list": None, "content": "wrapper noise"}},
+                    },
+                    {"type": "advance", "ms": 2000},
+                ],
+            }
+        )
+        assert len(writing_blank["autoCaptureMessages"]) == 0, (
+            "Blank HTML / null note list must never trigger writing_result"
+        )
 
         # 2. speaking_my_record deduplicates identical bursts on ?tab=my and fires again only when turn recordings change
         spk_url = "https://liuxue.koolearn.com/ielts/speak/result/?id=4179&tab=my"
         rec1 = "https://daxue-cos.koocdn.com/chuguo/website/2026/12/08/ieltsRecord_1796713700001.mp3"
         rec2 = "https://daxue-cos.koocdn.com/chuguo/website/2026/12/08/ieltsRecord_1796713700002.mp3"
-        spk_out = run_bridge_harness({
-            "pageUrl": spk_url,
-            "html": "<html><head><title>Speaking Result</title></head><body><h1>Part 1 Hometown</h1></body></html>",
-            "enableAutoCaptureHandler": True,
-            "enableMutationObserver": False,
-            "actions": [
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q1",
-                    "body": {"status": 0, "data": {"resultList": [{"recordingUrl": rec1, "createTimeNum": 1796713700001}]}},
-                },
-                {"type": "advance", "ms": 1000},
-                {"type": "checkpoint", "name": "after_first"},
-                # Identical burst repeated 3x
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q1",
-                    "body": {"status": 0, "data": {"resultList": [{"recordingUrl": rec1, "createTimeNum": 1796713700001}]}},
-                },
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q1",
-                    "body": {"status": 0, "data": {"resultList": [{"recordingUrl": rec1, "createTimeNum": 1796713700001}]}},
-                },
-                {"type": "advance", "ms": 1000},
-                {"type": "checkpoint", "name": "after_duplicate_burst"},
-                # New turn q2 arrives -> signature changes -> dispatches upgrade
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q2",
-                    "body": {"status": 0, "data": {"resultList": [{"recordingUrl": rec2, "createTimeNum": 1796713700002}]}},
-                },
-                {"type": "advance", "ms": 1000},
-                {"type": "checkpoint", "name": "after_new_turn"},
-            ],
-        })
+        spk_out = run_bridge_harness(
+            {
+                "pageUrl": spk_url,
+                "html": "<html><head><title>Speaking Result</title></head><body><h1>Part 1 Hometown</h1></body></html>",
+                "enableAutoCaptureHandler": True,
+                "enableMutationObserver": False,
+                "actions": [
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q1",
+                        "body": {
+                            "status": 0,
+                            "data": {"resultList": [{"recordingUrl": rec1, "createTimeNum": 1796713700001}]},
+                        },
+                    },
+                    {"type": "advance", "ms": 1000},
+                    {"type": "checkpoint", "name": "after_first"},
+                    # Identical burst repeated 3x
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q1",
+                        "body": {
+                            "status": 0,
+                            "data": {"resultList": [{"recordingUrl": rec1, "createTimeNum": 1796713700001}]},
+                        },
+                    },
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q1",
+                        "body": {
+                            "status": 0,
+                            "data": {"resultList": [{"recordingUrl": rec1, "createTimeNum": 1796713700001}]},
+                        },
+                    },
+                    {"type": "advance", "ms": 1000},
+                    {"type": "checkpoint", "name": "after_duplicate_burst"},
+                    # New turn q2 arrives -> signature changes -> dispatches upgrade
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/recordingWall/studentList?childQuestionCode=q2",
+                        "body": {
+                            "status": 0,
+                            "data": {"resultList": [{"recordingUrl": rec2, "createTimeNum": 1796713700002}]},
+                        },
+                    },
+                    {"type": "advance", "ms": 1000},
+                    {"type": "checkpoint", "name": "after_new_turn"},
+                ],
+            }
+        )
         assert spk_out["checkpoints"]["after_first"]["messageCount"] == 1
         assert spk_out["checkpoints"]["after_duplicate_burst"]["messageCount"] == 1
         assert spk_out["checkpoints"]["after_new_turn"]["messageCount"] == 2
 
         # 3. Authoritative login state re-emits ONCE per SPA route change
-        spa_auth = run_bridge_harness({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/practice/listen/",
-            "html": '<div class="style_header-wrap__a"><div class="style_login-box__b"><div class="style_placeholder__c"></div></div></div>',
-            "enableLoginHandler": True,
-            "enableAutoCaptureHandler": False,
-            "enableMutationObserver": True,
-            "actions": [
-                {"type": "fetch", "url": "/chuguoapi/base/user/getInfo", "body": {"status": 0, "data": {"userId": 42}}},
-                {"type": "checkpoint", "name": "route1"},
-                {"type": "pushState", "url": "/ielts/listen/answer?id=181", "html": "<main>Exam</main>"},
-                {"type": "advance", "ms": 300},
-                {"type": "checkpoint", "name": "route2"},
-            ],
-        })
+        spa_auth = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/practice/listen/",
+                "html": '<div class="style_header-wrap__a"><div class="style_login-box__b"><div class="style_placeholder__c"></div></div></div>',
+                "enableLoginHandler": True,
+                "enableAutoCaptureHandler": False,
+                "enableMutationObserver": True,
+                "actions": [
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/base/user/getInfo",
+                        "body": {"status": 0, "data": {"userId": 42}},
+                    },
+                    {"type": "checkpoint", "name": "route1"},
+                    {"type": "pushState", "url": "/ielts/listen/answer?id=181", "html": "<main>Exam</main>"},
+                    {"type": "advance", "ms": 300},
+                    {"type": "checkpoint", "name": "route2"},
+                ],
+            }
+        )
         assert spa_auth["checkpoints"]["route1"]["messageCount"] == 1
         assert spa_auth["checkpoints"]["route2"]["messageCount"] == 2
         assert spa_auth["checkpoints"]["route2"]["lastMessage"]["logged_in"] is True
         assert spa_auth["checkpoints"]["route2"]["lastMessage"]["confidence"] == "authoritative"
 
         # 4. Excluded teacher audio is never emitted by recordObservedAudioUrl / media discovery
-        teacher_out = run_bridge_harness({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/listen/answer/?id=200",
-            "html": "<html><body></body></html>",
-            "enableMediaHandler": True,
-            "enableAutoCaptureHandler": False,
-            "actions": [
-                {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/yd/imfile/teacher/model_demo.mp3"},
-                {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/ielts/real_listening_part1.mp3"},
-                {"type": "advance", "ms": 700},
-            ],
-        })
+        teacher_out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/listen/answer/?id=200",
+                "html": "<html><body></body></html>",
+                "enableMediaHandler": True,
+                "enableAutoCaptureHandler": False,
+                "actions": [
+                    {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/yd/imfile/teacher/model_demo.mp3"},
+                    {"type": "newAudio", "url": "https://chuguo-cos.koocdn.com/ielts/real_listening_part1.mp3"},
+                    {"type": "advance", "ms": 700},
+                ],
+            }
+        )
         all_urls = [
             item["url"]
             for entry in teacher_out["mediaDiscoveredMessages"]

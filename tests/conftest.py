@@ -50,6 +50,7 @@ CREATE TABLE study_clips (
 );
 """
 
+
 def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["IELTS_DB_PATH"] = str(db_path)
@@ -62,8 +63,11 @@ def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subp
         timeout=timeout,
     )
     if check:
-        assert res.returncode == 0, f"init_db.py failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
+        assert res.returncode == 0, (
+            f"init_db.py failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
+        )
     return res
+
 
 def open_conn(db_path: Path, *, row_factory: Any = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=5.0)
@@ -73,6 +77,7 @@ def open_conn(db_path: Path, *, row_factory: Any = None) -> sqlite3.Connection:
         conn.row_factory = row_factory
     return conn
 
+
 def db_tables(conn: sqlite3.Connection) -> set[str]:
     return {
         row[0]
@@ -80,6 +85,7 @@ def db_tables(conn: sqlite3.Connection) -> set[str]:
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
         ).fetchall()
     }
+
 
 def db_indexes(conn: sqlite3.Connection) -> set[str]:
     return {
@@ -89,8 +95,10 @@ def db_indexes(conn: sqlite3.Connection) -> set[str]:
         ).fetchall()
     }
 
+
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+
 
 def resolve_cli_bin() -> Path:
     env_bin = os.environ.get("IELTS_CLI_BIN")
@@ -100,6 +108,7 @@ def resolve_cli_bin() -> Path:
         return p
     assert CLI_BIN.is_file(), f"ielts-cli binary missing at {CLI_BIN} (run `swift build --package-path app`)"
     return CLI_BIN
+
 
 def run_cli_raw(
     args: list[str] | str,
@@ -117,7 +126,11 @@ def run_cli_raw(
         env["IELTS_DB_PATH"] = str(db_path)
     if extra_env:
         env.update(extra_env)
-    stdin_text = raw_input if raw_input is not None else (json.dumps(payload, ensure_ascii=False) if payload is not None else None)
+    stdin_text = (
+        raw_input
+        if raw_input is not None
+        else (json.dumps(payload, ensure_ascii=False) if payload is not None else None)
+    )
     return subprocess.run(
         cmd,
         input=stdin_text,
@@ -127,6 +140,7 @@ def run_cli_raw(
         text=True,
         timeout=timeout,
     )
+
 
 def run_cli_json(
     args: list[str] | str,
@@ -138,8 +152,11 @@ def run_cli_json(
     timeout: float = 20.0,
 ) -> Any:
     res = run_cli_raw(args, payload=payload, raw_input=raw_input, db_path=db_path, extra_env=extra_env, timeout=timeout)
-    assert res.returncode == 0, f"ielts-cli {args} failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
+    assert res.returncode == 0, (
+        f"ielts-cli {args} failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
+    )
     return json.loads(res.stdout)
+
 
 _SWIFT_CACHE_SCHEMA = "pytest-swift-cache-v2"
 _SWIFT_CACHE_MAX_ENTRIES = 128
@@ -147,9 +164,7 @@ _SWIFT_LINKER_FLAGS = ("-Xlinker", "-dead_strip", "-Xlinker", "-S")
 _FILE_SHA_CACHE: dict[tuple[str, int, int], str] = {}
 _FILE_SHA_LOCK = threading.Lock()
 _FOUNDATION_IMPORT_RE = re.compile(r"^\s*import\s+Foundation\b", re.MULTILINE)
-_PYTEST_BASETEMP_RE = re.compile(
-    r'(?:/private)?/(?:var/folders/[^\s"\\\'`]+|tmp)/pytest-of-[^\s"\\\'`/]+/pytest-\d+'
-)
+_PYTEST_BASETEMP_RE = re.compile(r'(?:/private)?/(?:var/folders/[^\s"\\\'`]+|tmp)/pytest-of-[^\s"\\\'`/]+/pytest-\d+')
 
 
 def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
@@ -316,7 +331,11 @@ def normalize_swift_source_for_cache(
             prefix = match.group(0)
             key = basetemp_to_key.get(prefix)
             if key is None:
-                key = "IELTS_PYTEST_BASETEMP" if not basetemp_to_key else f"IELTS_PYTEST_BASETEMP_{len(basetemp_to_key) + 1}"
+                key = (
+                    "IELTS_PYTEST_BASETEMP"
+                    if not basetemp_to_key
+                    else f"IELTS_PYTEST_BASETEMP_{len(basetemp_to_key) + 1}"
+                )
                 basetemp_to_key[prefix] = key
                 injected_env[key] = prefix
             return _swift_env_expr(key)
@@ -333,7 +352,7 @@ def normalize_swift_source_for_cache(
             if trimmed and len(trimmed) > 4 and trimmed not in raw_variants:
                 raw_variants.append(trimmed)
             if trimmed.startswith("/private/"):
-                unpriv = trimmed[len("/private"):]
+                unpriv = trimmed[len("/private") :]
                 if len(unpriv) > 4 and unpriv not in raw_variants:
                     raw_variants.append(unpriv)
         raw_variants.sort(key=len, reverse=True)
@@ -360,6 +379,7 @@ def normalize_swift_source_for_cache(
 
     return normalized, injected_env
 
+
 def _prune_swift_cache(cache_dir: Path, max_entries: int = _SWIFT_CACHE_MAX_ENTRIES) -> None:
     if max_entries <= 0 or not cache_dir.is_dir():
         return
@@ -373,6 +393,7 @@ def _prune_swift_cache(cache_dir: Path, max_entries: int = _SWIFT_CACHE_MAX_ENTR
     except OSError:
         pass
 
+
 @functools.lru_cache(maxsize=1)
 def _swiftc_version() -> str:
     try:
@@ -382,6 +403,7 @@ def _swiftc_version() -> str:
     except Exception:
         pass
     return "unknown"
+
 
 def _cached_file_sha256(path: Path) -> str:
     st = path.stat()
@@ -398,6 +420,7 @@ def _cached_file_sha256(path: Path) -> str:
     with _FILE_SHA_LOCK:
         _FILE_SHA_CACHE[memo_key] = digest
     return digest
+
 
 def _iter_build_fingerprint_files(build_dir: Path, modules: tuple[str, ...]) -> list[tuple[str, Path]]:
     found: dict[str, Path] = {}
@@ -420,9 +443,11 @@ def _iter_build_fingerprint_files(build_dir: Path, modules: tuple[str, ...]) -> 
             _add_path(p)
     return [(k, found[k]) for k in sorted(found)]
 
+
 def get_swift_test_cache_dir() -> Path:
     override = os.environ.get("IELTS_PYTEST_SWIFT_CACHE_DIR", "").strip()
     return Path(override).expanduser().resolve() if override else SWIFT_TEST_CACHE_DIR
+
 
 def compute_swift_cache_key(
     source: str,
@@ -441,11 +466,16 @@ def compute_swift_cache_key(
     h.update(b"\0")
     h.update(str(resolved_build).encode("utf-8"))
     h.update(b"\0")
-    h.update(json.dumps({
-        "modules": list(modules),
-        "frameworks": list(frameworks),
-        "parse_as_library": bool(parse_as_library),
-    }, sort_keys=True).encode("utf-8"))
+    h.update(
+        json.dumps(
+            {
+                "modules": list(modules),
+                "frameworks": list(frameworks),
+                "parse_as_library": bool(parse_as_library),
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    )
     h.update(b"\0")
     for rel_name, artifact in _iter_build_fingerprint_files(resolved_build, modules):
         h.update(rel_name.encode("utf-8"))
@@ -455,6 +485,7 @@ def compute_swift_cache_key(
     h.update(b"--SOURCE--\0")
     h.update(source.encode("utf-8"))
     return h.hexdigest()[:24]
+
 
 def compile_and_run_swift(
     tmp_path: Path,
@@ -479,7 +510,9 @@ def compile_and_run_swift(
 
     use_cache = os.environ.get("IELTS_PYTEST_SWIFT_CACHE", "1").strip().lower() not in ("0", "false", "no", "off")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", name) or "swift_probe"
-    compiled_source, cache_env = normalize_swift_source_for_cache(source, tmp_path=tmp_path) if use_cache else (source, {})
+    compiled_source, cache_env = (
+        normalize_swift_source_for_cache(source, tmp_path=tmp_path) if use_cache else (source, {})
+    )
     exe_to_run: Path
 
     if use_cache:
@@ -585,10 +618,15 @@ def compile_and_run_swift(
         text=True,
         timeout=run_timeout,
     )
-    assert run.returncode == 0, f"Swift harness {name} failed (rc={run.returncode}):\nstdout={run.stdout}\nstderr={run.stderr}"
+    assert run.returncode == 0, (
+        f"Swift harness {name} failed (rc={run.returncode}):\nstdout={run.stdout}\nstderr={run.stderr}"
+    )
     return run.stdout
 
-def run_bridge_harness(payload: dict[str, Any], *, bridge_js: Path = BRIDGE_JS, timeout: float = 25.0) -> dict[str, Any]:
+
+def run_bridge_harness(
+    payload: dict[str, Any], *, bridge_js: Path = BRIDGE_JS, timeout: float = 25.0
+) -> dict[str, Any]:
     assert bridge_js.exists(), f"Capture bridge script missing: {bridge_js}"
     node_bin = shutil.which("node")
     assert node_bin is not None, "node executable not found on PATH"
@@ -602,8 +640,11 @@ def run_bridge_harness(payload: dict[str, Any], *, bridge_js: Path = BRIDGE_JS, 
         text=True,
         timeout=timeout,
     )
-    assert res.returncode == 0, f"bridge_harness.js failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
+    assert res.returncode == 0, (
+        f"bridge_harness.js failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
+    )
     return json.loads(res.stdout)
+
 
 def create_attachment(db_path: Path, rel_path: str, payload: bytes) -> Path:
     full_path = db_path.parent / "attachments" / rel_path
@@ -611,8 +652,10 @@ def create_attachment(db_path: Path, rel_path: str, payload: bytes) -> Path:
     full_path.write_bytes(payload)
     return full_path
 
+
 def line_number_at(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
+
 
 def extract_brace_block(code: str, open_brace_idx: int) -> str:
     depth = 0
@@ -626,6 +669,7 @@ def extract_brace_block(code: str, open_brace_idx: int) -> str:
                 return code[open_brace_idx : idx + 1]
     return code[open_brace_idx:]
 
+
 def extract_method_body(code: str, func_pattern: str) -> str:
     match = re.search(func_pattern, code, re.DOTALL)
     assert match is not None, f"Could not find method matching {func_pattern!r}"
@@ -633,10 +677,12 @@ def extract_method_body(code: str, func_pattern: str) -> str:
     assert brace_idx != -1, f"Could not find opening brace for {func_pattern!r}"
     return extract_brace_block(code, brace_idx)
 
+
 def extract_class_body(code: str, class_name: str) -> str:
     match = re.search(rf"\bclass\s+{re.escape(class_name)}\b[^{{]*\{{", code)
     assert match is not None, f"Could not find class {class_name}"
     return extract_brace_block(code, match.end() - 1)
+
 
 def strip_css_comments(css: str) -> str:
     return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)

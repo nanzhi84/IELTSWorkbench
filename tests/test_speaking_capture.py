@@ -48,12 +48,26 @@ def _fetch(url: str, body: Any, *, method: str = "GET", req: Any = None) -> dict
     return step
 
 
-def _student_list_step(parent: str, child: str, rec_url: str, create_ms: int, rec_time: int = 30020, rec_id: int = 70011) -> dict[str, Any]:
+def _student_list_step(
+    parent: str, child: str, rec_url: str, create_ms: int, rec_time: int = 30020, rec_id: int = 70011
+) -> dict[str, Any]:
     return _fetch(
         f"{API_BASE}/recordingWall/studentList?labelId=1081&parentQuestionCode={parent}&childQuestionCode={child}&pageSize=20&pageNo=1",
-        {"status": 0, "data": {"totalCount": 1, "resultList": [
-            {"id": rec_id, "recordingUrl": rec_url, "recordingTime": rec_time, "createTimeNum": create_ms, "userType": 0}
-        ]}},
+        {
+            "status": 0,
+            "data": {
+                "totalCount": 1,
+                "resultList": [
+                    {
+                        "id": rec_id,
+                        "recordingUrl": rec_url,
+                        "recordingTime": rec_time,
+                        "createTimeNum": create_ms,
+                        "userType": 0,
+                    }
+                ],
+            },
+        },
     )
 
 
@@ -64,7 +78,9 @@ def _get_answer_step(result_id: int, child: str, rec_url: str) -> dict[str, Any]
     )
 
 
-def _submit_oral_step(child: str, rec_url: str, *, status: int = 0, data: Any = 998877, **extra_req: Any) -> dict[str, Any]:
+def _submit_oral_step(
+    child: str, rec_url: str, *, status: int = 0, data: Any = 998877, **extra_req: Any
+) -> dict[str, Any]:
     resp = {"status": status, "data": data} if status == 0 else {"status": status, "message": "error"}
     return _fetch(
         f"{API_BASE}/study/submitOralAnswer",
@@ -75,7 +91,9 @@ def _submit_oral_step(child: str, rec_url: str, *, status: int = 0, data: Any = 
 
 
 def _cam16_part1_question_data() -> dict[str, Any]:
-    return json.loads((FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text("utf-8"))["pinned_cache"][0]["body"]
+    return json.loads((FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text("utf-8"))["pinned_cache"][
+        0
+    ]["body"]
 
 
 def _cam16_part1_next_data(tab: str = "highScore") -> dict[str, Any]:
@@ -83,27 +101,42 @@ def _cam16_part1_next_data(tab: str = "highScore") -> dict[str, Any]:
     return {
         "page": "/ielts/speak/[id]",
         "query": {"id": "4179.html", "tab": tab},
-        "props": {"pageProps": {
-            "questionName": "Work or study", "type": "part1", "questionTreeType": 1,
-            "questionInfoList": [
-                {
-                    "questionInfo": {
-                        **{k: item[k] for k in (
-                            "id", "labelId", "type", "parentQuestionCode", "serialNumber", "ieltsName", "questionName",
-                            "questionType", "questionIndex"
-                        )},
-                        "question": {
-                            "stem": item["question"]["stem"], "listenUrl": item["question"]["listenUrl"],
-                            "listen_text": item["question"]["listen_text"],
-                            "model_answer_url": f"https://example.invalid/chuguo/ielts/sample_{idx}.mp3",
-                            "recording_time": item["question"]["recording_time"],
+        "props": {
+            "pageProps": {
+                "questionName": "Work or study",
+                "type": "part1",
+                "questionTreeType": 1,
+                "questionInfoList": [
+                    {
+                        "questionInfo": {
+                            **{
+                                k: item[k]
+                                for k in (
+                                    "id",
+                                    "labelId",
+                                    "type",
+                                    "parentQuestionCode",
+                                    "serialNumber",
+                                    "ieltsName",
+                                    "questionName",
+                                    "questionType",
+                                    "questionIndex",
+                                )
+                            },
+                            "question": {
+                                "stem": item["question"]["stem"],
+                                "listenUrl": item["question"]["listenUrl"],
+                                "listen_text": item["question"]["listen_text"],
+                                "model_answer_url": f"https://example.invalid/chuguo/ielts/sample_{idx}.mp3",
+                                "recording_time": item["question"]["recording_time"],
+                            },
                         },
-                    },
-                    "freeQuestion": True,
-                }
-                for idx, item in enumerate(fixture["dom"]["next_data_speaking_list"], start=1)
-            ],
-        }},
+                        "freeQuestion": True,
+                    }
+                    for idx, item in enumerate(fixture["dom"]["next_data_speaking_list"], start=1)
+                ],
+            }
+        },
     }
 
 
@@ -111,32 +144,46 @@ class TestSpeakingBridgeCapture:
     def test_recording_wall_blocklist_unblocks_studentlist_and_getanswer_only(self) -> None:
         base_ms = 1796700000000
         rec_url = f"{REC_BASE}/ieltsRecord_1796700000000.mp3"
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
-            "startMs": base_ms,
-            "nextData": _cam16_part1_next_data("my"),
-            "steps": [
-                _fetch(f"{API_BASE}/recordingWall/list?childQuestionCode=ielts--c16_ky_t1_p1__1",
-                       {
-                           "status": 0,
-                           "data": {"resultList": [{
-                               "recordingUrl": "https://example.invalid/recording-wall/stranger_1.mp3",
-                               "userType": 0,
-                           }]},
-                       }),
-                *(_fetch(f"{API_BASE}/recordingWall/{ep}?id=1", {"status": 0}) for ep in ("play", "support", "report", "upperWall")),
-                _student_list_step("ielts--c16_ky_t1_p1", "ielts--c16_ky_t1_p1__1", rec_url, base_ms),
-                _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", rec_url),
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
+                "startMs": base_ms,
+                "nextData": _cam16_part1_next_data("my"),
+                "steps": [
+                    _fetch(
+                        f"{API_BASE}/recordingWall/list?childQuestionCode=ielts--c16_ky_t1_p1__1",
+                        {
+                            "status": 0,
+                            "data": {
+                                "resultList": [
+                                    {
+                                        "recordingUrl": "https://example.invalid/recording-wall/stranger_1.mp3",
+                                        "userType": 0,
+                                    }
+                                ]
+                            },
+                        },
+                    ),
+                    *(
+                        _fetch(f"{API_BASE}/recordingWall/{ep}?id=1", {"status": 0})
+                        for ep in ("play", "support", "report", "upperWall")
+                    ),
+                    _student_list_step("ielts--c16_ky_t1_p1", "ielts--c16_ky_t1_p1__1", rec_url, base_ms),
+                    _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", rec_url),
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
 
         cached = [u.lower() for u in result["cachedUrls"]]
         assert any("recordingwall/studentlist" in u for u in cached)
         assert any("recordingwall/getanswerbyresultid" in u for u in cached)
         for blocked in (
-            "recordingwall/list", "recordingwall/play", "recordingwall/support", "recordingwall/report",
-            "recordingwall/upperwall"
+            "recordingwall/list",
+            "recordingwall/play",
+            "recordingwall/support",
+            "recordingwall/report",
+            "recordingwall/upperwall",
         ):
             assert not any(blocked in u for u in cached), f"{blocked} must remain ignored"
 
@@ -146,40 +193,45 @@ class TestSpeakingBridgeCapture:
 
         def submit_step(q_idx: int, rec_url: str, test_result_id: int | None = None) -> dict[str, Any]:
             extra: dict[str, Any] = {
-                "labelId": 1081, "timeConsuming": 30000, "parentQuestionCode": "ielts--c16_ky_t1_p1",
-                "recordingTimeConsuming": 28000, "from": "oral_answer",
+                "labelId": 1081,
+                "timeConsuming": 30000,
+                "parentQuestionCode": "ielts--c16_ky_t1_p1",
+                "recordingTimeConsuming": 28000,
+                "from": "oral_answer",
             }
             if test_result_id is not None:
                 extra["testResultId"] = test_result_id
             return _submit_oral_step(f"ielts--c16_ky_t1_p1__{q_idx}", rec_url, **extra)
 
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
-            "startMs": base_ms,
-            "pageTitle": "剑16 Test 1 Part 1",
-            "steps": [
-                _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
-                {"type": "advance", "ms": 1200},
-                _submit_oral_step("ielts--c16_ky_t1_p1__1", "blob:https://liuxue.koolearn.com/local-1"),
-                _submit_oral_step("ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_failed.mp3", status=1),
-                {"type": "advance", "ms": 1200},
-                submit_step(1, f"{REC_BASE}/ieltsRecord_1796700000000.mp3"),
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877"},
-                {"type": "advance", "ms": 1000},
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=2"},
-                submit_step(2, f"{REC_BASE}/ieltsRecord_1796700050000.mp3", 998877),
-                {"type": "advance", "ms": 1000},
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=3"},
-                submit_step(3, f"{REC_BASE}/ieltsRecord_1796700105000.mp3", 998877),
-                {"type": "advance", "ms": 1000},
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=4"},
-                submit_step(4, f"{REC_BASE}/ieltsRecord_1796700180000.mp3", 998877),
-                {"type": "advance", "ms": 1000},
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=1"},
-                submit_step(1, f"{REC_BASE}/ieltsRecord_1796700255000.mp3", 998877),
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
+                "startMs": base_ms,
+                "pageTitle": "剑16 Test 1 Part 1",
+                "steps": [
+                    _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
+                    {"type": "advance", "ms": 1200},
+                    _submit_oral_step("ielts--c16_ky_t1_p1__1", "blob:https://liuxue.koolearn.com/local-1"),
+                    _submit_oral_step("ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_failed.mp3", status=1),
+                    {"type": "advance", "ms": 1200},
+                    submit_step(1, f"{REC_BASE}/ieltsRecord_1796700000000.mp3"),
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877"},
+                    {"type": "advance", "ms": 1000},
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=2"},
+                    submit_step(2, f"{REC_BASE}/ieltsRecord_1796700050000.mp3", 998877),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=3"},
+                    submit_step(3, f"{REC_BASE}/ieltsRecord_1796700105000.mp3", 998877),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=4"},
+                    submit_step(4, f"{REC_BASE}/ieltsRecord_1796700180000.mp3", 998877),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=1"},
+                    submit_step(1, f"{REC_BASE}/ieltsRecord_1796700255000.mp3", 998877),
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
 
         assert len(result["autoCaptures"]) == 5
         for idx, item in enumerate(result["autoCaptures"]):
@@ -206,17 +258,24 @@ class TestSpeakingBridgeCapture:
         three_days_later_ms = rec_ms + 3 * 86400 * 1000
 
         # Passive ?tab=my revisit with studentList must NOT auto-save ghost rows; manual capture remains full & uses the same stable FP.
-        my_tab_res = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html",
-            "startMs": three_days_later_ms,
-            "nextData": _cam16_part1_next_data("highScore"),
-            "steps": [
-                {"type": "replaceState", "url": "/ielts/speak/4179.html?tab=my"},
-                _student_list_step("ielts--c16_ky_t1_p1", "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3", rec_ms),
-                {"type": "advance", "ms": 1000},
-                {"type": "capture", "name": "my_tab_manual"},
-            ],
-        })
+        my_tab_res = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html",
+                "startMs": three_days_later_ms,
+                "nextData": _cam16_part1_next_data("highScore"),
+                "steps": [
+                    {"type": "replaceState", "url": "/ielts/speak/4179.html?tab=my"},
+                    _student_list_step(
+                        "ielts--c16_ky_t1_p1",
+                        "ielts--c16_ky_t1_p1__1",
+                        f"{REC_BASE}/ieltsRecord_1796700000000.mp3",
+                        rec_ms,
+                    ),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "capture", "name": "my_tab_manual"},
+                ],
+            }
+        )
         assert len(my_tab_res["autoCaptures"]) == 0
         cap = my_tab_res["captures"]["my_tab_manual"]
         assert cap["source_fingerprint"] == expected_fp
@@ -224,53 +283,74 @@ class TestSpeakingBridgeCapture:
         assert isinstance(speaking_list, list) and len(speaking_list) == 4
         assert speaking_list[0]["question"]["listenUrl"] == [f"{PROMPT_BASE}/p1_q1.mp3"]
 
-        new_day_res = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
-            "startMs": three_days_later_ms,
-            "steps": [
-                _submit_oral_step("ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796959200000.mp3", data=999999),
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+        new_day_res = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
+                "startMs": three_days_later_ms,
+                "steps": [
+                    _submit_oral_step(
+                        "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796959200000.mp3", data=999999
+                    ),
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
         assert len(new_day_res["autoCaptures"]) == 1
         assert new_day_res["autoCaptures"][0]["message"]["source_fingerprint"] == expected_fp
 
     def test_part2_serial_number_null_fallback_and_array_listen_url(self) -> None:
         base_ms = 1796700400000
         p2_next_data = {
-            "page": "/ielts/speak/[id]", "query": {"id": "4180.html", "type": "part2", "tab": "my"},
-            "props": {"pageProps": {
-                "questionName": "旅游景点", "type": "part2",
-                "questionInfoList": [{
-                    "questionInfo": {
-                        "id": 4180, "labelId": 1081, "type": "part2",
-                        "parentQuestionCode": "ielts--c16_ky_t1_p2", "serialNumber": None,
-                        "ieltsName": "剑16 Test 1 Part 2", "questionName": "旅游景点", "questionType": "oral",
-                        "question": {
-                            "stem": "<strong>Describe a tourist attraction you enjoyed visiting.</strong> <br> "
-                            "<br>You should say: <br>what this tourist attraction is",
-                            "listenUrl": [f"{PROMPT_BASE}/p2_cue.mp3"],
-                            "model_answer_url": "https://example.invalid/chuguo/ielts/sample_p2.mp3",
-                            "recording_time": {"time": "120", "type": 1},
-                        },
-                    },
-                    "freeQuestion": True,
-                }],
-            }},
+            "page": "/ielts/speak/[id]",
+            "query": {"id": "4180.html", "type": "part2", "tab": "my"},
+            "props": {
+                "pageProps": {
+                    "questionName": "旅游景点",
+                    "type": "part2",
+                    "questionInfoList": [
+                        {
+                            "questionInfo": {
+                                "id": 4180,
+                                "labelId": 1081,
+                                "type": "part2",
+                                "parentQuestionCode": "ielts--c16_ky_t1_p2",
+                                "serialNumber": None,
+                                "ieltsName": "剑16 Test 1 Part 2",
+                                "questionName": "旅游景点",
+                                "questionType": "oral",
+                                "question": {
+                                    "stem": "<strong>Describe a tourist attraction you enjoyed visiting.</strong> <br> "
+                                    "<br>You should say: <br>what this tourist attraction is",
+                                    "listenUrl": [f"{PROMPT_BASE}/p2_cue.mp3"],
+                                    "model_answer_url": "https://example.invalid/chuguo/ielts/sample_p2.mp3",
+                                    "recording_time": {"time": "120", "type": 1},
+                                },
+                            },
+                            "freeQuestion": True,
+                        }
+                    ],
+                }
+            },
         }
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4180.html?type=part2&tab=my",
-            "startMs": base_ms,
-            "nextData": p2_next_data,
-            "steps": [
-                _student_list_step(
-                    "ielts--c16_ky_t1_p2", "ielts--c16_ky_t1_p2", f"{REC_BASE}/ieltsRecord_1796700400000.mp3", base_ms, 108400,
-                    70022
-                ),
-                {"type": "advance", "ms": 1000},
-                {"type": "capture", "name": "p2_manual"},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4180.html?type=part2&tab=my",
+                "startMs": base_ms,
+                "nextData": p2_next_data,
+                "steps": [
+                    _student_list_step(
+                        "ielts--c16_ky_t1_p2",
+                        "ielts--c16_ky_t1_p2",
+                        f"{REC_BASE}/ieltsRecord_1796700400000.mp3",
+                        base_ms,
+                        108400,
+                        70022,
+                    ),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "capture", "name": "p2_manual"},
+                ],
+            }
+        )
         assert len(result["autoCaptures"]) == 0
         cap = result["captures"]["p2_manual"]
         assert cap["source_fingerprint"] == "koolearn:speaking:q:4180"
@@ -289,32 +369,47 @@ class TestSpeakingBridgeCapture:
         expected_fp = "koolearn:speaking:part23:1353"
         fixture = json.loads((FIXTURES_DIR / "koolearn_speaking_seasonal_part23.json").read_text("utf-8"))
 
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=1353&type=part23",
-            "startMs": base_ms,
-            "steps": [
-                _fetch(f"{API_BASE}/label/orderQuestionList?parentLabelId=1353", fixture["pinned_cache"][0]["body"]),
-                _fetch(f"{API_BASE}/question/getQuestionData?id=8001", fixture["pinned_cache"][1]["body"], method="POST"),
-                _fetch(f"{API_BASE}/question/getQuestionData?id=8002", fixture["pinned_cache"][2]["body"], method="POST"),
-                _fetch(
-                    f"{API_BASE}/study/submitOralAnswer",
-                    {"status": 0, "data": 88101},
-                    method="POST",
-                    req=fixture["network_cache"][0]["request_body"],
-                ),
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&test=88101"},
-                {"type": "advance", "ms": 1000},
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101"},
-                _fetch(
-                    f"{API_BASE}/study/submitOralAnswer",
-                    {"status": 0, "data": 88102},
-                    method="POST",
-                    req=fixture["network_cache"][2]["request_body"],
-                ),
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101&test2=88102"},
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=1353&type=part23",
+                "startMs": base_ms,
+                "steps": [
+                    _fetch(
+                        f"{API_BASE}/label/orderQuestionList?parentLabelId=1353", fixture["pinned_cache"][0]["body"]
+                    ),
+                    _fetch(
+                        f"{API_BASE}/question/getQuestionData?id=8001",
+                        fixture["pinned_cache"][1]["body"],
+                        method="POST",
+                    ),
+                    _fetch(
+                        f"{API_BASE}/question/getQuestionData?id=8002",
+                        fixture["pinned_cache"][2]["body"],
+                        method="POST",
+                    ),
+                    _fetch(
+                        f"{API_BASE}/study/submitOralAnswer",
+                        {"status": 0, "data": 88101},
+                        method="POST",
+                        req=fixture["network_cache"][0]["request_body"],
+                    ),
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&test=88101"},
+                    {"type": "advance", "ms": 1000},
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101"},
+                    _fetch(
+                        f"{API_BASE}/study/submitOralAnswer",
+                        {"status": 0, "data": 88102},
+                        method="POST",
+                        req=fixture["network_cache"][2]["request_body"],
+                    ),
+                    {
+                        "type": "replaceState",
+                        "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101&test2=88102",
+                    },
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
 
         assert [c["message"]["source_fingerprint"] for c in result["autoCaptures"]] == [expected_fp, expected_fp]
         final_payload = result["autoCaptures"][-1]["message"]["payload"]
@@ -324,8 +419,10 @@ class TestSpeakingBridgeCapture:
 
         reported = _reported_urls(result)
         assert {
-            f"{PROMPT_BASE}/season_a_p2.mp3", f"{PROMPT_BASE}/season_a_p3_q1.mp3",
-            f"{REC_BASE}/ieltsRecord_1796700700000.mp3", f"{REC_BASE}/ieltsRecord_1796700750000.mp3",
+            f"{PROMPT_BASE}/season_a_p2.mp3",
+            f"{PROMPT_BASE}/season_a_p3_q1.mp3",
+            f"{REC_BASE}/ieltsRecord_1796700700000.mp3",
+            f"{REC_BASE}/ieltsRecord_1796700750000.mp3",
         }.issubset(reported)
 
     def test_speaking_media_filter_blocks_stranger_and_teacher_recording_wall_leaks(self) -> None:
@@ -342,47 +439,65 @@ class TestSpeakingBridgeCapture:
           </div>
         </body></html>
         """
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=highScore",
-            "startMs": 1796700000000,
-            "html": high_score_html,
-            "nextData": _cam16_part1_next_data("highScore"),
-            "resourceEntries": [
-                {"name": "https://example.invalid/recording-wall/stranger_resource_timing.mp3", "initiatorType": "audio", "startTime": 100},
-                {
-                    "name": "https://example.invalid/yd/imfile/teacher/teacher_resource_timing.mp3",
-                    "initiatorType": "audio",
-                    "startTime": 120,
-                },
-            ],
-            "steps": [
-                {"type": "playAudioSelector", "selector": ".teacher-audio"},
-                {"type": "playAudioSelector", "selector": ".stranger-audio"},
-                {"type": "newAudio", "url": "https://example.invalid/recording-wall/stranger_new_audio.mp3", "play": True},
-                {"type": "advance", "ms": 800},
-                {"type": "capture", "name": "high_score"},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=highScore",
+                "startMs": 1796700000000,
+                "html": high_score_html,
+                "nextData": _cam16_part1_next_data("highScore"),
+                "resourceEntries": [
+                    {
+                        "name": "https://example.invalid/recording-wall/stranger_resource_timing.mp3",
+                        "initiatorType": "audio",
+                        "startTime": 100,
+                    },
+                    {
+                        "name": "https://example.invalid/yd/imfile/teacher/teacher_resource_timing.mp3",
+                        "initiatorType": "audio",
+                        "startTime": 120,
+                    },
+                ],
+                "steps": [
+                    {"type": "playAudioSelector", "selector": ".teacher-audio"},
+                    {"type": "playAudioSelector", "selector": ".stranger-audio"},
+                    {
+                        "type": "newAudio",
+                        "url": "https://example.invalid/recording-wall/stranger_new_audio.mp3",
+                        "play": True,
+                    },
+                    {"type": "advance", "ms": 800},
+                    {"type": "capture", "name": "high_score"},
+                ],
+            }
+        )
 
         combined = _reported_urls(result) | set(result["captures"]["high_score"]["dom"]["observed_audio_urls"])
         assert f"{PROMPT_BASE}/p1_q1.mp3" in combined
         assert f"{REC_BASE}/ieltsRecord_1796700000000.mp3" in combined
-        for leaked in ("yd/imfile/teacher/", "stranger_wall_1.mp3", "stranger_resource_timing.mp3",
-                       "stranger_new_audio.mp3", "blob:", "/chuguo/ielts/sample_"):
+        for leaked in (
+            "yd/imfile/teacher/",
+            "stranger_wall_1.mp3",
+            "stranger_resource_timing.mp3",
+            "stranger_new_audio.mp3",
+            "blob:",
+            "/chuguo/ielts/sample_",
+        ):
             assert not any(leaked in u for u in combined), f"Leaked forbidden audio: {leaked} in {combined}"
         assert result["autoCaptures"] == []
 
     def test_get_answer_by_result_id_triggers_speaking_result_with_unified_fingerprint(self) -> None:
         rec_ms = 1796700000000
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179&test=998877",
-            "startMs": rec_ms + 2 * 86400 * 1000,
-            "steps": [
-                _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
-                _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3"),
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179&test=998877",
+                "startMs": rec_ms + 2 * 86400 * 1000,
+                "steps": [
+                    _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
+                    _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3"),
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
         assert len(result["autoCaptures"]) == 1
         msg = result["autoCaptures"][0]["message"]
         assert msg["source_fingerprint"] == "koolearn:speaking:q:4179"
@@ -390,8 +505,10 @@ class TestSpeakingBridgeCapture:
 
     def test_speaking_fixtures_are_sanitized_and_well_formed(self) -> None:
         for name in (
-            "koolearn_speaking_cam16_part1_answer.json", "koolearn_speaking_cam16_part1_my_records.json",
-            "koolearn_speaking_cam16_part2.json", "koolearn_speaking_seasonal_part23.json",
+            "koolearn_speaking_cam16_part1_answer.json",
+            "koolearn_speaking_cam16_part1_my_records.json",
+            "koolearn_speaking_cam16_part2.json",
+            "koolearn_speaking_seasonal_part23.json",
         ):
             raw = (FIXTURES_DIR / name).read_text("utf-8")
             assert "cookie" not in raw.lower() and "authorization" not in raw.lower()
@@ -405,25 +522,42 @@ class TestSpeakingBridgeCapture:
         day2_ms = day1_ms + 2 * 86400 * 1000
         p23_fixture = json.loads((FIXTURES_DIR / "koolearn_speaking_seasonal_part23.json").read_text("utf-8"))
 
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
-            "startMs": day1_ms,
-            "steps": [
-                _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
-                _submit_oral_step("ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3",
-                                  labelId=1081, parentQuestionCode="ielts--c16_ky_t1_p1", recordingTimeConsuming=30020,
-                                  **{"from": "oral_answer"}),
-                {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877"},
-                {"type": "advance", "ms": 1000},
-                {"type": "setClock", "ms": day2_ms},
-                {"type": "pushState", "url": "/ielts/speak/answer?id=1353&type=part23"},
-                _fetch(f"{API_BASE}/label/orderQuestionList?parentLabelId=1353", p23_fixture["pinned_cache"][0]["body"]),
-                _fetch(f"{API_BASE}/question/getQuestionData?id=8001", p23_fixture["pinned_cache"][1]["body"], method="POST"),
-                _fetch(f"{API_BASE}/question/getQuestionData?id=8002", p23_fixture["pinned_cache"][2]["body"], method="POST"),
-                {"type": "advance", "ms": 1200},
-                {"type": "capture", "name": "topic_b_browse_only"},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
+                "startMs": day1_ms,
+                "steps": [
+                    _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
+                    _submit_oral_step(
+                        "ielts--c16_ky_t1_p1__1",
+                        f"{REC_BASE}/ieltsRecord_1796700000000.mp3",
+                        labelId=1081,
+                        parentQuestionCode="ielts--c16_ky_t1_p1",
+                        recordingTimeConsuming=30020,
+                        **{"from": "oral_answer"},
+                    ),
+                    {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877"},
+                    {"type": "advance", "ms": 1000},
+                    {"type": "setClock", "ms": day2_ms},
+                    {"type": "pushState", "url": "/ielts/speak/answer?id=1353&type=part23"},
+                    _fetch(
+                        f"{API_BASE}/label/orderQuestionList?parentLabelId=1353", p23_fixture["pinned_cache"][0]["body"]
+                    ),
+                    _fetch(
+                        f"{API_BASE}/question/getQuestionData?id=8001",
+                        p23_fixture["pinned_cache"][1]["body"],
+                        method="POST",
+                    ),
+                    _fetch(
+                        f"{API_BASE}/question/getQuestionData?id=8002",
+                        p23_fixture["pinned_cache"][2]["body"],
+                        method="POST",
+                    ),
+                    {"type": "advance", "ms": 1200},
+                    {"type": "capture", "name": "topic_b_browse_only"},
+                ],
+            }
+        )
 
         assert len(result["autoCaptures"]) == 1
         assert result["autoCaptures"][0]["message"]["source_fingerprint"] == "koolearn:speaking:q:4179"
@@ -436,18 +570,25 @@ class TestSpeakingBridgeCapture:
         assert req_keys.get(f"{API_BASE}/question/getQuestionData?id=8001") == "speak:1353"
 
     def test_older_getanswer_never_overwrites_newer_rerecord_signature(self) -> None:
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
-            "startMs": 1796700000000,
-            "steps": [
-                _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
-                _submit_oral_step("ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700200000.mp3",
-                                  parentQuestionCode="ielts--c16_ky_t1_p1", recordingTimeConsuming=29000, **{"from": "oral_answer"}),
-                {"type": "advance", "ms": 1000},
-                _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3"),
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
+                "startMs": 1796700000000,
+                "steps": [
+                    _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
+                    _submit_oral_step(
+                        "ielts--c16_ky_t1_p1__1",
+                        f"{REC_BASE}/ieltsRecord_1796700200000.mp3",
+                        parentQuestionCode="ielts--c16_ky_t1_p1",
+                        recordingTimeConsuming=29000,
+                        **{"from": "oral_answer"},
+                    ),
+                    {"type": "advance", "ms": 1000},
+                    _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3"),
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
         assert len(result["autoCaptures"]) == 1
 
     def test_student_list_picks_newest_by_url_timestamp_when_create_time_missing(self) -> None:
@@ -455,23 +596,31 @@ class TestSpeakingBridgeCapture:
         newer_ms = older_ms + 86400 * 1000
         older_url = f"{REC_BASE}/ieltsRecord_{older_ms}.mp3"
         newer_url = f"{REC_BASE}/ieltsRecord_{newer_ms}.mp3"
-        result = run_speaking_timeline({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
-            "startMs": newer_ms + 3600 * 1000,
-            "nextData": _cam16_part1_next_data("my"),
-            "steps": [
-                _fetch(
-                    f"{API_BASE}/recordingWall/studentList?labelId=1081&parentQuestionCode=ielts--c16_ky_t1_p1"
-                    "&childQuestionCode=ielts--c16_ky_t1_p1__1&pageSize=20&pageNo=1",
-                    {"status": 0, "data": {"totalCount": 2, "resultList": [
-                        {"id": 70011, "recordingUrl": older_url, "recordingTime": 30000, "userType": 0},
-                        {"id": 70012, "recordingUrl": newer_url, "recordingTime": 29500, "userType": 0},
-                    ]}},
-                ),
-                {"type": "advance", "ms": 1000},
-                {"type": "capture", "name": "student_list_manual"},
-            ],
-        })
+        result = run_speaking_timeline(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
+                "startMs": newer_ms + 3600 * 1000,
+                "nextData": _cam16_part1_next_data("my"),
+                "steps": [
+                    _fetch(
+                        f"{API_BASE}/recordingWall/studentList?labelId=1081&parentQuestionCode=ielts--c16_ky_t1_p1"
+                        "&childQuestionCode=ielts--c16_ky_t1_p1__1&pageSize=20&pageNo=1",
+                        {
+                            "status": 0,
+                            "data": {
+                                "totalCount": 2,
+                                "resultList": [
+                                    {"id": 70011, "recordingUrl": older_url, "recordingTime": 30000, "userType": 0},
+                                    {"id": 70012, "recordingUrl": newer_url, "recordingTime": 29500, "userType": 0},
+                                ],
+                            },
+                        },
+                    ),
+                    {"type": "advance", "ms": 1000},
+                    {"type": "capture", "name": "student_list_manual"},
+                ],
+            }
+        )
         # Passive ?tab=my studentList stays silent for auto-capture; manual capture extracts stable FP and caches newest recording.
         assert len(result["autoCaptures"]) == 0
         cap = result["captures"]["student_list_manual"]
@@ -765,7 +914,9 @@ class TestSpeakingPurifierSubQuestionSwitcher:
         focus_css, _ = _extract_purifier_css_and_observer_js()
 
         assert 'html.ielts-wb-pure #footer,\nhtml.ielts-wb-pure #footer[class*="style_footer-warp__"]' in focus_css
-        assert not re.search(r'html\.ielts-wb-pure\s+\[class\*="style_footer-warp__"\]\s*\{[^}]*display\s*:\s*none', focus_css, re.DOTALL)
+        assert not re.search(
+            r'html\.ielts-wb-pure\s+\[class\*="style_footer-warp__"\]\s*\{[^}]*display\s*:\s*none', focus_css, re.DOTALL
+        )
 
         dock_match = re.search(
             r'html\.ielts-wb-pure\s+\[class\*="style_speak__"\]\s*~\s*\[class\*="style_footer__"\][^{]*\{([^}]*)\}',
@@ -773,12 +924,20 @@ class TestSpeakingPurifierSubQuestionSwitcher:
             re.DOTALL,
         )
         assert dock_match is not None
-        for prop in (r"position\s*:\s*fixed\s*!important", r"bottom\s*:\s*0\s*!important", r"left\s*:\s*0\s*!important",
-                     r"right\s*:\s*0\s*!important", r"display\s*:\s*block\s*!important",
-                     r"visibility\s*:\s*visible\s*!important", r"pointer-events\s*:\s*auto\s*!important"):
+        for prop in (
+            r"position\s*:\s*fixed\s*!important",
+            r"bottom\s*:\s*0\s*!important",
+            r"left\s*:\s*0\s*!important",
+            r"right\s*:\s*0\s*!important",
+            r"display\s*:\s*block\s*!important",
+            r"visibility\s*:\s*visible\s*!important",
+            r"pointer-events\s*:\s*auto\s*!important",
+        ):
             assert re.search(prop, dock_match.group(1))
 
-        speak_match = re.search(r'html\.ielts-wb-pure\s+\[class\*="style_speak__"\]\s*\{([^}]*)\}', focus_css, re.DOTALL)
+        speak_match = re.search(
+            r'html\.ielts-wb-pure\s+\[class\*="style_speak__"\]\s*\{([^}]*)\}', focus_css, re.DOTALL
+        )
         assert speak_match is not None
         pad = re.search(r"padding-bottom\s*:\s*(\d+)px\s*!important", speak_match.group(1))
         assert pad is not None and int(pad.group(1)) >= 80
@@ -804,7 +963,11 @@ class TestSpeakingPurifierSubQuestionSwitcher:
         _, observer_js = _extract_purifier_css_and_observer_js()
         proc = subprocess.run(
             ["node", "-e", PURIFIER_OBSERVER_PROBE_JS, observer_js],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15, check=True,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
         )
         out = json.loads(proc.stdout)
         state = out["pureOnState"]
@@ -826,15 +989,33 @@ class TestKoolearnPurifierAlignmentAndPalette:
         token_block = re.search(r"html\.ielts-wb-pure\s*\{([^}]*)\}", uncommented, re.DOTALL)
         assert token_block is not None
         for expected in (
-            "color-scheme: light;", "--ink: #181818;", "--ink-2: #6A6A6A;", "--canvas: #FFFFFF;",
-            "--surface: #F5F5F7;", "--hairline: #E8E8ED;", "--accent: #0071E3;",
-            "--page-w-narrow: min(960px, calc(100% - 48px));", "--page-w-wide: min(1160px, calc(100% - 48px));",
+            "color-scheme: light;",
+            "--ink: #181818;",
+            "--ink-2: #6A6A6A;",
+            "--canvas: #FFFFFF;",
+            "--surface: #F5F5F7;",
+            "--hairline: #E8E8ED;",
+            "--accent: #0071E3;",
+            "--page-w-narrow: min(960px, calc(100% - 48px));",
+            "--page-w-wide: min(1160px, calc(100% - 48px));",
         ):
             assert expected in token_block.group(1), f"Missing expected purifier token: {expected}"
 
         lowered = uncommented.lower()
-        for bad_hex in ("#007aff", "#6766dd", "#5c5cc7", "#897ae3", "#e31837", "#347efa",
-                        "#10b3b8", "#ff7415", "#9c5314", "#3c00bb", "#4c91ff", "#4c88ff"):
+        for bad_hex in (
+            "#007aff",
+            "#6766dd",
+            "#5c5cc7",
+            "#897ae3",
+            "#e31837",
+            "#347efa",
+            "#10b3b8",
+            "#ff7415",
+            "#9c5314",
+            "#3c00bb",
+            "#4c91ff",
+            "#4c88ff",
+        ):
             assert bad_hex not in lowered, f"Off-palette brand color {bad_hex} leaked into focusCSS"
 
     def test_speaking_detail_flush_alignment_and_residual_purple_scrub(self) -> None:
@@ -863,12 +1044,17 @@ class TestKoolearnPurifierAlignmentAndPalette:
             re.DOTALL,
         )
         assert stem_card is not None
-        for prop in ("width: 100% !important", "background: var(--surface) !important", "border-radius: 12px !important"):
+        for prop in (
+            "width: 100% !important",
+            "background: var(--surface) !important",
+            "border-radius: 12px !important",
+        ):
             assert prop in stem_card.group(1)
 
         operate = re.search(
             r'\[class\*="style_speak-main__"\]\s+\[class\*="style_stem-audio__"\]\s+\[class\*="style_operate__"\],\s*html\.ielts-wb-pure\s+\[class\*="style_speak-main__"\]\s+\[class\*="style_Operate__"\]\s*\{([^}]*)\}',
-            uncommented, re.DOTALL,
+            uncommented,
+            re.DOTALL,
         )
         assert operate is not None
         assert "background-image: none !important" in operate.group(1)
@@ -877,12 +1063,16 @@ class TestKoolearnPurifierAlignmentAndPalette:
     def test_cross_subpage_container_unification_and_collision_guards(self) -> None:
         uncommented = strip_css_comments(_extract_purifier_css_and_observer_js()[0])
         for sel in (
-            'html.ielts-wb-pure [class*="style_home-wrapper__"]', 'html.ielts-wb-pure [class*="List_wrapper__"]',
-            'html.ielts-wb-pure [class*="style_speak__"]', 'html.ielts-wb-pure [class*="style_footer__"] [class*="style_footer-warp__"] ul',
-            'html.ielts-wb-pure [class*="style_write__"]', 'html.ielts-wb-pure [class*="style_content-area__"]',
+            'html.ielts-wb-pure [class*="style_home-wrapper__"]',
+            'html.ielts-wb-pure [class*="List_wrapper__"]',
+            'html.ielts-wb-pure [class*="style_speak__"]',
+            'html.ielts-wb-pure [class*="style_footer__"] [class*="style_footer-warp__"] ul',
+            'html.ielts-wb-pure [class*="style_write__"]',
+            'html.ielts-wb-pure [class*="style_content-area__"]',
             'html.ielts-wb-pure [class*="style_title-num__"] > [class*="style_title-num-list__"]',
             'html.ielts-wb-pure [class*="style_title-num__"] > [class*="style_title-num-con__"]',
-            'html.ielts-wb-pure [class*="style_audio-warp-w__"]', 'html.ielts-wb-pure [class*="Result_wrap__"]',
+            'html.ielts-wb-pure [class*="style_audio-warp-w__"]',
+            'html.ielts-wb-pure [class*="Result_wrap__"]',
             'html.ielts-wb-pure #__next > [class*="style_answer-warp__"]',
         ):
             assert sel in uncommented
@@ -898,10 +1088,20 @@ class TestKoolearnPurifierAlignmentAndPalette:
     def test_purifier_css_never_hides_bridge_critical_dom_nodes(self) -> None:
         uncommented = strip_css_comments(_extract_purifier_css_and_observer_js()[0])
         protected_tokens = (
-            "style_stem-question__", "style_stem-content__", "style_stem-audio__", "style_record-list__",
-            "style_text-warp__", "style_my-answer-list__", "style_answer-con__", "style_result-stem__",
-            "style_title-num-place__", "style_title-num__", "style_speak-main__", "style_write-main__",
-            "dxlogin", "geetest",
+            "style_stem-question__",
+            "style_stem-content__",
+            "style_stem-audio__",
+            "style_record-list__",
+            "style_text-warp__",
+            "style_my-answer-list__",
+            "style_answer-con__",
+            "style_result-stem__",
+            "style_title-num-place__",
+            "style_title-num__",
+            "style_speak-main__",
+            "style_write-main__",
+            "dxlogin",
+            "geetest",
         )
         for selector_block, body in re.findall(r"([^{}]+)\{([^{}]*)\}", uncommented):
             if not re.search(r"\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", body):
@@ -921,9 +1121,17 @@ class TestSpeakingCrossFingerprintDedup:
         init_db(db_path, timeout=15.0)
 
         audio_rel_paths = [
-            "audio/q1_prompt.mp3", "audio/q2_prompt.mp3", "audio/q3_prompt.mp3", "audio/q4_prompt.mp3",
-            "audio/u1_1207.mp3", "audio/u2_1208.mp3", "audio/u3_1208.mp3", "audio/u4_1208.mp3",
-            "audio/p2_backfill.mp3", "audio/multi_a.mp3", "audio/multi_b.mp3",
+            "audio/q1_prompt.mp3",
+            "audio/q2_prompt.mp3",
+            "audio/q3_prompt.mp3",
+            "audio/q4_prompt.mp3",
+            "audio/u1_1207.mp3",
+            "audio/u2_1208.mp3",
+            "audio/u3_1208.mp3",
+            "audio/u4_1208.mp3",
+            "audio/p2_backfill.mp3",
+            "audio/multi_a.mp3",
+            "audio/multi_b.mp3",
         ]
         for rel in audio_rel_paths:
             create_attachment(db_path, rel, b"ID3\x03\x00\x00\x00\x00\x00\x0fDUMMYMP3DATA")
@@ -998,27 +1206,33 @@ struct SpeakingCrossFingerprintDedupHarness {{
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my"
         )
         let session1Id = try db.saveSpeakingCapture(mergedSessionDraft)
-        let reviewJSON = {json.dumps(json.dumps({
-            "status": "graded",
-            "band_overall": 5.0,
-            "fc_score": 5.0,
-            "lr_score": 5.0,
-            "gra_score": 5.0,
-            "p_score": 5.5,
-            "review": {"schema_version": 1, "executive_diagnosis": "Graded summary"},
-            "turns": [
-                {
-                    "source_question_key": "ielts--c16_ky_t1_p1__1",
-                    "user_transcript": "I spend most of my time studying myself.",
-                    "analysis": {"schema_version": 1, "summary": "Q1 graded feedback"},
-                },
-                {
-                    "source_question_key": "ielts--c16_ky_t1_p1__2",
-                    "user_transcript": "I study math with classmates.",
-                    "analysis": {"schema_version": 1, "summary": "Q2 graded feedback"},
-                },
-            ],
-        }))}
+        let reviewJSON = {
+            json.dumps(
+                json.dumps(
+                    {
+                        "status": "graded",
+                        "band_overall": 5.0,
+                        "fc_score": 5.0,
+                        "lr_score": 5.0,
+                        "gra_score": 5.0,
+                        "p_score": 5.5,
+                        "review": {"schema_version": 1, "executive_diagnosis": "Graded summary"},
+                        "turns": [
+                            {
+                                "source_question_key": "ielts--c16_ky_t1_p1__1",
+                                "user_transcript": "I spend most of my time studying myself.",
+                                "analysis": {"schema_version": 1, "summary": "Q1 graded feedback"},
+                            },
+                            {
+                                "source_question_key": "ielts--c16_ky_t1_p1__2",
+                                "user_transcript": "I study math with classmates.",
+                                "analysis": {"schema_version": 1, "summary": "Q2 graded feedback"},
+                            },
+                        ],
+                    }
+                )
+            )
+        }
         let reviewUpdate = try JSONDecoder().decode(SpeakingSessionReviewUpdate.self, from: Data(reviewJSON.utf8))
         _ = try db.updateSpeakingReview(sessionId: session1Id, update: reviewUpdate)
 
@@ -1373,7 +1587,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
             run_timeout=30.0,
         ).strip()
         assert out.startswith("OK:"), out
-        session1_id = out.split(":", 1)[1]
 
         conn = open_conn(db_path)
         try:
@@ -1402,4 +1615,3 @@ struct SpeakingCrossFingerprintDedupHarness {{
         fresh_run = rows["run-fresh-after-history"]
         assert fresh_run["outcome"] == "saved"
         assert fresh_run["richness_before"] is None
-

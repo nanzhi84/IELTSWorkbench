@@ -7,6 +7,7 @@ from typing import Any
 
 from conftest import compile_and_run_swift, create_attachment, init_db, open_conn, run_cli_json
 
+
 def _cli(cmd: str, payload: Any, db_path: Path, extra_args: list[str] | None = None) -> dict[str, Any]:
     return run_cli_json(
         [cmd, *(extra_args or [])],
@@ -14,18 +15,25 @@ def _cli(cmd: str, payload: Any, db_path: Path, extra_args: list[str] | None = N
         db_path=db_path,
     )
 
+
 def _richness(db_path: Path, fp: str) -> dict[str, Any] | None:
     return _cli("capture-richness", {"fingerprint": fp}, db_path)["richness"]
+
 
 def _att(db_path: Path, rel_under_attachments: str, content: bytes) -> str:
     create_attachment(db_path, rel_under_attachments, content)
     return f"attachments/{rel_under_attachments}"
 
+
 def _sample_blocks(count: int) -> str:
     return json.dumps(
-        [{"id": f"p{i}", "label": chr(64 + i), "text": f"Paragraph {i} authentic source text."} for i in range(1, count + 1)],
+        [
+            {"id": f"p{i}", "label": chr(64 + i), "text": f"Paragraph {i} authentic source text."}
+            for i in range(1, count + 1)
+        ],
         ensure_ascii=False,
     )
+
 
 def _sample_group(
     group_index: int = 0,
@@ -53,6 +61,7 @@ def _sample_group(
         group["image_local_paths"] = image_local_paths
     return group
 
+
 def _add_log(conn: sqlite3.Connection, skill: str, test_name: str, fp: str, *, date: str = "2026-12-06") -> int:
     return int(
         conn.execute(
@@ -60,6 +69,7 @@ def _add_log(conn: sqlite3.Connection, skill: str, test_name: str, fp: str, *, d
             (date, skill, test_name, fp),
         ).lastrowid
     )
+
 
 def _add_mat(
     conn: sqlite3.Connection,
@@ -81,6 +91,7 @@ def _add_mat(
         """,
         (log_id, part, title, blocks, groups_json, audio_url, audio_local),
     )
+
 
 def _add_writing(
     conn: sqlite3.Connection,
@@ -106,6 +117,7 @@ def _add_writing(
         ).lastrowid
     )
 
+
 class TestPersistedCaptureRichness:
     def test_missing_or_empty_fingerprint_returns_none(self, tmp_path: Path) -> None:
         db_path = tmp_path / "richness_empty.db"
@@ -130,8 +142,12 @@ class TestPersistedCaptureRichness:
             log_t2_mat = _add_log(conn, "reading", "剑18 Test 1 Passage 2", "fp:obj:tier2_mat")
             conn.executemany(q_sql, [(log_t2_mat, q, 2, "A", "A") for q in range(14, 24)])
             _add_mat(
-                conn, log_t2_mat, 2, "Passage 2", blocks=_sample_blocks(5),
-                groups=[_sample_group(0, 14, 18), _sample_group(1, 19, 23)]
+                conn,
+                log_t2_mat,
+                2,
+                "Passage 2",
+                blocks=_sample_blocks(5),
+                groups=[_sample_group(0, 14, 18), _sample_group(1, 19, 23)],
             )
 
             log_t2_media = _add_log(conn, "listening", "剑18 Test 1 Part 1", "fp:obj:tier2_media")
@@ -140,13 +156,34 @@ class TestPersistedCaptureRichness:
 
             log_t3 = _add_log(conn, "listening", "剑18 Test 1 Full", "fp:obj:tier3_full")
             conn.executemany(q_sql, [(log_t3, q, 1 if q <= 10 else 2, "ans", "ans") for q in range(1, 21)])
-            _add_mat(conn, log_t3, 1, "Part 1", blocks=_sample_blocks(3), groups=[_sample_group(0, 1, 10)],
-                     audio_url="https://chuguo-cos.koocdn.com/p1.mp3", audio_local=cached_audio_p1)
-            _add_mat(conn, log_t3, 2, "Part 2", blocks=_sample_blocks(2),
-                     groups=[_sample_group(
-                         0, 11, 20, image_urls=["https://uploadimg.koolearn.com/map1.png"], image_local_paths=[cached_map]
-                     )],
-                     audio_url="https://chuguo-cos.koocdn.com/p2.mp3", audio_local=cached_audio_p2)
+            _add_mat(
+                conn,
+                log_t3,
+                1,
+                "Part 1",
+                blocks=_sample_blocks(3),
+                groups=[_sample_group(0, 1, 10)],
+                audio_url="https://chuguo-cos.koocdn.com/p1.mp3",
+                audio_local=cached_audio_p1,
+            )
+            _add_mat(
+                conn,
+                log_t3,
+                2,
+                "Part 2",
+                blocks=_sample_blocks(2),
+                groups=[
+                    _sample_group(
+                        0,
+                        11,
+                        20,
+                        image_urls=["https://uploadimg.koolearn.com/map1.png"],
+                        image_local_paths=[cached_map],
+                    )
+                ],
+                audio_url="https://chuguo-cos.koocdn.com/p2.mp3",
+                audio_local=cached_audio_p2,
+            )
             conn.commit()
 
         assert _richness(db_path, "  fp:obj:tier1 \n") == {
@@ -185,15 +222,35 @@ class TestPersistedCaptureRichness:
 
         with open_conn(db_path) as conn:
             log_uncached_audio = _add_log(conn, "listening", "Uncached Audio", "fp:uncached:audio")
-            _add_mat(conn, log_uncached_audio, 1, "Part 1", blocks=_sample_blocks(2), audio_url="https://chuguo-cos.koocdn.com/a1.mp3")
+            _add_mat(
+                conn,
+                log_uncached_audio,
+                1,
+                "Part 1",
+                blocks=_sample_blocks(2),
+                audio_url="https://chuguo-cos.koocdn.com/a1.mp3",
+            )
 
             log_partial_diag = _add_log(conn, "reading", "Partial Diagram", "fp:partial:diag")
-            _add_mat(conn, log_partial_diag, 1, "Passage 1", blocks=_sample_blocks(3),
-                     groups=[_sample_group(0, 1, 6, image_urls=diag_urls, image_local_paths=[cached_diag_1])])
+            _add_mat(
+                conn,
+                log_partial_diag,
+                1,
+                "Passage 1",
+                blocks=_sample_blocks(3),
+                groups=[_sample_group(0, 1, 6, image_urls=diag_urls, image_local_paths=[cached_diag_1])],
+            )
 
             log_missing_disk = _add_log(conn, "listening", "Deleted Audio", "fp:missing:disk_audio")
-            _add_mat(conn, log_missing_disk, 1, "Part 1", blocks=_sample_blocks(1),
-                     audio_url="https://chuguo-cos.koocdn.com/deleted.mp3", audio_local="attachments/audio/deleted.mp3")
+            _add_mat(
+                conn,
+                log_missing_disk,
+                1,
+                "Part 1",
+                blocks=_sample_blocks(1),
+                audio_url="https://chuguo-cos.koocdn.com/deleted.mp3",
+                audio_local="attachments/audio/deleted.mp3",
+            )
             conn.commit()
 
         assert _richness(db_path, "fp:uncached:audio") == {
@@ -211,11 +268,16 @@ class TestPersistedCaptureRichness:
         assert _richness(db_path, "fp:missing:disk_audio")["has_uncached_media"] is True
 
         with open_conn(db_path) as conn:
-            conn.execute("UPDATE practice_materials SET audio_local_path = ? WHERE log_id = ?;", (cached_audio, log_uncached_audio))
+            conn.execute(
+                "UPDATE practice_materials SET audio_local_path = ? WHERE log_id = ?;",
+                (cached_audio, log_uncached_audio),
+            )
             conn.execute(
                 "UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;",
                 (
-                    json.dumps([_sample_group(0, 1, 6, image_urls=diag_urls, image_local_paths=[cached_diag_1, cached_diag_2])]),
+                    json.dumps(
+                        [_sample_group(0, 1, 6, image_urls=diag_urls, image_local_paths=[cached_diag_1, cached_diag_2])]
+                    ),
                     log_partial_diag,
                 ),
             )
@@ -234,8 +296,13 @@ class TestPersistedCaptureRichness:
         with open_conn(db_path) as conn:
             _add_writing(conn, "task2", "T1 No Prompt", "   ", "  Draft essay body.\n ", 110, "fp:writing:t1")
             _add_writing(
-                conn, "task2", "剑18 Test 1 Task 2", "Discuss both views and give your opinion.",
-                "\n  Public transport reduces emissions.  \n", 265, "fp:writing:t2"
+                conn,
+                "task2",
+                "剑18 Test 1 Task 2",
+                "Discuss both views and give your opinion.",
+                "\n  Public transport reduces emissions.  \n",
+                265,
+                "fp:writing:t2",
             )
             _add_writing(
                 conn,
@@ -267,8 +334,15 @@ class TestPersistedCaptureRichness:
                 "fp:writing:t3_cached_all",
                 image_paths=[chart_primary, chart_extra],
             )
-            _add_writing(conn, "task2", "剑18 Test 4 Task 2", "Some argue cities should expand parks.",
-                         "Urban green space improves mental health.", 250, "fp:writing:linked_log")
+            _add_writing(
+                conn,
+                "task2",
+                "剑18 Test 4 Task 2",
+                "Some argue cities should expand parks.",
+                "Urban green space improves mental health.",
+                250,
+                "fp:writing:linked_log",
+            )
             conn.commit()
 
         expected = [
@@ -281,7 +355,10 @@ class TestPersistedCaptureRichness:
         ]
         for fp, tier, detail, norm, uncached in expected:
             assert _richness(db_path, fp) == {
-                "tier": tier, "detail_score": detail, "essay_normalized_text": norm, "has_uncached_media": uncached
+                "tier": tier,
+                "detail_score": detail,
+                "essay_normalized_text": norm,
+                "has_uncached_media": uncached,
             }
 
         (db_path.parent / chart_extra).unlink()
@@ -297,25 +374,30 @@ class TestPersistedCaptureRichness:
             "skill_hint": "writing",
             "source_fingerprint": "koolearn:writing:result:88001",
             "dom": {"title": "剑18 Test 1 Task 1"},
-            "network_cache": [{
-                "url": "https://liuxue.koolearn.com/api/write/report?testResultId=88001",
-                "method": "GET",
-                "status": 200,
-                "body": {
-                    "code": 0,
-                    "data": {
-                        "paperName": "剑18 Test 1 Task 1", "skill": "writing", "taskType": "task1",
-                        "promptText": "The charts below show water usage in 1990 and 2020.",
-                        "essayText": "Water consumption shifted dramatically between 1990 and 2020.",
-                        "wordCount": 165, "durationSec": 1200,
-                        "imageUrl": "https://uploadimg.koolearn.com/ielts/w1_chart1.png",
-                        "imageUrls": [
-                            "https://uploadimg.koolearn.com/ielts/w1_chart1.png",
-                            "https://uploadimg.koolearn.com/ielts/w1_chart2.png",
-                        ],
+            "network_cache": [
+                {
+                    "url": "https://liuxue.koolearn.com/api/write/report?testResultId=88001",
+                    "method": "GET",
+                    "status": 200,
+                    "body": {
+                        "code": 0,
+                        "data": {
+                            "paperName": "剑18 Test 1 Task 1",
+                            "skill": "writing",
+                            "taskType": "task1",
+                            "promptText": "The charts below show water usage in 1990 and 2020.",
+                            "essayText": "Water consumption shifted dramatically between 1990 and 2020.",
+                            "wordCount": 165,
+                            "durationSec": 1200,
+                            "imageUrl": "https://uploadimg.koolearn.com/ielts/w1_chart1.png",
+                            "imageUrls": [
+                                "https://uploadimg.koolearn.com/ielts/w1_chart1.png",
+                                "https://uploadimg.koolearn.com/ielts/w1_chart2.png",
+                            ],
+                        },
                     },
-                },
-            }],
+                }
+            ],
         }
         assert _cli("save-capture", payload, db_path)["mode"] == "writing"
         richness = _richness(db_path, "koolearn:writing:result:88001:task1")
@@ -323,6 +405,7 @@ class TestPersistedCaptureRichness:
         assert richness["tier"] == 3
         assert richness["has_uncached_media"] is True
         assert richness["essay_normalized_text"] == "Water consumption shifted dramatically between 1990 and 2020."
+
 
 class TestPerPartAndDiagramMaterialBackfill:
     def test_multipart_listening_partial_materials_are_caught_by_backfill(self, tmp_path: Path) -> None:
@@ -355,7 +438,9 @@ class TestPerPartAndDiagramMaterialBackfill:
 
         candidates = _cli("backfill-candidates", {"skill": "listening"}, db_path)
         assert [row["test_name"] for row in candidates["logs"]] == [
-            "Mock Missing Part 2 Row", "Mock Part 2 Missing Audio", "Mock Part 2 Empty Blocks"
+            "Mock Missing Part 2 Row",
+            "Mock Part 2 Missing Audio",
+            "Mock Part 2 Empty Blocks",
         ]
         assert candidates["count"] == 3
         assert _cli("db-stats", {"skill": "listening"}, db_path)["backfill_count"] == 3
@@ -363,7 +448,9 @@ class TestPerPartAndDiagramMaterialBackfill:
     def test_multipart_reading_partial_materials_and_zero_false_positives(self, tmp_path: Path) -> None:
         db_path = tmp_path / "backfill_multipart_reading.db"
         init_db(db_path)
-        q_sql = "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, ?, ?, 'TRUE', 1);"
+        q_sql = (
+            "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, ?, ?, 'TRUE', 1);"
+        )
 
         with open_conn(db_path) as conn:
             log_missing_p2 = _add_log(conn, "reading", "Reading Missing P2", "fp:r:missing_p2")
@@ -392,30 +479,71 @@ class TestPerPartAndDiagramMaterialBackfill:
 
         with open_conn(db_path) as conn:
             log_r_uncached = _add_log(conn, "reading", "Reading Uncached Diagram", "fp:r:diag_uncached")
-            _add_mat(conn, log_r_uncached, 1, "Passage 1", blocks=_sample_blocks(2),
-                     groups=[_sample_group(0, 1, 5, image_urls=[d_urls[0]])])
+            _add_mat(
+                conn,
+                log_r_uncached,
+                1,
+                "Passage 1",
+                blocks=_sample_blocks(2),
+                groups=[_sample_group(0, 1, 5, image_urls=[d_urls[0]])],
+            )
 
             log_r_partial = _add_log(conn, "reading", "Reading Partial Diagrams", "fp:r:diag_partial")
-            _add_mat(conn, log_r_partial, 1, "Passage 1", blocks=_sample_blocks(2),
-                     groups=[_sample_group(0, 1, 5, image_urls=d_urls, image_local_paths=[img_1])])
+            _add_mat(
+                conn,
+                log_r_partial,
+                1,
+                "Passage 1",
+                blocks=_sample_blocks(2),
+                groups=[_sample_group(0, 1, 5, image_urls=d_urls, image_local_paths=[img_1])],
+            )
 
             log_r_complete = _add_log(conn, "reading", "Reading Cached Diagrams", "fp:r:diag_complete")
-            _add_mat(conn, log_r_complete, 1, "Passage 1", blocks=_sample_blocks(2),
-                     groups=[_sample_group(0, 1, 5, image_urls=d_urls, image_local_paths=[img_1, img_2])])
+            _add_mat(
+                conn,
+                log_r_complete,
+                1,
+                "Passage 1",
+                blocks=_sample_blocks(2),
+                groups=[_sample_group(0, 1, 5, image_urls=d_urls, image_local_paths=[img_1, img_2])],
+            )
 
             log_l_missing_map = _add_log(conn, "listening", "Listening Missing Map File", "fp:l:map_missing")
-            _add_mat(conn, log_l_missing_map, 2, "Part 2", blocks=_sample_blocks(2), audio_local=audio_ok,
-                     groups=[_sample_group(0, 15, 20, image_urls=["https://uploadimg.koolearn.com/map_missing.png"],
-                                           image_local_paths=["attachments/images/nonexistent_map.png"])])
+            _add_mat(
+                conn,
+                log_l_missing_map,
+                2,
+                "Part 2",
+                blocks=_sample_blocks(2),
+                audio_local=audio_ok,
+                groups=[
+                    _sample_group(
+                        0,
+                        15,
+                        20,
+                        image_urls=["https://uploadimg.koolearn.com/map_missing.png"],
+                        image_local_paths=["attachments/images/nonexistent_map.png"],
+                    )
+                ],
+            )
 
             log_l_complete_map = _add_log(conn, "listening", "Listening Cached Map", "fp:l:map_complete")
-            _add_mat(conn, log_l_complete_map, 2, "Part 2", blocks=_sample_blocks(2), audio_local=audio_ok,
-                     groups=[_sample_group(0, 15, 20, image_urls=[d_urls[0]], image_local_paths=[img_1])])
+            _add_mat(
+                conn,
+                log_l_complete_map,
+                2,
+                "Part 2",
+                blocks=_sample_blocks(2),
+                audio_local=audio_ok,
+                groups=[_sample_group(0, 15, 20, image_urls=[d_urls[0]], image_local_paths=[img_1])],
+            )
             conn.commit()
 
         all_candidates = _cli("backfill-candidates", {}, db_path)
         assert [row["test_name"] for row in all_candidates["logs"]] == [
-            "Reading Uncached Diagram", "Reading Partial Diagrams", "Listening Missing Map File"
+            "Reading Uncached Diagram",
+            "Reading Partial Diagrams",
+            "Listening Missing Map File",
         ]
         assert all_candidates["count"] == 3
         assert _cli("db-stats", {"skill": "reading"}, db_path)["backfill_count"] == 2
@@ -424,12 +552,17 @@ class TestPerPartAndDiagramMaterialBackfill:
         with open_conn(db_path) as conn:
             conn.execute(
                 "UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;",
-                (json.dumps([_sample_group(0, 1, 5, image_urls=d_urls, image_local_paths=[img_1, img_2])]), log_r_partial),
+                (
+                    json.dumps([_sample_group(0, 1, 5, image_urls=d_urls, image_local_paths=[img_1, img_2])]),
+                    log_r_partial,
+                ),
             )
             conn.commit()
 
         assert _cli("db-stats", {"skill": "reading"}, db_path)["backfill_count"] == 1
-        assert [r["test_name"] for r in _cli("backfill-candidates", {"skill": "reading"}, db_path)["logs"]] == ["Reading Uncached Diagram"]
+        assert [r["test_name"] for r in _cli("backfill-candidates", {"skill": "reading"}, db_path)["logs"]] == [
+            "Reading Uncached Diagram"
+        ]
 
     def test_legacy_map_without_image_keys_triggers_backfill_and_richness_then_clears_on_cache(
         self, tmp_path: Path
@@ -442,31 +575,59 @@ class TestPerPartAndDiagramMaterialBackfill:
         cached_diag = _att(db_path, "images/reading_diag.png", b"\x89PNG\r\n\x1a\n" + b"\x99" * 16)
 
         legacy_listening_groups = [
-            _sample_group(0, 11, 14, question_type="mcq", instruction="Questions 11–14 Choose the correct letter, A, B or C."),
             _sample_group(
-                1, 15, 20, question_type="map",
-                instruction="Questions 15–20 Label the map below. Write the correct letter, A–J, next to Questions 15–20."
+                0, 11, 14, question_type="mcq", instruction="Questions 11–14 Choose the correct letter, A, B or C."
+            ),
+            _sample_group(
+                1,
+                15,
+                20,
+                question_type="map",
+                instruction="Questions 15–20 Label the map below. Write the correct letter, A–J, next to Questions 15–20.",
             ),
         ]
         legacy_reading_diagram_groups = [_sample_group(0, 1, 5, question_type="diagram_labeling")]
-        non_visual_groups = [_sample_group(
-            0, 1, 5, question_type="gap_fill", instruction="Complete the notes about the ancient map and diagram archive."
-        )]
+        non_visual_groups = [
+            _sample_group(
+                0,
+                1,
+                5,
+                question_type="gap_fill",
+                instruction="Complete the notes about the ancient map and diagram archive.",
+            )
+        ]
 
         with open_conn(db_path) as conn:
-            log_legacy_map = _add_log(conn, "listening", "剑16 Test 1 Part 2", "koolearn:listening:result:90002005", date="2026-12-05")
+            log_legacy_map = _add_log(
+                conn, "listening", "剑16 Test 1 Part 2", "koolearn:listening:result:90002005", date="2026-12-05"
+            )
             conn.executemany(
                 "INSERT INTO question_items (log_id, q_num, part, question_type, group_index, user_answer, "
                 "correct_answer, is_correct) VALUES (?, ?, 2, ?, ?, 'A', 'A', 1);",
-                [(log_legacy_map, q, "mcq", 0) for q in range(11, 15)] + [(log_legacy_map, q, "map", 1) for q in range(15, 21)],
+                [(log_legacy_map, q, "mcq", 0) for q in range(11, 15)]
+                + [(log_legacy_map, q, "map", 1) for q in range(15, 21)],
             )
-            _add_mat(conn, log_legacy_map, 2, "Part 2", blocks=_sample_blocks(3), groups=legacy_listening_groups,
-                     audio_url="https://daxue-oss.koocdn.com/upload/ti/sardine/sample-set/audio.mp3", audio_local=audio_ok)
+            _add_mat(
+                conn,
+                log_legacy_map,
+                2,
+                "Part 2",
+                blocks=_sample_blocks(3),
+                groups=legacy_listening_groups,
+                audio_url="https://daxue-oss.koocdn.com/upload/ti/sardine/sample-set/audio.mp3",
+                audio_local=audio_ok,
+            )
 
-            log_legacy_diag = _add_log(conn, "reading", "剑16 Test 2 Passage 1", "koolearn:reading:result:90002006", date="2026-12-05")
-            _add_mat(conn, log_legacy_diag, 1, "Passage 1", blocks=_sample_blocks(3), groups=legacy_reading_diagram_groups)
+            log_legacy_diag = _add_log(
+                conn, "reading", "剑16 Test 2 Passage 1", "koolearn:reading:result:90002006", date="2026-12-05"
+            )
+            _add_mat(
+                conn, log_legacy_diag, 1, "Passage 1", blocks=_sample_blocks(3), groups=legacy_reading_diagram_groups
+            )
 
-            log_text_only = _add_log(conn, "reading", "剑16 Test 3 Passage 1", "koolearn:reading:result:90002007", date="2026-12-05")
+            log_text_only = _add_log(
+                conn, "reading", "剑16 Test 3 Passage 1", "koolearn:reading:result:90002007", date="2026-12-05"
+            )
             _add_mat(conn, log_text_only, 1, "Passage 1", blocks=_sample_blocks(3), groups=non_visual_groups)
             conn.commit()
 
@@ -505,9 +666,7 @@ class TestPerPartAndDiagramMaterialBackfill:
         assert _richness(db_path, "koolearn:listening:result:90002005")["has_uncached_media"] is False
         assert _richness(db_path, "koolearn:reading:result:90002006")["has_uncached_media"] is False
 
-    def test_legacy_recover_and_review_bundle_preserve_group_images_and_range_fallback(
-        self, tmp_path: Path
-    ) -> None:
+    def test_legacy_recover_and_review_bundle_preserve_group_images_and_range_fallback(self, tmp_path: Path) -> None:
         db_path = tmp_path / "recover_preserves_images.db"
         init_db(db_path)
 
@@ -524,10 +683,17 @@ class TestPerPartAndDiagramMaterialBackfill:
                 [(log_listen, q, "mcq", f"{q} MCQ stem?", 0) for q in range(11, 15)]
                 + [(log_listen, q, "map", f"{q} Map place", 1) for q in range(15, 21)],
             )
-            _add_mat(conn, log_listen, 2, "Part 2", blocks=_sample_blocks(2), groups=[
-                _sample_group(0, 11, 14),
-                _sample_group(1, 15, 20, image_urls=[map_url], image_local_paths=[cached_map]),
-            ])
+            _add_mat(
+                conn,
+                log_listen,
+                2,
+                "Part 2",
+                blocks=_sample_blocks(2),
+                groups=[
+                    _sample_group(0, 11, 14),
+                    _sample_group(1, 15, 20, image_urls=[map_url], image_local_paths=[cached_map]),
+                ],
+            )
 
             log_read = _add_log(conn, "reading", "剑16 Test 1 Passage 1", "fp:recover:read_diag", date="2026-12-07")
             conn.executemany(
@@ -535,8 +701,18 @@ class TestPerPartAndDiagramMaterialBackfill:
                 "user_answer, correct_answer, is_correct) VALUES (?, ?, 1, 'diagram', ?, 9, 'wheel', 'wheel', 1);",
                 [(log_read, q, f"{q} Label part {q}") for q in range(1, 5)],
             )
-            _add_mat(conn, log_read, 1, "Passage 1", blocks=_sample_blocks(2),
-                     groups=[_sample_group(0, 1, 4, question_type="diagram", image_urls=[diag_url], image_local_paths=[cached_diag])])
+            _add_mat(
+                conn,
+                log_read,
+                1,
+                "Passage 1",
+                blocks=_sample_blocks(2),
+                groups=[
+                    _sample_group(
+                        0, 1, 4, question_type="diagram", image_urls=[diag_url], image_local_paths=[cached_diag]
+                    )
+                ],
+            )
             conn.commit()
 
         swift_src = f"""

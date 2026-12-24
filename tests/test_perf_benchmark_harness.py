@@ -27,7 +27,14 @@ class TestPerfBenchmarkHarness:
             timeout=15,
         )
         assert help_res.returncode == 0, help_res.stderr
-        for flag in ("--mode", "--seed-obs", "--allow-stale", "--compare", "--fail-on-regression", "--compare-live-obs"):
+        for flag in (
+            "--mode",
+            "--seed-obs",
+            "--allow-stale",
+            "--compare",
+            "--fail-on-regression",
+            "--compare-live-obs",
+        ):
             assert flag in help_res.stdout
 
         cli_candidates = [APP_DIR / ".build" / cfg / "ielts-cli" for cfg in ("release", "debug")]
@@ -44,28 +51,45 @@ class TestPerfBenchmarkHarness:
 
         res_stale = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--mode", "quick",
-                "--binary", str(stale_bundle),
-                "--cli-binary", str(cli_bin),
-                "--output", str(tmp_path / "stale.json"),
-                "--markdown", str(tmp_path / "stale.md"),
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--mode",
+                "quick",
+                "--binary",
+                str(stale_bundle),
+                "--cli-binary",
+                str(cli_bin),
+                "--output",
+                str(tmp_path / "stale.json"),
+                "--markdown",
+                str(tmp_path / "stale.md"),
             ],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
             timeout=15,
         )
-        assert res_stale.returncode == 2, f"Expected exit 2 on stale app bundle, got {res_stale.returncode}\n{res_stale.stderr}"
+        assert res_stale.returncode == 2, (
+            f"Expected exit 2 on stale app bundle, got {res_stale.returncode}\n{res_stale.stderr}"
+        )
         assert "--allow-stale" in res_stale.stderr
 
     def test_compare_speedup_ratios_and_markdown_export(self, tmp_path: Path) -> None:
         base = {
             "metadata": {
-                "timestamp_utc": "2026-12-07T00:00:00+00:00", "git_branch": "main",
-                "git_commit_short": "base123", "git_dirty": False, "macos_version": "15.0",
-                "machine": "arm64", "cpu_brand": "Apple Silicon", "cpu_cores": 12, "memory_gb": 36.0,
-                "build_config": "release", "app_kind": "release_bundle", "cli_kind": "release", "thermal_state": "nominal",
+                "timestamp_utc": "2026-12-07T00:00:00+00:00",
+                "git_branch": "main",
+                "git_commit_short": "base123",
+                "git_dirty": False,
+                "macos_version": "15.0",
+                "machine": "arm64",
+                "cpu_brand": "Apple Silicon",
+                "cpu_cores": 12,
+                "memory_gb": 36.0,
+                "build_config": "release",
+                "app_kind": "release_bundle",
+                "cli_kind": "release",
+                "thermal_state": "nominal",
             },
             "config": {"mode": "quick", "scale": 1, "iterations": 25},
             "dimensions": {
@@ -85,15 +109,24 @@ class TestPerfBenchmarkHarness:
             },
             "metrics": {
                 "ui.study_clips_query_cold_us": {
-                    "value": 1240.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
+                    "value": 1240.0,
+                    "unit": "us",
+                    "direction": "lower_is_better",
+                    "dimension": "2. UI Resp",
                     "label": "Study Clips Query Cold",
                 },
                 "ui.writing_inline_diff_hot_us": {
-                    "value": 1450.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
+                    "value": 1450.0,
+                    "unit": "us",
+                    "direction": "lower_is_better",
+                    "dimension": "2. UI Resp",
                     "label": "Writing Inline Diff Hot",
                 },
                 "cpu.concurrent_rw_ops_s": {
-                    "value": 10000.0, "unit": "ops/s", "direction": "higher_is_better", "dimension": "4. CPU",
+                    "value": 10000.0,
+                    "unit": "ops/s",
+                    "direction": "higher_is_better",
+                    "dimension": "4. CPU",
                     "label": "4R+1W Parallel Throughput",
                 },
             },
@@ -111,11 +144,21 @@ class TestPerfBenchmarkHarness:
 
         res = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--compare", str(base_p), "--against", str(cand_p),
-                "--json-out", str(json_p), "--markdown", str(md_p),
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--compare",
+                str(base_p),
+                "--against",
+                str(cand_p),
+                "--json-out",
+                str(json_p),
+                "--markdown",
+                str(md_p),
             ],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert res.returncode == 0, res.stderr
         diff_payload = json.loads(json_p.read_text(encoding="utf-8"))
@@ -138,12 +181,27 @@ class TestPerfBenchmarkHarness:
             ("pos_to_zero_higher", 10.0, 0.0, "ops/s", "higher_is_better", "REGRESSED", 0.0, "0.00x"),
         )
         base = {
-            "metadata": {"git_commit_short": "base000", "build_config": "release", "git_branch": "main", "git_dirty": False},
+            "metadata": {
+                "git_commit_short": "base000",
+                "build_config": "release",
+                "git_branch": "main",
+                "git_dirty": False,
+            },
             "config": {"mode": "quick", "scale": 1, "iterations": 10},
             "dimensions": {
-                "energy_thermal": {"app_nap_ready": True, "app_nap_blocker_count": 0, "repeating_timer_count": 0, "mutation_observer_count": 0},
+                "energy_thermal": {
+                    "app_nap_ready": True,
+                    "app_nap_blocker_count": 0,
+                    "repeating_timer_count": 0,
+                    "mutation_observer_count": 0,
+                },
                 "disk_io_footprint": {"main_thread_sync_io_total_hits": 0, "font_resources_size_kb": 665.0},
-                "stability": {"sqlite_integrity_ok": True, "sqlite_fk_ok": True, "external_cache_invalidation_ok": True, "prod_db_sha256_untouched": True},
+                "stability": {
+                    "sqlite_integrity_ok": True,
+                    "sqlite_fk_ok": True,
+                    "external_cache_invalidation_ok": True,
+                    "prod_db_sha256_untouched": True,
+                },
             },
             "metrics": {
                 k: {"value": b, "unit": u, "direction": d, "dimension": "3. Memory", "label": k}
@@ -151,7 +209,12 @@ class TestPerfBenchmarkHarness:
             },
         }
         cand = {
-            "metadata": {"git_commit_short": "cand111", "build_config": "release", "git_branch": "main", "git_dirty": False},
+            "metadata": {
+                "git_commit_short": "cand111",
+                "build_config": "release",
+                "git_branch": "main",
+                "git_dirty": False,
+            },
             "config": {"mode": "quick", "scale": 1, "iterations": 10},
             "dimensions": base["dimensions"],
             "metrics": {
@@ -159,17 +222,29 @@ class TestPerfBenchmarkHarness:
                 for k, _, c, u, d, *_ in specs
             },
         }
-        base_p, cand_p, out_p = tmp_path / "signed_base.json", tmp_path / "signed_cand.json", tmp_path / "signed_out.json"
+        base_p, cand_p, out_p = (
+            tmp_path / "signed_base.json",
+            tmp_path / "signed_cand.json",
+            tmp_path / "signed_out.json",
+        )
         base_p.write_text(json.dumps(base), encoding="utf-8")
         cand_p.write_text(json.dumps(cand), encoding="utf-8")
 
         res = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--compare", str(base_p), "--against", str(cand_p),
-                "--json-out", str(out_p),
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--compare",
+                str(base_p),
+                "--against",
+                str(cand_p),
+                "--json-out",
+                str(out_p),
             ],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert res.returncode == 0, res.stderr
         rows = {r["key"]: r for r in json.loads(out_p.read_text(encoding="utf-8"))["comparison"]}
@@ -186,22 +261,39 @@ class TestPerfBenchmarkHarness:
         out_json, out_md = tmp_path / "cli_bench.json", tmp_path / "cli_bench.md"
         res = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--mode", "cli-only",
-                "--scale", "1",
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--mode",
+                "cli-only",
+                "--scale",
+                "1",
                 "--seed-obs",
-                "--iterations", "10",
-                "--output", str(out_json),
-                "--markdown", str(out_md),
+                "--iterations",
+                "10",
+                "--output",
+                str(out_json),
+                "--markdown",
+                str(out_md),
             ],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=90,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
         )
         assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
         if prod_sha_before is not None:
             assert hashlib.sha256(PROD_DB.read_bytes()).hexdigest() == prod_sha_before
 
         payload = json.loads(out_json.read_text(encoding="utf-8"))
-        for dim in ("launch", "ui_responsiveness", "memory", "cpu_concurrency", "energy_thermal", "disk_io_footprint", "stability"):
+        for dim in (
+            "launch",
+            "ui_responsiveness",
+            "memory",
+            "cpu_concurrency",
+            "energy_thermal",
+            "disk_io_footprint",
+            "stability",
+        ):
             assert dim in payload["dimensions"], f"Missing dimension: {dim}"
         if sys.platform == "darwin":
             assert payload["config"]["darwin_telemetry_available"] is True
@@ -255,18 +347,34 @@ class TestPerfBenchmarkHarness:
             },
             "config": {"mode": "quick", "scale": 1, "iterations": 25},
             "dimensions": {
-                "energy_thermal": {"app_nap_ready": True, "app_nap_blocker_count": 0, "repeating_timer_count": 0, "mutation_observer_count": 6},
+                "energy_thermal": {
+                    "app_nap_ready": True,
+                    "app_nap_blocker_count": 0,
+                    "repeating_timer_count": 0,
+                    "mutation_observer_count": 6,
+                },
                 "disk_io_footprint": {"main_thread_sync_io_total_hits": 0, "font_resources_size_kb": 665.0},
-                "stability": {"sqlite_integrity_ok": True, "sqlite_fk_ok": True, "external_cache_invalidation_ok": True, "prod_db_sha256_untouched": True},
+                "stability": {
+                    "sqlite_integrity_ok": True,
+                    "sqlite_fk_ok": True,
+                    "external_cache_invalidation_ok": True,
+                    "prod_db_sha256_untouched": True,
+                },
             },
             "metrics": {
                 "ui.study_clips_query_cold_us": {
-                    "value": 100.0, "unit": "us", "direction": "lower_is_better",
-                    "dimension": "2. UI Resp", "label": "Study Clips Query Cold",
+                    "value": 100.0,
+                    "unit": "us",
+                    "direction": "lower_is_better",
+                    "dimension": "2. UI Resp",
+                    "label": "Study Clips Query Cold",
                 },
                 "cpu.concurrent_rw_ops_s": {
-                    "value": 20000.0, "unit": "ops/s", "direction": "higher_is_better",
-                    "dimension": "4. CPU", "label": "4R+1W Parallel Throughput",
+                    "value": 20000.0,
+                    "unit": "ops/s",
+                    "direction": "higher_is_better",
+                    "dimension": "4. CPU",
+                    "label": "4R+1W Parallel Throughput",
                 },
             },
         }
@@ -283,14 +391,26 @@ class TestPerfBenchmarkHarness:
         out_fail_json, out_fail_md = tmp_path / "fail.json", tmp_path / "fail.md"
         res_fail = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--compare", str(base_p), "--against", str(cand_p),
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--compare",
+                str(base_p),
+                "--against",
+                str(cand_p),
                 "--fail-on-regression",
-                "--json-out", str(out_fail_json), "--md-out", str(out_fail_md),
+                "--json-out",
+                str(out_fail_json),
+                "--md-out",
+                str(out_fail_md),
             ],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
-        assert res_fail.returncode == 2, f"Expected exit code 2 on regression, got {res_fail.returncode}\n{res_fail.stderr}"
+        assert res_fail.returncode == 2, (
+            f"Expected exit code 2 on regression, got {res_fail.returncode}\n{res_fail.stderr}"
+        )
         fail_payload = json.loads(out_fail_json.read_text(encoding="utf-8"))
         assert fail_payload["git_commit"] == "bbbbbbb222222222222222222222222222222222"
         assert fail_payload["regression_gate"]["passed"] is False
@@ -300,14 +420,28 @@ class TestPerfBenchmarkHarness:
         out_ign_json, out_ign_md = tmp_path / "ignored.json", tmp_path / "ignored.md"
         res_ign = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--compare", str(base_p), "--against", str(cand_p),
-                "--fail-on-regression", "--regression-ignore", "ui.study_clips_*",
-                "--json-out", str(out_ign_json), "--md-out", str(out_ign_md),
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--compare",
+                str(base_p),
+                "--against",
+                str(cand_p),
+                "--fail-on-regression",
+                "--regression-ignore",
+                "ui.study_clips_*",
+                "--json-out",
+                str(out_ign_json),
+                "--md-out",
+                str(out_ign_md),
             ],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
-        assert res_ign.returncode == 0, f"Expected exit code 0 when regressed metric ignored, got {res_ign.returncode}\n{res_ign.stderr}"
+        assert res_ign.returncode == 0, (
+            f"Expected exit code 0 when regressed metric ignored, got {res_ign.returncode}\n{res_ign.stderr}"
+        )
         ign_payload = json.loads(out_ign_json.read_text(encoding="utf-8"))
         assert ign_payload["regression_gate"]["passed"] is True
         assert "ui.study_clips_query_cold_us" in ign_payload["regression_gate"]["ignored_regressions"]
@@ -323,7 +457,14 @@ class TestPerfBenchmarkHarness:
                 """,
                 [
                     ("sess-live-1", "2026-12-10T01:00:00.000Z", "launch", "tti_ms", 210.0, "ms"),
-                    ("sess-live-1", "2026-12-10T01:00:01.000Z", "memory", "phys_footprint_bytes", 96 * 1024 * 1024, "bytes"),
+                    (
+                        "sess-live-1",
+                        "2026-12-10T01:00:01.000Z",
+                        "memory",
+                        "phys_footprint_bytes",
+                        96 * 1024 * 1024,
+                        "bytes",
+                    ),
                     ("sess-live-2", "2026-12-10T02:00:00.000Z", "launch", "tti_ms", 260.0, "ms"),
                     ("sess-live-2", "2026-12-10T02:00:01.000Z", "fluidity", "hang_ms", 290.0, "ms"),
                 ],
@@ -336,22 +477,44 @@ class TestPerfBenchmarkHarness:
 
         stub_report = {
             "metadata": {
-                "timestamp_utc": "2026-12-10T00:00:00+00:00", "git_branch": "main",
-                "git_commit": "ccccccc333333333333333333333333333333333", "git_commit_short": "ccccccc",
-                "git_dirty": False, "macos_version": "15.0", "machine": "arm64", "cpu_brand": "Apple Silicon",
-                "cpu_cores": 12, "memory_gb": 36.0, "build_config": "release", "app_kind": "release_bundle",
-                "cli_kind": "release", "thermal_state": "nominal",
+                "timestamp_utc": "2026-12-10T00:00:00+00:00",
+                "git_branch": "main",
+                "git_commit": "ccccccc333333333333333333333333333333333",
+                "git_commit_short": "ccccccc",
+                "git_dirty": False,
+                "macos_version": "15.0",
+                "machine": "arm64",
+                "cpu_brand": "Apple Silicon",
+                "cpu_cores": 12,
+                "memory_gb": 36.0,
+                "build_config": "release",
+                "app_kind": "release_bundle",
+                "cli_kind": "release",
+                "thermal_state": "nominal",
             },
             "config": {"mode": "cli-only", "scale": 1, "iterations": 10},
             "dimensions": {
-                "energy_thermal": {"app_nap_ready": True, "app_nap_blocker_count": 0, "repeating_timer_count": 0, "mutation_observer_count": 6},
+                "energy_thermal": {
+                    "app_nap_ready": True,
+                    "app_nap_blocker_count": 0,
+                    "repeating_timer_count": 0,
+                    "mutation_observer_count": 6,
+                },
                 "disk_io_footprint": {"main_thread_sync_io_total_hits": 0, "font_resources_size_kb": 665.0},
-                "stability": {"sqlite_integrity_ok": True, "sqlite_fk_ok": True, "external_cache_invalidation_ok": True, "prod_db_sha256_untouched": True},
+                "stability": {
+                    "sqlite_integrity_ok": True,
+                    "sqlite_fk_ok": True,
+                    "external_cache_invalidation_ok": True,
+                    "prod_db_sha256_untouched": True,
+                },
             },
             "metrics": {
                 "launch.gui_cold_tti_ms": {
-                    "value": 180.0, "unit": "ms", "direction": "lower_is_better",
-                    "dimension": "1. Launch", "label": "GUI Cold TTI",
+                    "value": 180.0,
+                    "unit": "ms",
+                    "direction": "lower_is_better",
+                    "dimension": "1. Launch",
+                    "label": "GUI Cold TTI",
                 },
             },
         }
@@ -362,12 +525,23 @@ class TestPerfBenchmarkHarness:
 
         res = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT),
-                "--compare", str(base_p), "--against", str(cand_p),
-                "--compare-live-obs", str(live_db),
-                "--json-out", str(out_json), "--md-out", str(out_md),
+                sys.executable,
+                str(BENCH_SCRIPT),
+                "--compare",
+                str(base_p),
+                "--against",
+                str(cand_p),
+                "--compare-live-obs",
+                str(live_db),
+                "--json-out",
+                str(out_json),
+                "--md-out",
+                str(out_md),
             ],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert res.returncode == 0, f"compare-live-obs failed:\nstdout={res.stdout}\nstderr={res.stderr}"
         assert hashlib.sha256(live_db.read_bytes()).hexdigest() == sha_before
@@ -386,7 +560,10 @@ class TestPerfBenchmarkHarness:
         for live_only_scene in ("practice", "clip-popover", "capture-sheet"):
             res = subprocess.run(
                 [sys.executable, str(CAPTURE_UI_SCRIPT), "--mode", "batch", "--scenes", live_only_scene],
-                cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
             )
             assert res.returncode == 2, (
                 f"Expected exit code 2 for --mode batch --scenes {live_only_scene}, got {res.returncode}\n"

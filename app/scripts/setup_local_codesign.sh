@@ -42,11 +42,11 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 has_valid_identity() {
-    security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -Fq "\"${CERT_NAME}\""
+    grep -Fq "\"${CERT_NAME}\"" < <(security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null)
 }
 
 has_any_identity() {
-    security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -Fq "\"${CERT_NAME}\""
+    grep -Fq "\"${CERT_NAME}\"" < <(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null)
 }
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then

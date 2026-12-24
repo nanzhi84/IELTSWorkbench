@@ -42,8 +42,12 @@ def _obj_items(
     items: list[dict[str, Any]] = []
     for q in q_nums:
         item: dict[str, Any] = {
-            "q_num": q, "part": part_fn(q), "question_text": f"{prefix}{q}",
-            "user_answer": ans, "correct_answer": ans, "is_correct": True,
+            "q_num": q,
+            "part": part_fn(q),
+            "question_text": f"{prefix}{q}",
+            "user_answer": ans,
+            "correct_answer": ans,
+            "is_correct": True,
         }
         if rich:
             item["official_explanation"] = f"Explanation {q}"
@@ -52,9 +56,7 @@ def _obj_items(
 
 
 class TestObservabilitySchema:
-    def test_fresh_v12_database_initializes_obs_tables_indexes_and_unique_run_id(
-        self, tmp_path: Path
-    ) -> None:
+    def test_fresh_v12_database_initializes_obs_tables_indexes_and_unique_run_id(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v12_obs.db"
         init_db(db_path)
 
@@ -64,22 +66,43 @@ class TestObservabilitySchema:
 
         with open_conn(db_path) as conn:
             assert {
-                "obs_sessions", "obs_ui_events", "obs_input_events", "obs_audio_play_spans",
-                "obs_audio_events", "obs_capture_runs", "obs_perf_samples", "speaking_audio_takes",
+                "obs_sessions",
+                "obs_ui_events",
+                "obs_input_events",
+                "obs_audio_play_spans",
+                "obs_audio_events",
+                "obs_capture_runs",
+                "obs_perf_samples",
+                "speaking_audio_takes",
             }.issubset(db_tables(conn))
             expected_obs_indexes = {
                 "idx_obs_sessions_started",
-                "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
-                "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
-                "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
-                "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
-                "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
+                "idx_obs_ui_events_ts",
+                "idx_obs_ui_events_session_ts",
+                "idx_obs_ui_events_type_ts",
+                "idx_obs_ui_events_trace_id",
+                "idx_obs_ui_events_surface_ts",
+                "idx_obs_input_events_ts",
+                "idx_obs_input_events_session_ts",
+                "idx_obs_input_events_entity_ts",
+                "idx_obs_input_events_surface_ts",
+                "idx_obs_audio_spans_log_part",
+                "idx_obs_audio_spans_ts",
                 "idx_obs_audio_spans_session",
-                "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
-                "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
-                "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
-                "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-                "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
+                "idx_obs_audio_events_ts",
+                "idx_obs_audio_events_session_ts",
+                "idx_obs_audio_events_entity_ts",
+                "idx_speaking_audio_takes_turn",
+                "idx_speaking_audio_takes_drill",
+                "idx_speaking_audio_takes_session",
+                "idx_obs_capture_runs_ts",
+                "idx_obs_capture_runs_outcome_ts",
+                "idx_obs_capture_runs_fingerprint",
+                "idx_obs_capture_runs_raw_capture",
+                "idx_obs_capture_runs_session",
+                "idx_obs_capture_runs_group",
+                "idx_obs_perf_samples_kind_metric_ts",
+                "idx_obs_perf_samples_ts",
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
@@ -107,14 +130,25 @@ class TestObservabilityRecorder:
         init_db(db_path)
 
         all_event_types = [
-            "tab_switch", "test_open", "test_leave", "part_switch", "question_click",
-            "transcript_block_click", "clip_open", "clip_recall", "dict_lookup",
-            "practice_nav", "window_focus",
+            "tab_switch",
+            "test_open",
+            "test_leave",
+            "part_switch",
+            "question_click",
+            "transcript_block_click",
+            "clip_open",
+            "clip_recall",
+            "dict_lookup",
+            "practice_nav",
+            "window_focus",
         ]
         ui_events = [
             {
-                "event_type": ev, "entity_type": "test" if ev in ("test_open", "test_leave") else "ui",
-                "entity_id": f"ent-{idx}", "duration_ms": 120 * (idx + 1), "meta_json": json.dumps({"idx": idx}),
+                "event_type": ev,
+                "entity_type": "test" if ev in ("test_open", "test_leave") else "ui",
+                "entity_id": f"ent-{idx}",
+                "duration_ms": 120 * (idx + 1),
+                "meta_json": json.dumps({"idx": idx}),
             }
             for idx, ev in enumerate(all_event_types)
         ]
@@ -122,13 +156,34 @@ class TestObservabilityRecorder:
             {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.0, "trigger": "seek"},
             {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.04, "trigger": "play_button"},
             {"log_id": 1, "part_index": 1, "start_sec": 12.0, "end_sec": 11.0, "trigger": "seek"},
-            {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.5, "playback_rate": 1.0, "trigger": "block_click"},
-            {"log_id": 1, "part_index": 1, "start_sec": 20.0, "end_sec": 24.5, "playback_rate": 1.25, "trigger": "replay"},
+            {
+                "log_id": 1,
+                "part_index": 1,
+                "start_sec": 10.0,
+                "end_sec": 10.5,
+                "playback_rate": 1.0,
+                "trigger": "block_click",
+            },
+            {
+                "log_id": 1,
+                "part_index": 1,
+                "start_sec": 20.0,
+                "end_sec": 24.5,
+                "playback_rate": 1.25,
+                "trigger": "replay",
+            },
         ]
-        resp = _obs("obs-record-batch", db_path, {
-            "session_id": "sess-alpha", "flush_batch_size": 20, "flush_interval_sec": 8.0,
-            "ui_events": ui_events, "audio_spans": audio_spans,
-        })
+        resp = _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-alpha",
+                "flush_batch_size": 20,
+                "flush_interval_sec": 8.0,
+                "ui_events": ui_events,
+                "audio_spans": audio_spans,
+            },
+        )
         stats = resp["stats_after_flush"]
         assert resp["session_id"] == "sess-alpha"
         assert resp["accepted_audio_spans"] == 2
@@ -140,7 +195,9 @@ class TestObservabilityRecorder:
         assert resp["mutation_epoch_before"] == resp["mutation_epoch_after"]
 
         with open_conn(db_path) as conn:
-            assert [r[0] for r in conn.execute("SELECT event_type FROM obs_ui_events ORDER BY id ASC;")] == all_event_types
+            assert [
+                r[0] for r in conn.execute("SELECT event_type FROM obs_ui_events ORDER BY id ASC;")
+            ] == all_event_types
             assert conn.execute(
                 "SELECT start_sec, end_sec, playback_rate, trigger FROM obs_audio_play_spans ORDER BY id ASC;"
             ).fetchall() == [(10.0, 10.5, 1.0, "block_click"), (20.0, 24.5, 1.25, "replay")]
@@ -151,11 +208,22 @@ class TestObservabilityRecorder:
         db_path = tmp_path / "auto_flush.db"
         init_db(db_path)
 
-        threshold_resp = _obs("obs-record-batch", db_path, {
-            "session_id": "sess-threshold", "flush_batch_size": 20, "flush_interval_sec": 8.0,
-            "wait_ms_before_flush": 150, "skip_explicit_flush": True, "concurrent_readers": True,
-            "ui_events": [{"event_type": "question_click", "entity_type": "question", "entity_id": f"q-{i}"} for i in range(20)],
-        })
+        threshold_resp = _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-threshold",
+                "flush_batch_size": 20,
+                "flush_interval_sec": 8.0,
+                "wait_ms_before_flush": 150,
+                "skip_explicit_flush": True,
+                "concurrent_readers": True,
+                "ui_events": [
+                    {"event_type": "question_click", "entity_type": "question", "entity_id": f"q-{i}"}
+                    for i in range(20)
+                ],
+            },
+        )
         ts = threshold_resp["stats_after_flush"]
         assert ts["buffered_count"] == 0
         assert ts["total_flushed_count"] == 20
@@ -163,11 +231,20 @@ class TestObservabilityRecorder:
         assert ts["is_timer_scheduled"] is False
         assert threshold_resp["mutation_epoch_before"] == threshold_resp["mutation_epoch_after"]
 
-        timer_resp = _obs("obs-record-batch", db_path, {
-            "session_id": "sess-timer", "flush_batch_size": 20, "flush_interval_sec": 0.12,
-            "wait_ms_before_flush": 350, "skip_explicit_flush": True,
-            "ui_events": [{"event_type": "tab_switch", "entity_type": "tab", "entity_id": f"tab-{i}"} for i in range(3)],
-        })
+        timer_resp = _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-timer",
+                "flush_batch_size": 20,
+                "flush_interval_sec": 0.12,
+                "wait_ms_before_flush": 350,
+                "skip_explicit_flush": True,
+                "ui_events": [
+                    {"event_type": "tab_switch", "entity_type": "tab", "entity_id": f"tab-{i}"} for i in range(3)
+                ],
+            },
+        )
         tms = timer_resp["stats_after_flush"]
         assert tms["buffered_count"] == 0
         assert tms["total_flushed_count"] == 3
@@ -179,70 +256,101 @@ class TestObservabilityRecorder:
 
 
 class TestCaptureQualityAuditor:
-    def test_clean_full_listening_and_clean_single_section_reading_have_zero_anomalies(
-        self, tmp_path: Path
-    ) -> None:
+    def test_clean_full_listening_and_clean_single_section_reading_have_zero_anomalies(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_clean.db"
         init_db(db_path)
 
         materials = [
             {
-                "part": p, "title": f"Part {p}",
+                "part": p,
+                "title": f"Part {p}",
                 "content_blocks": [{"id": f"p{p}-b1", "text": "Transcript line", "start_sec": 0.0, "end_sec": 12.0}],
-                "question_groups": [{"group_index": 1, "q_start": (p - 1) * 10 + 1, "q_end": p * 10, "question_type": "gap_fill"}],
-                "audio_url": f"https://cdn.koolearn.com/p{p}.mp3", "audio_local_path": f"audio/p{p}.mp3",
+                "question_groups": [
+                    {"group_index": 1, "q_start": (p - 1) * 10 + 1, "q_end": p * 10, "question_type": "gap_fill"}
+                ],
+                "audio_url": f"https://cdn.koolearn.com/p{p}.mp3",
+                "audio_local_path": f"audio/p{p}.mp3",
             }
             for p in range(1, 5)
         ]
-        listening_res = _audit_draft(db_path, {
-            "mode": "objective", "skill": "listening", "total_questions": 40, "band_score": 8.0,
-            "items": _obj_items(range(1, 41), lambda q: ((q - 1) // 10) + 1, prefix="Question ", rich=True),
-            "materials": materials,
-        })
+        listening_res = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "listening",
+                "total_questions": 40,
+                "band_score": 8.0,
+                "items": _obj_items(range(1, 41), lambda q: ((q - 1) // 10) + 1, prefix="Question ", rich=True),
+                "materials": materials,
+            },
+        )
         assert listening_res["anomalies"] == [] and listening_res["anomalies_json"] == "[]"
         assert listening_res["has_regression"] is False
         assert listening_res["metrics"]["is_full_test"] is True
         assert listening_res["metrics"]["expected_questions"] == 40
         assert listening_res["richness_score"] == 168
 
-        passage3_res = _audit_draft(db_path, {
-            "mode": "objective", "skill": "reading", "total_questions": 14,
-            "items": _obj_items(range(27, 41), lambda _: 3, ans="TRUE", prefix="Passage 3 Q"),
-            "materials": [{
-                "part": 3,
-                "title": "Passage 3",
-                "content_blocks": [{"id": "b1", "label": "A", "text": "Paragraph A content"}],
-                "question_groups": [],
-            }],
-        })
+        passage3_res = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "reading",
+                "total_questions": 14,
+                "items": _obj_items(range(27, 41), lambda _: 3, ans="TRUE", prefix="Passage 3 Q"),
+                "materials": [
+                    {
+                        "part": 3,
+                        "title": "Passage 3",
+                        "content_blocks": [{"id": "b1", "label": "A", "text": "Paragraph A content"}],
+                        "question_groups": [],
+                    }
+                ],
+            },
+        )
         assert "is_full_test" not in passage3_res["metrics"]
         assert passage3_res["metrics"].get("is_full_test", False) is False
         assert passage3_res["anomalies"] == []
 
-    def test_detects_gaps_missing_fields_missing_media_and_richness_regression(
-        self, tmp_path: Path
-    ) -> None:
+    def test_detects_gaps_missing_fields_missing_media_and_richness_regression(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_anomalies.db"
         init_db(db_path)
 
         items = [
             {
-                "q_num": q, "part": ((q - 1) // 10) + 1, "question_text": "", "user_answer": "a",
-                "correct_answer": "" if q == 1 else "a", "is_correct": q != 1,
-                "transcript_excerpt": "", "official_explanation": "",
+                "q_num": q,
+                "part": ((q - 1) // 10) + 1,
+                "question_text": "",
+                "user_answer": "a",
+                "correct_answer": "" if q == 1 else "a",
+                "is_correct": q != 1,
+                "transcript_excerpt": "",
+                "official_explanation": "",
             }
-            for q in range(1, 41) if q not in (20, 40)
+            for q in range(1, 41)
+            if q not in (20, 40)
         ]
-        res = _audit_draft(db_path, {
-            "mode": "objective", "skill": "listening", "total_questions": 40, "items": items,
-            "materials": [{"part": 1, "audio_url": "https://cdn.koolearn.com/p1.mp3", "audio_local_path": ""}],
-            "richness_before": 250, "failed_media_downloads": 2,
-        })
+        res = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "listening",
+                "total_questions": 40,
+                "items": items,
+                "materials": [{"part": 1, "audio_url": "https://cdn.koolearn.com/p1.mp3", "audio_local_path": ""}],
+                "richness_before": 250,
+                "failed_media_downloads": 2,
+            },
+        )
         codes = {a["code"] for a in res["anomalies"]}
         assert {
-            "incomplete_question_count", "missing_correct_answer", "missing_question_text",
-            "missing_listening_transcript", "missing_listening_audio", "uncached_listening_audio",
-            "media_download_failed", "regression",
+            "incomplete_question_count",
+            "missing_correct_answer",
+            "missing_question_text",
+            "missing_listening_transcript",
+            "missing_listening_audio",
+            "uncached_listening_audio",
+            "media_download_failed",
+            "regression",
         }.issubset(codes)
         assert res["has_regression"] is True
         m = res["metrics"]
@@ -252,83 +360,140 @@ class TestCaptureQualityAuditor:
         assert "missing_transcript_excerpt_count" not in m
         assert m["missing_official_explanation_count"] == 38
 
-        task1_missing = _audit_draft(db_path, {
-            "mode": "writing", "task_type": "task1", "prompt_text": "The chart below shows...",
-            "essay_text": "Overall, the chart illustrates...", "word_count": 175, "richness_before": 300,
-        })
+        task1_missing = _audit_draft(
+            db_path,
+            {
+                "mode": "writing",
+                "task_type": "task1",
+                "prompt_text": "The chart below shows...",
+                "essay_text": "Overall, the chart illustrates...",
+                "word_count": 175,
+                "richness_before": 300,
+            },
+        )
         assert {"missing_task1_chart_image", "regression"}.issubset({a["code"] for a in task1_missing["anomalies"]})
         assert task1_missing["has_regression"] is True
 
-        task2_clean = _audit_draft(db_path, {
-            "mode": "writing", "task_type": "task2", "prompt_text": "Some people think...",
-            "essay_text": "In contemporary society...", "word_count": 280,
-        })
+        task2_clean = _audit_draft(
+            db_path,
+            {
+                "mode": "writing",
+                "task_type": "task2",
+                "prompt_text": "Some people think...",
+                "essay_text": "In contemporary society...",
+                "word_count": 280,
+            },
+        )
         assert task2_clean["anomalies"] == []
 
-    def test_writing_revision_pre_media_cache_and_per_part_score_invariants(
-        self, tmp_path: Path
-    ) -> None:
+    def test_writing_revision_pre_media_cache_and_per_part_score_invariants(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_invariants.db"
         init_db(db_path)
 
-        revised_t1 = _audit_draft(db_path, {
-            "mode": "writing", "task_type": "task1", "prompt_text": "The bar chart shows...",
-            "essay_text": "Revised tighter Task 1 essay...", "word_count": 245,
-            "image_url": "https://cdn.koolearn.com/chart.png", "image_path": "images/chart.png", "richness_before": 350,
-        })
+        revised_t1 = _audit_draft(
+            db_path,
+            {
+                "mode": "writing",
+                "task_type": "task1",
+                "prompt_text": "The bar chart shows...",
+                "essay_text": "Revised tighter Task 1 essay...",
+                "word_count": 245,
+                "image_url": "https://cdn.koolearn.com/chart.png",
+                "image_path": "images/chart.png",
+                "richness_before": 350,
+            },
+        )
         assert revised_t1["anomalies"] == [] and revised_t1["has_regression"] is False
 
-        collapsed_t2 = _audit_draft(db_path, {
-            "mode": "writing", "task_type": "task2", "prompt_text": "Some people think...",
-            "essay_text": "Truncated snippet.", "word_count": 40, "richness_before": 300,
-        })
+        collapsed_t2 = _audit_draft(
+            db_path,
+            {
+                "mode": "writing",
+                "task_type": "task2",
+                "prompt_text": "Some people think...",
+                "essay_text": "Truncated snippet.",
+                "word_count": 40,
+                "richness_before": 300,
+            },
+        )
         assert collapsed_t2["has_regression"] is True
         assert "regression" in {a["code"] for a in collapsed_t2["anomalies"]}
 
-        pre_cache_t1 = _audit_draft(db_path, {
-            "mode": "writing", "task_type": "task1", "prompt_text": "The line graph illustrates...",
-            "essay_text": "Overall, temperatures rose...", "word_count": 180,
-            "image_url": "https://cdn.koolearn.com/chart.png", "image_path": "", "check_local_media_cache": False,
-        })
+        pre_cache_t1 = _audit_draft(
+            db_path,
+            {
+                "mode": "writing",
+                "task_type": "task1",
+                "prompt_text": "The line graph illustrates...",
+                "essay_text": "Overall, temperatures rose...",
+                "word_count": 180,
+                "image_url": "https://cdn.koolearn.com/chart.png",
+                "image_path": "",
+                "check_local_media_cache": False,
+            },
+        )
         assert pre_cache_t1["anomalies"] == []
 
-        pre_cache_listening = _audit_draft(db_path, {
-            "mode": "objective", "skill": "listening", "total_questions": 10,
-            "items": _obj_items(range(1, 11), lambda _: 1, ans="a"),
-            "materials": [{
-                "part": 1,
-                "content_blocks": [{"id": "b1", "text": "Hello"}],
-                "audio_url": "https://cdn.koolearn.com/p1.mp3",
-                "audio_local_path": "",
-            }],
-            "check_local_media_cache": False,
-        })
+        pre_cache_listening = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "listening",
+                "total_questions": 10,
+                "items": _obj_items(range(1, 11), lambda _: 1, ans="a"),
+                "materials": [
+                    {
+                        "part": 1,
+                        "content_blocks": [{"id": "b1", "text": "Hello"}],
+                        "audio_url": "https://cdn.koolearn.com/p1.mp3",
+                        "audio_local_path": "",
+                    }
+                ],
+                "check_local_media_cache": False,
+            },
+        )
         assert pre_cache_listening["anomalies"] == []
 
-        reading_audit = _audit_draft(db_path, {
-            "mode": "objective", "skill": "reading", "raw_score": 25, "total_questions": 39,
-            "items": _obj_items(range(1, 40), lambda q: 1 if q <= 13 else (2 if q <= 26 else 3), ans="TRUE"),
-            "materials": [{"part": 1, "content_blocks": [{"id": "p1-b1", "text": "Passage 1 body"}]}],
-        })
+        reading_audit = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "reading",
+                "raw_score": 25,
+                "total_questions": 39,
+                "items": _obj_items(range(1, 40), lambda q: 1 if q <= 13 else (2 if q <= 26 else 3), ans="TRUE"),
+                "materials": [{"part": 1, "content_blocks": [{"id": "p1-b1", "text": "Passage 1 body"}]}],
+            },
+        )
         by_code = {a["code"]: a for a in reading_audit["anomalies"]}
         assert by_code["incomplete_question_count"]["severity"] == "warning"
         assert by_code["score_mismatch"]["severity"] == "error"
         assert by_code["missing_reading_passage"]["severity"] == "error"
         assert by_code["missing_reading_passage"]["details"]["parts"] == "2,3"
 
-        listening_2part = _audit_draft(db_path, {
-            "mode": "objective", "skill": "listening", "total_questions": 20,
-            "items": _obj_items(range(1, 21), lambda q: 1 if q <= 10 else 2, ans="x"),
-            "materials": [
-                {
-                    "part": 1,
-                    "content_blocks": [{"id": "p1-b1", "text": "Part 1 script"}],
-                    "audio_url": "https://cdn.koolearn.com/p1.mp3",
-                    "audio_local_path": "audio/p1.mp3",
-                },
-                {"part": 2, "content_blocks": [], "audio_url": "https://cdn.koolearn.com/p2.mp3", "audio_local_path": "audio/p2.mp3"},
-            ],
-        })
+        listening_2part = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "listening",
+                "total_questions": 20,
+                "items": _obj_items(range(1, 21), lambda q: 1 if q <= 10 else 2, ans="x"),
+                "materials": [
+                    {
+                        "part": 1,
+                        "content_blocks": [{"id": "p1-b1", "text": "Part 1 script"}],
+                        "audio_url": "https://cdn.koolearn.com/p1.mp3",
+                        "audio_local_path": "audio/p1.mp3",
+                    },
+                    {
+                        "part": 2,
+                        "content_blocks": [],
+                        "audio_url": "https://cdn.koolearn.com/p2.mp3",
+                        "audio_local_path": "audio/p2.mp3",
+                    },
+                ],
+            },
+        )
         l_by_code = {a["code"]: a for a in listening_2part["anomalies"]}
         assert l_by_code["missing_listening_transcript"]["severity"] == "warning"
         assert l_by_code["missing_listening_transcript"]["details"]["parts"] == "2"
@@ -373,7 +538,14 @@ class TestRawCaptureRetention:
                     ("run-clean-1", "saved", ids["old_clean_1"], "[]", 100, 120),
                     ("run-clean-2", "upgraded", ids["old_clean_2"], "[]", 120, 140),
                     ("run-parse-err", "parse_error", ids["old_parse_error_run"], "[]", None, 0),
-                    ("run-anomalous", "saved", ids["old_anomalous_run"], '[{"code":"missing_listening_audio"}]', None, 80),
+                    (
+                        "run-anomalous",
+                        "saved",
+                        ids["old_anomalous_run"],
+                        '[{"code":"missing_listening_audio"}]',
+                        None,
+                        80,
+                    ),
                     ("run-regressed", "saved", ids["old_regressed_run"], "[]", 200, 90),
                 ],
             )
@@ -391,8 +563,13 @@ class TestRawCaptureRetention:
             assert payloads[ids["old_clean_1"]] == '{"pruned":true}'
             assert payloads[ids["old_clean_2"]] == '{"pruned":true}'
             for key in (
-                "old_clean_3", "recent_clean", "old_failed_status", "old_pending_status",
-                "old_parse_error_run", "old_anomalous_run", "old_regressed_run",
+                "old_clean_3",
+                "recent_clean",
+                "old_failed_status",
+                "old_pending_status",
+                "old_parse_error_run",
+                "old_anomalous_run",
+                "old_regressed_run",
             ):
                 assert payloads[ids[key]] == large_payload, f"{key} was unexpectedly pruned!"
 
@@ -401,9 +578,7 @@ class TestRawCaptureRetention:
 
 
 class TestReadOnlyCLICommands:
-    def test_obs_audit_obs_summary_with_transcript_heat_and_obs_perf_with_live_sample(
-        self, tmp_path: Path
-    ) -> None:
+    def test_obs_audit_obs_summary_with_transcript_heat_and_obs_perf_with_live_sample(self, tmp_path: Path) -> None:
         db_path = tmp_path / "cli_reports.db"
         init_db(db_path)
 
@@ -415,9 +590,27 @@ class TestReadOnlyCLICommands:
                 ).lastrowid
             )
             blocks = [
-                {"id": "b1", "label": "00:00", "text": "Good morning, welcome to the library.", "start_sec": 0.0, "end_sec": 10.0},
-                {"id": "b2", "label": "00:10", "text": "The exhibition opens on Tuesday at 9am.", "start_sec": 10.0, "end_sec": 22.0},
-                {"id": "b3", "label": "00:22", "text": "Please register at the main desk.", "start_sec": 22.0, "end_sec": 35.0},
+                {
+                    "id": "b1",
+                    "label": "00:00",
+                    "text": "Good morning, welcome to the library.",
+                    "start_sec": 0.0,
+                    "end_sec": 10.0,
+                },
+                {
+                    "id": "b2",
+                    "label": "00:10",
+                    "text": "The exhibition opens on Tuesday at 9am.",
+                    "start_sec": 10.0,
+                    "end_sec": 22.0,
+                },
+                {
+                    "id": "b3",
+                    "label": "00:22",
+                    "text": "Please register at the main desk.",
+                    "start_sec": 22.0,
+                    "end_sec": 35.0,
+                },
             ]
             conn.execute(
                 "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) VALUES (?, 1, 'Part 1', ?);",
@@ -425,54 +618,142 @@ class TestReadOnlyCLICommands:
             )
             conn.commit()
 
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-report-1",
-            "ui_events": [
-                {"ts": "2026-12-07T10:00:00.000Z", "event_type": "test_open", "entity_type": "practice_log", "entity_id": f"log:{log_id}"},
-                {
-                    "ts": "2026-12-07T10:01:00.000Z", "event_type": "test_leave", "entity_type": "practice_log",
-                    "entity_id": f"log:{log_id}", "duration_ms": 60000
-                },
-                {"ts": "2026-12-07T10:02:00.000Z", "event_type": "question_click", "entity_type": "question", "entity_id": "q:14"},
-                {"ts": "2026-12-07T10:03:00.000Z", "event_type": "question_click", "entity_type": "question", "entity_id": "q:14"},
-                {"ts": "2026-12-07T10:04:00.000Z", "event_type": "clip_recall", "entity_type": "clip", "entity_id": "clip:7"},
-            ],
-            "audio_spans": [
-                {
-                    "ts": "2026-12-07T10:00:10.000Z", "log_id": log_id, "part_index": 1, "start_sec": 8.0, "end_sec": 15.0,
-                    "playback_rate": 1.0, "trigger": "play_button"
-                },
-                {
-                    "ts": "2026-12-07T10:00:20.000Z", "log_id": log_id, "part_index": 1, "start_sec": 11.0, "end_sec": 18.0,
-                    "playback_rate": 0.75, "trigger": "replay"
-                },
-                {
-                    "ts": "2026-12-07T10:00:30.000Z", "log_id": log_id, "part_index": 1, "start_sec": 12.0, "end_sec": 20.0,
-                    "playback_rate": 1.0, "trigger": "block_click"
-                },
-            ],
-            "capture_runs": [
-                {"run_id": "run-ok", "ts": "2026-12-07T10:00:00.000Z", "source_url": "https://ielts.koolearn.com/ok",
-                 "page_kind": "listening", "capture_fingerprint": "fp-ok", "outcome": "saved",
-                 "parse_ms": 12.0, "media_ms": 40.0, "db_ms": 3.0, "anomalies_json": "[]", "richness_before": 100, "richness_after": 168},
-                {"run_id": "run-parse-err", "ts": "2026-12-07T10:01:00.000Z", "source_url": "https://ielts.koolearn.com/err",
-                 "page_kind": "reading", "outcome": "parse_error", "parse_ms": 5.0,
-                 "error_code": "json_decode_failed", "error_detail": "unexpected EOF"},
-                {"run_id": "run-regressed", "ts": "2026-12-07T10:02:00.000Z", "source_url": "https://ielts.koolearn.com/reg",
-                 "page_kind": "writing_task1", "capture_fingerprint": "fp-w1", "outcome": "upgraded",
-                 "anomalies_json": '[{"code":"regression","severity":"error","message":"drop"}]',
-                 "richness_before": 220, "richness_after": 150},
-            ],
-            "perf_samples": [
-                {"ts": "2026-12-07T10:00:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 120.0, "unit": "ms"},
-                {"ts": "2026-12-07T10:01:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 180.0, "unit": "ms"},
-                {"ts": "2026-12-07T10:02:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 150.0, "unit": "ms"},
-                {
-                    "ts": "2026-12-07T10:02:00.000Z", "sample_kind": "memory", "metric_name": "phys_footprint_bytes",
-                    "value": 64_000_000.0, "unit": "bytes"
-                },
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-report-1",
+                "ui_events": [
+                    {
+                        "ts": "2026-12-07T10:00:00.000Z",
+                        "event_type": "test_open",
+                        "entity_type": "practice_log",
+                        "entity_id": f"log:{log_id}",
+                    },
+                    {
+                        "ts": "2026-12-07T10:01:00.000Z",
+                        "event_type": "test_leave",
+                        "entity_type": "practice_log",
+                        "entity_id": f"log:{log_id}",
+                        "duration_ms": 60000,
+                    },
+                    {
+                        "ts": "2026-12-07T10:02:00.000Z",
+                        "event_type": "question_click",
+                        "entity_type": "question",
+                        "entity_id": "q:14",
+                    },
+                    {
+                        "ts": "2026-12-07T10:03:00.000Z",
+                        "event_type": "question_click",
+                        "entity_type": "question",
+                        "entity_id": "q:14",
+                    },
+                    {
+                        "ts": "2026-12-07T10:04:00.000Z",
+                        "event_type": "clip_recall",
+                        "entity_type": "clip",
+                        "entity_id": "clip:7",
+                    },
+                ],
+                "audio_spans": [
+                    {
+                        "ts": "2026-12-07T10:00:10.000Z",
+                        "log_id": log_id,
+                        "part_index": 1,
+                        "start_sec": 8.0,
+                        "end_sec": 15.0,
+                        "playback_rate": 1.0,
+                        "trigger": "play_button",
+                    },
+                    {
+                        "ts": "2026-12-07T10:00:20.000Z",
+                        "log_id": log_id,
+                        "part_index": 1,
+                        "start_sec": 11.0,
+                        "end_sec": 18.0,
+                        "playback_rate": 0.75,
+                        "trigger": "replay",
+                    },
+                    {
+                        "ts": "2026-12-07T10:00:30.000Z",
+                        "log_id": log_id,
+                        "part_index": 1,
+                        "start_sec": 12.0,
+                        "end_sec": 20.0,
+                        "playback_rate": 1.0,
+                        "trigger": "block_click",
+                    },
+                ],
+                "capture_runs": [
+                    {
+                        "run_id": "run-ok",
+                        "ts": "2026-12-07T10:00:00.000Z",
+                        "source_url": "https://ielts.koolearn.com/ok",
+                        "page_kind": "listening",
+                        "capture_fingerprint": "fp-ok",
+                        "outcome": "saved",
+                        "parse_ms": 12.0,
+                        "media_ms": 40.0,
+                        "db_ms": 3.0,
+                        "anomalies_json": "[]",
+                        "richness_before": 100,
+                        "richness_after": 168,
+                    },
+                    {
+                        "run_id": "run-parse-err",
+                        "ts": "2026-12-07T10:01:00.000Z",
+                        "source_url": "https://ielts.koolearn.com/err",
+                        "page_kind": "reading",
+                        "outcome": "parse_error",
+                        "parse_ms": 5.0,
+                        "error_code": "json_decode_failed",
+                        "error_detail": "unexpected EOF",
+                    },
+                    {
+                        "run_id": "run-regressed",
+                        "ts": "2026-12-07T10:02:00.000Z",
+                        "source_url": "https://ielts.koolearn.com/reg",
+                        "page_kind": "writing_task1",
+                        "capture_fingerprint": "fp-w1",
+                        "outcome": "upgraded",
+                        "anomalies_json": '[{"code":"regression","severity":"error","message":"drop"}]',
+                        "richness_before": 220,
+                        "richness_after": 150,
+                    },
+                ],
+                "perf_samples": [
+                    {
+                        "ts": "2026-12-07T10:00:00.000Z",
+                        "sample_kind": "launch",
+                        "metric_name": "tti_ms",
+                        "value": 120.0,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2026-12-07T10:01:00.000Z",
+                        "sample_kind": "launch",
+                        "metric_name": "tti_ms",
+                        "value": 180.0,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2026-12-07T10:02:00.000Z",
+                        "sample_kind": "launch",
+                        "metric_name": "tti_ms",
+                        "value": 150.0,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2026-12-07T10:02:00.000Z",
+                        "sample_kind": "memory",
+                        "metric_name": "phys_footprint_bytes",
+                        "value": 64_000_000.0,
+                        "unit": "bytes",
+                    },
+                ],
+            },
+        )
 
         audit = _obs("obs-audit", db_path)
         assert audit["total_runs_scanned"] == 3
@@ -532,28 +813,63 @@ class TestReadOnlyCLICommands:
         assert audit_since["total_runs_scanned"] == 1
         assert audit_since["issues"][0]["run_id"] == "run-regressed"
 
-        gap_res = _audit_draft(db_path, {
-            "mode": "objective", "skill": "reading", "total_questions": 3,
-            "items": [
-                {"q_num": 14, "part": 2, "question_text": "Q14", "user_answer": "A", "correct_answer": "A", "is_correct": True},
-                {"q_num": 14, "part": 2, "question_text": "Q14 dup", "user_answer": "A", "correct_answer": "A", "is_correct": True},
-                {"q_num": 17, "part": 2, "question_text": "Q17", "user_answer": "B", "correct_answer": "B", "is_correct": True},
-            ],
-            "materials": [{
-                "part": 2,
-                "question_groups": [{"group_index": 1, "q_start": 14, "q_end": 17, "question_type": "map_labeling"}],
-            }],
-        })
+        gap_res = _audit_draft(
+            db_path,
+            {
+                "mode": "objective",
+                "skill": "reading",
+                "total_questions": 3,
+                "items": [
+                    {
+                        "q_num": 14,
+                        "part": 2,
+                        "question_text": "Q14",
+                        "user_answer": "A",
+                        "correct_answer": "A",
+                        "is_correct": True,
+                    },
+                    {
+                        "q_num": 14,
+                        "part": 2,
+                        "question_text": "Q14 dup",
+                        "user_answer": "A",
+                        "correct_answer": "A",
+                        "is_correct": True,
+                    },
+                    {
+                        "q_num": 17,
+                        "part": 2,
+                        "question_text": "Q17",
+                        "user_answer": "B",
+                        "correct_answer": "B",
+                        "is_correct": True,
+                    },
+                ],
+                "materials": [
+                    {
+                        "part": 2,
+                        "question_groups": [
+                            {"group_index": 1, "q_start": 14, "q_end": 17, "question_type": "map_labeling"}
+                        ],
+                    }
+                ],
+            },
+        )
         assert {"duplicate_question_numbers", "question_number_gap", "missing_diagram_image"}.issubset(
             {a["code"] for a in gap_res["anomalies"]}
         )
         assert gap_res["metrics"]["missing_question_numbers"] == [15, 16]
         assert gap_res["metrics"]["duplicate_question_numbers"] == [14]
 
-        snap_res = _audit_draft(db_path, {
-            "mode": "snapshot", "source_url": "https://ielts.koolearn.com/fallback",
-            "skill_hint": "listening", "richness_before": 120,
-        })
+        snap_res = _audit_draft(
+            db_path,
+            {
+                "mode": "snapshot",
+                "source_url": "https://ielts.koolearn.com/fallback",
+                "skill_hint": "listening",
+                "richness_before": 120,
+            },
+        )
         assert {a["code"] for a in snap_res["anomalies"]} == {"snapshot_fallback", "regression"}
         assert snap_res["has_regression"] is True and snap_res["richness_score"] == 0
 
@@ -563,44 +879,93 @@ class TestReadOnlyCLICommands:
         db_path = tmp_path / "user_dismissed_obs.db"
         init_db(db_path)
 
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-dismiss-audit",
-            "ui_events": [
-                {
-                    "ts": "2026-12-08T03:04:19.100Z", "event_type": "capture_sheet_open",
-                    "entity_type": "capture", "entity_id": "koolearn:reading:result:4221",
-                    "meta_json": json.dumps({"mode": "auto", "page_kind": "reading", "queue_depth": "0",
-                                             "run_id": "run-p2-dismissed", "trigger_source": "network:objective_result"}),
-                },
-                {
-                    "ts": "2026-12-08T03:04:20.000Z", "event_type": "capture_queued",
-                    "entity_type": "capture", "entity_id": "koolearn:reading:result:4222",
-                    "meta_json": json.dumps({"page_kind": "reading", "queue_depth": "1",
-                                             "queue_reason": "sheet_presenting", "run_id": "run-p3-queued",
-                                             "trigger_source": "host_route_sync"}),
-                },
-            ],
-            "capture_runs": [
-                {"run_id": "run-p1-saved", "ts": "2026-12-08T03:00:00.000Z",
-                 "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4220", "page_kind": "reading",
-                 "capture_fingerprint": "koolearn:reading:result:4220", "outcome": "saved",
-                 "parse_ms": 8.0, "db_ms": 2.0, "anomalies_json": "[]", "richness_after": 110},
-                {"run_id": "run-p2-dismissed", "ts": "2026-12-08T03:04:25.000Z",
-                 "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4221", "page_kind": "reading",
-                 "capture_fingerprint": "koolearn:reading:result:4221", "outcome": "user_dismissed",
-                 "parse_ms": 6.5, "payload_bytes": 4096, "anomalies_json": "[]",
-                 "meta_json": json.dumps({"capture_mode": "auto", "dismiss_trigger": "cancel_button"})},
-                {"run_id": "run-p3-dismissed-esc", "ts": "2026-12-08T03:40:15.000Z",
-                 "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4222", "page_kind": "reading",
-                 "capture_fingerprint": "koolearn:reading:result:4222", "outcome": "user_dismissed",
-                 "parse_ms": 7.0, "payload_bytes": 4200, "anomalies_json": "[]",
-                 "meta_json": json.dumps({"capture_mode": "auto", "dismiss_trigger": "sheet_dismiss"})},
-                {"run_id": "run-real-parse-err", "ts": "2026-12-08T03:50:00.000Z",
-                 "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=9999", "page_kind": "reading",
-                 "outcome": "parse_error", "parse_ms": 1.0,
-                 "error_code": "invalid_json", "error_detail": "unexpected token"},
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-dismiss-audit",
+                "ui_events": [
+                    {
+                        "ts": "2026-12-08T03:04:19.100Z",
+                        "event_type": "capture_sheet_open",
+                        "entity_type": "capture",
+                        "entity_id": "koolearn:reading:result:4221",
+                        "meta_json": json.dumps(
+                            {
+                                "mode": "auto",
+                                "page_kind": "reading",
+                                "queue_depth": "0",
+                                "run_id": "run-p2-dismissed",
+                                "trigger_source": "network:objective_result",
+                            }
+                        ),
+                    },
+                    {
+                        "ts": "2026-12-08T03:04:20.000Z",
+                        "event_type": "capture_queued",
+                        "entity_type": "capture",
+                        "entity_id": "koolearn:reading:result:4222",
+                        "meta_json": json.dumps(
+                            {
+                                "page_kind": "reading",
+                                "queue_depth": "1",
+                                "queue_reason": "sheet_presenting",
+                                "run_id": "run-p3-queued",
+                                "trigger_source": "host_route_sync",
+                            }
+                        ),
+                    },
+                ],
+                "capture_runs": [
+                    {
+                        "run_id": "run-p1-saved",
+                        "ts": "2026-12-08T03:00:00.000Z",
+                        "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4220",
+                        "page_kind": "reading",
+                        "capture_fingerprint": "koolearn:reading:result:4220",
+                        "outcome": "saved",
+                        "parse_ms": 8.0,
+                        "db_ms": 2.0,
+                        "anomalies_json": "[]",
+                        "richness_after": 110,
+                    },
+                    {
+                        "run_id": "run-p2-dismissed",
+                        "ts": "2026-12-08T03:04:25.000Z",
+                        "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4221",
+                        "page_kind": "reading",
+                        "capture_fingerprint": "koolearn:reading:result:4221",
+                        "outcome": "user_dismissed",
+                        "parse_ms": 6.5,
+                        "payload_bytes": 4096,
+                        "anomalies_json": "[]",
+                        "meta_json": json.dumps({"capture_mode": "auto", "dismiss_trigger": "cancel_button"}),
+                    },
+                    {
+                        "run_id": "run-p3-dismissed-esc",
+                        "ts": "2026-12-08T03:40:15.000Z",
+                        "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4222",
+                        "page_kind": "reading",
+                        "capture_fingerprint": "koolearn:reading:result:4222",
+                        "outcome": "user_dismissed",
+                        "parse_ms": 7.0,
+                        "payload_bytes": 4200,
+                        "anomalies_json": "[]",
+                        "meta_json": json.dumps({"capture_mode": "auto", "dismiss_trigger": "sheet_dismiss"}),
+                    },
+                    {
+                        "run_id": "run-real-parse-err",
+                        "ts": "2026-12-08T03:50:00.000Z",
+                        "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=9999",
+                        "page_kind": "reading",
+                        "outcome": "parse_error",
+                        "parse_ms": 1.0,
+                        "error_code": "invalid_json",
+                        "error_detail": "unexpected token",
+                    },
+                ],
+            },
+        )
 
         audit = _obs("obs-audit", db_path)
         assert audit["total_runs_scanned"] == 4
@@ -802,7 +1167,10 @@ class TestTrueReadOnlyCLIContract:
                 (["dashboard-diagnostics", "--db", str(db_path)], ""),
                 (["dashboard-snapshot", "--db", str(db_path)], ""),
                 (["practice-logs", "--db", str(db_path)], ""),
-                (["capture-fingerprint-exists", "--db", str(db_path)], json.dumps({"fingerprint": "koolearn:missing:1"})),
+                (
+                    ["capture-fingerprint-exists", "--db", str(db_path)],
+                    json.dumps({"fingerprint": "koolearn:missing:1"}),
+                ),
                 (["capture-richness", "--db", str(db_path)], json.dumps({"fingerprint": "koolearn:missing:1"})),
                 (["backfill-candidates", "--db", str(db_path)], ""),
                 (["writing-review-inspect", "--db", str(db_path)], ""),
@@ -830,7 +1198,14 @@ class TestTrueReadOnlyCLIContract:
             assert results["review-drills-inspect"]["total_count"] == 0
             assert results["agy-lint"]["ok"] is True
             assert results["clip-list"]["total_count"] == 1
-            assert results["clip-resolve-mode"]["mode"] in ("context_cloze", "recall_card", "sentence_context", "flashcard", "cloze", "recall")
+            assert results["clip-resolve-mode"]["mode"] in (
+                "context_cloze",
+                "recall_card",
+                "sentence_context",
+                "flashcard",
+                "cloze",
+                "recall",
+            )
             assert results["practice-logs"]["logs"] == []
             assert results["capture-fingerprint-exists"]["exists"] is False
             assert results["capture-richness"]["richness"] is None
@@ -936,7 +1311,9 @@ class TestObsAuditPushdownAndSubcommands:
 
         audit = _obs("obs-audit", db_path, None, "--limit", "10")
         assert audit["total_runs_scanned"] == 118
-        assert audit["regression_count"] == 0, f"skipped_duplicate/cancelled_superseded falsely flagged as regression: {audit}"
+        assert audit["regression_count"] == 0, (
+            f"skipped_duplicate/cancelled_superseded falsely flagged as regression: {audit}"
+        )
         assert audit["issue_count"] == 1
         assert [item["run_id"] for item in audit["issues"]] == ["run-early-anomaly"]
 
@@ -952,13 +1329,37 @@ class TestObsAuditPushdownAndSubcommands:
         assert help_a["command_count"] == help_b["command_count"] and help_a["command_count"] >= 20
         cmd_by_name = {c["name"]: c for c in help_a["commands"]}
         for ro_name in (
-            "db-health", "db-verify-backup", "agy-lint", "db-stats", "obs-audit", "obs-summary", "obs-perf",
-            "obs-slo", "obs-trace", "obs-events", "obs-inputs", "obs-audio-events", "speaking-takes",
-            "obs-runs", "obs-sessions", "obs-raw-capture",
-            "obs-crash-reports", "obs-audit-draft", "review-drills-inspect",
-            "clip-list", "clip-sprint-queue", "clip-resolve-mode", "dashboard-diagnostics", "dashboard-snapshot",
-            "practice-logs", "capture-fingerprint-exists", "capture-richness", "backfill-candidates",
-            "writing-review-inspect", "speaking-review-inspect", "review-switcher-inspect",
+            "db-health",
+            "db-verify-backup",
+            "agy-lint",
+            "db-stats",
+            "obs-audit",
+            "obs-summary",
+            "obs-perf",
+            "obs-slo",
+            "obs-trace",
+            "obs-events",
+            "obs-inputs",
+            "obs-audio-events",
+            "speaking-takes",
+            "obs-runs",
+            "obs-sessions",
+            "obs-raw-capture",
+            "obs-crash-reports",
+            "obs-audit-draft",
+            "review-drills-inspect",
+            "clip-list",
+            "clip-sprint-queue",
+            "clip-resolve-mode",
+            "dashboard-diagnostics",
+            "dashboard-snapshot",
+            "practice-logs",
+            "capture-fingerprint-exists",
+            "capture-richness",
+            "backfill-candidates",
+            "writing-review-inspect",
+            "speaking-review-inspect",
+            "review-switcher-inspect",
         ):
             assert ro_name in cmd_by_name and cmd_by_name[ro_name]["read_only"] is True
         for rw_name in ("review-drills-sync", "review-drills-grade", "clip-delete-matching", "db-backup"):
@@ -987,50 +1388,108 @@ class TestObsAuditPushdownAndSubcommands:
             )
             conn.commit()
 
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-old",
-            "ui_events": [
-                {"ts": "2020-01-01T00:01:00.000Z", "event_type": "tab_switch", "entity_type": "tab", "entity_id": "review"},
-            ],
-            "audio_spans": [
-                {"ts": "2020-01-01T00:02:00.000Z", "log_id": 1, "part_index": 1, "start_sec": 0.0, "end_sec": 5.0, "trigger": "play_button"},
-            ],
-            "capture_runs": [
-                {
-                    "run_id": "run-old-clean", "ts": "2020-01-01T00:03:00.000Z",
-                    "source_url": "https://liuxue.koolearn.com/old", "page_kind": "reading",
-                    "outcome": "saved", "anomalies_json": "[]", "attempt_group_id": "ag_old", "parse_source": "api_split",
-                },
-            ],
-            "perf_samples": [
-                {"ts": "2020-01-01T00:04:00.000Z", "sample_kind": "memory", "metric_name": "phys_footprint_bytes", "value": 100.0, "unit": "bytes"},
-            ],
-        })
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-new",
-            "ui_events": [
-                {"ts": "2026-12-10T02:01:00.000Z", "event_type": "tab_switch", "entity_type": "tab", "entity_id": "clips"},
-                {"ts": "2026-12-10T02:02:00.000Z", "event_type": "clip_save", "entity_type": "study_clip", "entity_id": "1"},
-            ],
-            "capture_runs": [
-                {
-                    "run_id": "run-new-linked", "ts": "2026-12-10T02:03:00.000Z",
-                    "source_url": "https://liuxue.koolearn.com/new", "page_kind": "listening",
-                    "outcome": "incomplete", "raw_capture_id": raw_id, "error_code": "snapshot_fallback",
-                    "attempt_group_id": "ag_new_1", "parse_source": "snapshot_fallback", "target_table": "raw_captures",
-                    "saved_log_id": raw_id,
-                },
-                {
-                    "run_id": "run-new-saved", "ts": "2026-12-10T02:04:00.000Z",
-                    "source_url": "https://liuxue.koolearn.com/new", "page_kind": "listening",
-                    "outcome": "saved", "attempt_group_id": "ag_new_1", "parse_source": "dom_fallback",
-                    "target_table": "practice_logs", "saved_log_id": 42,
-                },
-            ],
-            "perf_samples": [
-                {"ts": "2026-12-10T02:05:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 195.0, "unit": "ms"},
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-old",
+                "ui_events": [
+                    {
+                        "ts": "2020-01-01T00:01:00.000Z",
+                        "event_type": "tab_switch",
+                        "entity_type": "tab",
+                        "entity_id": "review",
+                    },
+                ],
+                "audio_spans": [
+                    {
+                        "ts": "2020-01-01T00:02:00.000Z",
+                        "log_id": 1,
+                        "part_index": 1,
+                        "start_sec": 0.0,
+                        "end_sec": 5.0,
+                        "trigger": "play_button",
+                    },
+                ],
+                "capture_runs": [
+                    {
+                        "run_id": "run-old-clean",
+                        "ts": "2020-01-01T00:03:00.000Z",
+                        "source_url": "https://liuxue.koolearn.com/old",
+                        "page_kind": "reading",
+                        "outcome": "saved",
+                        "anomalies_json": "[]",
+                        "attempt_group_id": "ag_old",
+                        "parse_source": "api_split",
+                    },
+                ],
+                "perf_samples": [
+                    {
+                        "ts": "2020-01-01T00:04:00.000Z",
+                        "sample_kind": "memory",
+                        "metric_name": "phys_footprint_bytes",
+                        "value": 100.0,
+                        "unit": "bytes",
+                    },
+                ],
+            },
+        )
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-new",
+                "ui_events": [
+                    {
+                        "ts": "2026-12-10T02:01:00.000Z",
+                        "event_type": "tab_switch",
+                        "entity_type": "tab",
+                        "entity_id": "clips",
+                    },
+                    {
+                        "ts": "2026-12-10T02:02:00.000Z",
+                        "event_type": "clip_save",
+                        "entity_type": "study_clip",
+                        "entity_id": "1",
+                    },
+                ],
+                "capture_runs": [
+                    {
+                        "run_id": "run-new-linked",
+                        "ts": "2026-12-10T02:03:00.000Z",
+                        "source_url": "https://liuxue.koolearn.com/new",
+                        "page_kind": "listening",
+                        "outcome": "incomplete",
+                        "raw_capture_id": raw_id,
+                        "error_code": "snapshot_fallback",
+                        "attempt_group_id": "ag_new_1",
+                        "parse_source": "snapshot_fallback",
+                        "target_table": "raw_captures",
+                        "saved_log_id": raw_id,
+                    },
+                    {
+                        "run_id": "run-new-saved",
+                        "ts": "2026-12-10T02:04:00.000Z",
+                        "source_url": "https://liuxue.koolearn.com/new",
+                        "page_kind": "listening",
+                        "outcome": "saved",
+                        "attempt_group_id": "ag_new_1",
+                        "parse_source": "dom_fallback",
+                        "target_table": "practice_logs",
+                        "saved_log_id": 42,
+                    },
+                ],
+                "perf_samples": [
+                    {
+                        "ts": "2026-12-10T02:05:00.000Z",
+                        "sample_kind": "launch",
+                        "metric_name": "tti_ms",
+                        "value": 195.0,
+                        "unit": "ms",
+                    },
+                ],
+            },
+        )
 
         health = _obs("db-health", db_path)
         assert health["is_read_only"] is True
@@ -1049,9 +1508,19 @@ class TestObsAuditPushdownAndSubcommands:
         assert raw_detail["related_run_ids"] == ["run-new-linked"]
 
         ev_filtered = _obs(
-            "obs-events", db_path, None,
-            "--session-id", "sess-new", "--event-type", "clip_save",
-            "--since", "2026-12-10T02:00:00.000Z", "--until", "2026-12-10T02:10:00.000Z", "--limit", "5",
+            "obs-events",
+            db_path,
+            None,
+            "--session-id",
+            "sess-new",
+            "--event-type",
+            "clip_save",
+            "--since",
+            "2026-12-10T02:00:00.000Z",
+            "--until",
+            "2026-12-10T02:10:00.000Z",
+            "--limit",
+            "5",
         )
         assert ev_filtered["count"] == 1
         assert ev_filtered["events"][0]["event_type"] == "clip_save"
@@ -1079,8 +1548,18 @@ class TestObsAuditPushdownAndSubcommands:
         assert perf_live["live_sample"]["pid"] > 0
 
         prune_res = _obs(
-            "obs-prune", db_path, None,
-            "--ui-days", "30", "--perf-days", "30", "--audio-days", "30", "--capture-days", "30", "--checkpoint",
+            "obs-prune",
+            db_path,
+            None,
+            "--ui-days",
+            "30",
+            "--perf-days",
+            "30",
+            "--audio-days",
+            "30",
+            "--capture-days",
+            "30",
+            "--checkpoint",
         )
         assert prune_res["ui_events_deleted"] == 1
         assert prune_res["perf_samples_deleted"] == 1
@@ -1099,21 +1578,26 @@ class TestObsAuditPushdownAndSubcommands:
             ["obs-audit-draft", "--db", str(db_path)],
             db_path=db_path,
             payload={
-                "mode": "objective", "skill": "listening", "total_questions": 30,
+                "mode": "objective",
+                "skill": "listening",
+                "total_questions": 30,
                 "items": _obj_items(range(1, 31), lambda q: ((q - 1) // 10) + 1),
                 "materials": [
                     {
-                        "part": 1, "content_blocks": [{"id": "b1", "text": "P1", "start_sec": 0.0, "end_sec": 5.0}],
+                        "part": 1,
+                        "content_blocks": [{"id": "b1", "text": "P1", "start_sec": 0.0, "end_sec": 5.0}],
                         "audio_url": "https://cdn.koolearn.com/p1.mp3",
                         "audio_local_path": "attachments/audio/missing_file.mp3",
                     },
                     {
-                        "part": 2, "content_blocks": [{"id": "b2", "text": "P2", "start_sec": 0.0, "end_sec": 5.0}],
+                        "part": 2,
+                        "content_blocks": [{"id": "b2", "text": "P2", "start_sec": 0.0, "end_sec": 5.0}],
                         "audio_url": "https://cdn.koolearn.com/p2.mp3",
                         "audio_local_path": "attachments/audio/zero_byte.mp3",
                     },
                     {
-                        "part": 3, "content_blocks": [{"id": "b3", "text": "P3", "start_sec": 0.0, "end_sec": 5.0}],
+                        "part": 3,
+                        "content_blocks": [{"id": "b3", "text": "P3", "start_sec": 0.0, "end_sec": 5.0}],
                         "audio_url": "https://cdn.koolearn.com/p3.mp3",
                         "audio_local_path": "attachments/audio/valid_p3.mp3",
                     },
@@ -1191,47 +1675,89 @@ class TestObsAuditPushdownAndSubcommands:
         db_path = tmp_path / "summary_metrics.db"
         init_db(db_path, timeout=15.0)
 
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-metrics",
-            "capture_runs": [
-                {
-                    "run_id": "r-g1-retry1", "ts": "2026-12-10T03:00:01.000Z",
-                    "source_url": "https://liuxue.koolearn.com/r/1", "page_kind": "reading",
-                    "outcome": "incomplete", "attempt_group_id": "ag_1", "parse_source": "snapshot_fallback",
-                    "error_code": "snapshot_fallback", "parse_ms": 10.0, "media_ms": 0.0, "db_ms": 0.0,
-                },
-                {
-                    "run_id": "r-g1-retry2", "ts": "2026-12-10T03:00:02.000Z",
-                    "source_url": "https://liuxue.koolearn.com/r/1", "page_kind": "reading",
-                    "outcome": "incomplete", "attempt_group_id": "ag_1", "parse_source": "snapshot_fallback",
-                    "error_code": "snapshot_fallback", "parse_ms": 20.0, "media_ms": 0.0, "db_ms": 0.0,
-                },
-                {
-                    "run_id": "r-g1-ok", "ts": "2026-12-10T03:00:03.000Z",
-                    "source_url": "https://liuxue.koolearn.com/r/1", "page_kind": "reading",
-                    "outcome": "saved", "attempt_group_id": "ag_1", "parse_source": "dom_fallback",
-                    "parse_ms": 30.0, "media_ms": 100.0, "db_ms": 4.0,
-                },
-                {
-                    "run_id": "r-g2-err1", "ts": "2026-12-10T03:01:01.000Z",
-                    "source_url": "https://liuxue.koolearn.com/r/2", "page_kind": "listening",
-                    "outcome": "parse_error", "attempt_group_id": "ag_2",
-                    "error_code": "invalid_json", "parse_ms": 40.0, "media_ms": 0.0, "db_ms": 0.0,
-                },
-                {
-                    "run_id": "r-g2-err2", "ts": "2026-12-10T03:01:02.000Z",
-                    "source_url": "https://liuxue.koolearn.com/r/2", "page_kind": "listening",
-                    "outcome": "parse_error", "attempt_group_id": "ag_2",
-                    "error_code": "invalid_json", "parse_ms": 100.0, "media_ms": 0.0, "db_ms": 0.0,
-                },
-                {
-                    "run_id": "r-g3-dismiss", "ts": "2026-12-10T03:02:00.000Z",
-                    "source_url": "https://liuxue.koolearn.com/r/3", "page_kind": "reading",
-                    "outcome": "user_dismissed", "attempt_group_id": "ag_3", "parse_source": "dom_fallback",
-                    "parse_ms": 0.0, "media_ms": 200.0, "db_ms": 8.0,
-                },
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-metrics",
+                "capture_runs": [
+                    {
+                        "run_id": "r-g1-retry1",
+                        "ts": "2026-12-10T03:00:01.000Z",
+                        "source_url": "https://liuxue.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": "incomplete",
+                        "attempt_group_id": "ag_1",
+                        "parse_source": "snapshot_fallback",
+                        "error_code": "snapshot_fallback",
+                        "parse_ms": 10.0,
+                        "media_ms": 0.0,
+                        "db_ms": 0.0,
+                    },
+                    {
+                        "run_id": "r-g1-retry2",
+                        "ts": "2026-12-10T03:00:02.000Z",
+                        "source_url": "https://liuxue.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": "incomplete",
+                        "attempt_group_id": "ag_1",
+                        "parse_source": "snapshot_fallback",
+                        "error_code": "snapshot_fallback",
+                        "parse_ms": 20.0,
+                        "media_ms": 0.0,
+                        "db_ms": 0.0,
+                    },
+                    {
+                        "run_id": "r-g1-ok",
+                        "ts": "2026-12-10T03:00:03.000Z",
+                        "source_url": "https://liuxue.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": "saved",
+                        "attempt_group_id": "ag_1",
+                        "parse_source": "dom_fallback",
+                        "parse_ms": 30.0,
+                        "media_ms": 100.0,
+                        "db_ms": 4.0,
+                    },
+                    {
+                        "run_id": "r-g2-err1",
+                        "ts": "2026-12-10T03:01:01.000Z",
+                        "source_url": "https://liuxue.koolearn.com/r/2",
+                        "page_kind": "listening",
+                        "outcome": "parse_error",
+                        "attempt_group_id": "ag_2",
+                        "error_code": "invalid_json",
+                        "parse_ms": 40.0,
+                        "media_ms": 0.0,
+                        "db_ms": 0.0,
+                    },
+                    {
+                        "run_id": "r-g2-err2",
+                        "ts": "2026-12-10T03:01:02.000Z",
+                        "source_url": "https://liuxue.koolearn.com/r/2",
+                        "page_kind": "listening",
+                        "outcome": "parse_error",
+                        "attempt_group_id": "ag_2",
+                        "error_code": "invalid_json",
+                        "parse_ms": 100.0,
+                        "media_ms": 0.0,
+                        "db_ms": 0.0,
+                    },
+                    {
+                        "run_id": "r-g3-dismiss",
+                        "ts": "2026-12-10T03:02:00.000Z",
+                        "source_url": "https://liuxue.koolearn.com/r/3",
+                        "page_kind": "reading",
+                        "outcome": "user_dismissed",
+                        "attempt_group_id": "ag_3",
+                        "parse_source": "dom_fallback",
+                        "parse_ms": 0.0,
+                        "media_ms": 200.0,
+                        "db_ms": 8.0,
+                    },
+                ],
+            },
+        )
 
         summary = _obs("obs-summary", db_path, None, "--session-id", "sess-metrics")
         cap = summary["capture_runs"]
@@ -1321,7 +1847,10 @@ struct V91PerfMetaProbe {{
         assert out.strip() == "OK"
 
         with open_conn(db_path, row_factory=sqlite3.Row) as conn:
-            rows = [dict(r) for r in conn.execute("SELECT metric_name, meta_json FROM obs_perf_samples ORDER BY id ASC;").fetchall()]
+            rows = [
+                dict(r)
+                for r in conn.execute("SELECT metric_name, meta_json FROM obs_perf_samples ORDER BY id ASC;").fetchall()
+            ]
 
         assert rows, "Expected perf sample rows"
         by_metric: dict[str, list[str | None]] = {}
@@ -1332,8 +1861,11 @@ struct V91PerfMetaProbe {{
                 assert "checkpoint" not in parsed, f"Legacy checkpoint key leaked in {r}"
 
         for routine_metric in (
-            "phys_footprint_bytes", "peak_footprint_bytes", "thread_count",
-            "db_file_bytes", "db_wal_bytes",
+            "phys_footprint_bytes",
+            "peak_footprint_bytes",
+            "thread_count",
+            "db_file_bytes",
+            "db_wal_bytes",
         ):
             assert routine_metric in by_metric, f"Missing routine metric {routine_metric}"
             assert all(m is None for m in by_metric[routine_metric]), (
@@ -1456,7 +1988,9 @@ struct V91UIMetaProbe {{
         with open_conn(db_path, row_factory=sqlite3.Row) as conn:
             by_entity = {
                 (r["event_type"], r["entity_id"]): r["meta_json"]
-                for r in conn.execute("SELECT event_type, entity_id, meta_json FROM obs_ui_events ORDER BY id ASC;").fetchall()
+                for r in conn.execute(
+                    "SELECT event_type, entity_id, meta_json FROM obs_ui_events ORDER BY id ASC;"
+                ).fetchall()
             }
 
         assert by_entity[("tab_switch", "review")] == '{"from":"dashboard","to":"review"}'
@@ -1517,20 +2051,38 @@ struct V91UIMetaProbe {{
             "criteria": [
                 {"code": "TR", "score": 6.5, "summary": "扣题明确", "code_tokens": ["subsidized"]},
                 {"code": "CC", "score": 6.5, "summary": "两段衔接自然", "code_tokens": ["two paragraphs"]},
-                {"code": "LR", "score": 6.0, "summary": "动词偏口语", "code_tokens": ["rising very fast -> expanding rapidly"]},
+                {
+                    "code": "LR",
+                    "score": 6.0,
+                    "summary": "动词偏口语",
+                    "code_tokens": ["rising very fast -> expanding rapidly"],
+                },
                 {"code": "GRA", "score": 6.5, "summary": "句型较稳定", "code_tokens": ["modal verb"]},
             ],
             "sentences": [
                 {
-                    "index": 1, "paragraph_index": 1,
+                    "index": 1,
+                    "paragraph_index": 1,
                     "original": "Public transport is rising very fast in big cities.",
-                    "inline_fixes": [{"original_slice": "rising very fast", "replacement": "expanding rapidly", "category": "lexical"}],
+                    "inline_fixes": [
+                        {
+                            "original_slice": "rising very fast",
+                            "replacement": "expanding rapidly",
+                            "category": "lexical",
+                        }
+                    ],
                     "band7_rewrite": "Urban public transit networks are expanding rapidly across metropolitan areas.",
                     "rationale": "替换口语化表达。",
-                    "clippable_phrases": [{"phrase": "expanding rapidly", "context": "Urban public transit networks are expanding rapidly across metropolitan areas."}],
+                    "clippable_phrases": [
+                        {
+                            "phrase": "expanding rapidly",
+                            "context": "Urban public transit networks are expanding rapidly across metropolitan areas.",
+                        }
+                    ],
                 },
                 {
-                    "index": 2, "paragraph_index": 2,
+                    "index": 2,
+                    "paragraph_index": 2,
                     "original": "Governments should invest more money to keep fares affordable for everyone.",
                     "inline_fixes": [],
                     "band7_rewrite": "Municipal authorities should allocate greater funding to maintain affordable fares.",
@@ -1543,8 +2095,18 @@ struct V91UIMetaProbe {{
                 "word_count": 26,
                 "paragraph_count": 2,
                 "paragraphs": [
-                    {"role_label": "引言", "role_kind": "intro", "text": "Urban public transit networks are expanding rapidly across metropolitan areas.", "highlights": ["expanding rapidly"]},
-                    {"role_label": "主体", "role_kind": "body1", "text": "Municipal authorities should allocate greater funding to maintain affordable fares.", "highlights": ["allocate greater funding"]},
+                    {
+                        "role_label": "引言",
+                        "role_kind": "intro",
+                        "text": "Urban public transit networks are expanding rapidly across metropolitan areas.",
+                        "highlights": ["expanding rapidly"],
+                    },
+                    {
+                        "role_label": "主体",
+                        "role_kind": "body1",
+                        "text": "Municipal authorities should allocate greater funding to maintain affordable fares.",
+                        "highlights": ["allocate greater funding"],
+                    },
                 ],
             },
             "next_rules": [{"title": "动词升档", "detail": "避免 very fast，改用 rapidly / markedly。"}],
@@ -1561,7 +2123,12 @@ struct V91UIMetaProbe {{
             ["speaking-review-update", "--db", str(db_path), "--id", str(sid), "--strict"],
             db_path=db_path,
             payload={
-                "status": "graded", "band_overall": 6.5, "fc_score": 6.5, "lr_score": 6.0, "gra_score": 6.5, "p_score": 6.5,
+                "status": "graded",
+                "band_overall": 6.5,
+                "fc_score": 6.5,
+                "lr_score": 6.0,
+                "gra_score": 6.5,
+                "p_score": 6.5,
                 "review": {
                     "schema_version": 1,
                     "executive_diagnosis": "流利度良好，需修正中式搭配。",
@@ -1573,29 +2140,36 @@ struct V91UIMetaProbe {{
                     ],
                     "next_rules": [{"title": "替换中式表达", "detail": "用 keen on 替代 very like。"}],
                 },
-                "turns": [{
-                    "source_question_key": "q_sp_1",
-                    "user_transcript": "I very like reading history books.",
-                    "model_answer_text": "I am really keen on reading history books in my spare time.",
-                    "analysis": {
-                        "schema_version": 1,
-                        "estimated_band": 6.5,
-                        "summary": "表达清晰但存在中式直译。",
-                        "inline_annotations": [
-                            {"original_slice": "very like", "replacement": "am really keen on", "category": "lexical", "note": "地道搭配"}
-                        ],
-                        "model_answer_highlights": ["really keen on"],
-                    },
-                }],
+                "turns": [
+                    {
+                        "source_question_key": "q_sp_1",
+                        "user_transcript": "I very like reading history books.",
+                        "model_answer_text": "I am really keen on reading history books in my spare time.",
+                        "analysis": {
+                            "schema_version": 1,
+                            "estimated_band": 6.5,
+                            "summary": "表达清晰但存在中式直译。",
+                            "inline_annotations": [
+                                {
+                                    "original_slice": "very like",
+                                    "replacement": "am really keen on",
+                                    "category": "lexical",
+                                    "note": "地道搭配",
+                                }
+                            ],
+                            "model_answer_highlights": ["really keen on"],
+                        },
+                    }
+                ],
             },
         )
         assert sp_res["updated"] is True and sp_res["alignment_errors"] == []
 
         with open_conn(db_path) as conn:
-            raw_writing = conn.execute("SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)).fetchone()[0]
-            raw_speaking = conn.execute(
-                "SELECT review_json FROM speaking_sessions WHERE id = ?;", (sid,)
+            raw_writing = conn.execute(
+                "SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)
             ).fetchone()[0]
+            raw_speaking = conn.execute("SELECT review_json FROM speaking_sessions WHERE id = ?;", (sid,)).fetchone()[0]
             raw_turn_analysis = conn.execute(
                 "SELECT analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)
             ).fetchone()[0]
@@ -1693,7 +2267,13 @@ struct TraceSpanProbe {{
         assert timeline["span_count"] == 5
         assert timeline["error_count"] == 1
         names = {e["name"] for e in timeline["entries"]}
-        assert {"screen_impression", "open_review_screen", "fetch_listening_log", "render_review_split", "slow_fallback_op"} == names
+        assert {
+            "screen_impression",
+            "open_review_screen",
+            "fetch_listening_log",
+            "render_review_split",
+            "slow_fallback_op",
+        } == names
 
         other_timeline = _obs("obs-trace", db_path, None, "--trace-id", trace_id + "_other")
         assert other_timeline["entry_count"] == 0
@@ -1764,7 +2344,10 @@ struct UXTelemetryProbe {{
         assert screens["dashboard"]["avg_dwell_ms"] == pytest.approx(3000.0)
         assert screens["review_reading"]["total_dwell_ms"] == 9000
         assert ux["funnel_transitions"] == {
-            "dashboard->practice": 1, "practice->capture": 1, "review->drill": 1, "review->clip_sprint": 1
+            "dashboard->practice": 1,
+            "practice->capture": 1,
+            "review->drill": 1,
+            "review->clip_sprint": 1,
         }
         assert ux["optimistic_total"] == 3
         assert ux["optimistic_committed"] == 2
@@ -1839,7 +2422,12 @@ struct QueryCachePerfProbe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "query_cache_perf_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+            tmp_path,
+            "query_cache_perf_probe",
+            swift_code,
+            modules=("IELTSData",),
+            parse_as_library=True,
+            run_timeout=25.0,
         )
         assert out.strip() == "OK"
 
@@ -1913,27 +2501,50 @@ struct BackpressureProbe {{
 
         healthy_db = tmp_path / "slo_healthy.db"
         init_db(healthy_db, timeout=15.0)
-        _obs("obs-record-batch", healthy_db, {
-            "session_id": "sess-slo-ok",
-            "ui_events": [
-                {"event_type": "optimistic_update", "entity_type": "study_clip", "entity_id": "1",
-                 "meta_json": json.dumps({"action": "note", "outcome": "committed"})},
-            ],
-            "capture_runs": [
-                {"run_id": "r-ok-1", "source_url": "https://ielts.koolearn.com/r/1", "page_kind": "reading",
-                 "outcome": "saved", "parse_ms": 8.0, "media_ms": 15.0, "db_ms": 2.0, "anomalies_json": "[]",
-                 "attempt_group_id": "ag-ok-1", "parse_source": "api_split"},
-            ],
-            "perf_samples": [
-                {"sample_kind": "launch", "metric_name": "tti_ms", "value": 180.0, "unit": "ms"},
-                {"sample_kind": "launch", "metric_name": "warm_resume_ms", "value": 4.2, "unit": "ms"},
-                {"sample_kind": "cache", "metric_name": "read_cache_hit_rate", "value": 0.94, "unit": "ratio"},
-            ],
-            "spans": [
-                {"trace_id": "tr_slo_1", "span_id": "sp_slo_1", "name": "dashboard_load", "kind": "view_render",
-                 "duration_ms": 9.5, "metric_name": "view_render_ms"},
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            healthy_db,
+            {
+                "session_id": "sess-slo-ok",
+                "ui_events": [
+                    {
+                        "event_type": "optimistic_update",
+                        "entity_type": "study_clip",
+                        "entity_id": "1",
+                        "meta_json": json.dumps({"action": "note", "outcome": "committed"}),
+                    },
+                ],
+                "capture_runs": [
+                    {
+                        "run_id": "r-ok-1",
+                        "source_url": "https://ielts.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": "saved",
+                        "parse_ms": 8.0,
+                        "media_ms": 15.0,
+                        "db_ms": 2.0,
+                        "anomalies_json": "[]",
+                        "attempt_group_id": "ag-ok-1",
+                        "parse_source": "api_split",
+                    },
+                ],
+                "perf_samples": [
+                    {"sample_kind": "launch", "metric_name": "tti_ms", "value": 180.0, "unit": "ms"},
+                    {"sample_kind": "launch", "metric_name": "warm_resume_ms", "value": 4.2, "unit": "ms"},
+                    {"sample_kind": "cache", "metric_name": "read_cache_hit_rate", "value": 0.94, "unit": "ratio"},
+                ],
+                "spans": [
+                    {
+                        "trace_id": "tr_slo_1",
+                        "span_id": "sp_slo_1",
+                        "name": "dashboard_load",
+                        "kind": "view_render",
+                        "duration_ms": 9.5,
+                        "metric_name": "view_render_ms",
+                    },
+                ],
+            },
+        )
         h_slo = _obs("obs-slo", healthy_db)
         assert h_slo["overall_status"] == "healthy"
         assert h_slo["critical_count"] == 0 and h_slo["warning_count"] == 0
@@ -1942,26 +2553,51 @@ struct BackpressureProbe {{
 
         degraded_db = tmp_path / "slo_degraded.db"
         init_db(degraded_db, timeout=15.0)
-        _obs("obs-record-batch", degraded_db, {
-            "session_id": "sess-slo-bad",
-            "ui_events": [
-                {"event_type": "optimistic_update", "entity_type": "study_clip", "entity_id": "1",
-                 "meta_json": json.dumps({"action": "note", "outcome": "rolled_back"})},
-                {"event_type": "ui_error", "entity_type": "db", "entity_id": "write_fail",
-                 "meta_json": json.dumps({"category": "database"})},
-            ],
-            "capture_runs": [
-                {"run_id": "r-bad-1", "source_url": "https://ielts.koolearn.com/r/1", "page_kind": "reading",
-                 "outcome": "parse_error", "error_code": "invalid_json", "attempt_group_id": "ag-bad-1"},
-                {"run_id": "r-reg-1", "source_url": "https://ielts.koolearn.com/r/2", "page_kind": "writing",
-                 "outcome": "upgraded", "richness_before": 250, "richness_after": 90, "attempt_group_id": "ag-bad-2"},
-            ],
-            "perf_samples": [
-                {"sample_kind": "launch", "metric_name": "tti_ms", "value": 920.0, "unit": "ms"},
-                {"sample_kind": "fluidity", "metric_name": "hang_ms", "value": 640.0, "unit": "ms"},
-                {"sample_kind": "stability", "metric_name": "obs_dropped_overflow", "value": 5.0, "unit": "count"},
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            degraded_db,
+            {
+                "session_id": "sess-slo-bad",
+                "ui_events": [
+                    {
+                        "event_type": "optimistic_update",
+                        "entity_type": "study_clip",
+                        "entity_id": "1",
+                        "meta_json": json.dumps({"action": "note", "outcome": "rolled_back"}),
+                    },
+                    {
+                        "event_type": "ui_error",
+                        "entity_type": "db",
+                        "entity_id": "write_fail",
+                        "meta_json": json.dumps({"category": "database"}),
+                    },
+                ],
+                "capture_runs": [
+                    {
+                        "run_id": "r-bad-1",
+                        "source_url": "https://ielts.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": "parse_error",
+                        "error_code": "invalid_json",
+                        "attempt_group_id": "ag-bad-1",
+                    },
+                    {
+                        "run_id": "r-reg-1",
+                        "source_url": "https://ielts.koolearn.com/r/2",
+                        "page_kind": "writing",
+                        "outcome": "upgraded",
+                        "richness_before": 250,
+                        "richness_after": 90,
+                        "attempt_group_id": "ag-bad-2",
+                    },
+                ],
+                "perf_samples": [
+                    {"sample_kind": "launch", "metric_name": "tti_ms", "value": 920.0, "unit": "ms"},
+                    {"sample_kind": "fluidity", "metric_name": "hang_ms", "value": 640.0, "unit": "ms"},
+                    {"sample_kind": "stability", "metric_name": "obs_dropped_overflow", "value": 5.0, "unit": "count"},
+                ],
+            },
+        )
         d_slo = _obs("obs-slo", degraded_db)
         assert d_slo["overall_status"] == "critical"
         assert d_slo["critical_count"] >= 4
@@ -1981,74 +2617,139 @@ struct BackpressureProbe {{
         init_db(db_path, timeout=15.0)
 
         with open_conn(db_path) as conn:
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
-                "VALUES ('2026-12-10', 'listening', 'Cambridge 19 Test 1', 32, 7.5);"
-            ).lastrowid)
+            log_id = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                    "VALUES ('2026-12-10', 'listening', 'Cambridge 19 Test 1', 32, 7.5);"
+                ).lastrowid
+            )
             conn.execute(
                 "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) VALUES (?, 1, 'P1', ?);",
-                (log_id, json.dumps([{"id": "b1", "label": "Speaker", "text": "Booking line.", "start_sec": 0.0, "end_sec": 30.0}])),
+                (
+                    log_id,
+                    json.dumps(
+                        [{"id": "b1", "label": "Speaker", "text": "Booking line.", "start_sec": 0.0, "end_sec": 30.0}]
+                    ),
+                ),
             )
             conn.commit()
 
         long_note = ("Renewable energy policy discussion: session=keep user=alice. " * 14).strip()
         assert len(long_note) > 600
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-v14",
-            "ui_events": [
-                {
-                    "ts": "2026-12-12T10:00:00.000Z", "event_type": "ui_click",
-                    "source": "native", "surface": "review_panel", "control_id": "btn.submit",
-                    "trace_id": "tr_v14_idx", "meta_json": json.dumps({"drill_session_id": "ds-999"}),
-                },
-                {
-                    "ts": "2020-01-01T00:00:00.000Z", "event_type": "ui_click",
-                    "source": "native", "surface": "legacy_panel", "control_id": "btn.old",
-                },
-            ],
-            "input_events": [
-                {
-                    "ts": "2026-12-12T10:01:00.000Z", "source": "native", "surface": "clips_editor",
-                    "field_name": "note", "action": "submit", "entity_type": "study_clip", "entity_id": "12",
-                    "trigger": "save_button", "content_text": long_note, "previous_text": "old note",
-                    "outcome": "saved",
-                },
-            ],
-            "audio_spans": [
-                # Listening span on log_id
-                {
-                    "ts": "2026-12-12T10:02:00.000Z", "log_id": log_id, "part_index": 1,
-                    "start_sec": 2.0, "end_sec": 12.0, "playback_rate": 1.0, "trigger": "play_button",
-                    "skill": "listening", "entity_type": "practice_log", "entity_id": log_id,
-                },
-                # Speaking span sharing the exact same numeric log_id — must NOT collide with listening heat!
-                {
-                    "ts": "2026-12-12T10:03:00.000Z", "log_id": log_id, "part_index": 1,
-                    "start_sec": 0.0, "end_sec": 20.0, "playback_rate": 1.0, "trigger": "speaking:user_answer",
-                    "skill": "speaking", "entity_type": "speaking_session", "entity_id": log_id,
-                    "speaking_turn_id": 5, "bar_surface": "turn_bar", "track_kind": "user_answer",
-                    "play_session_id": "ps-speak-1", "track_duration_sec": 25.0, "wall_listened_ms": 20000,
-                    "end_reason": "pause",
-                },
-            ],
-            "audio_events": [
-                {
-                    "ts": "2026-12-12T10:03:00.000Z", "play_session_id": "ps-speak-1", "source": "native",
-                    "skill": "speaking", "bar_surface": "turn_bar", "entity_type": "speaking_session",
-                    "entity_id": log_id, "speaking_turn_id": 5, "track_kind": "user_answer",
-                    "action": "scrub_commit", "from_sec": 2.0, "to_sec": 9.5, "was_playing": True,
-                },
-            ],
-            "perf_samples": [
-                {"ts": "2026-12-12T10:04:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 150.0, "unit": "ms"},
-                {"ts": "2020-01-01T00:01:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 999.0, "unit": "ms"},
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-v14",
+                "ui_events": [
+                    {
+                        "ts": "2026-12-12T10:00:00.000Z",
+                        "event_type": "ui_click",
+                        "source": "native",
+                        "surface": "review_panel",
+                        "control_id": "btn.submit",
+                        "trace_id": "tr_v14_idx",
+                        "meta_json": json.dumps({"drill_session_id": "ds-999"}),
+                    },
+                    {
+                        "ts": "2020-01-01T00:00:00.000Z",
+                        "event_type": "ui_click",
+                        "source": "native",
+                        "surface": "legacy_panel",
+                        "control_id": "btn.old",
+                    },
+                ],
+                "input_events": [
+                    {
+                        "ts": "2026-12-12T10:01:00.000Z",
+                        "source": "native",
+                        "surface": "clips_editor",
+                        "field_name": "note",
+                        "action": "submit",
+                        "entity_type": "study_clip",
+                        "entity_id": "12",
+                        "trigger": "save_button",
+                        "content_text": long_note,
+                        "previous_text": "old note",
+                        "outcome": "saved",
+                    },
+                ],
+                "audio_spans": [
+                    # Listening span on log_id
+                    {
+                        "ts": "2026-12-12T10:02:00.000Z",
+                        "log_id": log_id,
+                        "part_index": 1,
+                        "start_sec": 2.0,
+                        "end_sec": 12.0,
+                        "playback_rate": 1.0,
+                        "trigger": "play_button",
+                        "skill": "listening",
+                        "entity_type": "practice_log",
+                        "entity_id": log_id,
+                    },
+                    # Speaking span sharing the exact same numeric log_id — must NOT collide with listening heat!
+                    {
+                        "ts": "2026-12-12T10:03:00.000Z",
+                        "log_id": log_id,
+                        "part_index": 1,
+                        "start_sec": 0.0,
+                        "end_sec": 20.0,
+                        "playback_rate": 1.0,
+                        "trigger": "speaking:user_answer",
+                        "skill": "speaking",
+                        "entity_type": "speaking_session",
+                        "entity_id": log_id,
+                        "speaking_turn_id": 5,
+                        "bar_surface": "turn_bar",
+                        "track_kind": "user_answer",
+                        "play_session_id": "ps-speak-1",
+                        "track_duration_sec": 25.0,
+                        "wall_listened_ms": 20000,
+                        "end_reason": "pause",
+                    },
+                ],
+                "audio_events": [
+                    {
+                        "ts": "2026-12-12T10:03:00.000Z",
+                        "play_session_id": "ps-speak-1",
+                        "source": "native",
+                        "skill": "speaking",
+                        "bar_surface": "turn_bar",
+                        "entity_type": "speaking_session",
+                        "entity_id": log_id,
+                        "speaking_turn_id": 5,
+                        "track_kind": "user_answer",
+                        "action": "scrub_commit",
+                        "from_sec": 2.0,
+                        "to_sec": 9.5,
+                        "was_playing": True,
+                    },
+                ],
+                "perf_samples": [
+                    {
+                        "ts": "2026-12-12T10:04:00.000Z",
+                        "sample_kind": "launch",
+                        "metric_name": "tti_ms",
+                        "value": 150.0,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2020-01-01T00:01:00.000Z",
+                        "sample_kind": "launch",
+                        "metric_name": "tti_ms",
+                        "value": 999.0,
+                        "unit": "ms",
+                    },
+                ],
+            },
+        )
 
         # 1. Indexed trace_id lookup (no full-table scan!)
         with open_conn(db_path) as conn:
             plan = " | ".join(
-                r[3] for r in conn.execute(
+                r[3]
+                for r in conn.execute(
                     "EXPLAIN QUERY PLAN SELECT id FROM obs_ui_events WHERE trace_id = 'tr_v14_idx';"
                 ).fetchall()
             )
@@ -2082,7 +2783,9 @@ struct BackpressureProbe {{
         assert recent_summary["audio_events_count"] == 1
         assert recent_summary["audio_play_spans"]["total_spans"] == 1
         assert recent_summary["audio_play_spans"]["total_played_sec"] == pytest.approx(10.0)
-        assert recent_summary["audio_play_spans"]["transcript_block_heat"][0]["total_overlap_sec"] == pytest.approx(10.0)
+        assert recent_summary["audio_play_spans"]["transcript_block_heat"][0]["total_overlap_sec"] == pytest.approx(
+            10.0
+        )
 
         all_summary = _obs("obs-summary", db_path, None, "--since", "all")
         assert all_summary["ui_events"]["total_events"] == 2
@@ -2092,13 +2795,17 @@ struct BackpressureProbe {{
         assert all_perf["total_samples"] == 2
 
         # 5. No-TTL SLO: even when obs_* rows dominate DB (>95% of rows), sqlite_wal_health stays healthy!
-        _obs("obs-record-batch", db_path, {
-            "session_id": "sess-bulk",
-            "ui_events": [
-                {"ts": "2026-12-12T11:00:00.000Z", "event_type": "ui_click", "surface": "s", "control_id": f"c{i}"}
-                for i in range(150)
-            ],
-        })
+        _obs(
+            "obs-record-batch",
+            db_path,
+            {
+                "session_id": "sess-bulk",
+                "ui_events": [
+                    {"ts": "2026-12-12T11:00:00.000Z", "event_type": "ui_click", "surface": "s", "control_id": f"c{i}"}
+                    for i in range(150)
+                ],
+            },
+        )
         slo = _obs("obs-slo", db_path)
         by_id = {c["id"]: c for c in slo["checks"]}
         assert by_id["sqlite_wal_health"]["status"] == "healthy", by_id["sqlite_wal_health"]

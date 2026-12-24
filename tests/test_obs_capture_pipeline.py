@@ -29,10 +29,13 @@ CAPTURE_SHEET_SWIFT = APP_SOURCES / "Views" / "Practice" / "CaptureSheetView.swi
 
 def _run_swift(tmp_path: Path, name: str, source: str, link_views: bool = False) -> str:
     return compile_and_run_swift(
-        tmp_path, name, source,
+        tmp_path,
+        name,
+        source,
         modules=("IELTSViews", "IELTSWeb", "IELTSData") if link_views else ("IELTSWeb", "IELTSData"),
         frameworks=("WebKit", "AppKit", "AVFoundation", "SwiftUI"),
-        parse_as_library=True, run_timeout=30.0,
+        parse_as_library=True,
+        run_timeout=30.0,
     )
 
 
@@ -44,15 +47,24 @@ def _run_telemetry(
 ) -> tuple[list[Any], dict[str, Any]]:
     out = run_bridge_harness(
         {
-            "pageUrl": page_url, "pageTitle": page_title, "bodyText": "Cambridge 18 Test 2 Listening Result",
-            "fetchResponses": fetch_responses, "steps": steps, "enableMediaHandler": False, "enableMutationObserver": False,
+            "pageUrl": page_url,
+            "pageTitle": page_title,
+            "bodyText": "Cambridge 18 Test 2 Listening Result",
+            "fetchResponses": fetch_responses,
+            "steps": steps,
+            "enableMediaHandler": False,
+            "enableMutationObserver": False,
         },
         timeout=20.0,
     )
-    posted_raw = [r["raw"] if r["raw"] is not None else m["message"] for r, m in zip(
-        out["rawAutoCaptureMessages"],
-        out["autoCaptureMessages"],
-    )]
+    posted_raw = [
+        r["raw"] if r["raw"] is not None else m["message"]
+        for r, m in zip(
+            out["rawAutoCaptureMessages"],
+            out["autoCaptureMessages"],
+            strict=True,
+        )
+    ]
     return posted_raw, out["manualCapture"]
 
 
@@ -60,7 +72,10 @@ class TestBridgeTelemetryMetadata:
     def test_auto_capture_envelope_retries_trigger_source_and_diagnostics(self) -> None:
         result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88001"
         question_url = "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=12345"
-        noisy = {f"https://liuxue.koolearn.com/chuguoapi/ielts/question/paper?idx={i}": {"code": 0, "data": {"idx": i}} for i in range(18)}
+        noisy = {
+            f"https://liuxue.koolearn.com/chuguoapi/ielts/question/paper?idx={i}": {"code": 0, "data": {"idx": i}}
+            for i in range(18)
+        }
         fetch_responses = {
             result_url: {
                 "code": 0,
@@ -71,27 +86,34 @@ class TestBridgeTelemetryMetadata:
             },
             question_url: {
                 "code": 0,
-                "data": {"questionInfo": {
-                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
-                    "questionType": "listen",
-                    "children": [
-                        {
-                            "childQuestionCode": "Q1",
-                            "question": {
-                                "stem": "<p>Where does the tour start?</p>",
-                                "validation": {"valid_response": {"value": ["library"]}},
-                            },
-                        }
-                    ],
-                }},
+                "data": {
+                    "questionInfo": {
+                        "questionName": "Cambridge 18 Test 2 Listening Part 1",
+                        "questionType": "listen",
+                        "children": [
+                            {
+                                "childQuestionCode": "Q1",
+                                "question": {
+                                    "stem": "<p>Where does the tour start?</p>",
+                                    "validation": {"valid_response": {"value": ["library"]}},
+                                },
+                            }
+                        ],
+                    }
+                },
             },
             **noisy,
         }
         fp = "koolearn:listening:result:88001"
         steps = [
-            {"type": "fetch", "url": result_url}, {"type": "fetch", "url": question_url}, {"type": "advance", "ms": 1000},
-            {"type": "nack", "fingerprint": fp, "status": "incomplete"}, {"type": "advance", "ms": 1500},
-            *[{"type": "fetch", "url": u} for u in noisy], {"type": "retry"}, {"type": "advance", "ms": 200},
+            {"type": "fetch", "url": result_url},
+            {"type": "fetch", "url": question_url},
+            {"type": "advance", "ms": 1000},
+            {"type": "nack", "fingerprint": fp, "status": "incomplete"},
+            {"type": "advance", "ms": 1500},
+            *[{"type": "fetch", "url": u} for u in noisy],
+            {"type": "retry"},
+            {"type": "advance", "ms": 200},
         ]
         posted_raw, manual_cap = _run_telemetry(
             "https://liuxue.koolearn.com/ielts/listen/result/?id=12345&testResultId=88001",
@@ -119,14 +141,18 @@ class TestBridgeTelemetryMetadata:
         result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=99002"
         fp = "koolearn:listening:result:99002"
         steps = [{"type": "fetch", "url": result_url}] + [
-            step for ms in (1000, 1200, 2200, 4200) for step in (
+            step
+            for ms in (1000, 1200, 2200, 4200)
+            for step in (
                 {"type": "advance", "ms": ms},
                 {"type": "nack", "fingerprint": fp, "status": "incomplete"},
             )
         ]
         posted_raw, _ = _run_telemetry(
-            "https://liuxue.koolearn.com/ielts/listen/result/?id=99002&testResultId=99002", "剑桥雅思18 Test 3 Listening Part 1",
-            {result_url: {"code": 0, "data": {"testResultId": 99002, "userResultList": []}}}, steps,
+            "https://liuxue.koolearn.com/ielts/listen/result/?id=99002&testResultId=99002",
+            "剑桥雅思18 Test 3 Listening Part 1",
+            {result_url: {"code": 0, "data": {"testResultId": 99002, "userResultList": []}}},
+            steps,
         )
         failures = [m for m in posted_raw if isinstance(m, dict) and m.get("event") == "autoCaptureFailed"]
         assert len(failures) == 1
@@ -676,13 +702,17 @@ struct PipelineE2EHarness {{
         with open_conn(db_path, row_factory=sqlite3.Row) as conn:
             runs = [dict(r) for r in conn.execute("SELECT * FROM obs_capture_runs ORDER BY id ASC;").fetchall()]
             ui_events = [dict(r) for r in conn.execute("SELECT * FROM obs_ui_events ORDER BY id ASC;").fetchall()]
-            raw_rows = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM raw_captures ORDER BY id ASC;").fetchall()}
+            raw_rows = {
+                r["id"]: dict(r) for r in conn.execute("SELECT * FROM raw_captures ORDER BY id ASC;").fetchall()
+            }
 
         runs_by_id = {r["run_id"]: r for r in runs}
         outcomes = [r["outcome"] for r in runs]
         error_codes = {r["error_code"] for r in runs if r["error_code"]}
         assert "parse_error" in outcomes and "cancelled_superseded" in outcomes
-        assert {"invalid_json", "ipc_unsupported_body_type", "snapshot_fallback", "dom_observer_timeout"}.issubset(error_codes)
+        assert {"invalid_json", "ipc_unsupported_body_type", "snapshot_fallback", "dom_observer_timeout"}.issubset(
+            error_codes
+        )
 
         for code in ("invalid_json", "snapshot_fallback", "dom_observer_timeout"):
             matching = [r for r in runs if r["error_code"] == code]
@@ -703,7 +733,9 @@ struct PipelineE2EHarness {{
             ("koolearn:listening:result:66008", "STALE_ACCEPTED_SENTINEL_MARKER"),
             ("koolearn:listening:result:66009", "STALE_MEM_PRESSURE_SENTINEL"),
         ):
-            fail_runs = [r for r in runs if r["capture_fingerprint"] == fp_key and r["error_code"] == "dom_observer_timeout"]
+            fail_runs = [
+                r for r in runs if r["capture_fingerprint"] == fp_key and r["error_code"] == "dom_observer_timeout"
+            ]
             assert len(fail_runs) == 1 and fail_runs[0]["raw_capture_id"] in raw_rows
             assert sentinel not in raw_rows[fail_runs[0]["raw_capture_id"]]["payload_json"]
 
@@ -735,7 +767,9 @@ struct PipelineE2EHarness {{
         assert mf["outcome"] == "media_failed"
         assert mf["media_ms"] == pytest.approx(420.5)
         assert mf["raw_capture_id"] is not None
-        assert {"media_download_failed", "media_host_rejected"}.issubset({a["code"] for a in json.loads(mf["anomalies_json"])})
+        assert {"media_download_failed", "media_host_rejected"}.issubset(
+            {a["code"] for a in json.loads(mf["anomalies_json"])}
+        )
 
         nav_actions = [json.loads(e["meta_json"])["action"] for e in ui_events if e["event_type"] == "practice_nav"]
         assert nav_actions.count("select_tab") == 2 and nav_actions.count("reload") == 1
@@ -819,10 +853,13 @@ struct RawSnapshotStatusHarness {{
 """
         assert _run_swift(tmp_path, "raw_snapshot_status_harness", swift_code).strip() == "OK"
         with open_conn(db_path, row_factory=sqlite3.Row) as conn:
-            rows = [(
-                r["page_title"],
-                r["status"],
-            ) for r in conn.execute("SELECT page_title, status FROM raw_captures ORDER BY id ASC;").fetchall()]
+            rows = [
+                (
+                    r["page_title"],
+                    r["status"],
+                )
+                for r in conn.execute("SELECT page_title, status FROM raw_captures ORDER BY id ASC;").fetchall()
+            ]
             assert rows == [
                 ("Failed Auto Capture", "failed"),
                 ("Parsed Snapshot", "parsed"),
@@ -848,8 +885,14 @@ class TestCaptureObservabilityStaticContracts:
 
     def test_practice_studio_sheet_dismiss_and_queue_observability_contracts(self) -> None:
         src = PRACTICE_VIEW_SWIFT.read_text(encoding="utf-8")
-        for token in ("outcome: .userDismissed", "type: .captureSheetOpen", "type: .captureQueued",
-                      "guard presentedSheetItem == nil else { return }", "reconcileSheetPresentationState(", "markActiveSheetSaveFailed("):
+        for token in (
+            "outcome: .userDismissed",
+            "type: .captureSheetOpen",
+            "type: .captureQueued",
+            "guard presentedSheetItem == nil else { return }",
+            "reconcileSheetPresentationState(",
+            "markActiveSheetSaveFailed(",
+        ):
             assert token in src
         idx = src.find("public final class PracticeAutoCaptureCoordinator")
         end = src.find("private struct PracticeLoadingProgressBar", idx)
@@ -1206,10 +1249,18 @@ struct CoordinatorStateMachineHarness {{
         assert by_id["run-writing-v1"]["outcome"] == "user_dismissed"
         assert by_id["run-writing-v2"]["outcome"] == "user_dismissed"
 
-        open_run_ids = {json.loads(e["meta_json"]).get("run_id") for e in ui_events if e["event_type"] == "capture_sheet_open"}
+        open_run_ids = {
+            json.loads(e["meta_json"]).get("run_id") for e in ui_events if e["event_type"] == "capture_sheet_open"
+        }
         assert {
-            "run-c16-p1", "run-c16-p2", "run-c16-p3", "run-c16-p2-retry", "run-tab-queued", "run-manual-cancel",
-            "run-writing-v1", "run-writing-v2"
+            "run-c16-p1",
+            "run-c16-p2",
+            "run-c16-p3",
+            "run-c16-p2-retry",
+            "run-tab-queued",
+            "run-manual-cancel",
+            "run-writing-v1",
+            "run-writing-v2",
         }.issubset(open_run_ids)
 
         q_by_run = {
@@ -1239,7 +1290,10 @@ class TestCaptureObservabilityV81Telemetry:
         noisy = {
             f"https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId={90000 + i}": {
                 "code": 0,
-                "data": {"testResultId": 90000 + i, "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["a"]}]},
+                "data": {
+                    "testResultId": 90000 + i,
+                    "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["a"]}],
+                },
             }
             for i in range(26)
         }
@@ -1253,19 +1307,21 @@ class TestCaptureObservabilityV81Telemetry:
             },
             question_url: {
                 "code": 0,
-                "data": {"questionInfo": {
-                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
-                    "questionType": "listen",
-                    "children": [
-                        {
-                            "childQuestionCode": "Q1",
-                            "question": {
-                                "stem": "<p>Where does the tour start?</p>",
-                                "validation": {"valid_response": {"value": ["library"]}},
-                            },
-                        }
-                    ],
-                }},
+                "data": {
+                    "questionInfo": {
+                        "questionName": "Cambridge 18 Test 2 Listening Part 1",
+                        "questionType": "listen",
+                        "children": [
+                            {
+                                "childQuestionCode": "Q1",
+                                "question": {
+                                    "stem": "<p>Where does the tour start?</p>",
+                                    "validation": {"valid_response": {"value": ["library"]}},
+                                },
+                            }
+                        ],
+                    }
+                },
             },
             **noisy,
         }
@@ -1281,7 +1337,10 @@ class TestCaptureObservabilityV81Telemetry:
             {"type": "retry"},
             {"type": "advance", "ms": 200},
             {"type": "manualCapture", "name": "cap_route_1"},
-            {"type": "pushState", "url": "https://liuxue.koolearn.com/ielts/listen/result/?id=99999&testResultId=88202"},
+            {
+                "type": "pushState",
+                "url": "https://liuxue.koolearn.com/ielts/listen/result/?id=99999&testResultId=88202",
+            },
             {"type": "advance", "ms": 50},
             {"type": "manualCapture", "name": "cap_route_2"},
         ]
@@ -1316,17 +1375,23 @@ class TestCaptureObservabilityV81Telemetry:
         assert t0["route_to_dispatch_ms"] >= 0 and t1["route_to_dispatch_ms"] >= t0["route_to_dispatch_ms"]
         assert t0["js_capture_ms"] >= 0 and t_manual_r1["js_capture_ms"] >= 0
         assert t_manual_r1["diagnostics"]["evicted_result_api"] >= 1
-        assert t_manual_r1["diagnostics"]["total_evicted_result_api"] >= t_manual_r1["diagnostics"]["evicted_result_api"]
+        assert (
+            t_manual_r1["diagnostics"]["total_evicted_result_api"] >= t_manual_r1["diagnostics"]["evicted_result_api"]
+        )
 
         ag2 = t_manual_r2["attempt_group_id"]
         assert ag_pat.match(ag2) and ag2 != ag1, f"Expected new attempt_group_id after route change: {ag1} vs {ag2}"
         assert t_manual_r2["diagnostics"]["evicted_result_api"] == 0
         assert t_manual_r2["diagnostics"]["total_evicted_result_api"] >= 1
 
-        fail_result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=99102"
+        fail_result_url = (
+            "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=99102"
+        )
         fail_fp = "koolearn:listening:result:99102"
         fail_steps = [{"type": "fetch", "url": fail_result_url}] + [
-            step for ms in (1000, 1200, 2200, 4200) for step in (
+            step
+            for ms in (1000, 1200, 2200, 4200)
+            for step in (
                 {"type": "advance", "ms": ms},
                 {"type": "nack", "fingerprint": fail_fp, "status": "incomplete"},
             )
@@ -1443,7 +1508,9 @@ process.stdout.write(JSON.stringify({
 """
         res = subprocess.run(
             [node_bin, "-e", probe_js, str(BRIDGE_JS)],
-            capture_output=True, text=True, timeout=15.0,
+            capture_output=True,
+            text=True,
+            timeout=15.0,
         )
         assert res.returncode == 0, f"Node recent_errors probe failed:\n{res.stderr}"
         data = json.loads(res.stdout)
@@ -1459,8 +1526,14 @@ process.stdout.write(JSON.stringify({
         joined_msgs = "\n".join(e["msg"] for e in recent)
         assert "[redacted]" in joined_msgs
         for secret in (
-            "tok_secret_111", "tkt_secret_222", "alice.secret@example.com", "13812345678",
-            "my_super_secret_pwd", "secret_cookie_xyz", "another_secret_token_555", "bob.hidden@example.org",
+            "tok_secret_111",
+            "tkt_secret_222",
+            "alice.secret@example.com",
+            "13812345678",
+            "my_super_secret_pwd",
+            "secret_cookie_xyz",
+            "another_secret_token_555",
+            "bob.hidden@example.org",
             "thirdparty noise",
         ):
             assert secret not in joined_msgs, f"Raw credential leaked into recent_errors: {secret!r}"
@@ -1506,7 +1579,12 @@ process.stdout.write(JSON.stringify({
                 "enableAutoCaptureHandler": False,
                 "enableMediaHandler": False,
                 "actions": [
-                    {"type": "fetch", "url": "/chuguoapi/base/user/getInfo", "status": 200, "body": {"code": 7206, "message": "not login"}},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/base/user/getInfo",
+                        "status": 200,
+                        "body": {"code": 7206, "message": "not login"},
+                    },
                     {"type": "checkpoint", "name": "after_7206"},
                 ],
             },
@@ -1524,7 +1602,12 @@ process.stdout.write(JSON.stringify({
                 "enableMediaHandler": False,
                 "actions": [
                     {"type": "checkpoint", "name": "dom_in"},
-                    {"type": "fetch", "url": "/chuguoapi/base/user/getInfo", "status": 200, "body": {"code": 0, "data": None}},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/base/user/getInfo",
+                        "status": 200,
+                        "body": {"code": 0, "data": None},
+                    },
                     {"type": "checkpoint", "name": "after_conflict"},
                 ],
             },
@@ -1534,9 +1617,7 @@ process.stdout.write(JSON.stringify({
         assert out_conflict["checkpoints"]["after_conflict"]["lastMessage"]["reason"] == "dom_api_conflict"
         assert out_conflict["checkpoints"]["after_conflict"]["detect"]["reason"] == "dom_api_conflict"
 
-    def test_parser_dom_fallback_snapshot_rejects_non_json_redaction_and_media_outcome(
-        self, tmp_path: Path
-    ) -> None:
+    def test_parser_dom_fallback_snapshot_rejects_non_json_redaction_and_media_outcome(self, tmp_path: Path) -> None:
         db_path = tmp_path / "parser_v81_obs.db"
         init_db(db_path, timeout=15.0)
 
@@ -1742,7 +1823,9 @@ process.stdout.write(JSON.stringify({
 """
         res = subprocess.run(
             [node_bin, "-e", probe_js, observer_js],
-            capture_output=True, text=True, timeout=15.0,
+            capture_output=True,
+            text=True,
+            timeout=15.0,
         )
         assert res.returncode == 0, f"Node purifier stats.errors probe failed:\n{res.stderr}"
         out = json.loads(res.stdout)
@@ -1808,13 +1891,23 @@ struct CaptureStageDedupHarness {{
         perf_cap = run_cli_json(["obs-perf", "--db", str(db_path), "--kind", "capture"], db_path=db_path)
         cap_metrics = {m["metric_name"]: m for m in perf_cap["by_category"]["capture"]}
         for expected in (
-            "bridge_extract_ms", "parse_ms", "dedup_check_ms", "media_download_ms",
-            "db_commit_ms", "capture_total_ms", "capture_dup_suppressed_count", "capture_upgrade_count",
+            "bridge_extract_ms",
+            "parse_ms",
+            "dedup_check_ms",
+            "media_download_ms",
+            "db_commit_ms",
+            "capture_total_ms",
+            "capture_dup_suppressed_count",
+            "capture_upgrade_count",
         ):
             assert expected in cap_metrics, f"Missing capture metric {expected}: {sorted(cap_metrics)}"
         assert cap_metrics["capture_dup_suppressed_count"]["count"] == 2
         assert cap_metrics["capture_upgrade_count"]["count"] == 1
-        assert cap_metrics["dedup_check_ms"]["p99"] >= cap_metrics["dedup_check_ms"]["p95"] >= cap_metrics["dedup_check_ms"]["p50"]
+        assert (
+            cap_metrics["dedup_check_ms"]["p99"]
+            >= cap_metrics["dedup_check_ms"]["p95"]
+            >= cap_metrics["dedup_check_ms"]["p50"]
+        )
 
         summary = run_cli_json(["obs-summary", "--db", str(db_path)], db_path=db_path)
         cr = summary["capture_runs"]
@@ -1829,7 +1922,9 @@ struct CaptureStageDedupHarness {{
 
         ux = summary["ux_telemetry"]
         assert ux["capture_dedup_by_outcome"] == {
-            "skipped_duplicate": 1, "upgraded_in_place": 1, "rejected_lower_quality": 1
+            "skipped_duplicate": 1,
+            "upgraded_in_place": 1,
+            "rejected_lower_quality": 1,
         }
 
         timeline = run_cli_json(["obs-trace", "--db", str(db_path), "--trace-id", trace_id], db_path=db_path)

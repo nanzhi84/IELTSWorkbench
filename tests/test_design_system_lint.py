@@ -22,6 +22,7 @@ DESIGN_SYSTEM_DIR = VIEWS_DIR / "DesignSystem"
 FONTS_DIR = VIEWS_DIR / "Resources" / "Fonts"
 PACKAGE_SWIFT = REPO_ROOT / "app" / "Package.swift"
 
+
 @dataclass(frozen=True)
 class LintViolation:
     path: str
@@ -32,6 +33,7 @@ class LintViolation:
 
     def format(self) -> str:
         return f"{self.path}:{self.line} [{self.rule}] {self.message} -> {self.snippet}"
+
 
 def strip_swift_comments_and_strings(source: str) -> str:
     n, out, i = len(source), [], 0
@@ -101,6 +103,7 @@ def strip_swift_comments_and_strings(source: str) -> str:
             i = emit(ch, 1)
     return "".join(out)
 
+
 def strip_css_and_swift_comments(source: str) -> str:
     n, out, i = len(source), [], 0
     while i < n:
@@ -124,6 +127,7 @@ def strip_css_and_swift_comments(source: str) -> str:
             i += 1
     return "".join(out)
 
+
 _NUMERIC_LITERAL_RE = re.compile(r"(?<![A-Za-z0-9_.])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
 _COMPARISON_RHS_RE = re.compile(r"(?:==|!=|<=|>=|<|>)\s*-?\d+(?:\.\d+)?")
 _SUBSCRIPT_NUM_RE = re.compile(r"\[\s*-?\d+(?:\.\d+)?\s*\]")
@@ -133,6 +137,7 @@ _LINE_PRIMITIVE_COMMENT_RE = re.compile(
 )
 _OPEN_DELIMS = {"(": 0, "[": 1, "{": 2}
 _CLOSE_DELIMS = {")": 0, "]": 1, "}": 2}
+
 
 def _extract_balanced_parens(text: str, open_idx: int) -> tuple[str, int]:
     depth = 0
@@ -144,6 +149,7 @@ def _extract_balanced_parens(text: str, open_idx: int) -> tuple[str, int]:
             if depth == 0:
                 return text[open_idx + 1 : i], i
     return text[open_idx + 1 :], len(text) - 1
+
 
 def _extract_arg_expr(text: str, start_idx: int) -> str:
     depths = [0, 0, 0]
@@ -160,6 +166,7 @@ def _extract_arg_expr(text: str, start_idx: int) -> str:
             return text[start_idx:i]
     return text[start_idx:]
 
+
 def _split_top_level(expr: str, sep: str) -> list[str]:
     parts, depths, start = [], [0, 0, 0], 0
     for i, ch in enumerate(expr):
@@ -173,10 +180,12 @@ def _split_top_level(expr: str, sep: str) -> list[str]:
     parts.append(expr[start:])
     return parts
 
+
 def _is_ternary_q(expr: str, i: int) -> bool:
     nxt = expr[i + 1] if i + 1 < len(expr) else ""
     prv = expr[i - 1] if i > 0 else ""
     return nxt not in {".", "?"} and prv != "?"
+
 
 def _strip_ternary_conditions(expr: str) -> str:
     expr = expr.strip()
@@ -218,7 +227,10 @@ def _strip_ternary_conditions(expr: str) -> str:
                 ternary_depth -= 1
     if colon_idx == -1:
         return expr[q_idx + 1 :]
-    return f"{_strip_ternary_conditions(expr[q_idx + 1 : colon_idx])} , {_strip_ternary_conditions(expr[colon_idx + 1 :])}"
+    return (
+        f"{_strip_ternary_conditions(expr[q_idx + 1 : colon_idx])} , {_strip_ternary_conditions(expr[colon_idx + 1 :])}"
+    )
+
 
 def _extract_value_numbers(expr: str) -> list[float]:
     cleaned = _SUBSCRIPT_NUM_RE.sub(" ", _COMPARISON_RHS_RE.sub(" ", _strip_ternary_conditions(expr)))
@@ -230,14 +242,20 @@ def _extract_value_numbers(expr: str) -> list[float]:
             continue
     return out
 
+
 def _is_divisible_by_4(value: float) -> bool:
     return abs(value - round(value / 4.0) * 4.0) <= 1e-6
+
 
 def _format_num(value: float) -> str:
     return str(int(round(value))) if abs(value - round(value)) <= 1e-6 else f"{value:g}"
 
+
 _FORBIDDEN_FONT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\.font\s*\(\s*\.system\s*\("), "System font `.font(.system(...))` is forbidden; use `DS.Font.*` (Geist)"),
+    (
+        re.compile(r"\.font\s*\(\s*\.system\s*\("),
+        "System font `.font(.system(...))` is forbidden; use `DS.Font.*` (Geist)",
+    ),
     (re.compile(r"\bFont\.system\s*\("), "System font `Font.system(...)` is forbidden; use `DS.Font.*` (Geist)"),
     (
         re.compile(r"\bNSFont\.(?:monospacedDigitS|s)ystemFont\s*\("),
@@ -249,16 +267,28 @@ _FORBIDDEN_FONT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "`.monospaced()` is forbidden; use Geist tabular tokens (`DS.Font.*Tabular`) or `.monospacedDigit()`",
     ),
     (re.compile(r"\.fontDesign\s*\("), "`.fontDesign(...)` is forbidden; use `DS.Font.*` (Geist) only"),
-    (re.compile(r"(?<![A-Za-z0-9_.])Font\.custom\s*\("), "`Font.custom(...)` is forbidden outside DesignSystem; use `DS.Font.*` tokens"),
+    (
+        re.compile(r"(?<![A-Za-z0-9_.])Font\.custom\s*\("),
+        "`Font.custom(...)` is forbidden outside DesignSystem; use `DS.Font.*` tokens",
+    ),
     (
         re.compile(r"\.font\s*\(\s*\.(?:caption2?|headline|subheadline|footnote|title[23]?|callout|largeTitle|body)\b"),
         "Raw SwiftUI semantic font `.font(.caption|.headline|...)` is forbidden; use `DS.Font.*` (Geist)",
     ),
 )
 _FORBIDDEN_SF_SYMBOL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bImage\s*\(\s*systemName\s*:"), "SF Symbol `Image(systemName:)` is forbidden; use `Reicon` stroke icon"),
-    (re.compile(r"\bLabel\s*\([^)\n]*\bsystemImage\s*:"), "SF Symbol `Label(..., systemImage:)` is forbidden; use `Reicon` stroke icon"),
-    (re.compile(r"\bNSImage\s*\(\s*systemSymbolName\s*:"), "SF Symbol `NSImage(systemSymbolName:)` is forbidden; use `Reicon`"),
+    (
+        re.compile(r"\bImage\s*\(\s*systemName\s*:"),
+        "SF Symbol `Image(systemName:)` is forbidden; use `Reicon` stroke icon",
+    ),
+    (
+        re.compile(r"\bLabel\s*\([^)\n]*\bsystemImage\s*:"),
+        "SF Symbol `Label(..., systemImage:)` is forbidden; use `Reicon` stroke icon",
+    ),
+    (
+        re.compile(r"\bNSImage\s*\(\s*systemSymbolName\s*:"),
+        "SF Symbol `NSImage(systemSymbolName:)` is forbidden; use `Reicon`",
+    ),
 )
 _FORBIDDEN_SHADOW_RE = re.compile(r"\.shadow\s*\(")
 _FORBIDDEN_COLOR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -266,13 +296,21 @@ _FORBIDDEN_COLOR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"(?<![A-Za-z0-9_])\.tertiary\b(?!\s*:)"),
         "`.tertiary` third-tier grey is forbidden; use `DS.Color.ink` or `DS.Color.inkSecondary`",
     ),
-    (re.compile(r"\bColor\s*\(\s*nsColor\s*:\s*\.system[A-Za-z]*"), "`Color(nsColor: .system...)` is forbidden; use `DS.Color.*` tokens"),
+    (
+        re.compile(r"\bColor\s*\(\s*nsColor\s*:\s*\.system[A-Za-z]*"),
+        "`Color(nsColor: .system...)` is forbidden; use `DS.Color.*` tokens",
+    ),
     (re.compile(r"\bNSColor\.system[A-Za-z]+\b"), "`NSColor.system*` is forbidden; use `DS.Color.*` NSColor tokens"),
     (
-        re.compile(r"(?:(?<![A-Za-z0-9_])|\b(?:Color|NSColor))\.(?:systemGreen|systemRed|systemOrange|systemYellow|systemIndigo|systemTeal|systemPurple|orange|yellow|green|red|purple|indigo|teal)\b(?!\s*:)"),
+        re.compile(
+            r"(?:(?<![A-Za-z0-9_])|\b(?:Color|NSColor))\.(?:systemGreen|systemRed|systemOrange|systemYellow|systemIndigo|systemTeal|systemPurple|orange|yellow|green|red|purple|indigo|teal)\b(?!\s*:)"
+        ),
         "Non-accent hue color literal is forbidden (90/10 monochrome + single accent discipline)",
     ),
-    (re.compile(r"\bColor\.(?:black|white)\b"), "Raw `Color.black` / `Color.white` is forbidden outside DesignSystem; use `DS.Color.*`"),
+    (
+        re.compile(r"\bColor\.(?:black|white)\b"),
+        "Raw `Color.black` / `Color.white` is forbidden outside DesignSystem; use `DS.Color.*`",
+    ),
     (
         re.compile(r"\bColor\s*\(\s*(?:red|white)\s*:"),
         "Raw `Color(red:...)` / `Color(white:...)` is forbidden outside DesignSystem; use `DS.Color.*` tokens",
@@ -307,7 +345,10 @@ _FORBIDDEN_TEXT_MARK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 _TEXT_MARK_EXEMPT_PREFIXES: tuple[str, ...] = (
-    "app/Sources/Views/DesignSystem/", "DesignSystem/", "app/Sources/Views/Shared/Text/", "Shared/Text/",
+    "app/Sources/Views/DesignSystem/",
+    "DesignSystem/",
+    "app/Sources/Views/Shared/Text/",
+    "Shared/Text/",
 )
 _CORNER_RADIUS_RE = re.compile(r"\bcornerRadius\s*:\s*")
 _PADDING_CALL_RE = re.compile(r"\.padding\s*\(")
@@ -317,13 +358,17 @@ _PURIFIER_OFF_PALETTE_HEX_RE = re.compile(
     r"#(?:6766dd|5c5cc7|897ae3|e31837|347efa|10b3b8|ff7415|9c5314|3c00bb|4c91ff|4c88ff)\b",
     re.IGNORECASE,
 )
-_NEXT_SHAPE_OR_BLOCK_RE = re.compile(r"\b(?:RoundedRectangle|Rectangle|Capsule|Circle|Text|HStack|VStack|ZStack)\b|[{}]")
+_NEXT_SHAPE_OR_BLOCK_RE = re.compile(
+    r"\b(?:RoundedRectangle|Rectangle|Capsule|Circle|Text|HStack|VStack|ZStack)\b|[{}]"
+)
 _FRAME_CALL_RE = re.compile(r"\.frame\s*\(")
 _FRAME_WIDTH_OR_HEIGHT_RE = re.compile(r"\b(?:width|height|maxWidth|maxHeight)\s*:\s*(\d+(?:\.\d+)?)\b")
+
 
 def _is_text_mark_exempt(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
     return any(norm.startswith(p) for p in _TEXT_MARK_EXEMPT_PREFIXES)
+
 
 def _is_d3_line_or_dot_primitive(radius: float, match_end: int, line_num: int, raw_lines: list[str], code: str) -> bool:
     if radius > 2.0 + 1e-6:
@@ -345,6 +390,7 @@ def _is_d3_line_or_dot_primitive(radius: float, match_end: int, line_num: int, r
         except ValueError:
             continue
     return False
+
 
 def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
     code = strip_swift_comments_and_strings(source)
@@ -395,9 +441,11 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
         top_args = _split_top_level(inner, ",")
         ln = line_number_at(code, m.start())
         raw_line = raw_lines[ln - 1] if 1 <= ln <= len(raw_lines) else ""
-        for arg in (top_args[1:] if len(top_args) >= 2 else top_args):
+        for arg in top_args[1:] if len(top_args) >= 2 else top_args:
             for val in _extract_value_numbers(arg):
-                if not _is_divisible_by_4(val) and not (abs(val - 1.0) <= 1e-6 and _HAIRLINE_COMMENT_RE.search(raw_line)):
+                if not _is_divisible_by_4(val) and not (
+                    abs(val - 1.0) <= 1e-6 and _HAIRLINE_COMMENT_RE.search(raw_line)
+                ):
                     add(
                         m.start(),
                         "off-grid-spacing",
@@ -409,7 +457,11 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
         raw_line = raw_lines[ln - 1] if 1 <= ln <= len(raw_lines) else ""
         for val in _extract_value_numbers(_extract_arg_expr(code, m.end())):
             if not _is_divisible_by_4(val) and not (abs(val - 1.0) <= 1e-6 and _HAIRLINE_COMMENT_RE.search(raw_line)):
-                add(m.start(), "off-grid-spacing", f"`spacing:` literal `{_format_num(val)}` is not divisible by 4; use `DS.Space.*`")
+                add(
+                    m.start(),
+                    "off-grid-spacing",
+                    f"`spacing:` literal `{_format_num(val)}` is not divisible by 4; use `DS.Space.*`",
+                )
 
     if not _is_text_mark_exempt(rel_path):
         for pat, msg in _FORBIDDEN_TEXT_MARK_PATTERNS:
@@ -418,6 +470,7 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
 
     violations.sort(key=lambda v: (v.line, v.rule, v.message))
     return violations
+
 
 def lint_koolearn_purifier(source: str, rel_path: str) -> list[LintViolation]:
     uncommented = strip_css_and_swift_comments(source)
@@ -445,6 +498,7 @@ def lint_koolearn_purifier(source: str, rel_path: str) -> list[LintViolation]:
     violations.sort(key=lambda v: (v.line, v.rule, v.message))
     return violations
 
+
 def classify_slice(path: Path) -> str:
     parts = path.relative_to(APP_SOURCES).parts
     if parts[0] == "App":
@@ -456,10 +510,15 @@ def classify_slice(path: Path) -> str:
         if subdir in {"Dashboard", "Practice", "Shared", "Clips"}:
             return subdir.lower()
         if subdir == "Review":
-            if "Writing" in parts or "Speaking" in parts or path.name in {"WritingReviewView.swift", "SpeakingReviewView.swift"}:
+            if (
+                "Writing" in parts
+                or "Speaking" in parts
+                or path.name in {"WritingReviewView.swift", "SpeakingReviewView.swift"}
+            ):
                 return "review_subjective"
             return "review_objective"
     return "other"
+
 
 def collect_lint_targets() -> list[tuple[str, Path]]:
     targets: list[Path] = []
@@ -473,30 +532,71 @@ def collect_lint_targets() -> list[tuple[str, Path]]:
         targets.append(PURIFIER_SWIFT)
     return [(classify_slice(p), p) for p in targets]
 
+
 @functools.lru_cache(maxsize=None)
 def _lint_target_file_cached(path: Path, mtime_ns: int) -> tuple[LintViolation, ...]:
     rel_path = str(path.relative_to(REPO_ROOT))
     source = path.read_text(encoding="utf-8")
-    return tuple(lint_koolearn_purifier(source, rel_path) if path == PURIFIER_SWIFT else lint_swift_source(source, rel_path))
+    return tuple(
+        lint_koolearn_purifier(source, rel_path) if path == PURIFIER_SWIFT else lint_swift_source(source, rel_path)
+    )
+
 
 def lint_target_file(path: Path) -> list[LintViolation]:
     return list(_lint_target_file_cached(path, path.stat().st_mtime_ns))
 
+
 def is_strict_mode() -> bool:
     return os.environ.get("IELTS_DESIGN_LINT_STRICT", "").strip().lower() not in {"0", "false", "no", "off"}
 
+
 EXPECTED_GEIST_FONTS: tuple[str, ...] = (
-    "Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf", "Geist-Bold.ttf", "Geist[wght].ttf",
+    "Geist-Regular.ttf",
+    "Geist-Medium.ttf",
+    "Geist-SemiBold.ttf",
+    "Geist-Bold.ttf",
+    "Geist[wght].ttf",
 )
 EXPECTED_FOUNDATION_FILES: tuple[str, ...] = (
-    "Theme.swift", "GeistFonts.swift", "Reicon.swift", "ReiconPaths.generated.swift", "IntentReveal.swift", "Primitives.swift",
+    "Theme.swift",
+    "GeistFonts.swift",
+    "Reicon.swift",
+    "ReiconPaths.generated.swift",
+    "IntentReveal.swift",
+    "Primitives.swift",
 )
 REQUIRED_THEME_TOKENS: tuple[str, ...] = (
-    "ink", "inkSecondary", "canvas", "surface", "fillHover", "fillSelected", "fillPressed", "hairline",
-    "chartMuted", "accent", "accentTint", "accentHighlight",
-    "focal", "title", "reading", "readingStrong", "body", "bodyStrong",
-    "s1", "s2", "s3", "s4", "s6", "s9", "s12", "s16",
-    "r8", "r12", "r16", "r24", "r40",
+    "ink",
+    "inkSecondary",
+    "canvas",
+    "surface",
+    "fillHover",
+    "fillSelected",
+    "fillPressed",
+    "hairline",
+    "chartMuted",
+    "accent",
+    "accentTint",
+    "accentHighlight",
+    "focal",
+    "title",
+    "reading",
+    "readingStrong",
+    "body",
+    "bodyStrong",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s6",
+    "s9",
+    "s12",
+    "s16",
+    "r8",
+    "r12",
+    "r16",
+    "r24",
+    "r40",
 )
 
 if pytest is not None:
@@ -565,7 +665,7 @@ if pytest is not None:
             assert [v.rule for v in lint_swift_source(code, "Icons.swift")] == ["forbidden-sf-symbol"] * 3
 
         def test_catches_shadows(self) -> None:
-            code = 'RoundedRectangle(cornerRadius: 12).shadow(color: .black.opacity(0.1), radius: 8, y: 4)\n'
+            code = "RoundedRectangle(cornerRadius: 12).shadow(color: .black.opacity(0.1), radius: 8, y: 4)\n"
             assert [v.rule for v in lint_swift_source(code, "Shadow.swift")] == ["forbidden-shadow"]
 
         def test_catches_forbidden_colors_and_tertiary(self) -> None:
@@ -591,7 +691,9 @@ if pytest is not None:
             RoundedRectangle(cornerRadius: DS.Radius.r8).fill(DS.Color.canvas)
             """
             assert [(v.line, v.rule) for v in lint_swift_source(code, "Radii.swift")] == [
-                (2, "forbidden-corner-radius"), (3, "forbidden-corner-radius"), (4, "forbidden-corner-radius"),
+                (2, "forbidden-corner-radius"),
+                (3, "forbidden-corner-radius"),
+                (4, "forbidden-corner-radius"),
             ]
 
         def test_catches_off_grid_padding_and_spacing(self) -> None:
@@ -644,22 +746,42 @@ if pytest is not None:
             }
             '''
             assert [(v.line, v.rule) for v in lint_koolearn_purifier(css_swift, "KoolearnPurifier.swift")] == [
-                (10, "purifier-off-palette-color"), (10, "purifier-off-palette-color"),
-                (10, "purifier-off-palette-color"), (11, "purifier-off-palette-color"),
+                (10, "purifier-off-palette-color"),
+                (10, "purifier-off-palette-color"),
+                (10, "purifier-off-palette-color"),
+                (11, "purifier-off-palette-color"),
             ]
 
         def test_catches_phase_d_typography_modifiers_and_raw_styles(self) -> None:
-            bad = "\n" + "\n".join([
-                'let a = Text("x").italic()', 'let b = Text("x").monospaced()', 'let c = Text("x").fontDesign(.rounded)',
-                'let d = Font.custom("Geist-Regular", size: 14)',
-                *[f'let v{i} = Text("x").font(.{s})' for i, s in enumerate((
-                    "caption", "caption2", "headline", "subheadline", "footnote", "title2", "title3", "callout", "largeTitle",
-                    "title", "body"
-                ))],
-            ])
-            assert [(v.line, v.rule) for v in lint_swift_source(bad, "app/Sources/Views/Review/TypographyBad.swift")] == [
-                (line, "forbidden-font") for line in range(2, 17)
-            ]
+            bad = "\n" + "\n".join(
+                [
+                    'let a = Text("x").italic()',
+                    'let b = Text("x").monospaced()',
+                    'let c = Text("x").fontDesign(.rounded)',
+                    'let d = Font.custom("Geist-Regular", size: 14)',
+                    *[
+                        f'let v{i} = Text("x").font(.{s})'
+                        for i, s in enumerate(
+                            (
+                                "caption",
+                                "caption2",
+                                "headline",
+                                "subheadline",
+                                "footnote",
+                                "title2",
+                                "title3",
+                                "callout",
+                                "largeTitle",
+                                "title",
+                                "body",
+                            )
+                        )
+                    ],
+                ]
+            )
+            assert [
+                (v.line, v.rule) for v in lint_swift_source(bad, "app/Sources/Views/Review/TypographyBad.swift")
+            ] == [(line, "forbidden-font") for line in range(2, 17)]
             clean = """
             // .italic() .monospaced() .fontDesign(.serif) Font.custom("X", size: 12) .font(.caption)
             let ok1 = Text("12:34").font(DS.Font.bodyTabular).monospacedDigit()
@@ -740,13 +862,19 @@ if pytest is not None:
 
             assert "Resources/Fonts" in PACKAGE_SWIFT.read_text(encoding="utf-8")
 
-            theme_code = strip_swift_comments_and_strings((DESIGN_SYSTEM_DIR / "Theme.swift").read_text(encoding="utf-8"))
-            missing_tokens = [tok for tok in REQUIRED_THEME_TOKENS if not re.search(rf"\b{re.escape(tok)}\b", theme_code)]
+            theme_code = strip_swift_comments_and_strings(
+                (DESIGN_SYSTEM_DIR / "Theme.swift").read_text(encoding="utf-8")
+            )
+            missing_tokens = [
+                tok for tok in REQUIRED_THEME_TOKENS if not re.search(rf"\b{re.escape(tok)}\b", theme_code)
+            ]
             assert not missing_tokens, f"Theme.swift is missing required DS tokens: {missing_tokens}"
 
             assert "IELTS_MENU_DEBUG" in "\n".join(p.read_text(encoding="utf-8") for p in desktop_menu_files)
 
-            forbidden_ds_hue_re = re.compile(r"\b(?:NSColor|Color)\s*(?:\(\s*nsColor\s*:\s*|\.)system(?:Green|Red|Orange|Yellow|Indigo|Teal|Purple)\b")
+            forbidden_ds_hue_re = re.compile(
+                r"\b(?:NSColor|Color)\s*(?:\(\s*nsColor\s*:\s*|\.)system(?:Green|Red|Orange|Yellow|Indigo|Teal|Purple)\b"
+            )
             for sf in sorted(DESIGN_SYSTEM_DIR.rglob("*.swift")):
                 rel = str(sf.relative_to(REPO_ROOT))
                 code = strip_swift_comments_and_strings(sf.read_text(encoding="utf-8"))
@@ -756,14 +884,25 @@ if pytest is not None:
 
         def test_design_system_additive_polish_primitives_exist(self) -> None:
             components_dir = DESIGN_SYSTEM_DIR / "Components"
-            for name in ("DSSkeletonBar.swift", "DSInlineDisclosure.swift", "DSProgressHairline.swift", "DSMetricColumn.swift"):
+            for name in (
+                "DSSkeletonBar.swift",
+                "DSInlineDisclosure.swift",
+                "DSProgressHairline.swift",
+                "DSMetricColumn.swift",
+            ):
                 assert (components_dir / name).is_file(), f"Missing DesignSystem component: {name}"
-            prim_code = strip_swift_comments_and_strings((DESIGN_SYSTEM_DIR / "Primitives.swift").read_text(encoding="utf-8"))
+            prim_code = strip_swift_comments_and_strings(
+                (DESIGN_SYSTEM_DIR / "Primitives.swift").read_text(encoding="utf-8")
+            )
             assert "actionTitle: String? = nil" in prim_code
             assert "detail: String? = nil" in prim_code
-            hairline_code = strip_swift_comments_and_strings((components_dir / "DSProgressHairline.swift").read_text(encoding="utf-8"))
+            hairline_code = strip_swift_comments_and_strings(
+                (components_dir / "DSProgressHairline.swift").read_text(encoding="utf-8")
+            )
             assert "struct DSIndeterminateHairline: View" in hairline_code
-            metric_code = strip_swift_comments_and_strings((components_dir / "DSMetricColumn.swift").read_text(encoding="utf-8"))
+            metric_code = strip_swift_comments_and_strings(
+                (components_dir / "DSMetricColumn.swift").read_text(encoding="utf-8")
+            )
             assert "struct DSMetricColumn: View, Equatable" in metric_code
             assert "var detail:" not in metric_code
 
@@ -781,7 +920,9 @@ if pytest is not None:
             if is_strict_mode():
                 preview = "\n".join(v.format() for v in violations[:40])
                 extra = f"\n... (+{len(violations) - 40} more)" if len(violations) > 40 else ""
-                pytest.fail(f"[{slice_name}] {rel} has {len(violations)} design-system violation(s) ({summary}):\n{preview}{extra}")
+                pytest.fail(
+                    f"[{slice_name}] {rel} has {len(violations)} design-system violation(s) ({summary}):\n{preview}{extra}"
+                )
             print(f"[report:{slice_name}] {rel}: {len(violations)} violation(s) ({summary})")
 
         def test_views_design_lint_summary_report(self) -> None:
@@ -798,7 +939,9 @@ if pytest is not None:
                 rc = Counter(v.rule for v in violations)
                 by_rule.update(rc)
                 rule_str = ", ".join(f"{r}={c}" for r, c in sorted(rc.items()))
-                per_file_lines.append(f"  {slice_name:18s} {len(violations):4d}  {target_path.relative_to(REPO_ROOT)} ({rule_str})")
+                per_file_lines.append(
+                    f"  {slice_name:18s} {len(violations):4d}  {target_path.relative_to(REPO_ROOT)} ({rule_str})"
+                )
             print(f"\n=== Design System Lint Summary (strict={is_strict_mode()}, total={total}) ===")
             if total == 0:
                 print("  0 violations across all scanned files.")
@@ -809,6 +952,7 @@ if pytest is not None:
                     print(line)
             if is_strict_mode() and total > 0:
                 pytest.fail(f"Design system lint found {total} total violation(s) across the codebase.")
+
 
 def _main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="IELTS Workbench Swift UI design-system linter")
@@ -837,6 +981,7 @@ def _main(argv: Iterable[str] | None = None) -> int:
                 print(f"    {v.format()}")
     print(f"Total violations: {total}")
     return 1 if (args.strict and total > 0) else 0
+
 
 if __name__ == "__main__":
     sys.exit(_main())

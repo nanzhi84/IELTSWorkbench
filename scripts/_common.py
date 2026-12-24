@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Shared plumbing for IELTS Workbench build, capture, benchmark, and maintenance scripts."""
+
 from __future__ import annotations
 
 import os
@@ -206,7 +207,11 @@ def app_bundle_dir_for_binary(binary_or_bundle: Path) -> Path | None:
     resolved = binary_or_bundle.expanduser().resolve()
     if resolved.suffix == ".app" and resolved.is_dir():
         return resolved
-    if len(resolved.parts) >= 3 and resolved.parts[-3:-1] == ("Contents", "MacOS") and resolved.parents[2].suffix == ".app":
+    if (
+        len(resolved.parts) >= 3
+        and resolved.parts[-3:-1] == ("Contents", "MacOS")
+        and resolved.parents[2].suffix == ".app"
+    ):
         return resolved.parents[2]
     return None
 
@@ -261,9 +266,7 @@ def check_binary_freshness(
 
     bundle_base = bundle_sha[:-6] if bundle_sha.endswith("-dirty") else bundle_sha
     matches = bool(bundle_base) and (
-        head_full.startswith(bundle_base)
-        or bundle_base.startswith(head_short)
-        or bundle_base == head_short
+        head_full.startswith(bundle_base) or bundle_base.startswith(head_short) or bundle_base == head_short
     )
     if matches:
         return info
@@ -307,10 +310,12 @@ def resolve_app_binary(
     app_dir = repo_root / "app"
     candidates: list[Path] = []
     if config in ("auto", "release"):
-        candidates.extend([
-            repo_root / "dist" / "IELTSWorkbench.app" / "Contents" / "MacOS" / "IELTSWorkbench",
-            app_dir / ".build" / "release" / "IELTSWorkbench",
-        ])
+        candidates.extend(
+            [
+                repo_root / "dist" / "IELTSWorkbench.app" / "Contents" / "MacOS" / "IELTSWorkbench",
+                app_dir / ".build" / "release" / "IELTSWorkbench",
+            ]
+        )
     if config in ("auto", "debug"):
         candidates.append(app_dir / ".build" / "debug" / "IELTSWorkbench")
 
@@ -350,10 +355,12 @@ def resolve_workbench_binaries(
     app_cands: list[tuple[str, Path]] = []
     cli_cands: list[tuple[str, Path]] = []
     if config in ("auto", "release"):
-        app_cands.extend([
-            ("release_bundle", repo_root / "dist" / "IELTSWorkbench.app" / "Contents" / "MacOS" / "IELTSWorkbench"),
-            ("release", app_dir / ".build" / "release" / "IELTSWorkbench"),
-        ])
+        app_cands.extend(
+            [
+                ("release_bundle", repo_root / "dist" / "IELTSWorkbench.app" / "Contents" / "MacOS" / "IELTSWorkbench"),
+                ("release", app_dir / ".build" / "release" / "IELTSWorkbench"),
+            ]
+        )
         cli_cands.append(("release", app_dir / ".build" / "release" / "ielts-cli"))
     if config in ("auto", "debug"):
         app_cands.append(("debug", app_dir / ".build" / "debug" / "IELTSWorkbench"))

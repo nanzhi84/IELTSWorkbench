@@ -19,9 +19,13 @@ def _run_timeline(
     pure_mode: bool = False,
 ) -> dict[str, Any]:
     config: dict[str, Any] = {
-        "pageUrl": page_url, "html": html, "actions": actions,
-        "enableMediaHandler": False, "enableMutationObserver": False,
-        "enableSelectionHandlers": enable_selection_handlers, "pureMode": pure_mode,
+        "pageUrl": page_url,
+        "html": html,
+        "actions": actions,
+        "enableMediaHandler": False,
+        "enableMutationObserver": False,
+        "enableSelectionHandlers": enable_selection_handlers,
+        "pureMode": pure_mode,
     }
     if page_title is not None:
         config["pageTitle"] = page_title
@@ -38,7 +42,9 @@ def _req(kind: str, url: str, body: Any, **extra: Any) -> dict[str, Any]:
     return {"type": kind, "url": url, "responseBody": body, **extra}
 
 
-def _sel_dom(selected_text: str, block_text: str, name: str, rect: dict[str, int] | None = None) -> list[dict[str, Any]]:
+def _sel_dom(
+    selected_text: str, block_text: str, name: str, rect: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
     step: dict[str, Any] = {"type": "setSelection", "selectedText": selected_text, "blockText": block_text}
     if rect is not None:
         step["rect"] = rect
@@ -50,11 +56,21 @@ def _tree_xhr(query: str, name: str = "剑16") -> dict[str, Any]:
 
 
 def _next_q_body(
-    qid: str | None = None, *, ielts: str | None = None, qname: str | None = None, cat: str | None = None,
-    serial: str | None = None
+    qid: str | None = None,
+    *,
+    ielts: str | None = None,
+    qname: str | None = None,
+    cat: str | None = None,
+    serial: str | None = None,
 ) -> dict[str, Any]:
     q: dict[str, Any] = {}
-    for k, v in (("id", qid), ("ieltsName", ielts), ("questionName", qname), ("category", cat), ("serialNumber", serial)):
+    for k, v in (
+        ("id", qid),
+        ("ieltsName", ielts),
+        ("questionName", qname),
+        ("category", cat),
+        ("serialNumber", serial),
+    ):
         if v is not None:
             q[k] = v
     return {"pageProps": {"question": q}}
@@ -74,19 +90,31 @@ def _extract_auto_capture_parts(entry: dict[str, Any]) -> tuple[str, dict[str, A
 def _sample_listening_question_response(paper_id: int = 181) -> dict[str, Any]:
     return {
         "code": 0,
-        "data": {"paperId": paper_id, "paperName": "剑18 Test 1",
-                 "questionList": [{"q_num": 1, "part": 1, "correct_answer": "45"}, {"q_num": 2, "part": 1, "correct_answer": "Kemp"}]},
+        "data": {
+            "paperId": paper_id,
+            "paperName": "剑18 Test 1",
+            "questionList": [
+                {"q_num": 1, "part": 1, "correct_answer": "45"},
+                {"q_num": 2, "part": 1, "correct_answer": "Kemp"},
+            ],
+        },
     }
 
 
 def _sample_listening_result_response(result_id: int = 9981) -> dict[str, Any]:
     return {
         "code": 0,
-        "data": {"testResultId": result_id, "paperName": "剑18 Test 1", "skill": "listening", "totalCount": 40, "correctCount": 26,
-                 "userAnswers": [
-                     {"q_num": 1, "user_answer": "45", "is_correct": True},
-                     {"q_num": 2, "user_answer": "Kemp", "is_correct": True},
-                 ]},
+        "data": {
+            "testResultId": result_id,
+            "paperName": "剑18 Test 1",
+            "skill": "listening",
+            "totalCount": 40,
+            "correctCount": 26,
+            "userAnswers": [
+                {"q_num": 1, "user_answer": "45", "is_correct": True},
+                {"q_num": 2, "user_answer": "Kemp", "is_correct": True},
+            ],
+        },
     }
 
 
@@ -94,18 +122,25 @@ class TestEventDrivenAutoCapture:
     def test_objective_result_responses_trigger_debounced_auto_capture_with_stable_fingerprint(self) -> None:
         html = (FIXTURES_DIR / "koolearn_listening_dom_sample.html").read_text(encoding="utf-8")
         run_a = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/listen/result/?test=9981", html=html,
+            page_url="https://liuxue.koolearn.com/ielts/listen/result/?test=9981",
+            html=html,
             actions=[
                 {"type": "advance", "ms": 100},
-                _req("fetch", "/chuguoapi/ielts/question/getQuestionData?paperId=181", _sample_listening_question_response(181)),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/question/getQuestionData?paperId=181",
+                    _sample_listening_question_response(181),
+                ),
                 {"type": "advance", "ms": 200},
                 _req(
                     "fetch",
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
                     _sample_listening_result_response(9981),
                 ),
-                {"type": "advance", "ms": 400}, {"type": "checkpoint", "name": "before_debounce"},
-                {"type": "advance", "ms": 600}, {"type": "checkpoint", "name": "after_debounce"},
+                {"type": "advance", "ms": 400},
+                {"type": "checkpoint", "name": "before_debounce"},
+                {"type": "advance", "ms": 600},
+                {"type": "checkpoint", "name": "after_debounce"},
             ],
         )
         assert run_a["checkpoints"]["before_debounce"]["messageCount"] == 0
@@ -122,7 +157,8 @@ class TestEventDrivenAutoCapture:
 
         def run_single(rid: int) -> str:
             out = _run_timeline(
-                page_url=f"https://liuxue.koolearn.com/ielts/listen/result/?test={rid}", html=html,
+                page_url=f"https://liuxue.koolearn.com/ielts/listen/result/?test={rid}",
+                html=html,
                 actions=[
                     _req(
                         "fetch",
@@ -168,29 +204,51 @@ class TestEventDrivenAutoCapture:
                 "<h1>2026/11/30 写作 Task 2</h1><textarea>Final submitted essay text covering urban public transit.</textarea>",
             ),
             actions=[
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 55601, "status": 0}},
-                     method="POST", requestBody={"questionId": 12452, "content": "Draft paragraph 1...", "status": 0}),
-                {"type": "advance", "ms": 5000}, {"type": "checkpoint", "name": "after_status_zero_draft"},
-                _req("xhr", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 55601}},
-                     method="POST", requestBody={"questionId": 12452, "content": "Draft paragraph 2..."}),
-                {"type": "advance", "ms": 5000}, {"type": "checkpoint", "name": "after_omitted_status_draft"},
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 55601, "status": 1}},
-                     method="POST", requestBody={
-                         "questionId": 12452,
-                         "content": "Final submitted essay text covering urban public transit.",
-                         "status": 1,
-                     }),
-                {"type": "advance", "ms": 400}, {"type": "checkpoint", "name": "before_submit_debounce"},
-                {"type": "advance", "ms": 800}, {"type": "checkpoint", "name": "after_submit_debounce"},
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 55601, "status": 0}},
+                    method="POST",
+                    requestBody={"questionId": 12452, "content": "Draft paragraph 1...", "status": 0},
+                ),
+                {"type": "advance", "ms": 5000},
+                {"type": "checkpoint", "name": "after_status_zero_draft"},
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 55601}},
+                    method="POST",
+                    requestBody={"questionId": 12452, "content": "Draft paragraph 2..."},
+                ),
+                {"type": "advance", "ms": 5000},
+                {"type": "checkpoint", "name": "after_omitted_status_draft"},
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 55601, "status": 1}},
+                    method="POST",
+                    requestBody={
+                        "questionId": 12452,
+                        "content": "Final submitted essay text covering urban public transit.",
+                        "status": 1,
+                    },
+                ),
+                {"type": "advance", "ms": 400},
+                {"type": "checkpoint", "name": "before_submit_debounce"},
+                {"type": "advance", "ms": 800},
+                {"type": "checkpoint", "name": "after_submit_debounce"},
             ],
         )
         cp = outcome["checkpoints"]
-        assert [cp[k]["messageCount"] for k in (
-            "after_status_zero_draft",
-            "after_omitted_status_draft",
-            "before_submit_debounce",
-            "after_submit_debounce",
-        )] == [0, 0, 0, 1]
+        assert [
+            cp[k]["messageCount"]
+            for k in (
+                "after_status_zero_draft",
+                "after_omitted_status_draft",
+                "before_submit_debounce",
+                "after_submit_debounce",
+            )
+        ] == [0, 0, 0, 1]
         assert len(outcome["autoCaptureMessages"]) == 1
         fp, payload = _extract_auto_capture_parts(outcome["autoCaptureMessages"][0])
         assert fp
@@ -202,9 +260,12 @@ class TestEventDrivenAutoCapture:
             page_url="https://liuxue.koolearn.com/ielts/practice/listen/",
             html=_html("雅思听力真题列表", "<h1>雅思听力真题</h1>"),
             actions=[
-                {"type": "advance", "ms": 30000}, {"type": "checkpoint", "name": "listen_catalog"},
-                {"type": "pushState", "url": "/ielts/practice/read/"}, {"type": "advance", "ms": 30000},
-                {"type": "pushState", "url": "/ielts/practice/practical/write/"}, {"type": "advance", "ms": 30000},
+                {"type": "advance", "ms": 30000},
+                {"type": "checkpoint", "name": "listen_catalog"},
+                {"type": "pushState", "url": "/ielts/practice/read/"},
+                {"type": "advance", "ms": 30000},
+                {"type": "pushState", "url": "/ielts/practice/practical/write/"},
+                {"type": "advance", "ms": 30000},
                 {"type": "checkpoint", "name": "zhenjing_catalog"},
             ],
         )
@@ -220,8 +281,13 @@ class TestEventDrivenAutoCapture:
             page_url="https://liuxue.koolearn.com/ielts/practice/listen/",
             html=_html("雅思真题列表", "<h1>题库列表</h1>"),
             actions=[
-                {"type": "pushState", "url": "/ielts/listen/result/?test=9981", "html": _html("加载中", "<div>Loading...</div>")},
-                {"type": "advance", "ms": 20000}, {"type": "checkpoint", "name": "after_backoff_exhausted"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/listen/result/?test=9981",
+                    "html": _html("加载中", "<div>Loading...</div>"),
+                },
+                {"type": "advance", "ms": 20000},
+                {"type": "checkpoint", "name": "after_backoff_exhausted"},
             ],
         )
         delays = [e["delay"] for e in outcome["timeoutDelays"]]
@@ -252,16 +318,26 @@ class TestEventDrivenAutoCapture:
             page_url="https://liuxue.koolearn.com/ielts/practice/listen/",
             html=_html("雅思真题列表", "<h1>题库列表</h1>"),
             actions=[
-                {"type": "pushState", "url": "/ielts/listen/result/?test=9981", "html": _html("加载中", "<div>Loading...</div>")},
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "before_late_data"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/listen/result/?test=9981",
+                    "html": _html("加载中", "<div>Loading...</div>"),
+                },
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "before_late_data"},
                 {"type": "setHtml", "html": result_html},
-                _req("fetch", "/chuguoapi/ielts/question/getQuestionData?paperId=181", _sample_listening_question_response(181)),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/question/getQuestionData?paperId=181",
+                    _sample_listening_question_response(181),
+                ),
                 _req(
                     "fetch",
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
                     _sample_listening_result_response(9981),
                 ),
-                {"type": "advance", "ms": 15000}, {"type": "checkpoint", "name": "after_late_capture"},
+                {"type": "advance", "ms": 15000},
+                {"type": "checkpoint", "name": "after_late_capture"},
             ],
         )
         assert outcome["checkpoints"]["before_late_data"]["messageCount"] == 0
@@ -277,10 +353,20 @@ class TestEventDrivenAutoCapture:
             page_url="https://liuxue.koolearn.com/ielts/practice/listen/",
             html=_html("雅思真题列表", "<h1>题库列表</h1>"),
             actions=[
-                {"type": "pushState", "url": "/ielts/listen/result/?test=9982", "html": _html("加载中", "<div>Loading...</div>")},
-                {"type": "advance", "ms": 900}, {"type": "checkpoint", "name": "while_retrying"},
-                {"type": "pushState", "url": "/ielts/practice/listen/", "html": _html("雅思真题列表", "<h1>题库列表</h1>")},
-                {"type": "checkpoint", "name": "right_after_leaving"}, {"type": "advance", "ms": 15000},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/listen/result/?test=9982",
+                    "html": _html("加载中", "<div>Loading...</div>"),
+                },
+                {"type": "advance", "ms": 900},
+                {"type": "checkpoint", "name": "while_retrying"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/practice/listen/",
+                    "html": _html("雅思真题列表", "<h1>题库列表</h1>"),
+                },
+                {"type": "checkpoint", "name": "right_after_leaving"},
+                {"type": "advance", "ms": 15000},
             ],
         )
         assert outcome["checkpoints"]["while_retrying"]["activeTimers"] >= 1
@@ -291,23 +377,31 @@ class TestEventDrivenAutoCapture:
     def test_duplicate_fingerprint_suppresses_repeat_auto_capture_while_manual_capture_remains_available(self) -> None:
         html = (FIXTURES_DIR / "koolearn_listening_dom_sample.html").read_text(encoding="utf-8")
         outcome = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/listen/result/?test=9981", html=html,
+            page_url="https://liuxue.koolearn.com/ielts/listen/result/?test=9981",
+            html=html,
             actions=[
-                _req("fetch", "/chuguoapi/ielts/question/getQuestionData?paperId=181", _sample_listening_question_response(181)),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/question/getQuestionData?paperId=181",
+                    _sample_listening_question_response(181),
+                ),
                 _req(
                     "fetch",
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
                     _sample_listening_result_response(9981),
                 ),
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_first_visit"},
-                {"type": "pushState", "url": "/ielts/practice/listen/"}, {"type": "advance", "ms": 200},
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_first_visit"},
+                {"type": "pushState", "url": "/ielts/practice/listen/"},
+                {"type": "advance", "ms": 200},
                 {"type": "pushState", "url": "/ielts/listen/result/?test=9981", "html": html},
                 _req(
                     "fetch",
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
                     _sample_listening_result_response(9981),
                 ),
-                {"type": "advance", "ms": 10000}, {"type": "checkpoint", "name": "after_revisit_same_result"},
+                {"type": "advance", "ms": 10000},
+                {"type": "checkpoint", "name": "after_revisit_same_result"},
                 {"type": "manualCapture", "name": "manual_on_revisit"},
                 {"type": "pushState", "url": "/ielts/listen/result/?test=9982", "html": html},
                 _req(
@@ -315,7 +409,8 @@ class TestEventDrivenAutoCapture:
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9982",
                     _sample_listening_result_response(9982),
                 ),
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_new_result"},
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_new_result"},
             ],
         )
         cp = outcome["checkpoints"]
@@ -337,26 +432,33 @@ class TestEventDrivenAutoCapture:
             "https://liuxue.koolearn.com/ielts/practice/practical/speak/",
             "https://liuxue.koolearn.com/ielts/practice/practical/speak-2-0-0/",
         ):
-            out = _run_timeline(page_url=url, html=_html("雅思口语当季题库", "<h1>口语题</h1>"), actions=[{"type": "manualCapture", "name": "cap"}])
+            out = _run_timeline(
+                page_url=url,
+                html=_html("雅思口语当季题库", "<h1>口语题</h1>"),
+                actions=[{"type": "manualCapture", "name": "cap"}],
+            )
             assert out["captures"]["cap"]["skill_hint"] == "speaking", url
 
-    def test_mock_writing_task1_and_task2_produce_distinct_fingerprints_while_single_task_stays_compatible(self) -> None:
+    def test_mock_writing_task1_and_task2_produce_distinct_fingerprints_while_single_task_stays_compatible(
+        self,
+    ) -> None:
         task1_html = _html(
             "剑18 模考1 写作解析",
-            '<h1>Writing Task 1</h1>'
+            "<h1>Writing Task 1</h1>"
             '<div class="writing-prompt">You should spend about 20 minutes on this task. Write at least 150 '
             'words.</div><div class="my-answer-warp"><div class="text-box">'
-            '<p>The chart illustrates steady growth.</p></div></div>',
+            "<p>The chart illustrates steady growth.</p></div></div>",
         )
         task2_html = _html(
             "剑18 模考1 写作解析",
-            '<h1>Writing Task 2</h1>'
+            "<h1>Writing Task 2</h1>"
             '<div class="writing-prompt">You should spend about 40 minutes on this task. Write at least 250 '
             'words.</div><div class="my-answer-warp"><div class="text-box">'
-            '<p>Public investment in education pays off.</p></div></div>',
+            "<p>Public investment in education pays off.</p></div></div>",
         )
         mock_out = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/newmock/analysis/write/?test=55001", html=task1_html,
+            page_url="https://liuxue.koolearn.com/ielts/newmock/analysis/write/?test=55001",
+            html=task1_html,
             actions=[
                 {"type": "manualCapture", "name": "task1_cap"},
                 {"type": "setHtml", "html": task2_html},
@@ -370,17 +472,28 @@ class TestEventDrivenAutoCapture:
             page_url="https://liuxue.koolearn.com/ielts/newmock/write/answer/?test=55002",
             html=_html("雅思模考写作", "<textarea>Essay text for mock submission.</textarea>"),
             actions=[
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 66101, "status": 1}},
-                     method="POST", requestBody={"questionId": 9001, "content": "Mock Task 1 essay.", "status": 1}),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 66101, "status": 1}},
+                    method="POST",
+                    requestBody={"questionId": 9001, "content": "Mock Task 1 essay.", "status": 1},
+                ),
                 {"type": "advance", "ms": 1200},
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {"code": 0, "data": {"writingNoteId": 66102, "status": 1}},
-                     method="POST", requestBody={"questionId": 9002, "content": "Mock Task 2 essay.", "status": 1}),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"code": 0, "data": {"writingNoteId": 66102, "status": 1}},
+                    method="POST",
+                    requestBody={"questionId": 9002, "content": "Mock Task 2 essay.", "status": 1},
+                ),
                 {"type": "advance", "ms": 1200},
             ],
         )
         assert len(qid_out["autoCaptureMessages"]) == 2
         assert [_extract_auto_capture_parts(m)[0] for m in qid_out["autoCaptureMessages"]] == [
-            "koolearn:writing:result:55002:mock:q:9001", "koolearn:writing:result:55002:mock:q:9002"
+            "koolearn:writing:result:55002:mock:q:9001",
+            "koolearn:writing:result:55002:mock:q:9002",
         ]
 
         single_out = _run_timeline(
@@ -398,30 +511,48 @@ class TestEventDrivenAutoCapture:
             "剑16 Test 1 Task 2",
             f'<div class="writing-prompt">Discuss urban public transport funding.</div><textarea>{text}</textarea>',
         )
-        save = lambda text, st: _req("fetch", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {
-            "code": 0,
-            "data": {"writingNoteId": 55601, "status": st},
-        },
-                                     method="POST", requestBody={"questionId": 12452, "content": text, "status": st})
+        save = lambda text, st: _req(
+            "fetch",
+            "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+            {
+                "code": 0,
+                "data": {"writingNoteId": 55601, "status": st},
+            },
+            method="POST",
+            requestBody={"questionId": 12452, "content": text, "status": st},
+        )
         outcome = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/write/answer/?id=12452", html=w_html(v1),
+            page_url="https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
+            html=w_html(v1),
             actions=[
-                save(v1, 1), {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_v1_submit"},
-                save(v1, 1), {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_duplicate_v1"},
-                {"type": "setHtml", "html": w_html(v2)}, save(v2, 0), {"type": "advance", "ms": 2000}, {
+                save(v1, 1),
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_v1_submit"},
+                save(v1, 1),
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_duplicate_v1"},
+                {"type": "setHtml", "html": w_html(v2)},
+                save(v2, 0),
+                {"type": "advance", "ms": 2000},
+                {
                     "type": "checkpoint",
                     "name": "after_revised_draft",
                 },
-                save(v2, 1), {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_v2_submit"},
+                save(v2, 1),
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_v2_submit"},
             ],
         )
         cp = outcome["checkpoints"]
-        assert [cp[k]["messageCount"] for k in (
-            "after_v1_submit",
-            "after_duplicate_v1",
-            "after_revised_draft",
-            "after_v2_submit",
-        )] == [1, 1, 1, 2]
+        assert [
+            cp[k]["messageCount"]
+            for k in (
+                "after_v1_submit",
+                "after_duplicate_v1",
+                "after_revised_draft",
+                "after_v2_submit",
+            )
+        ] == [1, 1, 1, 2]
         fp1, p1 = _extract_auto_capture_parts(outcome["autoCaptureMessages"][0])
         fp2, p2 = _extract_auto_capture_parts(outcome["autoCaptureMessages"][1])
         assert fp1 == "koolearn:writing:note:55601:task2"
@@ -436,71 +567,120 @@ class TestEventDrivenAutoCapture:
         textarea_essay, clean_essay = f"{p1} \n\n{p2} \n\n{p3}", f"{p1}\n\n{p2}\n\n{p3}"
         stem = (
             '<div class="style_stem-question__a">'
-            '<p>In some countries, more and more people are becoming interested in finding out about the history of '
-            'the house or building they live in.</p><p>What are the reasons for this?</p></div>'
+            "<p>In some countries, more and more people are becoming interested in finding out about the history of "
+            "the house or building they live in.</p><p>What are the reasons for this?</p></div>"
         )
         stem_with_40 = stem.replace('">', '"><p>You should spend about 40 minutes on this task.</p>', 1)
 
         outcome = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/write/4192.html?tab=my",
             html=_html("Task 2 C16-T1-T2答案及解析_雅思写作练习「新东方雅思官方网校」", stem_with_40),
-            next_data={"page": "/ielts/write/[questionCode]", "query": {"questionCode": "4192.html"},
-                       "props": {"pageProps": {"question": {"id": 4192, "question": {}, "questionName": "剑16", "type": "analysis"}}}},
+            next_data={
+                "page": "/ielts/write/[questionCode]",
+                "query": {"questionCode": "4192.html"},
+                "props": {
+                    "pageProps": {"question": {"id": 4192, "question": {}, "questionName": "剑16", "type": "analysis"}}
+                },
+            },
             actions=[
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/getTeacherModelEssay?questionCode=ielts--c16_xz_t1_t2",
-                     {
-                         "status": 0,
-                         "message": "SUCCESS",
-                         "data": {
-                             "id": 386,
-                             "questionCode": "ielts--c16_xz_t1_t2",
-                             "teacherAnswer": "Model essay paragraph 1.<br/><br/>Model essay paragraph 2.",
-                         },
-                     }, method="GET"),
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
-                     {"status": 0, "message": "SUCCESS", "data": {"count": 0, "list": []}}, method="GET"),
-                {"type": "advance", "ms": 2000}, {"type": "checkpoint", "name": "after_empty_tab_my"},
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
-                     {
-                         "status": 0,
-                         "message": "SUCCESS",
-                         "data": {"count": 1, "list": [{"id": 1001, "status": 0, "content": "Draft note"}]},
-                     }, method="GET"),
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_draft_only_tab_my"},
-                {"type": "pushState", "url": "/ielts/write/answer/?id=4192",
-                 "html": _html(
-                     "剑16 C16-T1-T2_雅思写作练习「新东方雅思官方网校」",
-                     f'{stem}<div class="user-answer-card"><textarea>{textarea_essay}</textarea></div>',
-                 )},
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/saveUserNote", {"status": 0, "message": "SUCCESS", "data": True},
-                     method="POST", requestBody={"questionId": 4192, "content": textarea_essay, "status": 1}),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/getTeacherModelEssay?questionCode=ielts--c16_xz_t1_t2",
+                    {
+                        "status": 0,
+                        "message": "SUCCESS",
+                        "data": {
+                            "id": 386,
+                            "questionCode": "ielts--c16_xz_t1_t2",
+                            "teacherAnswer": "Model essay paragraph 1.<br/><br/>Model essay paragraph 2.",
+                        },
+                    },
+                    method="GET",
+                ),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+                    {"status": 0, "message": "SUCCESS", "data": {"count": 0, "list": []}},
+                    method="GET",
+                ),
+                {"type": "advance", "ms": 2000},
+                {"type": "checkpoint", "name": "after_empty_tab_my"},
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+                    {
+                        "status": 0,
+                        "message": "SUCCESS",
+                        "data": {"count": 1, "list": [{"id": 1001, "status": 0, "content": "Draft note"}]},
+                    },
+                    method="GET",
+                ),
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_draft_only_tab_my"},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/write/answer/?id=4192",
+                    "html": _html(
+                        "剑16 C16-T1-T2_雅思写作练习「新东方雅思官方网校」",
+                        f'{stem}<div class="user-answer-card"><textarea>{textarea_essay}</textarea></div>',
+                    ),
+                },
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                    {"status": 0, "message": "SUCCESS", "data": True},
+                    method="POST",
+                    requestBody={"questionId": 4192, "content": textarea_essay, "status": 1},
+                ),
                 {"type": "advance", "ms": 80},
-                {"type": "pushState", "url": "/ielts/write/result/?id=4192",
-                 "html": _html(
-                     "雅思写作练习_新东方雅思官方网校",
-                     f'<h1>剑16</h1>{stem_with_40}'
-                     '<div class="style_my-answer-warp__x">'
-                     f'<div class="style_text-box__y"><p>{clean_essay}</p></div></div>',
-                 )},
+                {
+                    "type": "pushState",
+                    "url": "/ielts/write/result/?id=4192",
+                    "html": _html(
+                        "雅思写作练习_新东方雅思官方网校",
+                        f"<h1>剑16</h1>{stem_with_40}"
+                        '<div class="style_my-answer-warp__x">'
+                        f'<div class="style_text-box__y"><p>{clean_essay}</p></div></div>',
+                    ),
+                },
                 {"type": "checkpoint", "name": "after_leave_flush"},
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
-                     {"status": 0, "message": "SUCCESS", "data": {"count": 1, "list": [
-                         {
-                             "id": 98765, "questionCode": "ielts--c16_xz_t1_t2", "content": clean_essay, "status": 1,
-                             "useTime": 1395, "wordCount": 52
-                         }
-                     ]}}, method="GET"),
-                {"type": "advance", "ms": 2500}, {"type": "checkpoint", "name": "after_result_page"},
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+                    {
+                        "status": 0,
+                        "message": "SUCCESS",
+                        "data": {
+                            "count": 1,
+                            "list": [
+                                {
+                                    "id": 98765,
+                                    "questionCode": "ielts--c16_xz_t1_t2",
+                                    "content": clean_essay,
+                                    "status": 1,
+                                    "useTime": 1395,
+                                    "wordCount": 52,
+                                }
+                            ],
+                        },
+                    },
+                    method="GET",
+                ),
+                {"type": "advance", "ms": 2500},
+                {"type": "checkpoint", "name": "after_result_page"},
                 {"type": "manualCapture", "name": "result_manual"},
             ],
         )
         cp = outcome["checkpoints"]
-        assert [cp[k]["messageCount"] for k in (
-            "after_empty_tab_my",
-            "after_draft_only_tab_my",
-            "after_leave_flush",
-            "after_result_page",
-        )] == [0, 0, 0, 1]
+        assert [
+            cp[k]["messageCount"]
+            for k in (
+                "after_empty_tab_my",
+                "after_draft_only_tab_my",
+                "after_leave_flush",
+                "after_result_page",
+            )
+        ] == [0, 0, 0, 1]
         assert len(outcome["autoCaptureMessages"]) == 1
         answer_fp, answer_payload = _extract_auto_capture_parts(outcome["autoCaptureMessages"][0])
         rm = outcome["captures"]["result_manual"]
@@ -510,7 +690,9 @@ class TestEventDrivenAutoCapture:
         assert rm["dom"]["writing"]["essay_text"] == clean_essay
         assert "\n\n" in rm["dom"]["writing"]["prompt_text"]
 
-    def test_writing_result_cold_load_preserves_paragraphs_across_dom_shapes_and_matches_answer_fingerprint(self) -> None:
+    def test_writing_result_cold_load_preserves_paragraphs_across_dom_shapes_and_matches_answer_fingerprint(
+        self,
+    ) -> None:
         p1 = "Paragraph one introduces the growing interest in residential building history."
         p2 = "Paragraph two outlines museum archives, elderly relatives, and online tools."
         p3 = "Paragraph three concludes that exploring house history is practical and engaging."
@@ -527,8 +709,12 @@ class TestEventDrivenAutoCapture:
         )["captures"]["ans"]["source_fingerprint"]
         assert ans_fp.startswith("koolearn:writing:hash:")
 
-        inner_shapes = (f"<p>{p1}\n\n{p2}\n\n{p3}</p>", f"<p>{p1}<br/><br/>{p2}<br/><br/>{p3}</p>",
-                        f"<p>{p1}</p><p>{p2}</p><p>{p3}</p>", f"<div>{p1}</div><div>{p2}</div><div>{p3}</div>")
+        inner_shapes = (
+            f"<p>{p1}\n\n{p2}\n\n{p3}</p>",
+            f"<p>{p1}<br/><br/>{p2}<br/><br/>{p3}</p>",
+            f"<p>{p1}</p><p>{p2}</p><p>{p3}</p>",
+            f"<div>{p1}</div><div>{p2}</div><div>{p3}</div>",
+        )
         for idx, inner in enumerate(inner_shapes):
             res_out = _run_timeline(
                 page_url="https://liuxue.koolearn.com/ielts/write/result/?id=4192",
@@ -546,8 +732,15 @@ class TestEventDrivenAutoCapture:
                     "props": {"pageProps": {"question": {"id": 4192, "questionName": "剑16"}}},
                 },
                 actions=[
-                    _req("fetch", "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
-                         {"status": 0, "data": {"count": 1, "list": [{"id": 700 + idx, "content": expected, "status": 1}]}}, method="GET"),
+                    _req(
+                        "fetch",
+                        "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+                        {
+                            "status": 0,
+                            "data": {"count": 1, "list": [{"id": 700 + idx, "content": expected, "status": 1}]},
+                        },
+                        method="GET",
+                    ),
                     {"type": "manualCapture", "name": "res"},
                 ],
             )
@@ -562,33 +755,39 @@ class TestEventDrivenAutoCapture:
             "雅思写作练习_新东方雅思官方网校",
             '<div class="writing-prompt">You should spend about 20 minutes on this task. The bar chart shows '
             'sales.</div><div class="style_my-answer-warp__1"><div class="style_text-box__1">'
-            '<p>TASK ONE ESSAY ABOUT BAR CHART</p></div></div>',
+            "<p>TASK ONE ESSAY ABOUT BAR CHART</p></div></div>",
         )
         t2_html = _html(
             "雅思写作练习_新东方雅思官方网校",
             '<h1>剑16</h1><div class="writing-prompt">You should spend about 40 minutes on this task. Discuss history '
-            'of buildings.</div>'
-            '<textarea>Task two original essay paragraph one.\n\nTask two original essay paragraph two.</textarea>',
+            "of buildings.</div>"
+            "<textarea>Task two original essay paragraph one.\n\nTask two original essay paragraph two.</textarea>",
         )
         iso_out = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/write/result/?id=4191", html=t1_html,
+            page_url="https://liuxue.koolearn.com/ielts/write/result/?id=4191",
+            html=t1_html,
             actions=[
-                _req("fetch", "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t1",
-                     {
-                         "status": 0,
-                         "data": {
-                             "count": 1,
-                             "list": [
-                                 {
-                                     "id": 419101,
-                                     "questionCode": "ielts--c16_xz_t1_t1",
-                                     "content": "TASK ONE ESSAY ABOUT BAR CHART",
-                                     "status": 1,
-                                 }
-                             ],
-                         },
-                     }, method="GET"),
-                {"type": "advance", "ms": 1200}, {"type": "manualCapture", "name": "t1_cap"},
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t1",
+                    {
+                        "status": 0,
+                        "data": {
+                            "count": 1,
+                            "list": [
+                                {
+                                    "id": 419101,
+                                    "questionCode": "ielts--c16_xz_t1_t1",
+                                    "content": "TASK ONE ESSAY ABOUT BAR CHART",
+                                    "status": 1,
+                                }
+                            ],
+                        },
+                    },
+                    method="GET",
+                ),
+                {"type": "advance", "ms": 1200},
+                {"type": "manualCapture", "name": "t1_cap"},
                 {"type": "pushState", "url": "/ielts/write/answer/?id=4192", "html": t2_html},
                 {"type": "manualCapture", "name": "t2_before_submit"},
             ],
@@ -597,7 +796,10 @@ class TestEventDrivenAutoCapture:
         assert t1_cap["dom"]["title"] == "剑16 Test 1 Task 1" and t2_cap["dom"]["title"] != "剑16 Test 1 Task 1"
         assert t2_cap["source_fingerprint"] != t1_cap["source_fingerprint"]
         assert len(iso_out["autoCaptureMessages"]) == 1
-        assert t2_cap["dom"]["writing"]["essay_text"] == "Task two original essay paragraph one.\n\nTask two original essay paragraph two."
+        assert (
+            t2_cap["dom"]["writing"]["essay_text"]
+            == "Task two original essay paragraph one.\n\nTask two original essay paragraph two."
+        )
 
         def cap_box(inner: str) -> dict[str, Any]:
             return _run_timeline(
@@ -617,16 +819,20 @@ class TestEventDrivenAutoCapture:
             '<p style="overflow: hidden;">Paragraph two.</p></div>'
         )
         assert cap_box(hidden_box)["essay_text"] == "Paragraph one.\n\nParagraph two."
-        assert cap_box('<p style="overflow: hidden;">The entire essay text.</p>')["essay_text"] == "The entire essay text."
+        assert (
+            cap_box('<p style="overflow: hidden;">The entire essay text.</p>')["essay_text"] == "The entire essay text."
+        )
         empty_p_box = "<p></p><div>Essay paragraph one.</div><div>Essay paragraph two.</div>"
         assert cap_box(empty_p_box)["essay_text"] == "Essay paragraph one.\n\nEssay paragraph two."
 
-        for idx, (inner, exp) in enumerate([
-            ('<img src="a.png" aria-hidden="true"><div>Essay after hidden img.</div>', "Essay after hidden img."),
-            ('<input type="text" hidden><div>Essay after hidden input.</div>', "Essay after hidden input."),
-            ('<span hidden/><div>Essay after self-closing span.</div>', "Essay after self-closing span."),
-            ('<svg aria-hidden="true" /><div>Essay after self-closing svg.</div>', "Essay after self-closing svg."),
-        ]):
+        for idx, (inner, exp) in enumerate(
+            [
+                ('<img src="a.png" aria-hidden="true"><div>Essay after hidden img.</div>', "Essay after hidden img."),
+                ('<input type="text" hidden><div>Essay after hidden input.</div>', "Essay after hidden input."),
+                ("<span hidden/><div>Essay after self-closing span.</div>", "Essay after self-closing span."),
+                ('<svg aria-hidden="true" /><div>Essay after self-closing svg.</div>', "Essay after self-closing svg."),
+            ]
+        ):
             w = _run_timeline(
                 page_url="https://liuxue.koolearn.com/ielts/write/result/?id=4192",
                 html=_html(
@@ -646,12 +852,15 @@ class TestSelectionContextExtraction:
         cases = json.loads((FIXTURES_DIR / "selection_context_cases.json").read_text(encoding="utf-8"))[key]
         out = _run_timeline(
             page_url=page_url,
-            actions=[{
-                "type": "extractSelectionClip",
-                "name": c["label"],
-                "selectedText": c["selected_text"],
-                "blockText": c["block_text"],
-            } for c in cases],
+            actions=[
+                {
+                    "type": "extractSelectionClip",
+                    "name": c["label"],
+                    "selectedText": c["selected_text"],
+                    "blockText": c["block_text"],
+                }
+                for c in cases
+            ],
         )
         for c in cases:
             ext = out["selectionResults"][c["label"]]
@@ -667,7 +876,9 @@ class TestSelectionContextExtraction:
         self._run_fixture_cases("single_word_cases", "https://liuxue.koolearn.com/ielts/read/answer/?id=181")
 
     def test_phrase_clause_and_full_sentence_selections_preserve_exact_highlight_slices(self) -> None:
-        results = self._run_fixture_cases("multi_granularity_cases", "https://liuxue.koolearn.com/ielts/read/answer/?id=182")
+        results = self._run_fixture_cases(
+            "multi_granularity_cases", "https://liuxue.koolearn.com/ielts/read/answer/?id=182"
+        )
         fs = results["full_sentence_exact"]
         assert (fs["highlight_start"], fs["highlight_end"]) == (0, len(fs["context_sentence"]))
 
@@ -688,7 +899,10 @@ class TestSelectionContextExtraction:
         ext = out["selectionResults"]["active_selection"]
         assert ext is not None
         assert ext["selected_text"] == "ubiquitous"
-        assert ext["context_sentence"] == "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring."
+        assert (
+            ext["context_sentence"]
+            == "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring."
+        )
         assert ext["highlight_start"] == 31
         assert ext["highlight_end"] == 41
         assert ext["skill"] == "reading"
@@ -704,7 +918,7 @@ class TestSelectionContextExtraction:
         inst = "Alternative explorations – where experimentation and human instinct lead to progress and new ideas – are effectively discouraged."
         det_s1 = "Meanwhile, staff are deterred from experimenting and using their own 33, and are therefore prevented from achieving innovation."
         det = det_s1 + " Next sentence starts here."
-        quot = "'One way of learning about a job is \"legitimate peripheral participation\" – a novice stands next to experts and learns by observation."
+        quot = '\'One way of learning about a job is "legitimate peripheral participation" – a novice stands next to experts and learns by observation.'
         hyph = "The study demonstrates that bears are capable of agile and thought-out behaviours."
 
         cases = [
@@ -722,12 +936,21 @@ class TestSelectionContextExtraction:
             ("single_word_trailing_period", "innovation.", det, "innovation", det_s1),
             ("unbalanced_leading_quote", '"legitimate peripheral', quot, "legitimate peripheral", quot),
             ("unbalanced_trailing_quote", 'participation"', quot, "participation", quot),
-            ("balanced_quotes_preserved", '"legitimate peripheral participation"', quot, '"legitimate peripheral participation"', quot),
+            (
+                "balanced_quotes_preserved",
+                '"legitimate peripheral participation"',
+                quot,
+                '"legitimate peripheral participation"',
+                quot,
+            ),
             ("clean_phrase_untouched", "deterred from", det, "deterred from", det_s1),
         ]
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/read/answer/?id=4217",
-            actions=[{"type": "extractSelectionClip", "name": n, "selectedText": s, "blockText": b} for n, s, b, _, _ in cases],
+            actions=[
+                {"type": "extractSelectionClip", "name": n, "selectedText": s, "blockText": b}
+                for n, s, b, _, _ in cases
+            ],
         )
         for name, _, _, exp_sel, exp_sent in cases:
             ext = out["selectionResults"][name]
@@ -740,22 +963,36 @@ class TestSelectionContextExtraction:
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/read/answer/?id=18101",
             html=_html("剑18 Test 1", "<p>Sample passage.</p>"),
-            actions=[{"type": "setSelection", "collapsed": True}, {"type": "extractSelectionFromDOM", "name": "empty_selection"}],
+            actions=[
+                {"type": "setSelection", "collapsed": True},
+                {"type": "extractSelectionFromDOM", "name": "empty_selection"},
+            ],
         )
         assert out["selectionResults"]["empty_selection"] is None
 
     def test_sticky_source_test_survives_many_answer_saves_and_cleans_seo_titles(self) -> None:
         block = "The study demonstrates that bears are capable of agile and thought-out behaviours."
         actions: list[dict[str, Any]] = [
-            _req("xhr", "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
-                 {"code": 0, "data": {"questionInfo": {"questionName": "Test 1 Passage 1", "serialNumber": "ielts--app_c16_yd_t1_p1"}}}),
-            _tree_xhr("questionCode=ielts--app_c16_yd_t1_p1"),
-            *(_req(
+            _req(
                 "xhr",
-                f"/chuguoapi/ielts/study/submitSingleUserAnswer?seq={i}",
-                {"code": 0, "data": {"ok": True}},
-                method="POST",
-            ) for i in range(1, 21)),
+                "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
+                {
+                    "code": 0,
+                    "data": {
+                        "questionInfo": {"questionName": "Test 1 Passage 1", "serialNumber": "ielts--app_c16_yd_t1_p1"}
+                    },
+                },
+            ),
+            _tree_xhr("questionCode=ielts--app_c16_yd_t1_p1"),
+            *(
+                _req(
+                    "xhr",
+                    f"/chuguoapi/ielts/study/submitSingleUserAnswer?seq={i}",
+                    {"code": 0, "data": {"ok": True}},
+                    method="POST",
+                )
+                for i in range(1, 21)
+            ),
             *_sel_dom("agile", block, "after_many_answers", {"x": 160, "y": 240, "width": 44, "height": 18}),
             {
                 "type": "pushState",
@@ -779,14 +1016,16 @@ class TestSelectionContextExtraction:
             html=_html("出国留学英语考试培训", "<div>答题结果</div>"),
             actions=[
                 _req("xhr", "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88991", r_body),
-                {"type": "advance", "ms": 5000}, {"type": "checkpoint", "name": "after_end_page"},
+                {"type": "advance", "ms": 5000},
+                {"type": "checkpoint", "name": "after_end_page"},
                 {
                     "type": "pushState",
                     "url": "/ielts/read/result/?id=4217&test=88991&source=order",
                     "html": _html("剑16 Test 1 Passage 1", "<div>Result</div>"),
                 },
                 _req("xhr", "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88991", r_body),
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "after_result_page"},
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "after_result_page"},
             ],
         )
         assert out["checkpoints"]["after_end_page"]["messageCount"] == 0
@@ -804,9 +1043,12 @@ class TestSelectionContextExtraction:
                 {
                     "type": "pushState",
                     "url": "/ielts/read/result/?id=4217&test=88991&source=order",
-                }, {"type": "getHighlightState", "name": "on_result"},
-                {"type": "pushState", "url": "/ielts/read/4217.html"}, {"type": "getHighlightState", "name": "on_detail"},
-                {"type": "clearHighlights", "name": "cleared"}, {"type": "getHighlightState", "name": "after_clear"},
+                },
+                {"type": "getHighlightState", "name": "on_result"},
+                {"type": "pushState", "url": "/ielts/read/4217.html"},
+                {"type": "getHighlightState", "name": "on_detail"},
+                {"type": "clearHighlights", "name": "cleared"},
+                {"type": "getHighlightState", "name": "after_clear"},
             ],
         )
         sr = out["selectionResults"]
@@ -822,25 +1064,39 @@ class TestSelectionContextExtraction:
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/read/answer/?id=4217&label=1097&source=order",
             html=_html(SEO_TITLE, f"<p>{p1_b}</p>"),
-            next_data={"page": "/ielts/read/answer", "query": {"id": "4217", "label": "1097", "source": "order"},
-                       "props": _next_q_body(
-                           "4217", ielts="剑16  Test 1 Passage 1", qname="Test 1 Passage 1", cat="read",
-                           serial="ielts--app_c16_yd_t1_p1"
-                       )},
+            next_data={
+                "page": "/ielts/read/answer",
+                "query": {"id": "4217", "label": "1097", "source": "order"},
+                "props": _next_q_body(
+                    "4217",
+                    ielts="剑16  Test 1 Passage 1",
+                    qname="Test 1 Passage 1",
+                    cat="read",
+                    serial="ielts--app_c16_yd_t1_p1",
+                ),
+            },
             actions=[
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "id": "4217",
-                             "questionName": "Test 1 Passage 1",
-                             "serialNumber": "ielts--app_c16_yd_t1_p1",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": "4217",
+                                "questionName": "Test 1 Passage 1",
+                                "serialNumber": "ielts--app_c16_yd_t1_p1",
+                            }
+                        },
+                    },
+                ),
                 _tree_xhr("questionCode=ielts--app_c16_yd_t1_p1"),
                 *_sel_dom("agile", p1_b, "passage1_before_nav"),
-                _req("fetch", "/_next/data/build2026/ielts/read/answer.json?id=4218&label=1097&source=order",
-                     _next_q_body("4218", qname="Test 1 Passage 2", cat="read", serial="ielts--app_c16_yd_t1_p2")),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/read/answer.json?id=4218&label=1097&source=order",
+                    _next_q_body("4218", qname="Test 1 Passage 2", cat="read", serial="ielts--app_c16_yd_t1_p2"),
+                ),
                 {
                     "type": "pushState",
                     "url": "/ielts/read/answer/?id=4218&label=1097&source=order",
@@ -862,30 +1118,45 @@ class TestSelectionContextExtraction:
         assert sr["passage1_after_back"]["source_test"] == "剑16 Test 1 Passage 1"
 
     def test_spa_catalog_to_passage_with_pre_pushstate_next_data_resolves_full_passage_name(self) -> None:
-        p2_b = "These grand, impressive tributes to the memory of the Egyptian kings have become linked with the country."
+        p2_b = (
+            "These grand, impressive tributes to the memory of the Egyptian kings have become linked with the country."
+        )
         l_b = "The local heritage centre opens every Tuesday morning at nine."
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/practice/read/",
             html=_html("雅思阅读真题列表", "<h1>雅思阅读真题</h1>"),
             next_data={"page": "/ielts/practice/read", "query": {}, "props": {"pageProps": {}}},
             actions=[
-                _req("fetch", "/_next/data/build2026/ielts/read/answer.json?id=4218&label=1097&source=order",
-                     _next_q_body(
-                         "4218", ielts="剑16  Test 1 Passage 2", qname="Test 1 Passage 2", cat="read",
-                         serial="ielts--app_c16_yd_t1_p2"
-                     )),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/read/answer.json?id=4218&label=1097&source=order",
+                    _next_q_body(
+                        "4218",
+                        ielts="剑16  Test 1 Passage 2",
+                        qname="Test 1 Passage 2",
+                        cat="read",
+                        serial="ielts--app_c16_yd_t1_p2",
+                    ),
+                ),
                 {
                     "type": "pushState",
                     "url": "/ielts/read/answer/?id=4218&label=1097&source=order",
                     "html": _html(SEO_TITLE, f"<p>{p2_b}</p>"),
                 },
-                _tree_xhr("labelId=1097"), *_sel_dom("tributes", p2_b, "catalog_to_answer"),
+                _tree_xhr("labelId=1097"),
+                *_sel_dom("tributes", p2_b, "catalog_to_answer"),
                 {"type": "manualCapture", "name": "answer_capture"},
-                _req("fetch", "/_next/data/build2026/ielts/listen/lyric.json?id=3100",
-                     _next_q_body(
-                         "3100", ielts="剑16 Test 1 Part 2", qname="Test 1 Part 2", cat="listen",
-                         serial="ielts--app_c16_tl_t1_p2"
-                     )),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/listen/lyric.json?id=3100",
+                    _next_q_body(
+                        "3100",
+                        ielts="剑16 Test 1 Part 2",
+                        qname="Test 1 Part 2",
+                        cat="listen",
+                        serial="ielts--app_c16_tl_t1_p2",
+                    ),
+                ),
                 {"type": "pushState", "url": "/ielts/listen/lyric/?id=3100", "html": _html(SEO_TITLE, f"<p>{l_b}</p>")},
                 *_sel_dom("heritage centre", l_b, "listening_lyric"),
                 _req(
@@ -928,7 +1199,11 @@ class TestSelectionContextExtraction:
         p1_b = "One reason for this is that they have up to 11 centimetres of fat underneath their skin."
         p2_b = "A The pyramids are the most famous monuments of ancient Egypt."
         p1_next = _next_q_body(
-            "4217", ielts="剑16  Test 1 Passage 1", qname="Test 1 Passage 1", cat="read", serial="ielts--app_c16_yd_t1_p1"
+            "4217",
+            ielts="剑16  Test 1 Passage 1",
+            qname="Test 1 Passage 1",
+            cat="read",
+            serial="ielts--app_c16_yd_t1_p1",
         )
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/read/answer/?id=4217&label=1097&source=order",
@@ -936,15 +1211,20 @@ class TestSelectionContextExtraction:
             next_data={"page": "/ielts/read/[questionCode]", "query": {"id": "4217"}, "props": p1_next},
             actions=[
                 _req("fetch", "/_next/data/build2026/ielts/read/answer.json?id=4217&label=1097&source=order", p1_next),
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "id": "4217",
-                             "questionName": "Test 1 Passage 1",
-                             "serialNumber": "ielts--app_c16_yd_t1_p1",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": "4217",
+                                "questionName": "Test 1 Passage 1",
+                                "serialNumber": "ielts--app_c16_yd_t1_p1",
+                            }
+                        },
+                    },
+                ),
                 _tree_xhr("questionCode=ielts--app_c16_yd_t1_p1"),
                 {
                     "type": "pushState",
@@ -952,16 +1232,21 @@ class TestSelectionContextExtraction:
                     "html": _html(SEO_TITLE, f"<p>{p2_b}</p>"),
                 },
                 _tree_xhr("questionCode=ielts--app_c16_yd_t1_p1"),
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "id": "4217",
-                             "ieltsName": "剑16 Test 1 Passage 1",
-                             "questionName": "Test 1 Passage 1",
-                             "serialNumber": "ielts--app_c16_yd_t1_p1",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": "4217",
+                                "ieltsName": "剑16 Test 1 Passage 1",
+                                "questionName": "Test 1 Passage 1",
+                                "serialNumber": "ielts--app_c16_yd_t1_p1",
+                            }
+                        },
+                    },
+                ),
                 *_sel_dom("monuments", p2_b, "passage2_without_p2_data"),
                 {"type": "pushState", "url": "/ielts/read/4218.html", "html": _html(SEO_TITLE, f"<p>{p2_b}</p>")},
                 *_sel_dom("monuments", p2_b, "detail_4218_without_p2_data"),
@@ -974,37 +1259,60 @@ class TestSelectionContextExtraction:
         blk = "A The pyramids are the most famous monuments of ancient Egypt."
         page_html = _html(SEO_TITLE, f"<p>{blk}</p>")
         out = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/practice/read/", html=page_html,
+            page_url="https://liuxue.koolearn.com/ielts/practice/read/",
+            html=page_html,
             actions=[
-                _req("fetch", "/_next/data/build2026/ielts/read/4219.html.json?questionCode=4219.html",
-                     _next_q_body("4219", ielts="剑16  Test 1 Passage 3", qname="Test 1 Passage 3", cat="read")),
-                {"type": "pushState", "url": "/ielts/read/4219.html", "html": page_html}, *_sel_dom("monuments", blk, "html_json_route"),
-                _req("fetch", "/_next/data/read-2026/ielts/listen/answer.json?id=3100",
-                     _next_q_body("3100", ielts="剑16 Test 1 Part 2", qname="Test 1 Part 2", cat="listen")),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/read/4219.html.json?questionCode=4219.html",
+                    _next_q_body("4219", ielts="剑16  Test 1 Passage 3", qname="Test 1 Passage 3", cat="read"),
+                ),
+                {"type": "pushState", "url": "/ielts/read/4219.html", "html": page_html},
+                *_sel_dom("monuments", blk, "html_json_route"),
+                _req(
+                    "fetch",
+                    "/_next/data/read-2026/ielts/listen/answer.json?id=3100",
+                    _next_q_body("3100", ielts="剑16 Test 1 Part 2", qname="Test 1 Part 2", cat="listen"),
+                ),
                 {
                     "type": "pushState",
                     "url": "/ielts/listen/answer/?id=3100",
                     "html": page_html,
-                }, *_sel_dom("monuments", blk, "build_id_with_read"),
-                _req("fetch", "/_next/data/build2026/ielts/write/report/index.json?reportId=55",
-                     _next_q_body(ielts="剑16 Test 1 Task 2", qname="Test 1 Task 2", cat="write")),
+                },
+                *_sel_dom("monuments", blk, "build_id_with_read"),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/write/report/index.json?reportId=55",
+                    _next_q_body(ielts="剑16 Test 1 Task 2", qname="Test 1 Task 2", cat="write"),
+                ),
                 {
                     "type": "pushState",
                     "url": "/ielts/write/report/?reportId=55",
                     "html": page_html,
-                }, *_sel_dom("monuments", blk, "write_report_index"),
-                _req("fetch", "/_next/data/build2026/ielts/read/ABC123.json",
-                     {"pageProps": {"data": {"question": {
-                         "id": "ABC123",
-                         "ieltsName": "剑17 Test 2 Passage 1",
-                         "questionName": "Test 2 Passage 1",
-                         "category": "read",
-                     }}}}),
+                },
+                *_sel_dom("monuments", blk, "write_report_index"),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/read/ABC123.json",
+                    {
+                        "pageProps": {
+                            "data": {
+                                "question": {
+                                    "id": "ABC123",
+                                    "ieltsName": "剑17 Test 2 Passage 1",
+                                    "questionName": "Test 2 Passage 1",
+                                    "category": "read",
+                                }
+                            }
+                        }
+                    },
+                ),
                 {
                     "type": "pushState",
                     "url": "/ielts/read/answer/?id=ABC123",
                     "html": page_html,
-                }, *_sel_dom("monuments", blk, "case_normalized_pp_data"),
+                },
+                *_sel_dom("monuments", blk, "case_normalized_pp_data"),
             ],
         )
         sr = out["selectionResults"]
@@ -1014,9 +1322,13 @@ class TestSelectionContextExtraction:
         assert sr["case_normalized_pp_data"]["source_test"] == "剑17 Test 2 Passage 1"
 
         ssr_out = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/read/4219.html", html=page_html,
-            next_data={"page": "/ielts/read/[questionCode]", "query": {"questionCode": "4219.html"},
-                       "props": _next_q_body("4219", ielts="剑16 Test 1 Passage 3", qname="Test 1 Passage 3")},
+            page_url="https://liuxue.koolearn.com/ielts/read/4219.html",
+            html=page_html,
+            next_data={
+                "page": "/ielts/read/[questionCode]",
+                "query": {"questionCode": "4219.html"},
+                "props": _next_q_body("4219", ielts="剑16 Test 1 Passage 3", qname="Test 1 Passage 3"),
+            },
             actions=_sel_dom("monuments", blk, "ssr_html_question_code"),
         )
         assert ssr_out["selectionResults"]["ssr_html_question_code"]["source_test"] == "剑16 Test 1 Passage 3"
@@ -1025,29 +1337,40 @@ class TestSelectionContextExtraction:
         blk = "A The pyramids are the most famous monuments of ancient Egypt."
         page_html = _html(SEO_TITLE, f"<p>{blk}</p>")
         out = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/read/result/?labelId=1097&test=88991", html=page_html,
+            page_url="https://liuxue.koolearn.com/ielts/read/result/?labelId=1097&test=88991",
+            html=page_html,
             actions=[
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?testResultId=88991&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "ieltsName": "剑16 Test 1 Passage 1",
-                             "questionName": "Test 1 Passage 1",
-                             "category": "read",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?testResultId=88991&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "ieltsName": "剑16 Test 1 Passage 1",
+                                "questionName": "Test 1 Passage 1",
+                                "category": "read",
+                            }
+                        },
+                    },
+                ),
                 *_sel_dom("monuments", blk, "result_88991"),
                 {"type": "pushState", "url": "/ielts/read/result/?labelId=1097&test=88992", "html": page_html},
                 *_sel_dom("monuments", blk, "result_88992_before_data"),
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?testResultId=88992&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "ieltsName": "剑16 Test 1 Passage 2",
-                             "questionName": "Test 1 Passage 2",
-                             "category": "read",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?testResultId=88992&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "ieltsName": "剑16 Test 1 Passage 2",
+                                "questionName": "Test 1 Passage 2",
+                                "category": "read",
+                            }
+                        },
+                    },
+                ),
                 *_sel_dom("monuments", blk, "result_88992_after_data"),
             ],
         )
@@ -1063,15 +1386,20 @@ class TestSelectionContextExtraction:
             html=_html(SEO_TITLE, f"<p>{blk}</p>"),
             actions=[
                 _tree_xhr("labelId=1097"),
-                _req("xhr", "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--app_c16_yd_t1_p2",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "questionName": "Test 1 Passage 2",
-                             "serialNumber": "ielts--app_c16_yd_t1_p2",
-                             "category": "read",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--app_c16_yd_t1_p2",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "questionName": "Test 1 Passage 2",
+                                "serialNumber": "ielts--app_c16_yd_t1_p2",
+                                "category": "read",
+                            }
+                        },
+                    },
+                ),
                 *_sel_dom("monuments", blk, "after_get_question_by_code"),
             ],
         )
@@ -1082,21 +1410,27 @@ class TestSelectionContextExtraction:
         page_html = _html(SEO_TITLE, f"<p>{blk}</p>")
 
         for url, nd in [
-            ("https://liuxue.koolearn.com/ielts/read/result/?test=88991",
-             {
-                 "page": "/ielts/read/result",
-                 "query": {"test": "88991"},
-                 "props": _next_q_body(ielts="剑16 Test 1 Passage 1", qname="Test 1 Passage 1"),
-             }),
-            ("https://liuxue.koolearn.com/ielts/read/4217.html",
-             {
-                 "page": "/ielts/read/[questionCode]",
-                 "query": {"questionCode": "4217.html"},
-                 "props": _next_q_body("4217", ielts="剑16 Test 1 Passage 1"),
-             }),
+            (
+                "https://liuxue.koolearn.com/ielts/read/result/?test=88991",
+                {
+                    "page": "/ielts/read/result",
+                    "query": {"test": "88991"},
+                    "props": _next_q_body(ielts="剑16 Test 1 Passage 1", qname="Test 1 Passage 1"),
+                },
+            ),
+            (
+                "https://liuxue.koolearn.com/ielts/read/4217.html",
+                {
+                    "page": "/ielts/read/[questionCode]",
+                    "query": {"questionCode": "4217.html"},
+                    "props": _next_q_body("4217", ielts="剑16 Test 1 Passage 1"),
+                },
+            ),
         ]:
             res = _run_timeline(
-                page_url=url, html=page_html, next_data=nd,
+                page_url=url,
+                html=page_html,
+                next_data=nd,
                 actions=[
                     {"type": "pushState", "url": "/ielts/read/result/?test=88992", "html": page_html},
                     *_sel_dom("monuments", blk, "r"),
@@ -1105,36 +1439,65 @@ class TestSelectionContextExtraction:
             assert res["selectionResults"]["r"]["source_test"] == ""
 
         iso = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097&source=order", html=page_html,
+            page_url="https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097&source=order",
+            html=page_html,
             actions=[
-                _req("fetch", "/_next/data/build2026/ielts/read/answer.json?id=4218&label=1097&source=order",
-                     _next_q_body("4218", qname="Test 1 Passage 2", cat="read", serial="ielts--app_c16_yd_t1_p2")),
+                _req(
+                    "fetch",
+                    "/_next/data/build2026/ielts/read/answer.json?id=4218&label=1097&source=order",
+                    _next_q_body("4218", qname="Test 1 Passage 2", cat="read", serial="ielts--app_c16_yd_t1_p2"),
+                ),
                 _tree_xhr("questionCode=ielts--app_c16_yd_t1_p2"),
                 _tree_xhr("questionCode=ielts--app_c15_yd_t1_p1", "剑15"),
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?id=4218&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {"id": "4218", "questionName": "Passage 2", "serialNumber": "ielts--app_c16_yd_t1_p2"}},
-                     }),
-                *(_req("fetch", f"/_next/data/build2026/ielts/read/answer.json?id={pid}&label=1999",
-                       _next_q_body(str(pid), ielts=f"剑19 Test 1 Passage {pid}", cat="read")) for pid in range(9001, 9031)),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?id=4218&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": "4218",
+                                "questionName": "Passage 2",
+                                "serialNumber": "ielts--app_c16_yd_t1_p2",
+                            }
+                        },
+                    },
+                ),
+                *(
+                    _req(
+                        "fetch",
+                        f"/_next/data/build2026/ielts/read/answer.json?id={pid}&label=1999",
+                        _next_q_body(str(pid), ielts=f"剑19 Test 1 Passage {pid}", cat="read"),
+                    )
+                    for pid in range(9001, 9031)
+                ),
                 *_sel_dom("monuments", blk, "p2_after_conflict_and_lru"),
-                _req("fetch", "/chuguoapi/ielts/label/getIeltsTreeName", {"code": 0, "data": {"ieltsTreeName": "剑16"}}, deferBody=True),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/label/getIeltsTreeName",
+                    {"code": 0, "data": {"ieltsTreeName": "剑16"}},
+                    deferBody=True,
+                ),
                 {"type": "pushState", "url": "/ielts/read/answer/?id=5100&label=1200&source=order", "html": page_html},
                 {"type": "resolveDeferredFetches"},
                 _tree_xhr("labelId=1097"),
                 *_sel_dom("monuments", blk, "book17_isolated"),
                 {"type": "pushState", "url": "/ielts/listen/result/?test=9981", "html": page_html},
-                _req("xhr", "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
-                     {
-                         "code": 0,
-                         "data": {"questionInfo": {
-                             "id": "4217",
-                             "ieltsName": "剑16 Test 1 Passage 1",
-                             "category": "read",
-                             "serialNumber": "ielts--app_c16_yd_t1_p1",
-                         }},
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/question/getQuestionData?id=4217&labelId=1097",
+                    {
+                        "code": 0,
+                        "data": {
+                            "questionInfo": {
+                                "id": "4217",
+                                "ieltsName": "剑16 Test 1 Passage 1",
+                                "category": "read",
+                                "serialNumber": "ielts--app_c16_yd_t1_p1",
+                            }
+                        },
+                    },
+                ),
                 *_sel_dom("monuments", blk, "listening_isolated_from_reading"),
             ],
         )
@@ -1147,7 +1510,10 @@ class TestSelectionContextExtraction:
         blk = "A The pyramids are the most famous monuments of ancient Egypt."
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/read/4218.html",
-            html=_html("剑16 Test 1 Passage 2答案及解析_雅思阅读练习「新东方」", f"<h1>The Step Pyramid of Djoser</h1><h2>Questions 1-7</h2><p>{blk}</p>"),
+            html=_html(
+                "剑16 Test 1 Passage 2答案及解析_雅思阅读练习「新东方」",
+                f"<h1>The Step Pyramid of Djoser</h1><h2>Questions 1-7</h2><p>{blk}</p>",
+            ),
             actions=_sel_dom("monuments", blk, "clean_page_title_wins"),
         )
         assert out["selectionResults"]["clean_page_title_wins"]["source_test"] == "剑16 Test 1 Passage 2"
@@ -1156,13 +1522,18 @@ class TestSelectionContextExtraction:
         blk = "Happiness could be achieved by leading a virtuous life."
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=4203",
-            html=_html("剑16 Test 1 Part 4", f"<p>{blk}</p>"), page_title="剑16 Test 1 Part 4",
-            enable_selection_handlers=True, pure_mode=True,
+            html=_html("剑16 Test 1 Part 4", f"<p>{blk}</p>"),
+            page_title="剑16 Test 1 Part 4",
+            enable_selection_handlers=True,
+            pure_mode=True,
             actions=[
                 {"type": "setSelection", "selectedText": "virtuous", "blockText": blk},
                 {"type": "dispatchDocEvent", "event": {"type": "mouseup", "button": 0}},
                 {"type": "advance", "ms": 200},
-                {"type": "dispatchDocEvent", "event": {"type": "keydown", "key": "s", "metaKey": True, "ctrlKey": False, "altKey": False}},
+                {
+                    "type": "dispatchDocEvent",
+                    "event": {"type": "keydown", "key": "s", "metaKey": True, "ctrlKey": False, "altKey": False},
+                },
             ],
         )
         events = out["selectionEvents"]
@@ -1176,7 +1547,11 @@ class TestSelectionContextExtraction:
         out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/write/answer/?id=4191",
             html=_html("剑16 C16-T1-T1答案及解析_雅思写作练习「新东方」", f"<p>{blk}</p>"),
-            next_data={"props": {"pageProps": {"questionInfo": {"id": "4191", "ieltsTreeName": "剑16", "questionName": "C16-T1-T1"}}}},
+            next_data={
+                "props": {
+                    "pageProps": {"questionInfo": {"id": "4191", "ieltsTreeName": "剑16", "questionName": "C16-T1-T1"}}
+                }
+            },
             actions=_sel_dom("households", blk, "writing_task1"),
         )
         clip = out["selectionResults"]["writing_task1"]
@@ -1185,11 +1560,16 @@ class TestSelectionContextExtraction:
     def test_end_to_result_reuses_exact_result_id_cache_without_second_xhr_and_isolates_passages(self) -> None:
         mk_q = lambda qid, name, txt: {
             "code": 0,
-            "data": {"questionInfo": {"id": qid, "ieltsName": name, "questionType": "read", "stem": f"<p>{txt * 10}</p>"}},
+            "data": {
+                "questionInfo": {"id": qid, "ieltsName": name, "questionType": "read", "stem": f"<p>{txt * 10}</p>"}
+            },
         }
         mk_r = lambda rid, code, ans: {
             "code": 0,
-            "data": {"testResultId": rid, "testResultProcessVos": [{"childQuestionCode": code, "userAnswer": [ans], "userResults": ["1"]}]},
+            "data": {
+                "testResultId": rid,
+                "testResultProcessVos": [{"childQuestionCode": code, "userAnswer": [ans], "userResults": ["1"]}],
+            },
         }
 
         out = _run_timeline(
@@ -1216,7 +1596,8 @@ class TestSelectionContextExtraction:
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001011",
                     mk_r(90001011, "c16_t2_p1_q1", "TRUE"),
                 ),
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_p1_result"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_p1_result"},
                 {
                     "type": "pushState",
                     "url": "/ielts/read/answer/?id=4221&source=order",
@@ -1237,28 +1618,34 @@ class TestSelectionContextExtraction:
                     "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001012",
                     mk_r(90001012, "c16_t2_p2_q14", "D"),
                 ),
-                {"type": "advance", "ms": 3000}, {"type": "checkpoint", "name": "after_p2_end"},
+                {"type": "advance", "ms": 3000},
+                {"type": "checkpoint", "name": "after_p2_end"},
                 {
                     "type": "pushState",
                     "url": "/ielts/read/result/?id=4221&test=90001012&source=order",
                     "html": _html("答题结果", "<div>Result P2</div>"),
                 },
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_p2_result_cached_reuse"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_p2_result_cached_reuse"},
                 {
                     "type": "pushState",
                     "url": "/ielts/read/result/?id=4222&test=90001003&source=order",
                     "html": _html("加载中", "<div>Loading P3</div>"),
                 },
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "p3_before_own_result"},
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "p3_before_own_result"},
             ],
         )
         cp = out["checkpoints"]
-        assert [cp[k]["messageCount"] for k in (
-            "after_p1_result",
-            "after_p2_end",
-            "after_p2_result_cached_reuse",
-            "p3_before_own_result",
-        )] == [1, 1, 2, 2]
+        assert [
+            cp[k]["messageCount"]
+            for k in (
+                "after_p1_result",
+                "after_p2_end",
+                "after_p2_result_cached_reuse",
+                "p3_before_own_result",
+            )
+        ] == [1, 1, 2, 2]
         p1_fp, _ = _extract_auto_capture_parts(out["autoCaptureMessages"][0])
         p2_fp, p2_payload = _extract_auto_capture_parts(out["autoCaptureMessages"][1])
         assert p1_fp == "koolearn:reading:result:90001011"
@@ -1269,20 +1656,23 @@ class TestSelectionContextExtraction:
         assert any("getQuestionData?id=4221" in u for u in p2_urls)
 
         mock_out = _run_timeline(
-            page_url="https://liuxue.koolearn.com/ielts/newmock/result/?test=55099", html=_html("模考总报告", "<div>Summary Hub</div>"),
+            page_url="https://liuxue.koolearn.com/ielts/newmock/result/?test=55099",
+            html=_html("模考总报告", "<div>Summary Hub</div>"),
             actions=[
                 _req(
                     "fetch",
                     "/chuguoapi/ielts/mock/getMockReport?testResultId=55099",
                     {"code": 0, "data": {"testResultId": 55099, "labelName": "剑16 模考2"}},
                 ),
-                {"type": "advance", "ms": 2500}, {"type": "checkpoint", "name": "on_hub"},
+                {"type": "advance", "ms": 2500},
+                {"type": "checkpoint", "name": "on_hub"},
                 {
                     "type": "pushState",
                     "url": "/ielts/newmock/analysis/read/?test=55099",
                     "html": _html("剑16 模考2 阅读解析", "<div>Mock Read</div>"),
                 },
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "on_analysis_reused"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "on_analysis_reused"},
             ],
         )
         assert mock_out["checkpoints"]["on_hub"]["messageCount"] == 0
@@ -1306,9 +1696,7 @@ class TestSelectionContextExtraction:
                                 "ieltsName": "剑16 Test 2 Passage 3",
                                 "questionType": "read",
                                 "stem": (
-                                    "<p>"
-                                    + ("Designing Resilient Civic Plazas synthetic passage text. " * 10)
-                                    + "</p>"
+                                    "<p>" + ("Designing Resilient Civic Plazas synthetic passage text. " * 10) + "</p>"
                                 ),
                             }
                         },
@@ -1319,22 +1707,30 @@ class TestSelectionContextExtraction:
                     "url": "/ielts/read/end/?id=4222&test=90001003&source=order",
                     "html": _html("答题结果", "<div>End P3</div>"),
                 },
-                _req("xhr", "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001003",
-                     {
-                         "code": 0,
-                         "data": {
-                             "testResultId": 90001003,
-                             "testResultProcessVos": [{"childQuestionCode": "c16_t2_p3_q27", "userAnswer": ["B"], "userResults": ["1"]}],
-                         },
-                     }),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001003",
+                    {
+                        "code": 0,
+                        "data": {
+                            "testResultId": 90001003,
+                            "testResultProcessVos": [
+                                {"childQuestionCode": "c16_t2_p3_q27", "userAnswer": ["B"], "userResults": ["1"]}
+                            ],
+                        },
+                    },
+                ),
                 {"type": "syncRouteFromHost", "url": target_url, "name": "pre_commit_guard"},
-                {"type": "advance", "ms": 1500}, {"type": "checkpoint", "name": "still_on_end"},
+                {"type": "advance", "ms": 1500},
+                {"type": "checkpoint", "name": "still_on_end"},
                 {"type": "bypassPushState", "url": target_url, "html": _html("答题结果", "<div>Result P3</div>")},
                 {"type": "syncRouteFromHost", "url": target_url, "name": "kvo_sync"},
                 {"type": "syncRouteFromHost", "url": target_url, "name": "did_finish_idempotent"},
-                {"type": "advance", "ms": 1200}, {"type": "checkpoint", "name": "after_host_sync_capture"},
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_host_sync_capture"},
                 {"type": "syncRouteFromHost", "url": target_url, "name": "post_dispatch_idempotent"},
-                {"type": "advance", "ms": 12000}, {"type": "checkpoint", "name": "after_long_dwell"},
+                {"type": "advance", "ms": 12000},
+                {"type": "checkpoint", "name": "after_long_dwell"},
             ],
         )
         sr, cp = out["syncResults"], out["checkpoints"]
@@ -1355,8 +1751,11 @@ class TestSelectionContextExtraction:
             page_url="https://liuxue.koolearn.com/ielts/read/end/?id=4222&test=90001014&source=order",
             html=_html("答题结果", "<div>End</div>"),
             actions=[
-                _req("xhr", "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001014",
-                     {"code": 0, "data": [{"childQuestionCode": "q27", "userAnswer": ["A"], "userResults": ["1"]}]}),
+                _req(
+                    "xhr",
+                    "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001014",
+                    {"code": 0, "data": [{"childQuestionCode": "q27", "userAnswer": ["A"], "userResults": ["1"]}]},
+                ),
                 {
                     "type": "protoPushState",
                     "url": "/ielts/read/result/?id=4222&test=90001014&source=order",

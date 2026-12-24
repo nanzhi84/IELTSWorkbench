@@ -34,7 +34,6 @@ from _common import (
     STALE_APP_ENV_KEYS,
     WINDOW_PROBE_SWIFT,
     StaleBinaryError,
-    check_binary_freshness,
     collect_git_metadata,
     compile_window_probe,
     resolve_workbench_binaries,
@@ -58,23 +57,37 @@ PROC_PIDTASKINFO = 4
 _STALE_APP_ENV_KEYS: tuple[str, ...] = STALE_APP_ENV_KEYS
 _NATIVE_WINDOW_PROBE_SWIFT = WINDOW_PROBE_SWIFT
 
+
 def _mb(n_bytes: float, ndigits: int = 2) -> float:
     return round(n_bytes / (1024**2), ndigits)
+
 
 def _kb(n_bytes: float, ndigits: int = 2) -> float:
     return round(n_bytes / 1024.0, ndigits)
 
+
 def _ms(ns: float, ndigits: int = 2) -> float:
     return round(ns / 1e6, ndigits)
 
+
 def _run(
-    cmd: list[str], *, timeout: float = 10.0, cwd: Path | None = None,
-    env: dict[str, str] | None = None, input_text: str | None = None,
+    cmd: list[str],
+    *,
+    timeout: float = 10.0,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        cmd, input=input_text, cwd=str(cwd) if cwd is not None else None,
-        env=env, capture_output=True, text=True, timeout=timeout,
+        cmd,
+        input=input_text,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
     )
+
 
 def _write_text(path: Path, content: str) -> Path:
     resolved = path.expanduser().resolve()
@@ -82,37 +95,79 @@ def _write_text(path: Path, content: str) -> Path:
     resolved.write_text(content, encoding="utf-8")
     return resolved
 
+
 class MachTimebaseInfo(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
-class RusageInfoV4(ctypes.Structure):
 
+class RusageInfoV4(ctypes.Structure):
     _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [
         (name, ctypes.c_uint64)
         for name in (
-            "ri_user_time", "ri_system_time", "ri_pkg_idle_wkups", "ri_interrupt_wkups",
-            "ri_pageins", "ri_wired_size", "ri_resident_size", "ri_phys_footprint",
-            "ri_proc_start_abstime", "ri_proc_exit_abstime", "ri_child_user_time",
-            "ri_child_system_time", "ri_child_pkg_idle_wkups", "ri_child_interrupt_wkups",
-            "ri_child_pageins", "ri_child_elapsed_abstime", "ri_diskio_bytesread",
-            "ri_diskio_byteswritten", "ri_cpu_time_qos_default", "ri_cpu_time_qos_maintenance",
-            "ri_cpu_time_qos_background", "ri_cpu_time_qos_utility", "ri_cpu_time_qos_legacy",
-            "ri_cpu_time_qos_user_initiated", "ri_cpu_time_qos_user_interactive",
-            "ri_billed_system_time", "ri_serviced_system_time", "ri_logical_writes",
-            "ri_lifetime_max_phys_footprint", "ri_instructions", "ri_cycles",
-            "ri_billed_energy", "ri_serviced_energy", "ri_interval_max_phys_footprint",
+            "ri_user_time",
+            "ri_system_time",
+            "ri_pkg_idle_wkups",
+            "ri_interrupt_wkups",
+            "ri_pageins",
+            "ri_wired_size",
+            "ri_resident_size",
+            "ri_phys_footprint",
+            "ri_proc_start_abstime",
+            "ri_proc_exit_abstime",
+            "ri_child_user_time",
+            "ri_child_system_time",
+            "ri_child_pkg_idle_wkups",
+            "ri_child_interrupt_wkups",
+            "ri_child_pageins",
+            "ri_child_elapsed_abstime",
+            "ri_diskio_bytesread",
+            "ri_diskio_byteswritten",
+            "ri_cpu_time_qos_default",
+            "ri_cpu_time_qos_maintenance",
+            "ri_cpu_time_qos_background",
+            "ri_cpu_time_qos_utility",
+            "ri_cpu_time_qos_legacy",
+            "ri_cpu_time_qos_user_initiated",
+            "ri_cpu_time_qos_user_interactive",
+            "ri_billed_system_time",
+            "ri_serviced_system_time",
+            "ri_logical_writes",
+            "ri_lifetime_max_phys_footprint",
+            "ri_instructions",
+            "ri_cycles",
+            "ri_billed_energy",
+            "ri_serviced_energy",
+            "ri_interval_max_phys_footprint",
             "ri_runnable_time",
         )
     ]
 
-class ProcTaskInfo(ctypes.Structure):
 
-    _U64_FIELDS = ("pti_virtual_size", "pti_resident_size", "pti_total_user", "pti_total_system", "pti_threads_user", "pti_threads_system")
+class ProcTaskInfo(ctypes.Structure):
+    _U64_FIELDS = (
+        "pti_virtual_size",
+        "pti_resident_size",
+        "pti_total_user",
+        "pti_total_system",
+        "pti_threads_user",
+        "pti_threads_system",
+    )
     _I32_FIELDS = (
-        "pti_policy", "pti_faults", "pti_pageins", "pti_cow_faults", "pti_messages_sent", "pti_messages_received",
-        "pti_syscalls_mach", "pti_syscalls_unix", "pti_csw", "pti_threadnum", "pti_numrunning", "pti_priority",
+        "pti_policy",
+        "pti_faults",
+        "pti_pageins",
+        "pti_cow_faults",
+        "pti_messages_sent",
+        "pti_messages_received",
+        "pti_syscalls_mach",
+        "pti_syscalls_unix",
+        "pti_csw",
+        "pti_threadnum",
+        "pti_numrunning",
+        "pti_priority",
     )
     _fields_ = [*((n, ctypes.c_uint64) for n in _U64_FIELDS), *((n, ctypes.c_int32) for n in _I32_FIELDS)]
+
 
 @dataclass
 class ProcessSample:
@@ -148,8 +203,8 @@ class ProcessSample:
     def total_energy_nj(self) -> int:
         return self.billed_energy_nj + self.serviced_energy_nj
 
-class DarwinTelemetry:
 
+class DarwinTelemetry:
     def __init__(self) -> None:
         self._available = sys.platform == "darwin"
         self._lib: ctypes.CDLL | None = None
@@ -179,8 +234,11 @@ class DarwinTelemetry:
             return None
         pti = ProcTaskInfo()
         task_rc = self._lib.proc_pidinfo(
-            ctypes.c_int(pid), ctypes.c_int(PROC_PIDTASKINFO), ctypes.c_uint64(0),
-            ctypes.byref(pti), ctypes.c_int(ctypes.sizeof(pti)),
+            ctypes.c_int(pid),
+            ctypes.c_int(PROC_PIDTASKINFO),
+            ctypes.c_uint64(0),
+            ctypes.byref(pti),
+            ctypes.c_int(ctypes.sizeof(pti)),
         )
         ok_task = task_rc == ctypes.sizeof(pti)
         return ProcessSample(
@@ -245,16 +303,21 @@ class DarwinTelemetry:
         return {pid: comm for pid, _, comm in (self._ps_table() or []) if "webkit" in comm.lower()}
 
     def sample_process_group(
-        self, root_pid: int, *, preexisting_webkit_pids: set[int] | None = None,
+        self,
+        root_pid: int,
+        *,
+        preexisting_webkit_pids: set[int] | None = None,
     ) -> dict[int, tuple[str, ProcessSample]]:
         members = self.discover_process_group(root_pid)
         if preexisting_webkit_pids is not None:
             seen = {pid for pid, _ in members}
             members.extend(
-                (p, c) for p, c in self.discover_webkit_pids().items()
+                (p, c)
+                for p, c in self.discover_webkit_pids().items()
                 if p not in preexisting_webkit_pids and p not in seen
             )
         return {pid: (comm, s) for pid, comm in members if (s := self.sample_pid(pid)) is not None}
+
 
 _PREMAIN_PROBE_C = r"""
 #include <stdio.h>
@@ -278,19 +341,29 @@ static void ielts_bench_premain_probe(void) {
 }
 """
 
+
 def _compile_probe(src: Path, code: str, cmd: list[str], out: Path, timeout: float = 30.0) -> Path | None:
     src.write_text(code, encoding="utf-8")
     res = _run(cmd, timeout=timeout)
     return out if (res.returncode == 0 and out.is_file()) else None
 
+
 def compile_premain_probe_dylib(work_dir: Path) -> Path | None:
     if sys.platform != "darwin" or not Path("/usr/bin/clang").is_file():
         return None
     src, out = work_dir / "premain_probe.c", work_dir / "premain_probe.dylib"
-    return _compile_probe(src, _PREMAIN_PROBE_C, ["/usr/bin/clang", "-shared", "-fPIC", "-O2", str(src), "-o", str(out)], out, timeout=20.0)
+    return _compile_probe(
+        src,
+        _PREMAIN_PROBE_C,
+        ["/usr/bin/clang", "-shared", "-fPIC", "-O2", str(src), "-o", str(out)],
+        out,
+        timeout=20.0,
+    )
+
 
 def compile_native_window_probe(work_dir: Path) -> Path | None:
     return compile_window_probe(work_dir, filename="window_probe", timeout=30.0)
+
 
 def sha256_file(path: Path) -> str | None:
     if not path.is_file():
@@ -300,6 +373,7 @@ def sha256_file(path: Path) -> str | None:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
 
 def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
     now_utc = datetime.now(timezone.utc)
@@ -324,10 +398,18 @@ def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
         session_rows,
     )
 
-    ui_event_types = ("tab_switch", "review_select", "clip_create", "clip_recall", "drill_session", "drill_attempt", "ui_error")
+    ui_event_types = (
+        "tab_switch",
+        "review_select",
+        "clip_create",
+        "clip_recall",
+        "drill_session",
+        "drill_attempt",
+        "ui_error",
+    )
     ui_rows: list[tuple[Any, ...]] = []
     for idx in range(120 * scale):
-        is_old = (idx % 5 == 0)
+        is_old = idx % 5 == 0
         sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
         ts = _iso(now_utc - timedelta(days=(125 if is_old else idx % 20), minutes=idx % 120))
         ev = ui_event_types[idx % len(ui_event_types)]
@@ -341,11 +423,22 @@ def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
 
     audio_rows: list[tuple[Any, ...]] = []
     for idx in range(40 * scale):
-        is_old = (idx % 5 == 0)
+        is_old = idx % 5 == 0
         sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
         ts = _iso(now_utc - timedelta(days=(200 if is_old else idx % 15), minutes=idx))
         start_s = float((idx % 12) * 15)
-        audio_rows.append((sid, ts, (idx % 10) + 1, (idx % 4) + 1, start_s, start_s + 12.5, 1.0, "seek_anchor" if idx % 2 == 0 else "manual"))
+        audio_rows.append(
+            (
+                sid,
+                ts,
+                (idx % 10) + 1,
+                (idx % 4) + 1,
+                start_s,
+                start_s + 12.5,
+                1.0,
+                "seek_anchor" if idx % 2 == 0 else "manual",
+            )
+        )
     conn.executemany(
         "INSERT INTO obs_audio_play_spans (session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
@@ -355,19 +448,37 @@ def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
     outcomes = ("saved", "updated", "skipped_duplicate", "saved", "parse_error")
     capture_rows: list[tuple[Any, ...]] = []
     for idx in range(30 * scale):
-        is_old = (idx % 6 == 0)
+        is_old = idx % 6 == 0
         sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
         ts = _iso(now_utc - timedelta(days=(200 if is_old else idx % 15), minutes=idx * 2))
         outcome = outcomes[idx % len(outcomes)]
-        capture_rows.append((
-            f"bench-run-{idx + 1:04d}", sid, ts, f"https://ielts.koolearn.com/practice/result/{idx + 1}",
-            "listening_result" if idx % 2 == 0 else "reading_result", f"bench-fp-{idx + 1}", outcome,
-            12.5 + (idx % 25), 40.0 + (idx % 60), 3.2 + (idx % 10), 4096 + idx * 128,
-            "parse_empty" if outcome == "parse_error" else None,
-            "synthetic bench parse error" if outcome == "parse_error" else None,
-            None, '{"question_count":40}', '[]', 2, 4, '{}',
-            (idx % 20) + 1, "practice_logs", f"grp-{idx // 2}", "bridge_json",
-        ))
+        capture_rows.append(
+            (
+                f"bench-run-{idx + 1:04d}",
+                sid,
+                ts,
+                f"https://ielts.koolearn.com/practice/result/{idx + 1}",
+                "listening_result" if idx % 2 == 0 else "reading_result",
+                f"bench-fp-{idx + 1}",
+                outcome,
+                12.5 + (idx % 25),
+                40.0 + (idx % 60),
+                3.2 + (idx % 10),
+                4096 + idx * 128,
+                "parse_empty" if outcome == "parse_error" else None,
+                "synthetic bench parse error" if outcome == "parse_error" else None,
+                None,
+                '{"question_count":40}',
+                "[]",
+                2,
+                4,
+                "{}",
+                (idx % 20) + 1,
+                "practice_logs",
+                f"grp-{idx // 2}",
+                "bridge_json",
+            )
+        )
     conn.executemany(
         "INSERT INTO obs_capture_runs ("
         "run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome, "
@@ -390,7 +501,7 @@ def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
     )
     perf_rows: list[tuple[Any, ...]] = []
     for idx in range(160 * scale):
-        is_old = (idx % 5 == 0)
+        is_old = idx % 5 == 0
         sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
         ts = _iso(now_utc - timedelta(days=(125 if is_old else idx % 20), seconds=idx * 17))
         kind, metric, base_val, unit = perf_specs[idx % len(perf_specs)]
@@ -402,12 +513,18 @@ def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
         perf_rows,
     )
 
+
 def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool = False) -> dict[str, int]:
     scale = max(1, int(scale))
     for p in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
         p.unlink(missing_ok=True)
 
-    res = _run([sys.executable, str(INIT_DB_SCRIPT)], env={**os.environ, "IELTS_DB_PATH": str(db_path)}, cwd=REPO_ROOT, timeout=30)
+    res = _run(
+        [sys.executable, str(INIT_DB_SCRIPT)],
+        env={**os.environ, "IELTS_DB_PATH": str(db_path)},
+        cwd=REPO_ROOT,
+        timeout=30,
+    )
     if res.returncode != 0:
         raise RuntimeError(f"init_db.py failed (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
 
@@ -417,58 +534,78 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
         "Overall, adoption of refrigerators and vacuum cleaners rose rapidly while domestic chores declined sharply. "
         "In 1920, washing machines stood at 40 percent before climbing steadily to 75 percent by 2019."
     )
-    writing_review_json = json.dumps({
-        "overall_verdict": "Clear overview with accurate trend comparisons.",
-        "criteria": [
-            {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
-            {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
-            {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
-            {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
-        ],
-        "paragraphs": [
+    writing_review_json = json.dumps(
+        {
+            "overall_verdict": "Clear overview with accurate trend comparisons.",
+            "criteria": [
+                {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
+                {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
+                {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
+                {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
+            ],
+            "paragraphs": [
+                {
+                    "index": 1,
+                    "role": "overview",
+                    "original": writing_essay,
+                    "diagnosis": "Replace informal phrasing with precise academic collocations.",
+                    "inline_fixes": [],
+                    "revised": writing_essay,
+                    "upgraded": "The charts illustrate clear long-term gains in household appliance ownership alongside falling domestic workload.",
+                    "upgrade_highlights": ["long-term gains", "falling domestic workload"],
+                }
+            ],
+            "model_essay": [
+                "The two line graphs compare the proportion of households owning three electrical appliances."
+            ],
+            "clippable_phrases": [],
+            "next_rules": [{"title": "Check agreement", "detail": "Verify subject-verb agreement in complex clauses."}],
+        },
+        ensure_ascii=False,
+    )
+    speaking_review_json = json.dumps(
+        {
+            "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
+            "criteria": [
+                {"code": "FC", "score": 6.5, "summary": "Steady flow with minor hesitation."},
+                {"code": "LR", "score": 6.5, "summary": "Effective everyday topic vocabulary."},
+                {"code": "GRA", "score": 6.0, "summary": "Mostly accurate simple and compound structures."},
+                {"code": "P", "score": 6.5, "summary": "Generally clear stress and rhythm."},
+            ],
+            "next_rules": [{"title": "Upgrade collocations", "detail": "Use consolidated academic phrases in Part 3."}],
+        },
+        ensure_ascii=False,
+    )
+    speaking_turn_analysis_json = json.dumps(
+        {
+            "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
+            "inline_fixes": [],
+            "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
+            "upgrade_highlights": ["consolidated revision notes"],
+            "clippable_phrases": [],
+        },
+        ensure_ascii=False,
+    )
+    sample_blocks = json.dumps(
+        [
             {
-                "index": 1,
-                "role": "overview",
-                "original": writing_essay,
-                "diagnosis": "Replace informal phrasing with precise academic collocations.",
-                "inline_fixes": [],
-                "revised": writing_essay,
-                "upgraded": "The charts illustrate clear long-term gains in household appliance ownership alongside falling domestic workload.",
-                "upgrade_highlights": ["long-term gains", "falling domestic workload"],
+                "id": f"p{b}",
+                "label": chr(64 + b),
+                "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks, commuter habits, and municipal energy conservation across metropolitan regions.",
+            }
+            for b in range(1, 6)
+        ],
+        ensure_ascii=False,
+    )
+    sample_groups = json.dumps(
+        [
+            {
+                "index": 0,
+                "title": "Questions 1–10",
+                "instructions": "Complete the notes below. Write ONE WORD ONLY.",
+                "question_numbers": list(range(1, 11)),
             }
         ],
-        "model_essay": [
-            "The two line graphs compare the proportion of households owning three electrical appliances."
-        ],
-        "clippable_phrases": [],
-        "next_rules": [{"title": "Check agreement", "detail": "Verify subject-verb agreement in complex clauses."}],
-    }, ensure_ascii=False)
-    speaking_review_json = json.dumps({
-        "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
-        "criteria": [
-            {"code": "FC", "score": 6.5, "summary": "Steady flow with minor hesitation."},
-            {"code": "LR", "score": 6.5, "summary": "Effective everyday topic vocabulary."},
-            {"code": "GRA", "score": 6.0, "summary": "Mostly accurate simple and compound structures."},
-            {"code": "P", "score": 6.5, "summary": "Generally clear stress and rhythm."},
-        ],
-        "next_rules": [{"title": "Upgrade collocations", "detail": "Use consolidated academic phrases in Part 3."}],
-    }, ensure_ascii=False)
-    speaking_turn_analysis_json = json.dumps({
-        "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
-        "inline_fixes": [],
-        "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
-        "upgrade_highlights": ["consolidated revision notes"],
-        "clippable_phrases": [],
-    }, ensure_ascii=False)
-    sample_blocks = json.dumps([
-        {
-            "id": f"p{b}", "label": chr(64 + b),
-            "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks, commuter habits, and municipal energy conservation across metropolitan regions.",
-        }
-        for b in range(1, 6)
-    ], ensure_ascii=False)
-    sample_groups = json.dumps(
-        [{"index": 0, "title": "Questions 1–10", "instructions": "Complete the notes below. Write ONE WORD ONLY.", "question_numbers": list(range(1, 11))}],
         ensure_ascii=False,
     )
 
@@ -476,7 +613,12 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
         return f"2026-{((idx - 1) // 28) % 12 + 1:02d}-{(idx - 1) % 28 + 1:02d}"
 
     with closing(sqlite3.connect(str(db_path), timeout=10.0)) as conn:
-        for pragma in ("PRAGMA foreign_keys = ON;", "PRAGMA busy_timeout = 5000;", "PRAGMA synchronous = OFF;", "PRAGMA journal_mode = WAL;"):
+        for pragma in (
+            "PRAGMA foreign_keys = ON;",
+            "PRAGMA busy_timeout = 5000;",
+            "PRAGMA synchronous = OFF;",
+            "PRAGMA journal_mode = WAL;",
+        ):
             conn.execute(pragma)
 
         w_sub_sql = (
@@ -490,7 +632,19 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
             canon_name = f"剑{book} Test {test_no} Task {task_num}"
             test_name = canon_name if idx % 3 != 0 else f"剑{book} C{book}-T{test_no}-T{task_num}"
             band, fp = 6.0 + (idx % 3) * 0.5, f"bench-writing-{idx}"
-            conn.execute(w_sub_sql, (_date(idx), f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), band, writing_review_json, fp))
+            conn.execute(
+                w_sub_sql,
+                (
+                    _date(idx),
+                    f"task{task_num}",
+                    test_name,
+                    writing_essay,
+                    186 + (idx % 60),
+                    band,
+                    writing_review_json,
+                    fp,
+                ),
+            )
 
         turn_rows: list[tuple[Any, ...]] = []
         s_sess_sql = (
@@ -499,10 +653,14 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
         )
         for idx in range(1, 10 * scale + 1):
             band, topic = 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
-            sess_id = int(conn.execute(s_sess_sql, (_date(idx), topic, band, band, band, speaking_review_json)).lastrowid)
+            sess_id = int(
+                conn.execute(s_sess_sql, (_date(idx), topic, band, band, band, speaking_review_json)).lastrowid
+            )
             turn_rows.extend(
                 (
-                    sess_id, part, f"Part {part} prompt for session {idx}",
+                    sess_id,
+                    part,
+                    f"Part {part} prompt for session {idx}",
                     f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
                     speaking_turn_analysis_json,
                 )
@@ -524,19 +682,35 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
             skill, skill_idx, n_parts = ("listening", idx, 4) if is_l else ("reading", idx - half, 3)
             book, test_no, part_no = 15 + (skill_idx % 5), (skill_idx % 4) + 1, (skill_idx % n_parts) + 1
             test_name = f"剑{book} Test {test_no} {'Part' if is_l else 'Passage'} {part_no}"
-            log_id = int(conn.execute(obj_log_sql, (_date(idx), skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"bench-{skill}-{idx}")).lastrowid)
+            log_id = int(
+                conn.execute(
+                    obj_log_sql,
+                    (_date(idx), skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"bench-{skill}-{idx}"),
+                ).lastrowid
+            )
             if skill_idx <= 20 * scale and idx % 2 == 1:
                 material_rows.append((log_id, part_no, f"Material Title for {test_name}", sample_blocks, sample_groups))
             for q in range(1, 51):
                 ok = 1 if q % 4 != 0 else 0
                 err = "" if ok else error_types[(idx + q) % len(error_types)]
-                question_rows.append((
-                    log_id, q, ((q - 1) % n_parts) + 1, "gap_fill" if q % 2 == 0 else "mcq",
-                    f"Question {q} stem regarding sustainable urban transit policy.",
-                    f"ans{q}" if ok else f"wrong{q}", f"ans{q}", ok, 1 if (ok and q % 11 == 0) else 0,
-                    err, err, "" if ok else f"Missed key paraphrase near item {q}.",
-                    0, '{"block_id":"p1","quote":"sustainable urban transit networks"}',
-                ))
+                question_rows.append(
+                    (
+                        log_id,
+                        q,
+                        ((q - 1) % n_parts) + 1,
+                        "gap_fill" if q % 2 == 0 else "mcq",
+                        f"Question {q} stem regarding sustainable urban transit policy.",
+                        f"ans{q}" if ok else f"wrong{q}",
+                        f"ans{q}",
+                        ok,
+                        1 if (ok and q % 11 == 0) else 0,
+                        err,
+                        err,
+                        "" if ok else f"Missed key paraphrase near item {q}.",
+                        0,
+                        '{"block_id":"p1","quote":"sustainable urban transit networks"}',
+                    )
+                )
 
         conn.executemany(
             "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, correct_answer, "
@@ -557,18 +731,31 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
             h_start = sentence.index(term)
             if skill == "writing":
                 t_no = 1 if idx % 2 == 1 else 2
-                src_test = f"剑{book} Test {test_no} Task {t_no}" if idx % 3 != 0 else f"剑{book} C{book}-T{test_no}-T{t_no}"
+                src_test = (
+                    f"剑{book} Test {test_no} Task {t_no}" if idx % 3 != 0 else f"剑{book} C{book}-T{test_no}-T{t_no}"
+                )
             elif skill == "listening":
                 src_test = f"剑{book} Test {test_no} Part {(idx % 4) + 1}"
             elif skill == "reading":
                 src_test = f"剑{book} Test {test_no} Passage {(idx % 3) + 1}"
             else:
                 src_test = f"话题演练 #{(idx % 10) + 1} / Technology & Work"
-            clip_rows.append((
-                term, sentence, h_start, h_start + len(term),
-                f"Usage note for {term}" if idx % 3 == 0 else "", f"学术搭配 #{idx}（用于高频替换与精准表达）",
-                skill, src_test, f"https://ielts.koolearn.com/practice/{idx}", 1 if idx % 5 == 0 else 0, idx % 3, idx % 4,
-            ))
+            clip_rows.append(
+                (
+                    term,
+                    sentence,
+                    h_start,
+                    h_start + len(term),
+                    f"Usage note for {term}" if idx % 3 == 0 else "",
+                    f"学术搭配 #{idx}（用于高频替换与精准表达）",
+                    skill,
+                    src_test,
+                    f"https://ielts.koolearn.com/practice/{idx}",
+                    1 if idx % 5 == 0 else 0,
+                    idx % 3,
+                    idx % 4,
+                )
+            )
         conn.executemany(
             "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, "
             "note, meaning, skill, source_test, source_url, is_mastered, recall_streak, priority) "
@@ -583,15 +770,25 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         conn.execute("PRAGMA synchronous = NORMAL;")
         tables: tuple[str, ...] = (
-            "practice_logs", "question_items", "practice_materials", "writing_submissions",
-            "speaking_sessions", "speaking_turns", "study_clips",
+            "practice_logs",
+            "question_items",
+            "practice_materials",
+            "writing_submissions",
+            "speaking_sessions",
+            "speaking_turns",
+            "study_clips",
         )
         if seed_obs:
             tables = (
                 *tables,
-                "obs_sessions", "obs_ui_events", "obs_audio_play_spans", "obs_capture_runs", "obs_perf_samples",
+                "obs_sessions",
+                "obs_ui_events",
+                "obs_audio_play_spans",
+                "obs_capture_runs",
+                "obs_perf_samples",
             )
         return {t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0]) for t in tables}
+
 
 def resolve_binaries(
     *,
@@ -610,22 +807,29 @@ def resolve_binaries(
         allow_stale=allow_stale,
     )
 
+
 def build_products(config: str) -> dict[str, Any]:
     effective = "release" if config in ("auto", "release") else "debug"
     t0 = time.monotonic()
     steps = (
         [
             (["/bin/bash", str(BUILD_APP_SCRIPT), "--release"], "Release app build"),
-            (["swift", "build", "-c", "release", "--package-path", str(APP_DIR), "--product", "ielts-cli"], "Release ielts-cli build"),
+            (
+                ["swift", "build", "-c", "release", "--package-path", str(APP_DIR), "--product", "ielts-cli"],
+                "Release ielts-cli build",
+            ),
         ]
         if effective == "release"
-        else [(["swift", "build", "--package-path", str(APP_DIR), "-Xswiftc", "-warnings-as-errors"], "Debug swift build")]
+        else [
+            (["swift", "build", "--package-path", str(APP_DIR), "-Xswiftc", "-warnings-as-errors"], "Debug swift build")
+        ]
     )
     for cmd, label in steps:
         res = _run(cmd, cwd=REPO_ROOT, timeout=300)
         if res.returncode != 0:
             raise RuntimeError(f"{label} failed:\n{res.stdout}\n{res.stderr}")
     return {"built_config": effective, "build_elapsed_s": round(time.monotonic() - t0, 2)}
+
 
 def parse_dyld_statistics(stderr_text: str) -> dict[str, float] | None:
     if not stderr_text:
@@ -651,23 +855,34 @@ def parse_dyld_statistics(stderr_text: str) -> dict[str, float] | None:
             out["source_constructor_probe"] = 1.0
     return out or None
 
+
 def parse_sample_output(sample_text: str) -> dict[str, Any]:
     empty = {
-        "parsed": False, "total_main_samples": 0, "idle_samples": 0,
-        "active_samples": 0, "main_thread_active_pct": None, "top_active_symbols": [],
+        "parsed": False,
+        "total_main_samples": 0,
+        "idle_samples": 0,
+        "active_samples": 0,
+        "main_thread_active_pct": None,
+        "top_active_symbols": [],
     }
     lines = sample_text.splitlines()
     main_start, main_end, total_main_samples = -1, len(lines), 0
 
     for idx, line in enumerate(lines):
-        if main_start == -1 and re.search(r"Thread_\d+(?::\s*Main Thread\b|\s+DispatchQueue_1:\s*com\.apple\.main-thread\b)", line):
+        if main_start == -1 and re.search(
+            r"Thread_\d+(?::\s*Main Thread\b|\s+DispatchQueue_1:\s*com\.apple\.main-thread\b)", line
+        ):
             main_start = idx
             if m_hdr := re.match(r"^\s*(\d+)\s+Thread_\d+", line):
                 total_main_samples = int(m_hdr.group(1))
             continue
-        if main_start != -1 and idx > main_start and (
-            re.match(r"^\s*(?:\d+\s+)?Thread_\d+", line)
-            or line.startswith(("Total number in stack", "Sort by top of stack", "Binary Images:"))
+        if (
+            main_start != -1
+            and idx > main_start
+            and (
+                re.match(r"^\s*(?:\d+\s+)?Thread_\d+", line)
+                or line.startswith(("Total number in stack", "Sort by top of stack", "Binary Images:"))
+            )
         ):
             main_end = idx
             break
@@ -687,8 +902,13 @@ def parse_sample_output(sample_text: str) -> dict[str, Any]:
     idle_samples = 0
     leaf_counts: dict[str, int] = {}
     idle_markers = (
-        "mach_msg2_trap", "mach_msg_trap", "__CFRunLoopServiceMachPort",
-        "kevent_id", "__psynch_cvwait", "__ulock_wait", "semaphore_wait_trap",
+        "mach_msg2_trap",
+        "mach_msg_trap",
+        "__CFRunLoopServiceMachPort",
+        "kevent_id",
+        "__psynch_cvwait",
+        "__ulock_wait",
+        "semaphore_wait_trap",
     )
     app_hints = ("IELTSWorkbench", "IELTSData", "IELTSViews", "IELTSWeb", "sqlite3_", "CoreText", "NSLayoutManager")
 
@@ -703,13 +923,19 @@ def parse_sample_output(sample_text: str) -> dict[str, Any]:
             leaf_counts[clean_sym] = max(leaf_counts.get(clean_sym, 0), cnt)
 
     active_samples = max(0, total_main_samples - idle_samples)
-    top_symbols = [{"symbol": sym, "samples": cnt} for sym, cnt in sorted(leaf_counts.items(), key=lambda kv: kv[1], reverse=True)[:10]]
+    top_symbols = [
+        {"symbol": sym, "samples": cnt}
+        for sym, cnt in sorted(leaf_counts.items(), key=lambda kv: kv[1], reverse=True)[:10]
+    ]
     return {
-        "parsed": True, "total_main_samples": total_main_samples,
-        "idle_samples": idle_samples, "active_samples": active_samples,
+        "parsed": True,
+        "total_main_samples": total_main_samples,
+        "idle_samples": idle_samples,
+        "active_samples": active_samples,
         "main_thread_active_pct": round(100.0 * active_samples / float(total_main_samples), 2),
         "top_active_symbols": top_symbols,
     }
+
 
 def parse_macho_segments(binary_path: Path) -> dict[str, int]:
     res = _run(["/usr/bin/size", "-m", str(binary_path)], timeout=10)
@@ -720,6 +946,7 @@ def parse_macho_segments(binary_path: Path) -> dict[str, int]:
         for line in res.stdout.splitlines()
         if (m := re.match(r"^Segment\s+(__[A-Z0-9_]+):\s*(\d+)", line.strip()))
     }
+
 
 def directory_size_bytes(path: Path) -> int:
     if not path.exists():
@@ -737,6 +964,7 @@ def directory_size_bytes(path: Path) -> int:
                 pass
     return total
 
+
 def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
     state = "unknown"
     if window_probe_bin and window_probe_bin.is_file():
@@ -750,6 +978,7 @@ def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
         "cpu_speed_limit_pct": int(m.group(1)) if m else 100,
         "pmset_raw": pm_text[:300],
     }
+
 
 def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> dict[str, Any]:
     def _cmd_out(cmd: list[str]) -> str:
@@ -779,6 +1008,7 @@ def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> 
         "thermal_state": thermal["process_info_thermal_state"],
     }
 
+
 def percentile(values: list[float], p: float) -> float:
     if not values:
         return 0.0
@@ -786,6 +1016,7 @@ def percentile(values: list[float], p: float) -> float:
     k = (len(ordered) - 1) * (p / 100.0)
     f, c = math.floor(k), math.ceil(k)
     return ordered[int(k)] if f == c else ordered[f] * (c - k) + ordered[c] * (k - f)
+
 
 def summarize_samples(values: list[float]) -> dict[str, float]:
     if not values:
@@ -798,6 +1029,7 @@ def summarize_samples(values: list[float]) -> dict[str, float]:
         "p95": round(percentile(values, 95), 3),
         "max": round(max(values), 3),
     }
+
 
 def terminate_process(proc: subprocess.Popen[Any], timeout: float = 3.0) -> None:
     if proc.poll() is not None:
@@ -813,6 +1045,7 @@ def terminate_process(proc: subprocess.Popen[Any], timeout: float = 3.0) -> None
             pass
     except Exception:
         pass
+
 
 def _load_perf_stability_helpers() -> tuple[Any, Any, Any]:
     tests_dir = str(REPO_ROOT / "tests")
@@ -830,6 +1063,7 @@ def _load_perf_stability_helpers() -> tuple[Any, Any, Any]:
         if added and tests_dir in sys.path:
             sys.path.remove(tests_dir)
 
+
 def run_static_energy_and_io_audit(app_bundle_dir: Path | None) -> dict[str, Any]:
     find_sync_db, strip_swift, strip_js = _load_perf_stability_helpers()
     timer_hits: list[str] = []
@@ -838,7 +1072,9 @@ def run_static_energy_and_io_audit(app_bundle_dir: Path | None) -> dict[str, Any
     sync_db_hits: list[str] = []
     sync_file_hits: list[str] = []
 
-    timer_re = re.compile(r"\b(?:Timer\s*\.\s*scheduledTimer|Timer\s*\.\s*publish|DispatchSource\s*\.\s*makeTimerSource|setInterval\s*\()")
+    timer_re = re.compile(
+        r"\b(?:Timer\s*\.\s*scheduledTimer|Timer\s*\.\s*publish|DispatchSource\s*\.\s*makeTimerSource|setInterval\s*\()"
+    )
     app_nap_re = re.compile(r"\b(?:NSAppSleepDisabled|beginActivity\s*\(\s*options\s*:)")
     sync_file_io_re = re.compile(r"\b(?:Data\s*\(\s*contentsOf\s*:|NSImage\s*\(\s*contentsOf\s*:)")
 
@@ -886,14 +1122,21 @@ def run_static_energy_and_io_audit(app_bundle_dir: Path | None) -> dict[str, Any
         "main_thread_sync_io_total_hits": len(sync_db_hits) + len(sync_file_hits),
     }
 
+
 def _run_cli(
-    cli_bin: Path, args: list[str], *, db_path: Path,
-    stdin_text: str | None = None, extra_env: dict[str, str] | None = None, timeout: float = 90.0,
+    cli_bin: Path,
+    args: list[str],
+    *,
+    db_path: Path,
+    stdin_text: str | None = None,
+    extra_env: dict[str, str] | None = None,
+    timeout: float = 90.0,
 ) -> tuple[subprocess.CompletedProcess[str], float]:
     env = {**os.environ, "IELTS_DB_PATH": str(db_path), **(extra_env or {})}
     t0 = time.perf_counter()
     proc = _run([str(cli_bin), *args], input_text=stdin_text, env=env, cwd=REPO_ROOT, timeout=timeout)
     return proc, (time.perf_counter() - t0) * 1000.0
+
 
 def benchmark_cli_and_data(
     *,
@@ -906,7 +1149,9 @@ def benchmark_cli_and_data(
     work_dir: Path | None = None,
 ) -> dict[str, Any]:
 
-    def _measure_cli(args: list[str], trials: int, *, stdin_text: str | None = None, strict: bool = False) -> list[float]:
+    def _measure_cli(
+        args: list[str], trials: int, *, stdin_text: str | None = None, strict: bool = False
+    ) -> list[float]:
         samples: list[float] = []
         for _ in range(trials):
             proc, ms = _run_cli(cli_bin, args, db_path=db_path, stdin_text=stdin_text)
@@ -926,7 +1171,9 @@ def benchmark_cli_and_data(
     probe_proc, _ = _run_cli(cli_bin, db_stats_args, db_path=db_path, extra_env=probe_env)
     cli_dyld_stats = parse_dyld_statistics(probe_proc.stderr) if probe_proc.returncode == 0 else None
 
-    bench_proc, bench_wall_ms = _run_cli(cli_bin, ["bench", "--db", str(db_path), "--iterations", str(iterations)], db_path=db_path, timeout=120.0)
+    bench_proc, bench_wall_ms = _run_cli(
+        cli_bin, ["bench", "--db", str(db_path), "--iterations", str(iterations)], db_path=db_path, timeout=120.0
+    )
     if bench_proc.returncode != 0:
         raise RuntimeError(f"ielts-cli bench failed (rc={bench_proc.returncode}):\n{bench_proc.stderr}")
     bench_payload = json.loads(bench_proc.stdout)
@@ -945,7 +1192,9 @@ def benchmark_cli_and_data(
         "B. intransitive verb ① 认输；投降 "
         "give way intransitive verb ① 让路；倒塌"
     )
-    dict_req = json.dumps({"definition": synthetic_bilingual_def, "queried_term": "give up", "accent": "british"}, ensure_ascii=False)
+    dict_req = json.dumps(
+        {"definition": synthetic_bilingual_def, "queried_term": "give up", "accent": "british"}, ensure_ascii=False
+    )
     listening_fixture = FIXTURES_DIR / "koolearn_listening_capture.json"
     capture_parse_ms = (
         _measure_cli(["parse-capture"], feature_trials, stdin_text=listening_fixture.read_text(encoding="utf-8"))
@@ -955,21 +1204,42 @@ def benchmark_cli_and_data(
 
     feature_workloads: dict[str, Any] = {
         "clip_list_priority_filter": summarize_samples(
-            _measure_cli(["clip-list", "--db", str(db_path), "--mastered", "unmastered", "--priority", "high", "--sort", "priority_first"], feature_trials)
+            _measure_cli(
+                [
+                    "clip-list",
+                    "--db",
+                    str(db_path),
+                    "--mastered",
+                    "unmastered",
+                    "--priority",
+                    "high",
+                    "--sort",
+                    "priority_first",
+                ],
+                feature_trials,
+            )
         ),
         "review_switcher_writing": summarize_samples(
             _measure_cli(["review-switcher-inspect", "--db", str(db_path), "--segment", "writing"], feature_trials)
         ),
-        "dictionary_parse_phrasal": summarize_samples(_measure_cli(["dictionary-parse"], feature_trials, stdin_text=dict_req)),
+        "dictionary_parse_phrasal": summarize_samples(
+            _measure_cli(["dictionary-parse"], feature_trials, stdin_text=dict_req)
+        ),
         "capture_parse_listening": summarize_samples(capture_parse_ms),
         "capture_richness_lookup": summarize_samples(
-            _measure_cli(["capture-richness"], feature_trials, stdin_text=json.dumps({"fingerprint": "bench-listening-1"}))
+            _measure_cli(
+                ["capture-richness"], feature_trials, stdin_text=json.dumps({"fingerprint": "bench-listening-1"})
+            )
         ),
     }
 
     if include_obs_workloads:
-        feature_workloads["obs_slo"] = summarize_samples(_measure_cli(["obs-slo", "--db", str(db_path)], feature_trials))
-        feature_workloads["obs_summary"] = summarize_samples(_measure_cli(["obs-summary", "--db", str(db_path)], feature_trials))
+        feature_workloads["obs_slo"] = summarize_samples(
+            _measure_cli(["obs-slo", "--db", str(db_path)], feature_trials)
+        )
+        feature_workloads["obs_summary"] = summarize_samples(
+            _measure_cli(["obs-summary", "--db", str(db_path)], feature_trials)
+        )
         prune_samples: list[float] = []
         prune_root = work_dir if work_dir is not None else db_path.parent
         for idx in range(feature_trials):
@@ -992,6 +1262,7 @@ def benchmark_cli_and_data(
         "feature_workloads_ms": feature_workloads,
     }
 
+
 def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dict[str, Any]:
     write_db = work_dir / "wal_write_bench.db"
     shutil.copy2(source_scaled_db, write_db)
@@ -1006,8 +1277,12 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
     )
     with closing(sqlite3.connect(str(write_db), timeout=10.0)) as conn:
         for pragma in (
-            "PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;", "PRAGMA foreign_keys = ON;",
-            "PRAGMA temp_store = MEMORY;", "PRAGMA cache_size = -4096;", "PRAGMA wal_checkpoint(TRUNCATE);",
+            "PRAGMA journal_mode = WAL;",
+            "PRAGMA synchronous = NORMAL;",
+            "PRAGMA foreign_keys = ON;",
+            "PRAGMA temp_store = MEMORY;",
+            "PRAGMA cache_size = -4096;",
+            "PRAGMA wal_checkpoint(TRUNCATE);",
         ):
             conn.execute(pragma)
 
@@ -1016,13 +1291,35 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
         wal_before = wal_path.stat().st_size if wal_path.is_file() else 0
 
         for i in range(5):
-            conn.execute(clip_sql, (f"warmup_term_{i}", f"warmup_term_{i} in context.", 10, "warmup", "reading", "剑16 Test 1 Passage 1", 2))
+            conn.execute(
+                clip_sql,
+                (
+                    f"warmup_term_{i}",
+                    f"warmup_term_{i} in context.",
+                    10,
+                    "warmup",
+                    "reading",
+                    "剑16 Test 1 Passage 1",
+                    2,
+                ),
+            )
             conn.commit()
 
         clip_insert_us: list[float] = []
         for i in range(40):
             t0 = time.perf_counter_ns()
-            conn.execute(clip_sql, (f"wal_clip_{i:03d}", f"wal_clip_{i:03d} sentence for disk write latency.", 12, "bench", "listening", "剑16 Test 1 Part 1", 3))
+            conn.execute(
+                clip_sql,
+                (
+                    f"wal_clip_{i:03d}",
+                    f"wal_clip_{i:03d} sentence for disk write latency.",
+                    12,
+                    "bench",
+                    "listening",
+                    "剑16 Test 1 Part 1",
+                    3,
+                ),
+            )
             conn.commit()
             clip_insert_us.append((time.perf_counter_ns() - t0) / 1000.0)
 
@@ -1059,8 +1356,10 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
             "foreign_key_ok": len(conn.execute("PRAGMA foreign_key_check;").fetchall()) == 0,
         }
 
+
 def _group_deltas(
-    group_t0: dict[int, tuple[str, ProcessSample]], group_t1: dict[int, tuple[str, ProcessSample]],
+    group_t0: dict[int, tuple[str, ProcessSample]],
+    group_t1: dict[int, tuple[str, ProcessSample]],
 ) -> tuple[float, int, int, int, int]:
     cpu_ns, wkups, energy_nj, log_w, phys_w = 0.0, 0, 0, 0, 0
     for pid, (_, s1) in group_t1.items():
@@ -1072,8 +1371,10 @@ def _group_deltas(
         phys_w += max(0, s1.diskio_bytes_written - s0.diskio_bytes_written) if s0 else s1.diskio_bytes_written
     return cpu_ns, wkups, energy_nj, log_w, phys_w
 
+
 def _parse_sample_file(path: Path, default: Any) -> Any:
     return parse_sample_output(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else default
+
 
 def _wait_bg_sampler(proc: subprocess.Popen[Any] | None) -> None:
     if proc is None:
@@ -1083,17 +1384,25 @@ def _wait_bg_sampler(proc: subprocess.Popen[Any] | None) -> None:
     except subprocess.TimeoutExpired:
         terminate_process(proc, timeout=2.0)
 
+
 def _spawn_sample_bg(pid: int, duration_s: int, out_path: Path) -> subprocess.Popen[Any] | None:
     if not Path("/usr/bin/sample").is_file():
         return None
     return subprocess.Popen(
         ["/usr/bin/sample", str(pid), str(duration_s), "1", "-file", str(out_path)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
 
+
 def _sample_idle_window(
-    proc: subprocess.Popen[Any], telemetry: DarwinTelemetry, *,
-    preexisting_webkit_pids: set[int], idle_window_s: float, sample_out_path: Path, capture_sample: bool,
+    proc: subprocess.Popen[Any],
+    telemetry: DarwinTelemetry,
+    *,
+    preexisting_webkit_pids: set[int],
+    idle_window_s: float,
+    sample_out_path: Path,
+    capture_sample: bool,
 ) -> dict[str, Any]:
     time.sleep(1.5)
     group_t0 = telemetry.sample_process_group(proc.pid, preexisting_webkit_pids=preexisting_webkit_pids)
@@ -1134,15 +1443,28 @@ def _sample_idle_window(
         "projected_24h_idle_logical_writes_mb": round((agg_log_w / dt) * 86400.0 / (1024.0**2), 3),
     }
 
+
 _QOS_FIELDS: tuple[tuple[str, str], ...] = (
-    ("user_interactive_ms", "qos_user_interactive_ns"), ("user_initiated_ms", "qos_user_initiated_ns"),
-    ("default_ms", "qos_default_ns"), ("utility_ms", "qos_utility_ns"),
-    ("background_ms", "qos_background_ns"), ("maintenance_ms", "qos_maintenance_ns"),
+    ("user_interactive_ms", "qos_user_interactive_ns"),
+    ("user_initiated_ms", "qos_user_initiated_ns"),
+    ("default_ms", "qos_default_ns"),
+    ("utility_ms", "qos_utility_ns"),
+    ("background_ms", "qos_background_ns"),
+    ("maintenance_ms", "qos_maintenance_ns"),
 )
 
+
 def benchmark_gui_launch_idle_and_sweep(
-    *, app_bin: Path, db_path: Path, work_dir: Path, telemetry: DarwinTelemetry,
-    window_probe_bin: Path | None, premain_dylib: Path | None, mode: str, skip_practice: bool, skip_leaks: bool,
+    *,
+    app_bin: Path,
+    db_path: Path,
+    work_dir: Path,
+    telemetry: DarwinTelemetry,
+    window_probe_bin: Path | None,
+    premain_dylib: Path | None,
+    mode: str,
+    skip_practice: bool,
+    skip_leaks: bool,
 ) -> dict[str, Any]:
     is_full = mode == "full"
     launch_trials = 3 if is_full else 1
@@ -1152,24 +1474,46 @@ def benchmark_gui_launch_idle_and_sweep(
     sweep_cycles = 2 if is_full else 1
     effective_skip_leaks = skip_leaks or (not is_full)
     sweep_scenes = (
-        ["dashboard", "review-listening", "review-reading", "review-writing", "review-speaking", "clips", "clips-sprint", "settings"]
+        [
+            "dashboard",
+            "review-listening",
+            "review-reading",
+            "review-writing",
+            "review-speaking",
+            "clips",
+            "clips-sprint",
+            "settings",
+        ]
         if is_full
         else ["dashboard", "review-listening", "clips", "settings"]
     )
 
     def _base_app_env(extra: dict[str, str] | None = None) -> dict[str, str]:
         env = strip_stale_app_env()
-        return {**env, "IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": "light", "IELTS_CAPTURE_SIZE": "1280x820", **(extra or {})}
+        return {
+            **env,
+            "IELTS_DB_PATH": str(db_path),
+            "IELTS_APPEARANCE": "light",
+            "IELTS_CAPTURE_SIZE": "1280x820",
+            **(extra or {}),
+        }
 
     def _spawn_app(env: dict[str, str], *, capture_output: bool = False) -> subprocess.Popen[Any]:
         stream = subprocess.PIPE if capture_output else subprocess.DEVNULL
-        return subprocess.Popen([str(app_bin)], env=env, cwd=str(REPO_ROOT), stdout=stream, stderr=stream, text=capture_output)
+        return subprocess.Popen(
+            [str(app_bin)], env=env, cwd=str(REPO_ROOT), stdout=stream, stderr=stream, text=capture_output
+        )
 
     def _wait_window(pid: int, timeout_ms: int) -> bool:
         if window_probe_bin is None:
             time.sleep(0.8)
             return True
-        return _run([str(window_probe_bin), "wait", str(pid), str(timeout_ms)], timeout=timeout_ms / 1000.0 + 3.0).returncode == 0
+        return (
+            _run(
+                [str(window_probe_bin), "wait", str(pid), str(timeout_ms)], timeout=timeout_ms / 1000.0 + 3.0
+            ).returncode
+            == 0
+        )
 
     first_window_ms, launch_cpu_ms, warm_resume_ms, warm_resume_cpu_ms = [], [], [], []
     idle_metrics: dict[str, Any] = {}
@@ -1189,8 +1533,11 @@ def benchmark_gui_launch_idle_and_sweep(
 
             if trial == launch_trials - 1 and win_appeared and proc.poll() is None:
                 idle_metrics = _sample_idle_window(
-                    proc, telemetry, preexisting_webkit_pids=pre_wk_dash,
-                    idle_window_s=idle_window_s, sample_out_path=work_dir / "dashboard_idle.sample.txt",
+                    proc,
+                    telemetry,
+                    preexisting_webkit_pids=pre_wk_dash,
+                    idle_window_s=idle_window_s,
+                    sample_out_path=work_dir / "dashboard_idle.sample.txt",
                     capture_sample=(mode == "full"),
                 )
                 if window_probe_bin is not None and proc.poll() is None:
@@ -1209,7 +1556,9 @@ def benchmark_gui_launch_idle_and_sweep(
                             except Exception:
                                 pass
                             if s_before and s_after:
-                                warm_resume_cpu_ms.append(max(0.0, (s_after.total_cpu_ns - s_before.total_cpu_ns) / 1e6))
+                                warm_resume_cpu_ms.append(
+                                    max(0.0, (s_after.total_cpu_ns - s_before.total_cpu_ns) / 1e6)
+                                )
 
                 if not effective_skip_leaks and Path("/usr/bin/leaks").is_file() and proc.poll() is None:
                     try:
@@ -1250,14 +1599,21 @@ def benchmark_gui_launch_idle_and_sweep(
         tti_dir.mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
         tti_env = _base_app_env({"IELTS_CAPTURE_DIR": str(tti_dir), "IELTS_CAPTURE_SCENES": "dashboard"})
-        if _run([str(app_bin)], env=tti_env, cwd=REPO_ROOT, timeout=30).returncode == 0 and (tti_dir / "dashboard.png").is_file():
+        if (
+            _run([str(app_bin)], env=tti_env, cwd=REPO_ROOT, timeout=30).returncode == 0
+            and (tti_dir / "dashboard.png").is_file()
+        ):
             tti_gross_ms.append((time.perf_counter() - t0) * 1000.0)
     tti_net_ms = [max(1.0, v - 830.0) for v in tti_gross_ms]
 
     sweep_dir = work_dir / "view_sweep"
     sweep_dir.mkdir(parents=True, exist_ok=True)
     t_sweep_start = time.perf_counter()
-    sweep_proc = _spawn_app(_base_app_env({"IELTS_CAPTURE_DIR": str(sweep_dir), "IELTS_CAPTURE_SCENES": ",".join(sweep_scenes * sweep_cycles)}))
+    sweep_proc = _spawn_app(
+        _base_app_env(
+            {"IELTS_CAPTURE_DIR": str(sweep_dir), "IELTS_CAPTURE_SCENES": ",".join(sweep_scenes * sweep_cycles)}
+        )
+    )
     sweep_sample_path = work_dir / "active_sweep.sample.txt"
     sweep_sampler: subprocess.Popen[Any] | None = None
     last_sample: ProcessSample | None = None
@@ -1299,7 +1655,12 @@ def benchmark_gui_launch_idle_and_sweep(
                 pg = telemetry.sample_process_group(p_proc.pid, preexisting_webkit_pids=pre_wk_practice)
                 main_s = pg[p_proc.pid][1] if p_proc.pid in pg else telemetry.sample_pid(p_proc.pid)
                 helpers = [
-                    {"pid": pid, "comm": Path(comm).name, "phys_footprint_mb": _mb(s.phys_footprint_bytes), "threads": s.thread_count}
+                    {
+                        "pid": pid,
+                        "comm": Path(comm).name,
+                        "phys_footprint_mb": _mb(s.phys_footprint_bytes),
+                        "threads": s.thread_count,
+                    }
                     for pid, (comm, s) in pg.items()
                     if pid != p_proc.pid
                 ]
@@ -1308,7 +1669,9 @@ def benchmark_gui_launch_idle_and_sweep(
                     "main_phys_footprint_mb": _mb(main_s.phys_footprint_bytes) if main_s else None,
                     "group_phys_footprint_mb": _mb(sum(s.phys_footprint_bytes for _, s in pg.values())),
                     "group_peak_footprint_mb": _mb(sum(s.peak_footprint_bytes for _, s in pg.values())),
-                    "group_process_count": len(pg), "helper_process_count": len(helpers), "helpers": helpers,
+                    "group_process_count": len(pg),
+                    "helper_process_count": len(helpers),
+                    "helpers": helpers,
                 }
         finally:
             terminate_process(p_proc)
@@ -1329,13 +1692,18 @@ def benchmark_gui_launch_idle_and_sweep(
         },
         "idle": idle_metrics,
         "sweep": {
-            "scenes_per_cycle": sweep_scenes, "cycles": sweep_cycles, "exit_ok": sweep_exit_ok,
-            "wall_ms": round(sweep_wall_ms, 2), "cpu_ms": sweep_cpu_ms,
+            "scenes_per_cycle": sweep_scenes,
+            "cycles": sweep_cycles,
+            "exit_ok": sweep_exit_ok,
+            "wall_ms": round(sweep_wall_ms, 2),
+            "cpu_ms": sweep_cpu_ms,
             "active_cpu_pct": round((sweep_cpu_ms / max(1.0, sweep_wall_ms)) * 100.0, 2),
             "energy_mj": _ms(last_sample.total_energy_nj) if last_sample else 0.0,
             "peak_phys_footprint_mb": _mb(last_sample.peak_footprint_bytes) if last_sample else 0.0,
             "cycle_end_footprint_mb": cycle_end_mb,
-            "memory_growth_mb_per_cycle": round(cycle_end_mb[-1] - cycle_end_mb[0], 2) if len(cycle_end_mb) >= 2 else 0.0,
+            "memory_growth_mb_per_cycle": round(cycle_end_mb[-1] - cycle_end_mb[0], 2)
+            if len(cycle_end_mb) >= 2
+            else 0.0,
             "logical_writes_kb": _kb(last_sample.logical_writes_bytes) if last_sample else 0.0,
             "physical_writes_kb": _kb(last_sample.diskio_bytes_written) if last_sample else 0.0,
             "qos_cpu_breakdown": sweep_qos_ms,
@@ -1344,6 +1712,7 @@ def benchmark_gui_launch_idle_and_sweep(
         "practice": practice_metrics,
         "leaks": leaks_info,
     }
+
 
 def benchmark_stability_stress(*, cli_bin: Path, db_path: Path, iterations: int) -> dict[str, Any]:
     cmds = (
@@ -1366,11 +1735,16 @@ def benchmark_stability_stress(*, cli_bin: Path, db_path: Path, iterations: int)
         "crash_hang_free": not failures,
     }
 
+
 def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     m: dict[str, dict[str, Any]] = {}
     dims = report["dimensions"]
     launch, ui = dims.get("launch", {}), dims.get("ui_responsiveness", {})
-    cli_b, fw, sweep = ui.get("cli_benchmarks", {}), ui.get("feature_workloads_ms", {}), ui.get("active_view_sweep") or {}
+    cli_b, fw, sweep = (
+        ui.get("cli_benchmarks", {}),
+        ui.get("feature_workloads_ms", {}),
+        ui.get("active_view_sweep") or {},
+    )
     ec = cli_b.get("error_classifier_batch") or {}
     mem, cpu, energy = dims.get("memory", {}), dims.get("cpu_concurrency", {}), dims.get("energy_thermal", {})
     disk, stab = dims.get("disk_io_footprint", {}), dims.get("stability", {})
@@ -1406,72 +1780,248 @@ def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
             )
         ),
         ("ui.view_sweep_wall_ms", sweep.get("wall_ms"), "ms", "Multi-View Render Sweep"),
-        ("ui.main_thread_active_pct", (sweep.get("sample_profile") or {}).get("main_thread_active_pct"), "%", "Sweep Main-Thread Active"),
+        (
+            "ui.main_thread_active_pct",
+            (sweep.get("sample_profile") or {}).get("main_thread_active_pct"),
+            "%",
+            "Sweep Main-Thread Active",
+        ),
     ]
 
     groups: list[tuple[str, list[tuple[Any, ...]]]] = [
-        ("1. Launch", [
-            ("launch.cli_cold_invoke_ms", launch.get("cli_cold_invoke_ms", {}).get("median"), "ms", "CLI Cold Invoke (med)"),
-            ("launch.cli_pre_main_ms", (launch.get("cli_dyld_stats") or {}).get("total_pre_main_ms"), "ms", "CLI Pre-Main dyld"),
-            ("launch.app_cold_first_window_ms", launch.get("app_cold_first_window_ms"), "ms", "App Cold -> 1st Window"),
-            ("launch.app_first_window_median_ms", (launch.get("app_first_window_ms") or {}).get("median"), "ms", "App 1st Window (med)"),
-            ("launch.app_warm_restart_ms", (launch.get("app_warm_restart_ms") or {}).get("median"), "ms", "App Warm Restart (med)"),
-            ("launch.app_dashboard_tti_net_ms", (launch.get("app_dashboard_tti_net_ms") or {}).get("median"), "ms", "Dashboard TTI Net (med)"),
-            ("launch.app_warm_resume_ms", (launch.get("app_warm_resume_hide_unhide_ms") or {}).get("median"), "ms", "Warm Hide->Show Resume"),
-            ("launch.app_launch_cpu_ms", (launch.get("app_launch_cpu_ms") or {}).get("median"), "ms", "App Launch CPU Burst"),
-            ("launch.app_pre_main_ms", (launch.get("app_dyld_pre_main") or {}).get("total_pre_main_ms"), "ms", "App Pre-Main dyld"),
-        ]),
+        (
+            "1. Launch",
+            [
+                (
+                    "launch.cli_cold_invoke_ms",
+                    launch.get("cli_cold_invoke_ms", {}).get("median"),
+                    "ms",
+                    "CLI Cold Invoke (med)",
+                ),
+                (
+                    "launch.cli_pre_main_ms",
+                    (launch.get("cli_dyld_stats") or {}).get("total_pre_main_ms"),
+                    "ms",
+                    "CLI Pre-Main dyld",
+                ),
+                (
+                    "launch.app_cold_first_window_ms",
+                    launch.get("app_cold_first_window_ms"),
+                    "ms",
+                    "App Cold -> 1st Window",
+                ),
+                (
+                    "launch.app_first_window_median_ms",
+                    (launch.get("app_first_window_ms") or {}).get("median"),
+                    "ms",
+                    "App 1st Window (med)",
+                ),
+                (
+                    "launch.app_warm_restart_ms",
+                    (launch.get("app_warm_restart_ms") or {}).get("median"),
+                    "ms",
+                    "App Warm Restart (med)",
+                ),
+                (
+                    "launch.app_dashboard_tti_net_ms",
+                    (launch.get("app_dashboard_tti_net_ms") or {}).get("median"),
+                    "ms",
+                    "Dashboard TTI Net (med)",
+                ),
+                (
+                    "launch.app_warm_resume_ms",
+                    (launch.get("app_warm_resume_hide_unhide_ms") or {}).get("median"),
+                    "ms",
+                    "Warm Hide->Show Resume",
+                ),
+                (
+                    "launch.app_launch_cpu_ms",
+                    (launch.get("app_launch_cpu_ms") or {}).get("median"),
+                    "ms",
+                    "App Launch CPU Burst",
+                ),
+                (
+                    "launch.app_pre_main_ms",
+                    (launch.get("app_dyld_pre_main") or {}).get("total_pre_main_ms"),
+                    "ms",
+                    "App Pre-Main dyld",
+                ),
+            ],
+        ),
         ("2. UI Resp", ui_specs),
-        ("3. Memory", [
-            ("memory.dashboard_idle_main_mb", mem.get("dashboard_idle_main_phys_footprint_mb"), "MB", "Dashboard Idle Footprint (main)"),
-            ("memory.dashboard_idle_group_mb", mem.get("dashboard_idle_group_phys_footprint_mb"), "MB", "Dashboard Idle Footprint (group)"),
-            ("memory.dashboard_peak_mb", mem.get("dashboard_peak_phys_footprint_mb"), "MB", "Dashboard Peak Footprint"),
-            ("memory.practice_group_mb", (mem.get("practice_process_group") or {}).get("group_phys_footprint_mb"), "MB", "Practice Group Footprint"),
-            ("memory.sweep_peak_mb", mem.get("sweep_peak_phys_footprint_mb"), "MB", "Multi-View Sweep Peak"),
-            ("memory.growth_mb_per_cycle", mem.get("memory_growth_mb_per_cycle"), "MB", "Sweep Memory Growth / Cycle"),
-            ("memory.leaks_count", (mem.get("leaks") or {}).get("leaks_count"), "leaks", "Detected Leaks (`leaks`)"),
-        ]),
-        ("4. CPU", [
-            ("cpu.dashboard_idle_main_pct", cpu.get("dashboard_idle_main_cpu_pct"), "%", "Dashboard Idle CPU (main)"),
-            ("cpu.dashboard_idle_group_pct", cpu.get("dashboard_idle_group_cpu_pct"), "%", "Dashboard Idle CPU (group)"),
-            ("cpu.dashboard_idle_threads", cpu.get("dashboard_idle_main_threads"), "threads", "Dashboard Idle Threads"),
-            ("cpu.active_sweep_cpu_ms", cpu.get("active_sweep_cpu_ms"), "ms", "Active Sweep CPU Time"),
-            ("cpu.concurrent_rw_ops_s", cpu.get("concurrent_rw_ops_per_sec"), "ops/s", "4R+1W Parallel Throughput", HIGHER_IS_BETTER),
-            ("cpu.concurrent_rw_busy_errors", cpu.get("concurrent_rw_busy_errors"), "errs", "4R+1W SQLITE_BUSY Errors"),
-        ]),
-        ("5. Energy", [
-            ("energy.idle_wakeups_per_s", energy.get("dashboard_idle_group_wakeups_per_s"), "wkups/s", "Dashboard Idle Wakeups/s"),
-            ("energy.idle_power_mw", energy.get("dashboard_idle_group_power_mw"), "mW", "Dashboard Idle HW Power"),
-            ("energy.active_sweep_mj", energy.get("active_sweep_energy_mj"), "mJ", "Active Sweep HW Energy"),
-            ("energy.repeating_timer_sources", energy.get("repeating_timer_count"), "count", "Repeating Timer Sources"),
-            ("energy.mutation_observer_sources", energy.get("mutation_observer_count"), "count", "WebKit MutationObservers"),
-            ("energy.app_nap_blockers", energy.get("app_nap_blocker_count"), "count", "App Nap Blockers"),
-        ]),
-        ("6. Disk/IO", [
-            ("disk.idle_logical_writes_kb", disk.get("dashboard_idle_logical_writes_kb"), "KB", "Idle Logical Writes"),
-            ("disk.projected_24h_idle_writes_mb", disk.get("projected_24h_idle_logical_writes_mb"), "MB/24h", "Projected 24h Idle Writes"),
-            ("disk.sweep_logical_writes_kb", disk.get("active_sweep_logical_writes_kb"), "KB", "Active Sweep Logical Writes"),
-            ("disk.sqlite_clip_insert_warm_us", wal.get("clip_insert_warm_us", {}).get("median"), "us", "SQLite Clip Insert (warm)"),
-            ("disk.sqlite_40q_tx_warm_us", wal.get("batch_40q_tx_warm_us", {}).get("median"), "us", "SQLite 40-Q Batch TX (warm)"),
-            ("disk.sqlite_wal_churn_kb", _kb(wal.get("wal_bytes_churn", 0)), "KB", "SQLite WAL Write Churn"),
-            ("disk.main_thread_sync_io_hits", disk.get("main_thread_sync_io_total_hits"), "hits", "Main-Thread Sync I/O Audit"),
-            ("disk.app_bundle_size_mb", disk.get("app_bundle_size_mb"), "MB", "App Bundle Size (.app)"),
-            ("disk.app_executable_size_mb", disk.get("app_executable_size_mb"), "MB", "App Mach-O Executable"),
-            ("disk.cli_executable_size_mb", disk.get("cli_executable_size_mb"), "MB", "CLI Mach-O Executable"),
-            ("disk.scaled_db_size_mb", disk.get("scaled_db_size_mb"), "MB", "Scaled Benchmark DB Size"),
-        ]),
-        ("7. Stability", [
-            ("stability.stress_failures", stab.get("stress_loop_failures"), "fails", "Stress Loop Failures"),
-            ("stability.stress_elapsed_ms", stab.get("stress_loop_elapsed_ms"), "ms", "Stability Stress Loop Time"),
-        ]),
+        (
+            "3. Memory",
+            [
+                (
+                    "memory.dashboard_idle_main_mb",
+                    mem.get("dashboard_idle_main_phys_footprint_mb"),
+                    "MB",
+                    "Dashboard Idle Footprint (main)",
+                ),
+                (
+                    "memory.dashboard_idle_group_mb",
+                    mem.get("dashboard_idle_group_phys_footprint_mb"),
+                    "MB",
+                    "Dashboard Idle Footprint (group)",
+                ),
+                (
+                    "memory.dashboard_peak_mb",
+                    mem.get("dashboard_peak_phys_footprint_mb"),
+                    "MB",
+                    "Dashboard Peak Footprint",
+                ),
+                (
+                    "memory.practice_group_mb",
+                    (mem.get("practice_process_group") or {}).get("group_phys_footprint_mb"),
+                    "MB",
+                    "Practice Group Footprint",
+                ),
+                ("memory.sweep_peak_mb", mem.get("sweep_peak_phys_footprint_mb"), "MB", "Multi-View Sweep Peak"),
+                (
+                    "memory.growth_mb_per_cycle",
+                    mem.get("memory_growth_mb_per_cycle"),
+                    "MB",
+                    "Sweep Memory Growth / Cycle",
+                ),
+                (
+                    "memory.leaks_count",
+                    (mem.get("leaks") or {}).get("leaks_count"),
+                    "leaks",
+                    "Detected Leaks (`leaks`)",
+                ),
+            ],
+        ),
+        (
+            "4. CPU",
+            [
+                (
+                    "cpu.dashboard_idle_main_pct",
+                    cpu.get("dashboard_idle_main_cpu_pct"),
+                    "%",
+                    "Dashboard Idle CPU (main)",
+                ),
+                (
+                    "cpu.dashboard_idle_group_pct",
+                    cpu.get("dashboard_idle_group_cpu_pct"),
+                    "%",
+                    "Dashboard Idle CPU (group)",
+                ),
+                (
+                    "cpu.dashboard_idle_threads",
+                    cpu.get("dashboard_idle_main_threads"),
+                    "threads",
+                    "Dashboard Idle Threads",
+                ),
+                ("cpu.active_sweep_cpu_ms", cpu.get("active_sweep_cpu_ms"), "ms", "Active Sweep CPU Time"),
+                (
+                    "cpu.concurrent_rw_ops_s",
+                    cpu.get("concurrent_rw_ops_per_sec"),
+                    "ops/s",
+                    "4R+1W Parallel Throughput",
+                    HIGHER_IS_BETTER,
+                ),
+                (
+                    "cpu.concurrent_rw_busy_errors",
+                    cpu.get("concurrent_rw_busy_errors"),
+                    "errs",
+                    "4R+1W SQLITE_BUSY Errors",
+                ),
+            ],
+        ),
+        (
+            "5. Energy",
+            [
+                (
+                    "energy.idle_wakeups_per_s",
+                    energy.get("dashboard_idle_group_wakeups_per_s"),
+                    "wkups/s",
+                    "Dashboard Idle Wakeups/s",
+                ),
+                ("energy.idle_power_mw", energy.get("dashboard_idle_group_power_mw"), "mW", "Dashboard Idle HW Power"),
+                ("energy.active_sweep_mj", energy.get("active_sweep_energy_mj"), "mJ", "Active Sweep HW Energy"),
+                (
+                    "energy.repeating_timer_sources",
+                    energy.get("repeating_timer_count"),
+                    "count",
+                    "Repeating Timer Sources",
+                ),
+                (
+                    "energy.mutation_observer_sources",
+                    energy.get("mutation_observer_count"),
+                    "count",
+                    "WebKit MutationObservers",
+                ),
+                ("energy.app_nap_blockers", energy.get("app_nap_blocker_count"), "count", "App Nap Blockers"),
+            ],
+        ),
+        (
+            "6. Disk/IO",
+            [
+                (
+                    "disk.idle_logical_writes_kb",
+                    disk.get("dashboard_idle_logical_writes_kb"),
+                    "KB",
+                    "Idle Logical Writes",
+                ),
+                (
+                    "disk.projected_24h_idle_writes_mb",
+                    disk.get("projected_24h_idle_logical_writes_mb"),
+                    "MB/24h",
+                    "Projected 24h Idle Writes",
+                ),
+                (
+                    "disk.sweep_logical_writes_kb",
+                    disk.get("active_sweep_logical_writes_kb"),
+                    "KB",
+                    "Active Sweep Logical Writes",
+                ),
+                (
+                    "disk.sqlite_clip_insert_warm_us",
+                    wal.get("clip_insert_warm_us", {}).get("median"),
+                    "us",
+                    "SQLite Clip Insert (warm)",
+                ),
+                (
+                    "disk.sqlite_40q_tx_warm_us",
+                    wal.get("batch_40q_tx_warm_us", {}).get("median"),
+                    "us",
+                    "SQLite 40-Q Batch TX (warm)",
+                ),
+                ("disk.sqlite_wal_churn_kb", _kb(wal.get("wal_bytes_churn", 0)), "KB", "SQLite WAL Write Churn"),
+                (
+                    "disk.main_thread_sync_io_hits",
+                    disk.get("main_thread_sync_io_total_hits"),
+                    "hits",
+                    "Main-Thread Sync I/O Audit",
+                ),
+                ("disk.app_bundle_size_mb", disk.get("app_bundle_size_mb"), "MB", "App Bundle Size (.app)"),
+                ("disk.app_executable_size_mb", disk.get("app_executable_size_mb"), "MB", "App Mach-O Executable"),
+                ("disk.cli_executable_size_mb", disk.get("cli_executable_size_mb"), "MB", "CLI Mach-O Executable"),
+                ("disk.scaled_db_size_mb", disk.get("scaled_db_size_mb"), "MB", "Scaled Benchmark DB Size"),
+            ],
+        ),
+        (
+            "7. Stability",
+            [
+                ("stability.stress_failures", stab.get("stress_loop_failures"), "fails", "Stress Loop Failures"),
+                ("stability.stress_elapsed_ms", stab.get("stress_loop_elapsed_ms"), "ms", "Stability Stress Loop Time"),
+            ],
+        ),
     ]
     for dim, entries in groups:
         for entry in entries:
             key, val, unit, label = entry[:4]
             if val is not None and not (isinstance(val, float) and not math.isfinite(val)):
                 direction = entry[4] if len(entry) > 4 else LOWER_IS_BETTER
-                m[key] = {"value": round(float(val), 4), "unit": unit, "direction": direction, "dimension": dim, "label": label}
+                m[key] = {
+                    "value": round(float(val), 4),
+                    "unit": unit,
+                    "direction": direction,
+                    "dimension": dim,
+                    "label": label,
+                }
     return m
+
 
 def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str, Any]) -> list[dict[str, Any]]:
     base_metrics = baseline_report.get("metrics") or extract_flat_metrics(baseline_report)
@@ -1506,15 +2056,23 @@ def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str
             else:
                 ratio_str, status = f"{ratio:.2f}x", ("REGRESSED" if ratio <= 0.97 else "FLAT")
 
-        rows.append({
-            "key": key, "dimension": c.get("dimension", b.get("dimension", "")),
-            "label": c.get("label", b.get("label", key)), "unit": unit, "direction": direction,
-            "baseline": bv, "current": cv,
-            "delta_pct": round(pct_delta, 2) if pct_delta is not None else None,
-            "speedup_ratio": None if (ratio is None or math.isinf(ratio)) else round(ratio, 3),
-            "speedup_display": ratio_str, "status": status,
-        })
+        rows.append(
+            {
+                "key": key,
+                "dimension": c.get("dimension", b.get("dimension", "")),
+                "label": c.get("label", b.get("label", key)),
+                "unit": unit,
+                "direction": direction,
+                "baseline": bv,
+                "current": cv,
+                "delta_pct": round(pct_delta, 2) if pct_delta is not None else None,
+                "speedup_ratio": None if (ratio is None or math.isinf(ratio)) else round(ratio, 3),
+                "speedup_display": ratio_str,
+                "status": status,
+            }
+        )
     return rows
+
 
 def _expand_regression_ignores(raw_ignores: list[str] | None) -> list[str]:
     patterns: list[str] = []
@@ -1524,6 +2082,7 @@ def _expand_regression_ignores(raw_ignores: list[str] | None) -> list[str]:
             if cleaned:
                 patterns.append(cleaned)
     return list(dict.fromkeys(patterns))
+
 
 def evaluate_regression_gate(
     comparison: list[dict[str, Any]],
@@ -1552,24 +2111,89 @@ def evaluate_regression_gate(
         "passed": (not enabled) or (len(blocking) == 0),
     }
 
+
 _LIVE_OBS_COMPARISON_SPECS: tuple[tuple[str, str, str, float, str | None, float, str, str], ...] = (
     ("1. Launch", "launch", "pre_main_ms", 1.0, "launch.app_pre_main_ms", 1.0, "ms", "Cold Launch Pre-Main"),
     ("1. Launch", "launch", "did_finish_launching_ms", 1.0, None, 1.0, "ms", "Cold Launch DidFinishLaunching"),
-    ("1. Launch", "launch", "first_frame_ms", 1.0, "launch.app_first_window_median_ms", 1.0, "ms", "Cold Launch First Frame / 1st Window"),
+    (
+        "1. Launch",
+        "launch",
+        "first_frame_ms",
+        1.0,
+        "launch.app_first_window_median_ms",
+        1.0,
+        "ms",
+        "Cold Launch First Frame / 1st Window",
+    ),
     ("1. Launch", "launch", "db_open_ms", 1.0, None, 1.0, "ms", "Cold Launch DB Open"),
-    ("1. Launch", "launch", "initial_query_ms", 1.0, "ui.dashboard_snapshot_cold_us", 1.0 / 1000.0, "ms", "Cold Launch Initial Query vs Dashboard Cold"),
+    (
+        "1. Launch",
+        "launch",
+        "initial_query_ms",
+        1.0,
+        "ui.dashboard_snapshot_cold_us",
+        1.0 / 1000.0,
+        "ms",
+        "Cold Launch Initial Query vs Dashboard Cold",
+    ),
     ("1. Launch", "launch", "tti_ms", 1.0, "launch.app_dashboard_tti_net_ms", 1.0, "ms", "Cold Launch TTI"),
     ("1. Launch", "launch", "warm_resume_ms", 1.0, "launch.app_warm_resume_ms", 1.0, "ms", "Warm Resume Latency"),
-    ("3. Memory", "memory", "phys_footprint_bytes", 1.0 / (1024.0**2), "memory.dashboard_idle_main_mb", 1.0, "MB", "Memory Physical Footprint (main)"),
-    ("3. Memory", "memory", "peak_footprint_bytes", 1.0 / (1024.0**2), "memory.dashboard_peak_mb", 1.0, "MB", "Peak Memory Footprint"),
+    (
+        "3. Memory",
+        "memory",
+        "phys_footprint_bytes",
+        1.0 / (1024.0**2),
+        "memory.dashboard_idle_main_mb",
+        1.0,
+        "MB",
+        "Memory Physical Footprint (main)",
+    ),
+    (
+        "3. Memory",
+        "memory",
+        "peak_footprint_bytes",
+        1.0 / (1024.0**2),
+        "memory.dashboard_peak_mb",
+        1.0,
+        "MB",
+        "Peak Memory Footprint",
+    ),
     ("4. CPU", "cpu", "active_cpu_pct", 1.0, "cpu.dashboard_idle_main_pct", 1.0, "%", "CPU Utilization (main)"),
     ("4. CPU", "cpu", "thread_count", 1.0, "cpu.dashboard_idle_threads", 1.0, "threads", "Thread Count"),
     ("5. Energy", "energy", "idle_wakeups_per_s", 1.0, "energy.idle_wakeups_per_s", 1.0, "wkups/s", "Wakeups / sec"),
-    ("6. Disk/IO", "disk", "db_wal_bytes", 1.0 / (1024.0**2), "disk.sqlite_wal_churn_kb", 1.0 / 1024.0, "MB", "SQLite WAL Size vs Lab WAL Churn"),
-    ("6. Disk/IO", "disk", "db_file_bytes", 1.0 / (1024.0**2), "disk.scaled_db_size_mb", 1.0, "MB", "SQLite Main DB File Size"),
-    ("6. Disk/IO", "disk", "disk_writes_bytes", 1.0 / (1024.0**2), "disk.idle_logical_writes_kb", 1.0 / 1024.0, "MB", "Disk Writes vs Lab Idle Writes"),
+    (
+        "6. Disk/IO",
+        "disk",
+        "db_wal_bytes",
+        1.0 / (1024.0**2),
+        "disk.sqlite_wal_churn_kb",
+        1.0 / 1024.0,
+        "MB",
+        "SQLite WAL Size vs Lab WAL Churn",
+    ),
+    (
+        "6. Disk/IO",
+        "disk",
+        "db_file_bytes",
+        1.0 / (1024.0**2),
+        "disk.scaled_db_size_mb",
+        1.0,
+        "MB",
+        "SQLite Main DB File Size",
+    ),
+    (
+        "6. Disk/IO",
+        "disk",
+        "disk_writes_bytes",
+        1.0 / (1024.0**2),
+        "disk.idle_logical_writes_kb",
+        1.0 / 1024.0,
+        "MB",
+        "Disk Writes vs Lab Idle Writes",
+    ),
     ("7. Fluidity", "fluidity", "hang_ms", 1.0, None, 1.0, "ms", "Main-Thread Hangs"),
 )
+
 
 def read_live_obs_perf_summary(db_path: Path) -> dict[str, Any]:
     resolved = db_path.expanduser().resolve()
@@ -1590,9 +2214,10 @@ def read_live_obs_perf_summary(db_path: Path) -> dict[str, Any]:
 
     with closing(sqlite3.connect(ro_uri, uri=True, timeout=5.0)) as conn:
         conn.execute("PRAGMA query_only = ON;")
-        table_exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'obs_perf_samples';"
-        ).fetchone() is not None
+        table_exists = (
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'obs_perf_samples';").fetchone()
+            is not None
+        )
         if table_exists:
             cursor = conn.execute(
                 "SELECT session_id, ts, sample_kind, metric_name, value, unit "
@@ -1657,6 +2282,7 @@ def read_live_obs_perf_summary(db_path: Path) -> dict[str, Any]:
         "by_category": by_category,
     }
 
+
 def build_live_obs_comparison(report: dict[str, Any], live_obs: dict[str, Any]) -> dict[str, Any]:
     metrics = report.get("metrics") or {}
     by_cat = live_obs.get("by_category") or {}
@@ -1667,27 +2293,33 @@ def build_live_obs_comparison(report: dict[str, Any], live_obs: dict[str, Any]) 
         if stat is None:
             continue
         lab_entry = metrics.get(lab_key) if lab_key else None
-        lab_val = round(float(lab_entry["value"]) * lab_scale, 3) if (lab_entry and lab_entry.get("value") is not None) else None
+        lab_val = (
+            round(float(lab_entry["value"]) * lab_scale, 3)
+            if (lab_entry and lab_entry.get("value") is not None)
+            else None
+        )
         live_p50 = round(float(stat["p50"]) * live_scale, 3)
         live_p95 = round(float(stat["p95"]) * live_scale, 3)
         live_max = round(float(stat["max"]) * live_scale, 3)
         live_latest = round(float(stat["latest"]) * live_scale, 3)
         ratio = round(live_p50 / lab_val, 3) if (lab_val is not None and lab_val > 0.0) else None
-        rows.append({
-            "dimension": dim,
-            "label": label,
-            "unit": unit,
-            "lab_metric_key": lab_key,
-            "lab_value": lab_val,
-            "live_sample_kind": live_kind,
-            "live_metric_name": live_metric,
-            "live_count": int(stat["count"]),
-            "live_p50": live_p50,
-            "live_p95": live_p95,
-            "live_max": live_max,
-            "live_latest": live_latest,
-            "live_p50_vs_lab_ratio": ratio,
-        })
+        rows.append(
+            {
+                "dimension": dim,
+                "label": label,
+                "unit": unit,
+                "lab_metric_key": lab_key,
+                "lab_value": lab_val,
+                "live_sample_kind": live_kind,
+                "live_metric_name": live_metric,
+                "live_count": int(stat["count"]),
+                "live_p50": live_p50,
+                "live_p95": live_p95,
+                "live_max": live_max,
+                "live_latest": live_latest,
+                "live_p50_vs_lab_ratio": ratio,
+            }
+        )
 
     return {
         "db_path": live_obs["db_path"],
@@ -1702,9 +2334,11 @@ def build_live_obs_comparison(report: dict[str, Any], live_obs: dict[str, Any]) 
         "comparison_rows": rows,
     }
 
+
 def default_perf_artifact_dir(now: datetime | None = None) -> Path:
     ts = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
     return (REPO_ROOT / "artifacts" / f"{ts}-perf-bench").resolve()
+
 
 def resolve_output_paths(
     output_arg: Path | None,
@@ -1723,12 +2357,14 @@ def resolve_output_paths(
     md_path = markdown_arg if markdown_arg is not None else (base_dir / "report.md" if base_dir is not None else None)
     return json_path, md_path
 
+
 def _fmt_val(val: float, unit: str) -> str:
     if unit in ("errs", "fails", "leaks", "hits", "count", "threads"):
         return f"{int(round(val))} {unit}"
     if abs(val) >= 1000:
         return f"{val:,.1f} {unit}"
     return f"{val:.2f} {unit}" if abs(val) >= 10 else f"{val:.3f} {unit}"
+
 
 def render_markdown(
     report: dict[str, Any],
@@ -1744,7 +2380,11 @@ def render_markdown(
     git_commit = meta.get("git_commit") or report.get("git_commit") or meta.get("git_commit_short") or "unknown"
     git_commit_short = meta.get("git_commit_short") or (git_commit[:12] if git_commit != "unknown" else "unknown")
     git_dirty = meta.get("git_dirty") if "git_dirty" in meta else report.get("git_dirty", False)
-    gate = regression_gate if regression_gate is not None else (report.get("comparison_vs_baseline") or {}).get("regression_gate")
+    gate = (
+        regression_gate
+        if regression_gate is not None
+        else (report.get("comparison_vs_baseline") or {}).get("regression_gate")
+    )
     live_obs = live_obs_comparison if live_obs_comparison is not None else report.get("live_observability_comparison")
 
     lines: list[str] = [
@@ -1775,7 +2415,10 @@ def render_markdown(
             if gate.get("ignored_regressions"):
                 lines.append(f"- **Ignored Regressions**: {', '.join(f'`{k}`' for k in gate['ignored_regressions'])}")
             lines.append("")
-        lines += ["| Dimension | Metric | Baseline | Current | Delta % | Speedup | Status |", "| --- | --- | ---: | ---: | ---: | ---: | --- |"]
+        lines += [
+            "| Dimension | Metric | Baseline | Current | Delta % | Speedup | Status |",
+            "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+        ]
         for r in comparison:
             delta_s = f"{r['delta_pct']:+.1f}%" if r["delta_pct"] is not None else "—"
             lines.append(
@@ -1783,7 +2426,12 @@ def render_markdown(
                 f"| {_fmt_val(r['current'], r['unit'])} | {delta_s} | **{r['speedup_display']}** | {r['status']} |"
             )
     else:
-        lines += ["## 7-Dimension Quantitative Summary", "", "| Dimension | Metric | Measured Value |", "| --- | --- | ---: |"]
+        lines += [
+            "## 7-Dimension Quantitative Summary",
+            "",
+            "| Dimension | Metric | Measured Value |",
+            "| --- | --- | ---: |",
+        ]
         for m in report["metrics"].values():
             lines.append(f"| {m['dimension']} | {m['label']} | **{_fmt_val(m['value'], m['unit'])}** |")
 
@@ -1812,7 +2460,11 @@ def render_markdown(
                     f"| {r['live_count']} | {ratio_s} |"
                 )
         else:
-            note = "Table `obs_perf_samples` does not exist in target DB." if not live_obs.get("table_exists") else "No `obs_perf_samples` rows found in target DB."
+            note = (
+                "Table `obs_perf_samples` does not exist in target DB."
+                if not live_obs.get("table_exists")
+                else "No `obs_perf_samples` rows found in target DB."
+            )
             lines.append(f"_{note}_")
 
     lines += [
@@ -1825,10 +2477,18 @@ def render_markdown(
         f"- **Font Resources Footprint**: `{disk['font_resources_size_kb']} KB`",
         "",
     ]
-    top_syms = ((dims.get("ui_responsiveness", {}).get("active_view_sweep") or {}).get("sample_profile") or {}).get("top_active_symbols") or []
+    top_syms = ((dims.get("ui_responsiveness", {}).get("active_view_sweep") or {}).get("sample_profile") or {}).get(
+        "top_active_symbols"
+    ) or []
     if top_syms:
-        lines += ["### Top Active Main-Thread Symbols (`sample`)", "", *(f"- `{it['samples']}` samples — `{it['symbol']}`" for it in top_syms[:8]), ""]
+        lines += [
+            "### Top Active Main-Thread Symbols (`sample`)",
+            "",
+            *(f"- `{it['samples']}` samples — `{it['symbol']}`" for it in top_syms[:8]),
+            "",
+        ]
     return "\n".join(lines)
+
 
 def print_terminal_summary(
     report: dict[str, Any],
@@ -1839,12 +2499,16 @@ def print_terminal_summary(
 ) -> None:
     meta = report["metadata"]
     git_short = meta.get("git_commit_short") or (meta.get("git_commit", "")[:12] or "unknown")
-    print(f"\n=== IELTS Workbench 7-Dim Perf Benchmark [{meta['build_config']} | {meta.get('git_branch', 'unknown')}@{git_short} | dirty={meta.get('git_dirty', False)} | scale={report['config']['scale']}x] ===")
+    print(
+        f"\n=== IELTS Workbench 7-Dim Perf Benchmark [{meta['build_config']} | {meta.get('git_branch', 'unknown')}@{git_short} | dirty={meta.get('git_dirty', False)} | scale={report['config']['scale']}x] ==="
+    )
     if comparison:
         print(f"{'Dimension':14s} {'Metric':34s} {'Baseline':>15s} {'Current':>15s} {'Speedup':>10s}  {'Status'}")
         print("-" * 102)
         for r in comparison:
-            print(f"{r['dimension']:14s} {r['label']:34s} {_fmt_val(r['baseline'], r['unit']):>15s} {_fmt_val(r['current'], r['unit']):>15s} {r['speedup_display']:>10s}  {r['status']}")
+            print(
+                f"{r['dimension']:14s} {r['label']:34s} {_fmt_val(r['baseline'], r['unit']):>15s} {_fmt_val(r['current'], r['unit']):>15s} {r['speedup_display']:>10s}  {r['status']}"
+            )
         if regression_gate is not None:
             gate_lbl = "PASS" if regression_gate["passed"] else "FAIL"
             print(
@@ -1881,6 +2545,7 @@ def print_terminal_summary(
         else:
             print("  (no obs_perf_samples rows available)")
 
+
 def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     prod_sha_before = sha256_file(PROD_DB_PATH)
     build_info = build_products(args.config) if args.build else None
@@ -1892,9 +2557,13 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         allow_stale=bool(args.allow_stale),
     )
     if bin_info["cli_binary"] is None:
-        raise FileNotFoundError("ielts-cli binary not found. Pass --build or run `swift build --package-path app` first.")
+        raise FileNotFoundError(
+            "ielts-cli binary not found. Pass --build or run `swift build --package-path app` first."
+        )
     if args.mode != "cli-only" and bin_info["app_binary"] is None:
-        raise FileNotFoundError("IELTSWorkbench app binary not found. Pass --build, --mode cli-only, or build app first.")
+        raise FileNotFoundError(
+            "IELTSWorkbench app binary not found. Pass --build, --mode cli-only, or build app first."
+        )
 
     temp_root = Path(tempfile.mkdtemp(prefix="ielts_perf_bench_"))
     telemetry = DarwinTelemetry()
@@ -1912,21 +2581,33 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
 
         iterations = args.iterations if args.iterations is not None else (50 if args.mode == "full" else 25)
         cli_data = benchmark_cli_and_data(
-            cli_bin=bin_info["cli_binary"], db_path=scaled_db, iterations=iterations,
-            cli_launch_trials=5 if args.mode == "full" else 3, premain_dylib=premain_dylib,
-            include_obs_workloads=bool(args.seed_obs), work_dir=temp_root,
+            cli_bin=bin_info["cli_binary"],
+            db_path=scaled_db,
+            iterations=iterations,
+            cli_launch_trials=5 if args.mode == "full" else 3,
+            premain_dylib=premain_dylib,
+            include_obs_workloads=bool(args.seed_obs),
+            work_dir=temp_root,
         )
         sqlite_wal = benchmark_sqlite_disk_and_wal(temp_root, scaled_db)
         gui_data = (
             benchmark_gui_launch_idle_and_sweep(
-                app_bin=bin_info["app_binary"], db_path=scaled_db, work_dir=temp_root, telemetry=telemetry,
-                window_probe_bin=window_probe_bin, premain_dylib=premain_dylib, mode=args.mode,
-                skip_practice=args.skip_practice, skip_leaks=args.skip_leaks,
+                app_bin=bin_info["app_binary"],
+                db_path=scaled_db,
+                work_dir=temp_root,
+                telemetry=telemetry,
+                window_probe_bin=window_probe_bin,
+                premain_dylib=premain_dylib,
+                mode=args.mode,
+                skip_practice=args.skip_practice,
+                skip_leaks=args.skip_leaks,
             )
             if args.mode != "cli-only" and bin_info["app_binary"] is not None
             else None
         )
-        stability_stress = benchmark_stability_stress(cli_bin=bin_info["cli_binary"], db_path=scaled_db, iterations=16 if args.mode == "full" else 8)
+        stability_stress = benchmark_stability_stress(
+            cli_bin=bin_info["cli_binary"], db_path=scaled_db, iterations=16 if args.mode == "full" else 8
+        )
         static_audit = run_static_energy_and_io_audit(bin_info["app_bundle_dir"])
 
         app_bin, cli_bin, bundle_dir = bin_info["app_binary"], bin_info["cli_binary"], bin_info["app_bundle_dir"]
@@ -1946,29 +2627,54 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
             return {k: src.get(k) for k in keys}
 
         launch_gui_keys = (
-            "cold_first_window_ms", "first_window_ms", "warm_restart_ms", "launch_cpu_ms",
-            "dyld_pre_main", "dashboard_tti_gross_ms", "dashboard_tti_net_ms",
-            "warm_resume_hide_unhide_ms", "warm_resume_cpu_burst_ms",
+            "cold_first_window_ms",
+            "first_window_ms",
+            "warm_restart_ms",
+            "launch_cpu_ms",
+            "dyld_pre_main",
+            "dashboard_tti_gross_ms",
+            "dashboard_tti_net_ms",
+            "warm_resume_hide_unhide_ms",
+            "warm_resume_cpu_burst_ms",
         )
         mem_idle_keys = (
-            "dashboard_idle_main_phys_footprint_mb", "dashboard_idle_group_phys_footprint_mb",
-            "dashboard_peak_phys_footprint_mb", "dashboard_webkit_helper_count",
+            "dashboard_idle_main_phys_footprint_mb",
+            "dashboard_idle_group_phys_footprint_mb",
+            "dashboard_peak_phys_footprint_mb",
+            "dashboard_webkit_helper_count",
         )
         cpu_idle_keys = (
-            "dashboard_idle_main_cpu_pct", "dashboard_idle_group_cpu_pct",
-            "dashboard_idle_main_threads", "dashboard_idle_group_threads",
+            "dashboard_idle_main_cpu_pct",
+            "dashboard_idle_group_cpu_pct",
+            "dashboard_idle_main_threads",
+            "dashboard_idle_group_threads",
         )
         energy_idle_keys = (
-            "dashboard_idle_main_wakeups_per_s", "dashboard_idle_group_wakeups_per_s",
-            "dashboard_idle_interrupt_wakeups_per_s", "dashboard_idle_main_power_mw", "dashboard_idle_group_power_mw",
+            "dashboard_idle_main_wakeups_per_s",
+            "dashboard_idle_group_wakeups_per_s",
+            "dashboard_idle_interrupt_wakeups_per_s",
+            "dashboard_idle_main_power_mw",
+            "dashboard_idle_group_power_mw",
         )
         energy_audit_keys = (
-            "app_nap_ready", "app_nap_blocker_count", "app_nap_blocker_hits",
-            "repeating_timer_count", "repeating_timer_sources",
-            "mutation_observer_count", "mutation_observer_sources",
+            "app_nap_ready",
+            "app_nap_blocker_count",
+            "app_nap_blocker_hits",
+            "repeating_timer_count",
+            "repeating_timer_sources",
+            "mutation_observer_count",
+            "mutation_observer_sources",
         )
-        disk_idle_keys = ("dashboard_idle_logical_writes_kb", "dashboard_idle_physical_writes_kb", "projected_24h_idle_logical_writes_mb")
-        disk_audit_keys = ("main_thread_sync_io_total_hits", "sync_main_thread_db_mutations", "sync_main_thread_file_io_hits")
+        disk_idle_keys = (
+            "dashboard_idle_logical_writes_kb",
+            "dashboard_idle_physical_writes_kb",
+            "projected_24h_idle_logical_writes_mb",
+        )
+        disk_audit_keys = (
+            "main_thread_sync_io_total_hits",
+            "sync_main_thread_db_mutations",
+            "sync_main_thread_file_io_hits",
+        )
 
         report: dict[str, Any] = {
             "git_commit": meta["git_commit"],
@@ -1976,10 +2682,13 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
             "git_dirty": meta["git_dirty"],
             "metadata": meta,
             "config": {
-                "mode": args.mode, "scale": args.scale, "iterations": iterations,
+                "mode": args.mode,
+                "scale": args.scale,
+                "iterations": iterations,
                 "gui_smoke_profile": args.mode == "quick",
                 "seed_obs": bool(args.seed_obs),
-                "fixture_counts": fixture_counts, "darwin_telemetry_available": telemetry.available,
+                "fixture_counts": fixture_counts,
+                "darwin_telemetry_available": telemetry.available,
             },
             "dimensions": {
                 "launch": {
@@ -2029,11 +2738,16 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     "scaled_db_size_mb": _mb(scaled_db_size, 3),
                 },
                 "stability": {
-                    **{f"stress_loop_{k}": stability_stress[k] for k in ("iterations", "failures", "elapsed_ms", "crash_hang_free")},
+                    **{
+                        f"stress_loop_{k}": stability_stress[k]
+                        for k in ("iterations", "failures", "elapsed_ms", "crash_hang_free")
+                    },
                     "sweep_exit_ok": gui_sweep.get("exit_ok") if gui_data else None,
                     "sqlite_integrity_ok": sqlite_wal["integrity_ok"],
                     "sqlite_fk_ok": sqlite_wal["foreign_key_ok"],
-                    "external_cache_invalidation_ok": bool(cli_data["bench"].get("external_cache_invalidation_verified")),
+                    "external_cache_invalidation_ok": bool(
+                        cli_data["bench"].get("external_cache_invalidation_verified")
+                    ),
                     "prod_db_sha256_untouched": prod_sha_before == sha256_file(PROD_DB_PATH),
                 },
             },
@@ -2046,44 +2760,101 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         else:
             shutil.rmtree(temp_root, ignore_errors=True)
 
+
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Reproducible 7-dimension macOS performance benchmark harness for IELTS Workbench.")
-    parser.add_argument("--mode", choices=("full", "quick", "cli-only"), default="full", help="Benchmark depth: full, quick (GUI smoke profile), or cli-only.")
-    parser.add_argument("--config", choices=("auto", "release", "debug"), default="auto", help="Binary configuration (default: auto, preferring Release).")
-    parser.add_argument("--build", action="store_true", help="Build binaries cleanly for --config before running benchmarks.")
-    parser.add_argument("--scale", type=int, default=1, help="Synthetic DB scale factor (1 = 60 logs / 2k items / 500 clips).")
-    parser.add_argument("--seed-obs", action="store_true", help="Seed realistic obs_* tables and benchmark obs-slo / obs-summary / obs-prune.")
-    parser.add_argument("--allow-stale", action="store_true", help="Allow running GUI benchmarks against a dist .app bundle whose IELTSGitSHA differs from git HEAD.")
-    parser.add_argument("--iterations", type=int, default=None, help="Inner iteration count passed to `ielts-cli bench` (default: 50 full, 25 quick).")
+    parser = argparse.ArgumentParser(
+        description="Reproducible 7-dimension macOS performance benchmark harness for IELTS Workbench."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("full", "quick", "cli-only"),
+        default="full",
+        help="Benchmark depth: full, quick (GUI smoke profile), or cli-only.",
+    )
+    parser.add_argument(
+        "--config",
+        choices=("auto", "release", "debug"),
+        default="auto",
+        help="Binary configuration (default: auto, preferring Release).",
+    )
+    parser.add_argument(
+        "--build", action="store_true", help="Build binaries cleanly for --config before running benchmarks."
+    )
+    parser.add_argument(
+        "--scale", type=int, default=1, help="Synthetic DB scale factor (1 = 60 logs / 2k items / 500 clips)."
+    )
+    parser.add_argument(
+        "--seed-obs",
+        action="store_true",
+        help="Seed realistic obs_* tables and benchmark obs-slo / obs-summary / obs-prune.",
+    )
+    parser.add_argument(
+        "--allow-stale",
+        action="store_true",
+        help="Allow running GUI benchmarks against a dist .app bundle whose IELTSGitSHA differs from git HEAD.",
+    )
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        default=None,
+        help="Inner iteration count passed to `ielts-cli bench` (default: 50 full, 25 quick).",
+    )
     parser.add_argument("--label", default="", help="Optional label stored in report metadata.")
-    parser.add_argument("--binary", type=Path, default=None, help="Explicit path to IELTSWorkbench executable or .app bundle.")
+    parser.add_argument(
+        "--binary", type=Path, default=None, help="Explicit path to IELTSWorkbench executable or .app bundle."
+    )
     parser.add_argument("--cli-binary", type=Path, default=None, help="Explicit path to ielts-cli executable.")
     parser.add_argument(
-        "--output", "--json-out", dest="output", type=Path, default=None,
+        "--output",
+        "--json-out",
+        dest="output",
+        type=Path,
+        default=None,
         help="Write structured JSON benchmark report to this path (default: artifacts/<timestamp>-perf-bench/report.json).",
     )
     parser.add_argument(
-        "--markdown", "--md-out", dest="markdown", type=Path, default=None,
+        "--markdown",
+        "--md-out",
+        dest="markdown",
+        type=Path,
+        default=None,
         help="Write Markdown report (or comparison report) to this path (default: artifacts/<timestamp>-perf-bench/report.md).",
     )
     parser.add_argument("--compare", type=Path, default=None, help="Baseline JSON report to compare against.")
-    parser.add_argument("--against", type=Path, default=None, help="Candidate JSON report for offline comparison with --compare.")
     parser.add_argument(
-        "--fail-on-regression", action="store_true", default=False,
+        "--against", type=Path, default=None, help="Candidate JSON report for offline comparison with --compare."
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        default=False,
         help="Exit with non-zero code 2 if any non-ignored metric in --compare has status REGRESSED.",
     )
     parser.add_argument(
-        "--regression-ignore", action="append", default=[], metavar="METRIC",
+        "--regression-ignore",
+        action="append",
+        default=[],
+        metavar="METRIC",
         help="Metric key (or comma-separated keys / glob pattern) to ignore under --fail-on-regression (repeatable).",
     )
     parser.add_argument(
-        "--compare-live-obs", type=Path, default=None, metavar="DB_PATH",
+        "--compare-live-obs",
+        type=Path,
+        default=None,
+        metavar="DB_PATH",
         help="SQLite DB path to compare lab benchmarks against live obs_perf_samples (opened strictly read-only via file:<path>?mode=ro).",
     )
-    parser.add_argument("--skip-practice", action="store_true", help="Skip live Practice WKWebView multi-process memory snapshot.")
-    parser.add_argument("--skip-leaks", action="store_true", help="Skip `/usr/bin/leaks` inspection on live app process.")
-    parser.add_argument("--keep-temp", action="store_true", help="Keep temporary benchmark directory on exit for debugging.")
+    parser.add_argument(
+        "--skip-practice", action="store_true", help="Skip live Practice WKWebView multi-process memory snapshot."
+    )
+    parser.add_argument(
+        "--skip-leaks", action="store_true", help="Skip `/usr/bin/leaks` inspection on live app process."
+    )
+    parser.add_argument(
+        "--keep-temp", action="store_true", help="Keep temporary benchmark directory on exit for debugging."
+    )
     return parser
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
@@ -2096,7 +2867,9 @@ def main(argv: list[str] | None = None) -> int:
         cand_report = json.loads(args.against.expanduser().resolve().read_text(encoding="utf-8"))
         comparison = compute_comparison(base_report, cand_report)
         gate = evaluate_regression_gate(
-            comparison, enabled=args.fail_on_regression, ignore_patterns=args.regression_ignore,
+            comparison,
+            enabled=args.fail_on_regression,
+            ignore_patterns=args.regression_ignore,
         )
         live_obs_comp: dict[str, Any] | None = None
         if args.compare_live_obs is not None:
@@ -2120,13 +2893,17 @@ def main(argv: list[str] | None = None) -> int:
             }
             if live_obs_comp is not None:
                 payload["live_observability_comparison"] = live_obs_comp
-            print(f"\nJSON report written to: {_write_text(json_out, json.dumps(payload, ensure_ascii=False, indent=2))}")
+            print(
+                f"\nJSON report written to: {_write_text(json_out, json.dumps(payload, ensure_ascii=False, indent=2))}"
+            )
         if md_out is not None:
             print(
                 f"Markdown report written to: "
                 f"{_write_text(md_out, render_markdown(cand_report, comparison, regression_gate=gate, live_obs_comparison=live_obs_comp))}"
             )
-        if live_obs_comp is not None and not (live_obs_comp["db_sha256_untouched"] and live_obs_comp["wal_sha256_untouched"]):
+        if live_obs_comp is not None and not (
+            live_obs_comp["db_sha256_untouched"] and live_obs_comp["wal_sha256_untouched"]
+        ):
             print("Error: Live observability DB checksum changed unexpectedly.", file=sys.stderr)
             return 1
         return 0 if gate["passed"] else REGRESSION_EXIT_CODE
@@ -2143,7 +2920,9 @@ def main(argv: list[str] | None = None) -> int:
         baseline_report = json.loads(baseline_path.read_text(encoding="utf-8"))
         comparison = compute_comparison(baseline_report, report)
         gate = evaluate_regression_gate(
-            comparison, enabled=args.fail_on_regression, ignore_patterns=args.regression_ignore,
+            comparison,
+            enabled=args.fail_on_regression,
+            ignore_patterns=args.regression_ignore,
         )
         report["comparison_vs_baseline"] = {
             "baseline_path": str(baseline_path),
@@ -2176,14 +2955,25 @@ def main(argv: list[str] | None = None) -> int:
         if live_obs_comp is None
         else bool(live_obs_comp["db_sha256_untouched"] and live_obs_comp["wal_sha256_untouched"])
     )
-    ok = stab["stress_loop_failures"] == 0 and live_obs_untouched and all(
-        stab[k] for k in ("sqlite_integrity_ok", "sqlite_fk_ok", "external_cache_invalidation_ok", "prod_db_sha256_untouched")
+    ok = (
+        stab["stress_loop_failures"] == 0
+        and live_obs_untouched
+        and all(
+            stab[k]
+            for k in (
+                "sqlite_integrity_ok",
+                "sqlite_fk_ok",
+                "external_cache_invalidation_ok",
+                "prod_db_sha256_untouched",
+            )
+        )
     )
     if not ok:
         return 1
     if gate is not None and not gate["passed"]:
         return REGRESSION_EXIT_CODE
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

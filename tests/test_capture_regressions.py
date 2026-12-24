@@ -20,30 +20,37 @@ CASES_DIR = FIXTURE_DIR / "cases"
 SWIFT_LAYER2_SRC = FIXTURE_DIR / "swift_layer2_runner.swift"
 PROD_DB = REPO_ROOT / "data" / "ielts.db"
 
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
 
 def _resolve_placeholders(text: str, start_ms: int) -> str:
     if "{local_ymd}" in text:
         return text.replace("{local_ymd}", datetime.fromtimestamp(start_ms / 1000.0).strftime("%Y-%m-%d"))
     return text
 
+
 def _load_cases(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
     id_filter = set(case_ids) if case_ids else None
     cases = [
         data
         for path in sorted(CASES_DIR.glob("*.json"))
-        if (data := json.loads(path.read_text(encoding="utf-8")))
-        and (id_filter is None or data.get("id") in id_filter)
+        if (data := json.loads(path.read_text(encoding="utf-8"))) and (id_filter is None or data.get("id") in id_filter)
     ]
     cases.sort(key=lambda c: (str(c.get("category", "")), str(c.get("id", ""))))
     return cases
 
+
 def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
-    artifacts = [build_dir / f for f in ("IELTSWeb.swiftmodule", "IELTSData.swiftmodule", "libIELTSWeb.a", "libIELTSData.a")]
+    artifacts = [
+        build_dir / f for f in ("IELTSWeb.swiftmodule", "IELTSData.swiftmodule", "libIELTSWeb.a", "libIELTSData.a")
+    ]
     missing = [str(p) for p in artifacts if not p.exists()]
     if missing:
-        raise RuntimeError(f"Missing compiled Swift artifacts ({', '.join(missing)}). Run `swift build --package-path app` first.")
+        raise RuntimeError(
+            f"Missing compiled Swift artifacts ({', '.join(missing)}). Run `swift build --package-path app` first."
+        )
 
     hasher = hashlib.sha256(SWIFT_LAYER2_SRC.read_bytes())
     for lib in artifacts[2:]:
@@ -59,10 +66,24 @@ def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
 
     tmp_exe = cache_dir / f".swift_layer2_runner_{cache_key}.{os.getpid()}"
     cmd = [
-        "swiftc", "-parse-as-library", "-I", str(build_dir), "-L", str(build_dir),
-        "-lIELTSWeb", "-lIELTSData", "-lsqlite3",
-        "-framework", "WebKit", "-framework", "AppKit", "-framework", "AVFoundation",
-        str(SWIFT_LAYER2_SRC), "-o", str(tmp_exe),
+        "swiftc",
+        "-parse-as-library",
+        "-I",
+        str(build_dir),
+        "-L",
+        str(build_dir),
+        "-lIELTSWeb",
+        "-lIELTSData",
+        "-lsqlite3",
+        "-framework",
+        "WebKit",
+        "-framework",
+        "AppKit",
+        "-framework",
+        "AVFoundation",
+        str(SWIFT_LAYER2_SRC),
+        "-o",
+        str(tmp_exe),
     ]
     res = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=90)
     if res.returncode != 0:
@@ -70,6 +91,7 @@ def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
         raise RuntimeError(f"Failed to compile Swift Layer 2 runner (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
     os.replace(tmp_exe, exe_path)
     return exe_path
+
 
 def _run_layer2_batch(swift_bin: Path, db_dir: Path, tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     if not tasks:
@@ -86,6 +108,7 @@ def _run_layer2_batch(swift_bin: Path, db_dir: Path, tasks: list[dict[str, Any]]
         raise RuntimeError(f"Layer 2 Swift runner failed (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
     return {item["task_id"]: item for item in json.loads(res.stdout).get("results", [])}
 
+
 def _js_telemetry(record: dict[str, Any]) -> dict[str, Any]:
     msg = record.get("message")
     if isinstance(msg, dict):
@@ -94,13 +117,19 @@ def _js_telemetry(record: dict[str, Any]) -> dict[str, Any]:
                 return container["bridge_telemetry"]
     return {}
 
+
 def _js_fp(record: dict[str, Any]) -> str:
     msg = record.get("message")
     if isinstance(msg, dict):
         for container in (msg, msg.get("payload")):
-            if isinstance(container, dict) and isinstance(container.get("source_fingerprint"), str) and container["source_fingerprint"]:
+            if (
+                isinstance(container, dict)
+                and isinstance(container.get("source_fingerprint"), str)
+                and container["source_fingerprint"]
+            ):
                 return container["source_fingerprint"]
     return ""
+
 
 def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: list[dict[str, Any]]) -> list[str]:
     expectations = case.get("expectations") or {}
@@ -133,7 +162,9 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
         fps = [_js_fp(c) for c in captures]
         triggers = [str(_js_telemetry(c).get("trigger_source") or "") for c in captures]
         retries_list = [int(_js_telemetry(c).get("js_retries") or 0) for c in captures]
-        fail_reasons = [str((m.get("message") or {}).get("reason") or "") for m in fail_msgs if isinstance(m.get("message"), dict)]
+        fail_reasons = [
+            str((m.get("message") or {}).get("reason") or "") for m in fail_msgs if isinstance(m.get("message"), dict)
+        ]
 
         if "capture_count" in l1_exp:
             chk_eq("layer1.capture_count", len(captures), int(l1_exp["capture_count"]))
@@ -146,7 +177,9 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
         if l1_exp.get("expected_failure_reasons"):
             allowed = set(l1_exp["expected_failure_reasons"])
             if not any(r in allowed for r in fail_reasons):
-                failures.append(f"layer1.expected_failure_reasons: expected one of {sorted(allowed)}, got {fail_reasons}")
+                failures.append(
+                    f"layer1.expected_failure_reasons: expected one of {sorted(allowed)}, got {fail_reasons}"
+                )
         if "expected_failure_retries" in l1_exp and fail_msgs:
             chk_eq(
                 "layer1.expected_failure_retries",
@@ -156,18 +189,29 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
         if "max_failure_at_ms" in l1_exp and fail_msgs:
             chk_max("layer1.max_failure_at_ms", int(fail_msgs[0].get("atMs") or 0), int(l1_exp["max_failure_at_ms"]))
         if "min_completeness_tier" in l1_exp:
-            chk_min("layer1.min_completeness_tier", tiers[-1] if tiers else 0, int(l1_exp["min_completeness_tier"]), f" (all={tiers})")
+            chk_min(
+                "layer1.min_completeness_tier",
+                tiers[-1] if tiers else 0,
+                int(l1_exp["min_completeness_tier"]),
+                f" (all={tiers})",
+            )
         if l1_exp.get("require_sync_route_from_host"):
             if not l1_out.get("hasSyncRouteFromHost"):
                 failures.append("layer1.require_sync_route_from_host: bridge.syncRouteFromHost missing")
             elif not any(ev.get("available") and ev.get("returnValue") is True for ev in host_syncs):
-                failures.append(f"layer1.require_sync_route_from_host: syncRouteFromHost never returned true (events={host_syncs})")
+                failures.append(
+                    f"layer1.require_sync_route_from_host: syncRouteFromHost never returned true (events={host_syncs})"
+                )
         if l1_exp.get("require_zero_uncaught_errors", True) and uncaught:
             failures.append(f"layer1.uncaught_errors: got {len(uncaught)} uncaught JS error(s): {uncaught[:2]}")
         if l1_exp.get("require_zero_intervals", False) and intervals:
             failures.append(f"layer1.zero_intervals: expected 0 setInterval calls, got {len(intervals)}")
         if "max_active_timers_at_end" in l1_exp:
-            chk_max("layer1.max_active_timers_at_end", int(l1_out.get("activeTimers") or 0), int(l1_exp["max_active_timers_at_end"]))
+            chk_max(
+                "layer1.max_active_timers_at_end",
+                int(l1_out.get("activeTimers") or 0),
+                int(l1_exp["max_active_timers_at_end"]),
+            )
         if "min_js_errors" in l1_exp:
             fail_diag_errs = max(
                 [int(((m.get("message") or {}).get("diagnostics") or {}).get("js_errors") or 0) for m in fail_msgs]
@@ -201,9 +245,17 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
             if expected_trig not in triggers:
                 failures.append(f"layer1.expected_trigger_sources_contain: missing {expected_trig!r} in {triggers}")
         if "min_dispatched_js_retries" in l1_exp:
-            chk_min("layer1.min_dispatched_js_retries", max(retries_list, default=0), int(l1_exp["min_dispatched_js_retries"]))
+            chk_min(
+                "layer1.min_dispatched_js_retries",
+                max(retries_list, default=0),
+                int(l1_exp["min_dispatched_js_retries"]),
+            )
         if l1_exp.get("require_evicted_result_api_or_pinned_rescue"):
-            pinned = (((captures[-1].get("message") or {}).get("payload") or {}).get("pinned_cache") or []) if captures else []
+            pinned = (
+                (((captures[-1].get("message") or {}).get("payload") or {}).get("pinned_cache") or [])
+                if captures
+                else []
+            )
             if not captures or not any("getquestiondata" in str(e.get("url", "")).lower() for e in pinned):
                 failures.append(
                     "layer1.pinned_rescue: getQuestionData missing from pinned_cache "
@@ -225,7 +277,9 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
             if l2_exp.get("expected_draft_kind"):
                 chk_eq(f"layer2.task[{idx}].draft_kind", res.get("draft_kind"), l2_exp["expected_draft_kind"])
             if l2_exp.get("require_zero_error_code", False) and res.get("error_code") is not None:
-                failures.append(f"layer2.task[{idx}].error_code: expected nil, got {res.get('error_code')!r} ({res.get('error_detail')})")
+                failures.append(
+                    f"layer2.task[{idx}].error_code: expected nil, got {res.get('error_code')!r} ({res.get('error_detail')})"
+                )
             audit = res.get("audit") or {}
             unexpected = [a for a in (audit.get("anomalies") or []) if a.get("code") not in allowed_anomaly_codes]
             if "max_audit_anomalies" in l2_exp:
@@ -304,12 +358,24 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
                     titles = [str(m.get("title") or "") for m in mats]
                     if not any(needle in t.lower() for t in titles):
                         failures.append(f"{prefix}.material_title: expected {needle!r} in {titles}")
-                if "required_audio_url_substring" in check and not any(str(check["required_audio_url_substring"]) in u for u in audio_urls):
-                    failures.append(f"{prefix}.audio_url: missing {check['required_audio_url_substring']!r} in {audio_urls}")
-                if "required_image_url_substring" in check and not any(str(check["required_image_url_substring"]) in u for u in all_imgs):
-                    failures.append(f"{prefix}.image_urls: missing {check['required_image_url_substring']!r} in {all_imgs}")
-                if "forbidden_image_url_substring" in check and any(str(check["forbidden_image_url_substring"]) in u for u in all_imgs):
-                    failures.append(f"{prefix}.image_urls: forbidden noise {check['forbidden_image_url_substring']!r} found in {all_imgs}")
+                if "required_audio_url_substring" in check and not any(
+                    str(check["required_audio_url_substring"]) in u for u in audio_urls
+                ):
+                    failures.append(
+                        f"{prefix}.audio_url: missing {check['required_audio_url_substring']!r} in {audio_urls}"
+                    )
+                if "required_image_url_substring" in check and not any(
+                    str(check["required_image_url_substring"]) in u for u in all_imgs
+                ):
+                    failures.append(
+                        f"{prefix}.image_urls: missing {check['required_image_url_substring']!r} in {all_imgs}"
+                    )
+                if "forbidden_image_url_substring" in check and any(
+                    str(check["forbidden_image_url_substring"]) in u for u in all_imgs
+                ):
+                    failures.append(
+                        f"{prefix}.image_urls: forbidden noise {check['forbidden_image_url_substring']!r} found in {all_imgs}"
+                    )
 
             if (wr := res.get("writing")) is not None:
                 for key in ("task_type", "test_name"):
@@ -329,8 +395,12 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
                 req_extra = check.get("required_extra_image_substring")
                 if req_extra is not None and not any(str(req_extra) in u for u in (wr.get("extra_image_urls") or [])):
                     failures.append(f"{prefix}.extra_image_urls: missing {req_extra!r}")
-                if "forbidden_image_url_substring" in check and any(str(check["forbidden_image_url_substring"]) in u for u in wr_imgs):
-                    failures.append(f"{prefix}.image_urls: forbidden noise {check['forbidden_image_url_substring']!r} found in {wr_imgs}")
+                if "forbidden_image_url_substring" in check and any(
+                    str(check["forbidden_image_url_substring"]) in u for u in wr_imgs
+                ):
+                    failures.append(
+                        f"{prefix}.image_urls: forbidden noise {check['forbidden_image_url_substring']!r} found in {wr_imgs}"
+                    )
 
             if (sp := res.get("speaking")) is not None:
                 for ckey, field in (
@@ -346,7 +416,9 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
                         failures.append(f"{prefix}.speaking.user_audio: missing {req_sub!r} in {user_audios}")
                 for bad_sub in check.get("forbidden_user_audio_substrings") or []:
                     if any(bad_sub in u for u in user_audios):
-                        failures.append(f"{prefix}.speaking.user_audio: stale/bleed audio {bad_sub!r} found in {user_audios}")
+                        failures.append(
+                            f"{prefix}.speaking.user_audio: stale/bleed audio {bad_sub!r} found in {user_audios}"
+                        )
 
         for bleed in l2_exp.get("bleed_checks") or []:
             t_idx = int(bleed["task_index"])
@@ -370,9 +442,12 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
             haystack = " ".join(haystack_parts).lower()
             for bad_title in bleed.get("forbidden_titles") or []:
                 if str(bad_title).lower() in haystack:
-                    failures.append(f"bleed.task[{t_idx}]: forbidden title token {bad_title!r} leaked into {haystack!r}")
+                    failures.append(
+                        f"bleed.task[{t_idx}]: forbidden title token {bad_title!r} leaked into {haystack!r}"
+                    )
 
     return failures
+
 
 def _execute_cases(case_ids: list[str] | None = None, bridge_js: Path = BRIDGE_JS) -> dict[str, list[str]]:
     cases = _load_cases(case_ids=case_ids)
@@ -387,7 +462,11 @@ def _execute_cases(case_ids: list[str] | None = None, bridge_js: Path = BRIDGE_J
 
     for case in cases:
         cid = str(case["id"])
-        l1_out = run_bridge_harness(case["layer1"], bridge_js=bridge_js, timeout=25.0) if case.get("layer1") else {"skipped": True}
+        l1_out = (
+            run_bridge_harness(case["layer1"], bridge_js=bridge_js, timeout=25.0)
+            if case.get("layer1")
+            else {"skipped": True}
+        )
         l1_outputs[cid] = l1_out
 
         l2_cfg = case.get("layer2") or {"source": "none"}
@@ -397,15 +476,25 @@ def _execute_cases(case_ids: list[str] | None = None, bridge_js: Path = BRIDGE_J
         db_name = f"{cid}.db"
         tids: list[str] = []
 
-        def add_task(tid: str, payload_str: str) -> None:
-            tids.append(tid)
-            layer2_tasks.append({
-                "task_id": tid,
-                "db_name": db_name,
-                "payload_json": payload_str,
-                "persist": persist,
-                "check_local_media_cache": check_local_media,
-            })
+        def add_task(
+            tid: str,
+            payload_str: str,
+            *,
+            _tids: list[str] = tids,
+            _db_name: str = db_name,
+            _persist: bool = persist,
+            _check_local_media: bool = check_local_media,
+        ) -> None:
+            _tids.append(tid)
+            layer2_tasks.append(
+                {
+                    "task_id": tid,
+                    "db_name": _db_name,
+                    "payload_json": payload_str,
+                    "persist": _persist,
+                    "check_local_media_cache": _check_local_media,
+                }
+            )
 
         if src_mode == "layer1_captures":
             for idx, rec in enumerate(l1_out.get("autoCaptureCaptures") or []):
@@ -441,7 +530,9 @@ def _execute_cases(case_ids: list[str] | None = None, bridge_js: Path = BRIDGE_J
         for case in cases
     }
 
+
 ALL_CASE_IDS = [str(case["id"]) for case in _load_cases()]
+
 
 @pytest.fixture(scope="module")
 def capture_regression_results() -> dict[str, list[str]]:
@@ -451,11 +542,13 @@ def capture_regression_results() -> dict[str, list[str]]:
         assert _sha256(PROD_DB) == db_hash_before, "Capture regression tests must never mutate data/ielts.db"
     return results
 
+
 class TestCaptureRegressions:
     @pytest.mark.parametrize("case_id", ALL_CASE_IDS)
     def test_capture_regression_case(self, case_id: str, capture_regression_results: dict[str, list[str]]) -> None:
         failures = capture_regression_results[case_id]
         assert not failures, f"Capture regression '{case_id}' failed:\n  - " + "\n  - ".join(failures)
+
 
 class TestCaptureRegressionGuards:
     def test_p3_host_kvo_fallback_regression_is_detected(self, tmp_path: Path) -> None:
@@ -463,7 +556,9 @@ class TestCaptureRegressionGuards:
         assert "syncRouteFromHost," in original_js or "syncRouteFromHost:" in original_js
         sabotaged_path = tmp_path / "sabotaged_bridge_no_kvo.js"
         sabotaged_path.write_text(re.sub(r"\bsyncRouteFromHost\b\s*,", "", original_js), encoding="utf-8")
-        failures = _execute_cases(case_ids=["c16_t2_r_p3_host_kvo_fallback"], bridge_js=sabotaged_path)["c16_t2_r_p3_host_kvo_fallback"]
+        failures = _execute_cases(case_ids=["c16_t2_r_p3_host_kvo_fallback"], bridge_js=sabotaged_path)[
+            "c16_t2_r_p3_host_kvo_fallback"
+        ]
         assert failures, "Expected c16_t2_r_p3_host_kvo_fallback to fail when syncRouteFromHost is removed"
 
     def test_p2_end_cached_reuse_regression_is_detected(self, tmp_path: Path) -> None:
@@ -472,15 +567,23 @@ class TestCaptureRegressionGuards:
         assert marker in original_js
         brace_idx = original_js.index("{", original_js.index(marker))
         sabotaged_path = tmp_path / "sabotaged_bridge_no_end_reuse.js"
-        sabotaged_path.write_text(original_js[: brace_idx + 1] + " return false; " + original_js[brace_idx + 1 :], encoding="utf-8")
-        failures = _execute_cases(case_ids=["c16_t2_r_p2_end_cached_reuse"], bridge_js=sabotaged_path)["c16_t2_r_p2_end_cached_reuse"]
+        sabotaged_path.write_text(
+            original_js[: brace_idx + 1] + " return false; " + original_js[brace_idx + 1 :], encoding="utf-8"
+        )
+        failures = _execute_cases(case_ids=["c16_t2_r_p2_end_cached_reuse"], bridge_js=sabotaged_path)[
+            "c16_t2_r_p2_end_cached_reuse"
+        ]
         assert failures, "Expected c16_t2_r_p2_end_cached_reuse to fail when exact resultId cache reuse is disabled"
 
     def test_regression_harnesses_remain_offline_and_local_only(self) -> None:
         forbidden = (
-            r"\bagy\s+-p\b", r"api\.openai\.com", r"api\.anthropic\.com",
-            r"generativelanguage\.googleapis\.com", r"urllib\.request",
-            r"\bimport\s+requests\b", r"URLSession\.shared",
+            r"\bagy\s+-p\b",
+            r"api\.openai\.com",
+            r"api\.anthropic\.com",
+            r"generativelanguage\.googleapis\.com",
+            r"urllib\.request",
+            r"\bimport\s+requests\b",
+            r"URLSession\.shared",
         )
         for path in (BRIDGE_HARNESS_JS, SWIFT_LAYER2_SRC):
             src = path.read_text(encoding="utf-8")

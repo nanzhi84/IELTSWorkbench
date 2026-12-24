@@ -5,7 +5,6 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -86,7 +85,9 @@ struct CanonicalIdentityProbe {
     }
 }
 """
-        out = compile_and_run_swift(tmp_path, "canonical_identity_probe", swift_code, modules=("IELTSData",), parse_as_library=True)
+        out = compile_and_run_swift(
+            tmp_path, "canonical_identity_probe", swift_code, modules=("IELTSData",), parse_as_library=True
+        )
         assert out.strip() == "OK"
 
 
@@ -216,8 +217,12 @@ struct SlotDedupAndArchiveProbe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "slot_dedup_archive_probe", swift_code,
-            modules=("IELTSViews", "IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "slot_dedup_archive_probe",
+            swift_code,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         ).strip()
         assert out.startswith("OK:"), out
         _, id1_s, id2_s = out.split(":")
@@ -243,9 +248,14 @@ class TestFourSkillCanonicalSlotsAndDashboardNonDoubleCount:
         init_db(db_path)
 
         def _insert_log(
-            conn: sqlite3.Connection, skill: str, test_name: str, practiced_date: str,
-            part_specs: list[tuple[int, int, int]], band: float | None,
-            canon_test: str, canon_unit: str,
+            conn: sqlite3.Connection,
+            skill: str,
+            test_name: str,
+            practiced_date: str,
+            part_specs: list[tuple[int, int, int]],
+            band: float | None,
+            canon_test: str,
+            canon_unit: str,
         ) -> int:
             raw_sum = sum(r for _, r, _ in part_specs)
             cur = conn.execute(
@@ -272,22 +282,97 @@ class TestFourSkillCanonicalSlotsAndDashboardNonDoubleCount:
         with open_conn(db_path) as conn:
             # Listening C16 T1: Parts 1-3 BEFORE full mock, full mock on 12-05 (7.5), Part 4 AFTER full mock (12-08) ->
             # anti-Frankenstein MUST keep the full mock (7.5) and NEVER double-count or assemble mixed dates!
-            _insert_log(conn, "listening", "剑16 Test 1 Part 1", "2026-12-01", [(1, 10, 10)], None, "cambridge:16:test:1", "part1")
-            _insert_log(conn, "listening", "剑16 Test 1 Part 2", "2026-12-02", [(2, 10, 10)], None, "cambridge:16:test:1", "part2")
-            _insert_log(conn, "listening", "剑16 Test 1 Part 3", "2026-12-03", [(3, 10, 10)], None, "cambridge:16:test:1", "part3")
-            l_full = _insert_log(
-                conn, "listening", "剑16 Test 1", "2026-12-05",
-                [(1, 8, 10), (2, 8, 10), (3, 8, 10), (4, 8, 10)], 7.5, "cambridge:16:test:1", "mock",
+            _insert_log(
+                conn,
+                "listening",
+                "剑16 Test 1 Part 1",
+                "2026-12-01",
+                [(1, 10, 10)],
+                None,
+                "cambridge:16:test:1",
+                "part1",
             )
-            _insert_log(conn, "listening", "剑16 Test 1 Part 4", "2026-12-08", [(4, 10, 10)], None, "cambridge:16:test:1", "part4")
+            _insert_log(
+                conn,
+                "listening",
+                "剑16 Test 1 Part 2",
+                "2026-12-02",
+                [(2, 10, 10)],
+                None,
+                "cambridge:16:test:1",
+                "part2",
+            )
+            _insert_log(
+                conn,
+                "listening",
+                "剑16 Test 1 Part 3",
+                "2026-12-03",
+                [(3, 10, 10)],
+                None,
+                "cambridge:16:test:1",
+                "part3",
+            )
+            l_full = _insert_log(
+                conn,
+                "listening",
+                "剑16 Test 1",
+                "2026-12-05",
+                [(1, 8, 10), (2, 8, 10), (3, 8, 10), (4, 8, 10)],
+                7.5,
+                "cambridge:16:test:1",
+                "mock",
+            )
+            _insert_log(
+                conn,
+                "listening",
+                "剑16 Test 1 Part 4",
+                "2026-12-08",
+                [(4, 10, 10)],
+                None,
+                "cambridge:16:test:1",
+                "part4",
+            )
 
             # Reading C16 T2: 3 Passages (12-01..12-03) + newer Full Mock (12-06, 8.0) -> strictly 1 official record!
-            _insert_log(conn, "reading", "剑16 Test 2 Passage 1", "2026-12-01", [(1, 10, 13)], None, "cambridge:16:test:2", "passage1")
-            _insert_log(conn, "reading", "剑16 Test 2 Passage 2", "2026-12-02", [(2, 10, 13)], None, "cambridge:16:test:2", "passage2")
-            _insert_log(conn, "reading", "剑16 Test 2 Passage 3", "2026-12-03", [(3, 10, 14)], None, "cambridge:16:test:2", "passage3")
+            _insert_log(
+                conn,
+                "reading",
+                "剑16 Test 2 Passage 1",
+                "2026-12-01",
+                [(1, 10, 13)],
+                None,
+                "cambridge:16:test:2",
+                "passage1",
+            )
+            _insert_log(
+                conn,
+                "reading",
+                "剑16 Test 2 Passage 2",
+                "2026-12-02",
+                [(2, 10, 13)],
+                None,
+                "cambridge:16:test:2",
+                "passage2",
+            )
+            _insert_log(
+                conn,
+                "reading",
+                "剑16 Test 2 Passage 3",
+                "2026-12-03",
+                [(3, 10, 14)],
+                None,
+                "cambridge:16:test:2",
+                "passage3",
+            )
             r_full = _insert_log(
-                conn, "reading", "剑16 Test 2", "2026-12-06",
-                [(1, 12, 13), (2, 11, 13), (3, 12, 14)], 8.0, "cambridge:16:test:2", "mock",
+                conn,
+                "reading",
+                "剑16 Test 2",
+                "2026-12-06",
+                [(1, 12, 13), (2, 11, 13), (3, 12, 14)],
+                8.0,
+                "cambridge:16:test:2",
+                "mock",
             )
             conn.commit()
 
@@ -300,10 +385,25 @@ class TestFourSkillCanonicalSlotsAndDashboardNonDoubleCount:
         ]
 
         # Review switcher shows 模考 + Part 1..4 for Listening and 模考 + Passage 1..3 for Reading (strictly unique slots)
-        l_sw = run_cli_json(["review-switcher-inspect", "--segment", "listening", "--selected-id", str(l_full)], db_path=db_path)
-        assert [c["title"] for c in l_sw["nodes"][0]["items"][0]["children"]] == ["模考", "Part 1", "Part 2", "Part 3", "Part 4"]
-        r_sw = run_cli_json(["review-switcher-inspect", "--segment", "reading", "--selected-id", str(r_full)], db_path=db_path)
-        assert [c["title"] for c in r_sw["nodes"][0]["items"][0]["children"]] == ["模考", "Passage 1", "Passage 2", "Passage 3"]
+        l_sw = run_cli_json(
+            ["review-switcher-inspect", "--segment", "listening", "--selected-id", str(l_full)], db_path=db_path
+        )
+        assert [c["title"] for c in l_sw["nodes"][0]["items"][0]["children"]] == [
+            "模考",
+            "Part 1",
+            "Part 2",
+            "Part 3",
+            "Part 4",
+        ]
+        r_sw = run_cli_json(
+            ["review-switcher-inspect", "--segment", "reading", "--selected-id", str(r_full)], db_path=db_path
+        )
+        assert [c["title"] for c in r_sw["nodes"][0]["items"][0]["children"]] == [
+            "模考",
+            "Passage 1",
+            "Passage 2",
+            "Passage 3",
+        ]
 
     def test_writing_four_slots_double_fire_quote_drift_degraded_guard_and_graded_lock(self, tmp_path: Path) -> None:
         db_path = tmp_path / "writing_e2e.db"
@@ -320,41 +420,60 @@ class TestFourSkillCanonicalSlotsAndDashboardNonDoubleCount:
             "First, reliable trains encourage commuters to leave private cars at home and cut daily emissions across urban areas.\n\n"
             "In conclusion, sustained investment in affordable transit improves air quality and social mobility."
         )
-        js_out = run_bridge_harness({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/write/answer/?id=4192",
-            "html": (
-                "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
-                "<div class='style_stem-question__a'><p>You should spend about 40 minutes on this task.</p>"
-                "<p>Public transit vs private cars.</p></div>"
-                f"<div class='user-answer-card'><textarea>{essay_answer}</textarea></div></body></html>"
-            ),
-            "actions": [
-                {
-                    "type": "fetch", "method": "POST", "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
-                    "requestBody": {"questionId": 4192, "content": essay_answer, "status": 1},
-                    "responseBody": {"status": 0, "data": True},
-                },
-                {"type": "advance", "ms": 80},
-                {
-                    "type": "pushState", "url": "/ielts/write/result/?id=4192",
-                    "html": (
-                        "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
-                        "<div class='style_stem-question__a'><p>You should spend about 40 minutes on this task.</p>"
-                        "<p>Public transit vs private cars.</p></div>"
-                        f"<div class='style_my-answer-warp__x'><div class='style_text-box__y'><p>{essay_result_drifted}</p></div></div></body></html>"
-                    ),
-                },
-                {"type": "checkpoint", "name": "after_push"},
-                {
-                    "type": "fetch", "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
-                    "responseBody": {"status": 0, "data": {"count": 1, "list": [
-                        {"id": 77111, "questionCode": "ielts--c16_xz_t1_t2", "content": essay_result_drifted, "status": 1, "useTime": 1500, "wordCount": 42}
-                    ]}},
-                },
-                {"type": "advance", "ms": 2000},
-                {"type": "manualCapture", "name": "result_manual"},
-            ],
-        })
+        js_out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/write/answer/?id=4192",
+                "html": (
+                    "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
+                    "<div class='style_stem-question__a'><p>You should spend about 40 minutes on this task.</p>"
+                    "<p>Public transit vs private cars.</p></div>"
+                    f"<div class='user-answer-card'><textarea>{essay_answer}</textarea></div></body></html>"
+                ),
+                "actions": [
+                    {
+                        "type": "fetch",
+                        "method": "POST",
+                        "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+                        "requestBody": {"questionId": 4192, "content": essay_answer, "status": 1},
+                        "responseBody": {"status": 0, "data": True},
+                    },
+                    {"type": "advance", "ms": 80},
+                    {
+                        "type": "pushState",
+                        "url": "/ielts/write/result/?id=4192",
+                        "html": (
+                            "<html><head><title>剑16 Test 1 Task 2</title></head><body>"
+                            "<div class='style_stem-question__a'><p>You should spend about 40 minutes on this task.</p>"
+                            "<p>Public transit vs private cars.</p></div>"
+                            f"<div class='style_my-answer-warp__x'><div class='style_text-box__y'><p>{essay_result_drifted}</p></div></div></body></html>"
+                        ),
+                    },
+                    {"type": "checkpoint", "name": "after_push"},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+                        "responseBody": {
+                            "status": 0,
+                            "data": {
+                                "count": 1,
+                                "list": [
+                                    {
+                                        "id": 77111,
+                                        "questionCode": "ielts--c16_xz_t1_t2",
+                                        "content": essay_result_drifted,
+                                        "status": 1,
+                                        "useTime": 1500,
+                                        "wordCount": 42,
+                                    }
+                                ],
+                            },
+                        },
+                    },
+                    {"type": "advance", "ms": 2000},
+                    {"type": "manualCapture", "name": "result_manual"},
+                ],
+            }
+        )
         assert js_out["checkpoints"]["after_push"]["captureCount"] == 0
         assert len(js_out["autoCaptureCaptures"]) == 1
         auto_msg = js_out["autoCaptureCaptures"][0]["message"]
@@ -437,8 +556,12 @@ struct WritingFourSlotsProbe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "writing_four_slots_probe", swift_code,
-            modules=("IELTSViews", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "writing_four_slots_probe",
+            swift_code,
+            modules=("IELTSViews", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         ).strip()
         assert out.startswith("OK:"), out
         _, pt1_s, mt1_s, mt2_s = out.split(":")
@@ -449,13 +572,15 @@ struct WritingFourSlotsProbe {{
             for sid, band in ((int(pt1_s), 6.0), (pt2_id, 6.0), (int(mt1_s), 7.5), (int(mt2_s), 7.5)):
                 conn.execute(
                     "UPDATE writing_submissions SET status='graded', band_overall=?, tr_score=?, cc_score=?, lr_score=?, gra_score=?, "
-                    "review_json='{\"schema_version\":1,\"overall_verdict\":\"kept\"}' WHERE id=?;",
+                    'review_json=\'{"schema_version":1,"overall_verdict":"kept"}\' WHERE id=?;',
                     (band, band, band, band, band, sid),
                 )
             conn.commit()
 
         snap = run_cli_json(["dashboard-snapshot"], db_path=db_path)
-        assert len(snap["trend_points"]) == 1, f"Expected 1 deduplicated writing trend point, got {snap['trend_points']}"
+        assert len(snap["trend_points"]) == 1, (
+            f"Expected 1 deduplicated writing trend point, got {snap['trend_points']}"
+        )
         assert snap["trend_points"][0]["test_name"] == "剑16 Test 1"
         assert snap["skills"]["writing"] == pytest.approx(7.5, abs=1e-6)
 
@@ -476,45 +601,82 @@ struct WritingFourSlotsProbe {{
             "status": 0,
             "data": {
                 "questionInfo": {
-                    "id": 4179, "labelId": 1081, "serialNumber": "ielts--c16_ky_t1_p1",
-                    "ieltsName": "剑16 Test 1 Part 1", "questionName": "一起工作/学习的人", "questionType": "oral",
-                    "question": {"children": [
-                        {"questionInfo": {"serialNumber": "ielts--c16_ky_t1_p1__1", "question": {"stem": "<p>Q1?</p>", "listenUrl": ["https://example.invalid/p1_q1.mp3"]}}},
-                        {"questionInfo": {"serialNumber": "ielts--c16_ky_t1_p1__2", "question": {"stem": "<p>Q2?</p>", "listenUrl": ["https://example.invalid/p1_q2.mp3"]}}},
-                    ]},
+                    "id": 4179,
+                    "labelId": 1081,
+                    "serialNumber": "ielts--c16_ky_t1_p1",
+                    "ieltsName": "剑16 Test 1 Part 1",
+                    "questionName": "一起工作/学习的人",
+                    "questionType": "oral",
+                    "question": {
+                        "children": [
+                            {
+                                "questionInfo": {
+                                    "serialNumber": "ielts--c16_ky_t1_p1__1",
+                                    "question": {
+                                        "stem": "<p>Q1?</p>",
+                                        "listenUrl": ["https://example.invalid/p1_q1.mp3"],
+                                    },
+                                }
+                            },
+                            {
+                                "questionInfo": {
+                                    "serialNumber": "ielts--c16_ky_t1_p1__2",
+                                    "question": {
+                                        "stem": "<p>Q2?</p>",
+                                        "listenUrl": ["https://example.invalid/p1_q2.mp3"],
+                                    },
+                                }
+                            },
+                        ]
+                    },
                 }
             },
         }
         # 23:58:00 local-ish -> advance +4 minutes across midnight (240_000 ms) to 00:02:00 next calendar day
         t_2358 = 1796716680000
         t_0002 = t_2358 + 240_000
-        js_mid = run_bridge_harness({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
-            "html": "<html><head><title>剑16 Test 1 Part 1</title></head><body><h1>剑16 Test 1 Part 1</h1></body></html>",
-            "startMs": t_2358,
-            "actions": [
-                {"type": "fetch", "method": "POST", "url": "/chuguoapi/ielts/question/getQuestionData?id=4179", "responseBody": q_data},
-                {
-                    "type": "fetch", "method": "POST", "url": "/chuguoapi/ielts/study/submitOralAnswer",
-                    "requestBody": {
-                        "parentQuestionCode": "ielts--c16_ky_t1_p1", "childQuestionCode": "ielts--c16_ky_t1_p1__1",
-                        "recordingUrl": f"https://example.invalid/speaking/ieltsRecord_{t_2358}.mp3", "recordingTimeConsuming": 25000,
+        js_mid = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
+                "html": "<html><head><title>剑16 Test 1 Part 1</title></head><body><h1>剑16 Test 1 Part 1</h1></body></html>",
+                "startMs": t_2358,
+                "actions": [
+                    {
+                        "type": "fetch",
+                        "method": "POST",
+                        "url": "/chuguoapi/ielts/question/getQuestionData?id=4179",
+                        "responseBody": q_data,
                     },
-                    "responseBody": {"status": 0, "data": 90101},
-                },
-                {"type": "advance", "ms": 1000},
-                {"type": "setClock", "ms": t_0002},
-                {
-                    "type": "fetch", "method": "POST", "url": "/chuguoapi/ielts/study/submitOralAnswer",
-                    "requestBody": {
-                        "parentQuestionCode": "ielts--c16_ky_t1_p1", "childQuestionCode": "ielts--c16_ky_t1_p1__2",
-                        "recordingUrl": f"https://example.invalid/speaking/ieltsRecord_{t_0002}.mp3", "recordingTimeConsuming": 26000,
+                    {
+                        "type": "fetch",
+                        "method": "POST",
+                        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+                        "requestBody": {
+                            "parentQuestionCode": "ielts--c16_ky_t1_p1",
+                            "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+                            "recordingUrl": f"https://example.invalid/speaking/ieltsRecord_{t_2358}.mp3",
+                            "recordingTimeConsuming": 25000,
+                        },
+                        "responseBody": {"status": 0, "data": 90101},
                     },
-                    "responseBody": {"status": 0, "data": 90101},
-                },
-                {"type": "advance", "ms": 1000},
-            ],
-        })
+                    {"type": "advance", "ms": 1000},
+                    {"type": "setClock", "ms": t_0002},
+                    {
+                        "type": "fetch",
+                        "method": "POST",
+                        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+                        "requestBody": {
+                            "parentQuestionCode": "ielts--c16_ky_t1_p1",
+                            "childQuestionCode": "ielts--c16_ky_t1_p1__2",
+                            "recordingUrl": f"https://example.invalid/speaking/ieltsRecord_{t_0002}.mp3",
+                            "recordingTimeConsuming": 26000,
+                        },
+                        "responseBody": {"status": 0, "data": 90101},
+                    },
+                    {"type": "advance", "ms": 1000},
+                ],
+            }
+        )
         caps = js_mid["autoCaptureCaptures"]
         assert len(caps) == 2
         assert caps[0]["message"]["source_fingerprint"] == "koolearn:speaking:q:4179"
@@ -525,22 +687,37 @@ struct WritingFourSlotsProbe {{
         assert s1["id"] == s2["id"], "Cross-midnight 23:58 -> 00:02 of same entity must merge into 1 session!"
 
         # Passive ?tab=my studentList MUST NOT auto-save ghost rows
-        js_passive = run_bridge_harness({
-            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
-            "html": "<html><head><title>剑16 Test 1 Part 1</title></head><body><h1>剑16 Test 1 Part 1</h1></body></html>",
-            "startMs": t_0002 + 86_400_000,
-            "actions": [
-                {
-                    "type": "fetch",
-                    "url": "/chuguoapi/ielts/recordingWall/studentList?parentQuestionCode=ielts--c16_ky_t1_p1&childQuestionCode=ielts--c16_ky_t1_p1__1",
-                    "responseBody": {"status": 0, "data": {"totalCount": 1, "resultList": [
-                        {"id": 1, "recordingUrl": f"https://example.invalid/speaking/ieltsRecord_{t_2358}.mp3", "recordingTime": 25000, "userType": 0}
-                    ]}},
-                },
-                {"type": "advance", "ms": 1200},
-            ],
-        })
-        assert len(js_passive["autoCaptureCaptures"]) == 0, "Passive ?tab=my studentList must never auto-save ghost rows!"
+        js_passive = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
+                "html": "<html><head><title>剑16 Test 1 Part 1</title></head><body><h1>剑16 Test 1 Part 1</h1></body></html>",
+                "startMs": t_0002 + 86_400_000,
+                "actions": [
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/recordingWall/studentList?parentQuestionCode=ielts--c16_ky_t1_p1&childQuestionCode=ielts--c16_ky_t1_p1__1",
+                        "responseBody": {
+                            "status": 0,
+                            "data": {
+                                "totalCount": 1,
+                                "resultList": [
+                                    {
+                                        "id": 1,
+                                        "recordingUrl": f"https://example.invalid/speaking/ieltsRecord_{t_2358}.mp3",
+                                        "recordingTime": 25000,
+                                        "userType": 0,
+                                    }
+                                ],
+                            },
+                        },
+                    },
+                    {"type": "advance", "ms": 1200},
+                ],
+            }
+        )
+        assert len(js_passive["autoCaptureCaptures"]) == 0, (
+            "Passive ?tab=my studentList must never auto-save ghost rows!"
+        )
 
         # Grade Part 1 + turns, verify re-capture never wipes grades, and verify partial seasonal Speaking is gated out of official band
         with open_conn(db_path) as conn:
@@ -583,7 +760,9 @@ struct WritingFourSlotsProbe {{
             assert len(turns) == 2 and all(t == ("graded transcript", '{"summary":"keep"}') for t in turns)
 
         snap_partial = run_cli_json(["dashboard-snapshot"], db_path=db_path)
-        assert snap_partial["skills"]["speaking"] is None, "Partial seasonal Speaking & Part 1 alone must be gated from official band!"
+        assert snap_partial["skills"]["speaking"] is None, (
+            "Partial seasonal Speaking & Part 1 alone must be gated from official band!"
+        )
 
         # Add Cambridge 剑16 Test 1 Part 2 + Part 3 -> now assembles cleanly into official band!
         with open_conn(db_path) as conn:
@@ -605,7 +784,9 @@ struct WritingFourSlotsProbe {{
 
 
 class TestNonDestructiveGuardsDBLocksLayer2RunnerAndMigration:
-    def test_content_blocks_freeze_score_recompute_snapshot_null_log_id_and_db_unique_locks(self, tmp_path: Path) -> None:
+    def test_content_blocks_freeze_score_recompute_snapshot_null_log_id_and_db_unique_locks(
+        self, tmp_path: Path
+    ) -> None:
         db_path = tmp_path / "guards_and_locks.db"
         init_db(db_path)
 
@@ -636,10 +817,12 @@ class TestNonDestructiveGuardsDBLocksLayer2RunnerAndMigration:
                     "VALUES ('2026-12-09', 'task2', '剑16 Test 1 Task 2', 'P', 'E2', 100, 1200, 'cambridge:16:test:1', 'task2', 'active');"
                 )
 
-            sid = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, canonical_test_key, canonical_unit_key, attempt_status) "
-                "VALUES ('2026-12-08', '剑16 Test 1 Part 1', 'part1', 'cambridge:16:test:1', 'part1:entity:4179', 'active');"
-            ).lastrowid)
+            sid = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, canonical_test_key, canonical_unit_key, attempt_status) "
+                    "VALUES ('2026-12-08', '剑16 Test 1 Part 1', 'part1', 'cambridge:16:test:1', 'part1:entity:4179', 'active');"
+                ).lastrowid
+            )
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, canonical_test_key, canonical_unit_key, attempt_status) "
@@ -648,12 +831,14 @@ class TestNonDestructiveGuardsDBLocksLayer2RunnerAndMigration:
 
             conn.execute(
                 "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question) "
-                "VALUES (?, 1, 1, 'ielts--c16_ky_t1_p1__1', 'Q1?');", (sid,),
+                "VALUES (?, 1, 1, 'ielts--c16_ky_t1_p1__1', 'Q1?');",
+                (sid,),
             )
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question) "
-                    "VALUES (?, 1, 2, 'IELTS--C16_KY_T1_P1__1', 'Q1 dup case?');", (sid,),
+                    "VALUES (?, 1, 2, 'IELTS--C16_KY_T1_P1__1', 'Q1 dup case?');",
+                    (sid,),
                 )
             conn.rollback()
 
@@ -771,8 +956,12 @@ struct GuardsProbe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "guards_probe", swift_code,
-            modules=("IELTSViews", "IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "guards_probe",
+            swift_code,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert out.strip() == "OK"
 
@@ -793,7 +982,8 @@ struct GuardsProbe {{
 
         obj_payload = {
             "source_url": "https://liuxue.koolearn.com/ielts/read/result/?test=61001",
-            "page_title": "剑18 Test 1 Passage 1", "skill_hint": "reading",
+            "page_title": "剑18 Test 1 Passage 1",
+            "skill_hint": "reading",
             "source_fingerprint": "koolearn:reading:result:61001",
             "dom": {
                 "title": "剑18 Test 1 Passage 1",
@@ -805,7 +995,8 @@ struct GuardsProbe {{
         }
         wr_payload = {
             "source_url": "https://liuxue.koolearn.com/ielts/write/result/?id=4192&test=62001",
-            "page_title": "剑18 Test 1 Task 2", "skill_hint": "writing",
+            "page_title": "剑18 Test 1 Task 2",
+            "skill_hint": "writing",
             "source_fingerprint": "koolearn:writing:result:62001:task2",
             "dom": {
                 "title": "剑18 Test 1 Task 2",
@@ -813,17 +1004,32 @@ struct GuardsProbe {{
                     "task_type": "task2",
                     "prompt_text": "Discuss public transport.",
                     "essay_text": "Public transport plays a vital role in modern metropolitan planning and sustainability.",
-                    "word_count": 13, "duration_sec": 1200,
+                    "word_count": 13,
+                    "duration_sec": 1200,
                 },
             },
         }
         sp_payload = (FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text(encoding="utf-8")
 
-        results = _run_layer2_batch(swift_bin, db_dir, [
-            {"task_id": "t_obj", "db_name": "combined.db", "payload_json": json.dumps(obj_payload, ensure_ascii=False), "persist": True},
-            {"task_id": "t_wr", "db_name": "combined.db", "payload_json": json.dumps(wr_payload, ensure_ascii=False), "persist": True},
-            {"task_id": "t_sp", "db_name": "combined.db", "payload_json": sp_payload, "persist": True},
-        ])
+        results = _run_layer2_batch(
+            swift_bin,
+            db_dir,
+            [
+                {
+                    "task_id": "t_obj",
+                    "db_name": "combined.db",
+                    "payload_json": json.dumps(obj_payload, ensure_ascii=False),
+                    "persist": True,
+                },
+                {
+                    "task_id": "t_wr",
+                    "db_name": "combined.db",
+                    "payload_json": json.dumps(wr_payload, ensure_ascii=False),
+                    "persist": True,
+                },
+                {"task_id": "t_sp", "db_name": "combined.db", "payload_json": sp_payload, "persist": True},
+            ],
+        )
         final_db = results["t_sp"]["db_summary"]
         assert final_db["integrity_ok"] is True and final_db["foreign_keys_ok"] is True
         assert len(final_db["practice_logs"]) == 1
@@ -846,7 +1052,9 @@ struct GuardsProbe {{
         assert ss["attempt_status"] == "active"
         assert ss["turn_count"] == 4
 
-    def test_v12_to_v13_migration_auto_archives_legacy_duplicates_and_migrates_live_copy_safely(self, tmp_path: Path) -> None:
+    def test_v12_to_v13_migration_auto_archives_legacy_duplicates_and_migrates_live_copy_safely(
+        self, tmp_path: Path
+    ) -> None:
         # Build a synthetic v12 DB (with legacy duplicates across all 3 tables) and verify clean v12->v13 upgrade!
         v12_db = tmp_path / "legacy_v12_dups.db"
         init_db(v12_db)
@@ -854,9 +1062,12 @@ struct GuardsProbe {{
             # Downgrade schema back to authentic v12 structure (no canonical_* / attempt_status columns or v13 indexes)
             conn.execute("PRAGMA foreign_keys = OFF;")
             for idx in (
-                "idx_logs_status_skill_date", "idx_logs_active_canonical",
-                "idx_writing_status_active_date", "idx_writing_active_canonical",
-                "idx_speaking_status_active_date", "idx_speaking_active_canonical",
+                "idx_logs_status_skill_date",
+                "idx_logs_active_canonical",
+                "idx_writing_status_active_date",
+                "idx_writing_active_canonical",
+                "idx_speaking_status_active_date",
+                "idx_speaking_active_canonical",
                 "idx_sturns_session_qkey_uniq",
             ):
                 conn.execute(f"DROP INDEX IF EXISTS {idx};")
@@ -943,8 +1154,14 @@ struct GuardsProbe {{
 
         with open_conn(v12_db) as conn:
             # Zero rows deleted across all 3 tables; graded/reviewed rows stayed active!
-            assert conn.execute("SELECT id, attempt_status FROM writing_submissions ORDER BY id;").fetchall() == [(1, "active"), (2, "archived")]
-            assert conn.execute("SELECT id, attempt_status FROM speaking_sessions ORDER BY id;").fetchall() == [(1, "active"), (2, "archived")]
+            assert conn.execute("SELECT id, attempt_status FROM writing_submissions ORDER BY id;").fetchall() == [
+                (1, "active"),
+                (2, "archived"),
+            ]
+            assert conn.execute("SELECT id, attempt_status FROM speaking_sessions ORDER BY id;").fetchall() == [
+                (1, "active"),
+                (2, "archived"),
+            ]
 
         # Verify WAL-safe read-only SQLite backup + read-write migration trigger before read-only db-health!
         # (Explicitly tested on a live-WAL v12 copy even when gitignored data/ielts.db is absent in worktrees.)
@@ -961,7 +1178,10 @@ struct GuardsProbe {{
             )
             wconn.commit()
         tmp_wal_copy = tmp_path / "wal_v12_backup.db"
-        with sqlite3.connect(f"file:{wal_v12_src}?mode=ro", uri=True) as src_c, sqlite3.connect(str(tmp_wal_copy)) as dst_c:
+        with (
+            sqlite3.connect(f"file:{wal_v12_src}?mode=ro", uri=True) as src_c,
+            sqlite3.connect(str(tmp_wal_copy)) as dst_c,
+        ):
             src_c.backup(dst_c)
         # Read-only db-health before read-write migration must still see v1200 without mutating
         pre_health = run_cli_json(["db-health"], db_path=tmp_wal_copy)
@@ -980,7 +1200,10 @@ struct GuardsProbe {{
         if os.environ.get("IELTS_TEST_LIVE_DB_COPY") == "1" and PROD_DB.exists():
             prod_sha_before = _sha256(PROD_DB)
             tmp_live = tmp_path / "live_copy.db"
-            with sqlite3.connect(f"file:{PROD_DB}?mode=ro", uri=True) as src_conn, sqlite3.connect(str(tmp_live)) as dst_conn:
+            with (
+                sqlite3.connect(f"file:{PROD_DB}?mode=ro", uri=True) as src_conn,
+                sqlite3.connect(str(tmp_live)) as dst_conn,
+            ):
                 src_conn.backup(dst_conn)
             # Trigger read-write v12 -> v13 migration on tmp_live before read-only db-health / obs-audit
             run_cli_json(["obs-prune"], db_path=tmp_live)
@@ -1173,8 +1396,12 @@ struct GradedRetakeSafetyProbe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "graded_retake_safety_probe", swift_code,
-            modules=("IELTSViews", "IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "graded_retake_safety_probe",
+            swift_code,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert out.strip() == "OK"
 
@@ -1187,7 +1414,8 @@ class TestColdRestartE2EDedupAndRouteScopedReload:
         # Build 4 realistic Koolearn payloads (Listening, Reading, Writing, Speaking)
         listening_payload = {
             "source_url": "https://liuxue.koolearn.com/ielts/listen/result/?test=71001",
-            "page_title": "剑18 Test 2 Part 1", "skill_hint": "listening",
+            "page_title": "剑18 Test 2 Part 1",
+            "skill_hint": "listening",
             "source_fingerprint": "koolearn:listening:result:71001",
             "dom": {
                 "title": "剑18 Test 2 Part 1",
@@ -1199,7 +1427,8 @@ class TestColdRestartE2EDedupAndRouteScopedReload:
         }
         reading_payload = {
             "source_url": "https://liuxue.koolearn.com/ielts/read/result/?test=72001",
-            "page_title": "剑18 Test 2 Passage 1", "skill_hint": "reading",
+            "page_title": "剑18 Test 2 Passage 1",
+            "skill_hint": "reading",
             "source_fingerprint": "koolearn:reading:result:72001",
             "dom": {
                 "title": "剑18 Test 2 Passage 1",
@@ -1211,7 +1440,8 @@ class TestColdRestartE2EDedupAndRouteScopedReload:
         }
         writing_payload = {
             "source_url": "https://liuxue.koolearn.com/ielts/write/result/?id=4195&test=73001",
-            "page_title": "剑18 Test 2 Task 2", "skill_hint": "writing",
+            "page_title": "剑18 Test 2 Task 2",
+            "skill_hint": "writing",
             "source_fingerprint": "koolearn:writing:result:73001:task2",
             "dom": {
                 "title": "剑18 Test 2 Task 2",
@@ -1219,11 +1449,14 @@ class TestColdRestartE2EDedupAndRouteScopedReload:
                     "task_type": "task2",
                     "prompt_text": "Discuss remote work.",
                     "essay_text": "Remote work has reshaped modern employment by offering flexibility while introducing collaboration challenges.",
-                    "word_count": 14, "duration_sec": 1800,
+                    "word_count": 14,
+                    "duration_sec": 1800,
                 },
             },
         }
-        speaking_payload = json.loads((FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text(encoding="utf-8"))
+        speaking_payload = json.loads(
+            (FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text(encoding="utf-8")
+        )
 
         # Warm the DB with all 4 skills first (simulating Session 1 before app quit)
         payload_paths: list[str] = []
@@ -1235,7 +1468,9 @@ class TestColdRestartE2EDedupAndRouteScopedReload:
 
         # Pre-cache Speaking turn audio files so cold restart tests dedup against a fully cached warm DB
         with open_conn(db_path) as conn:
-            turn_ids = [r[0] for r in conn.execute("SELECT id FROM speaking_turns WHERE TRIM(user_audio_url) != '';").fetchall()]
+            turn_ids = [
+                r[0] for r in conn.execute("SELECT id FROM speaking_turns WHERE TRIM(user_audio_url) != '';").fetchall()
+            ]
             assert len(turn_ids) > 0
             for tid in turn_ids:
                 rel = f"attachments/audio/cold_turn_{tid}.mp3"
@@ -1334,7 +1569,11 @@ struct ColdRestartAndReloadProbe {{
 }}
 """
         out = compile_and_run_swift(
-            tmp_path, "cold_restart_reload_probe", swift_code,
-            modules=("IELTSViews", "IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "cold_restart_reload_probe",
+            swift_code,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert out.strip() == "OK"

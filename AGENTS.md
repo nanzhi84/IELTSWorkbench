@@ -5,6 +5,8 @@
 ## 验证命令
 
 ```bash
+pre-commit install
+pre-commit run --all-files
 harness watch --timeout 30s -- harness doctor
 harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-as-errors
 harness run verify-tests --timeout 2m -- uv run --with pytest python -m pytest tests/ -v

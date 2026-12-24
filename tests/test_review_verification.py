@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from conftest import (
-    APP_SOURCES,
     REPO_ROOT,
     VIEWS_DIR,
     compile_and_run_swift,
@@ -28,6 +27,7 @@ from conftest import (
 )
 from test_design_system_lint import strip_swift_comments_and_strings
 
+
 def _write_test_wav(path: Path, duration_sec: float = 0.4, sample_rate: int = 16_000, seed: int = 1) -> Path:
     n_frames = max(160, int(duration_sec * sample_rate))
     frame = bytes([(seed & 0xFF), ((seed >> 8) & 0x7F)])
@@ -37,6 +37,7 @@ def _write_test_wav(path: Path, duration_sec: float = 0.4, sample_rate: int = 16
         wf.setframerate(sample_rate)
         wf.writeframes(frame * n_frames)
     return path
+
 
 def _run_swift_data_json(tmp_path: Path, name: str, source: str, args: list[str] | None = None) -> dict[str, Any]:
     out = compile_and_run_swift(
@@ -49,6 +50,7 @@ def _run_swift_data_json(tmp_path: Path, name: str, source: str, args: list[str]
         run_timeout=30.0,
     )
     return json.loads(out)
+
 
 def _seed_listening_log(db_path: Path) -> tuple[int, int]:
     with open_conn(db_path) as conn:
@@ -69,12 +71,13 @@ def _seed_listening_log(db_path: Path) -> tuple[int, int]:
         )
         conn.execute(
             "INSERT INTO practice_materials (log_id, part, title, content_blocks_json, audio_local_path) "
-            "VALUES (?, 2, 'Part 2', '[{\"id\":\"p2-b1\",\"label\":\"Speaker\",\"text\":\"Actually it opens on Thursday.\"}]', "
+            'VALUES (?, 2, \'Part 2\', \'[{"id":"p2-b1","label":"Speaker","text":"Actually it opens on Thursday."}]\', '
             "'attachments/audio/p2.mp3');",
             (log_id,),
         )
         conn.commit()
     return log_id, qitem_id
+
 
 def _seed_reading_log(db_path: Path) -> tuple[int, int]:
     blocks = [
@@ -112,11 +115,13 @@ def _seed_reading_log(db_path: Path) -> tuple[int, int]:
         conn.commit()
     return log_id, qitem_id
 
+
 SAMPLE_WRITING_ESSAY = (
     "Public transportation funding is rising very fast in modern cities today. "
     "Many citizens believe that free subway systems can reduce traffic congestion significantly. "
     "However, local governments often struggle with huge maintenance costs over time."
 )
+
 
 def _seed_writing_submission(db_path: Path, *, review_json: str = "{}", status: str = "graded") -> int:
     with open_conn(db_path) as conn:
@@ -133,6 +138,7 @@ def _seed_writing_submission(db_path: Path, *, review_json: str = "{}", status: 
         conn.commit()
     return sub_id
 
+
 def _build_valid_writing_review() -> dict[str, Any]:
     s1_rw = "Investment in urban public transit has expanded rapidly across contemporary cities."
     return {
@@ -142,7 +148,12 @@ def _build_valid_writing_review() -> dict[str, Any]:
         "criteria": [
             {"code": "TR", "score": 6.0, "summary": "回应完整", "code_tokens": ["free transit"]},
             {"code": "CC", "score": 6.0, "summary": "衔接自然", "code_tokens": ["However"]},
-            {"code": "LR", "score": 6.0, "summary": "用词略平", "code_tokens": ["rising very fast -> expanded rapidly"]},
+            {
+                "code": "LR",
+                "score": 6.0,
+                "summary": "用词略平",
+                "code_tokens": ["rising very fast -> expanded rapidly"],
+            },
             {"code": "GRA", "score": 6.0, "summary": "句型单一", "code_tokens": ["simple clause"]},
         ],
         "sentences": [
@@ -151,13 +162,15 @@ def _build_valid_writing_review() -> dict[str, Any]:
                 "paragraph_index": 1,
                 "original": "Public transportation funding is rising very fast in modern cities today.",
                 "inline_fixes": [
-                    {"original_slice": "is rising very fast", "replacement": "has expanded rapidly", "category": "lexical"}
+                    {
+                        "original_slice": "is rising very fast",
+                        "replacement": "has expanded rapidly",
+                        "category": "lexical",
+                    }
                 ],
                 "band7_rewrite": s1_rw,
                 "rationale": "用学术动词搭配替换口语化 rising very fast。",
-                "clippable_phrases": [
-                    {"phrase": "expanded rapidly", "context": s1_rw, "meaning_hint": "迅速扩张"}
-                ],
+                "clippable_phrases": [{"phrase": "expanded rapidly", "context": s1_rw, "meaning_hint": "迅速扩张"}],
             }
         ],
         "model_essay": {
@@ -175,6 +188,7 @@ def _build_valid_writing_review() -> dict[str, Any]:
         },
         "next_rules": [{"title": "替换口语程度副词", "detail": "避免 very fast，改用 markedly / rapidly。"}],
     }
+
 
 def _seed_speaking_session(
     db_path: Path, *, status: str = "recorded", model_answer_text: str = ""
@@ -200,6 +214,7 @@ def _seed_speaking_session(
         conn.commit()
     return sid, tid, qkey
 
+
 def _seed_speaking_turn(
     db_path: Path,
     *,
@@ -223,15 +238,14 @@ def _seed_speaking_turn(
         conn.commit()
     return tid
 
+
 def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
         "sort_order": sort_order,
         "payload": {
             "schema_version": 1,
             "template": "The renovated gallery actually reopens on {{1}} morning.",
-            "blanks": [
-                {"index": 1, "answer": "Thursday", "accepted_answers": ["Thursday"], "cue": "最终确认的星期"}
-            ],
+            "blanks": [{"index": 1, "answer": "Thursday", "accepted_answers": ["Thursday"], "cue": "最终确认的星期"}],
             "stimulus": {
                 "kind": "audio_clip",
                 "part": 2,
@@ -246,6 +260,7 @@ def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> 
         d["question_item_id"] = qitem_id
     return d
 
+
 def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
         "sort_order": sort_order,
@@ -253,8 +268,18 @@ def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> di
             "schema_version": 1,
             "template": "Ancient coastal communities depended on {{1}} for {{2}}.",
             "blanks": [
-                {"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"], "cue": "自然湿地名词短语"},
-                {"index": 2, "answer": "sustainable foraging", "accepted_answers": ["sustainable foraging"], "cue": "觅食方式"},
+                {
+                    "index": 1,
+                    "answer": "tidal marshes",
+                    "accepted_answers": ["tidal marshes"],
+                    "cue": "自然湿地名词短语",
+                },
+                {
+                    "index": 2,
+                    "answer": "sustainable foraging",
+                    "accepted_answers": ["sustainable foraging"],
+                    "cue": "觅食方式",
+                },
             ],
             "stimulus": {
                 "kind": "passage_block",
@@ -268,6 +293,7 @@ def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> di
     if qitem_id is not None:
         d["question_item_id"] = qitem_id
     return d
+
 
 def _valid_writing_drill(sort_order: int = 0) -> dict[str, Any]:
     return {
@@ -291,6 +317,7 @@ def _valid_writing_drill(sort_order: int = 0) -> dict[str, Any]:
         },
         "explanation": "在新语境中用 expanded rapidly 替代口语化 rising very fast。",
     }
+
 
 def _valid_speaking_drill(
     turn_id: int | None = None,
@@ -316,6 +343,7 @@ def _valid_speaking_drill(
     if turn_id is not None:
         d["speaking_turn_id"] = turn_id
     return d
+
 
 class TestFourSkillStrictValidation:
     def test_listening_audio_clip_validation_and_buffered_window(self, tmp_path: Path) -> None:
@@ -439,9 +467,20 @@ struct ListeningValidationProbe {
         assert res["valid_parts_ok"] is True
 
         for key in (
-            "err_part0", "err_part5", "err_missing_part", "err_neg_start", "err_inverted",
-            "err_wrong_kind", "err_too_many_blanks", "err_non_consecutive", "err_dup_placeholder",
-            "err_stray_brace", "err_too_many_words", "err_empty_accepted", "err_wrong_q", "err_turn_on_listening",
+            "err_part0",
+            "err_part5",
+            "err_missing_part",
+            "err_neg_start",
+            "err_inverted",
+            "err_wrong_kind",
+            "err_too_many_blanks",
+            "err_non_consecutive",
+            "err_dup_placeholder",
+            "err_stray_brace",
+            "err_too_many_words",
+            "err_empty_accepted",
+            "err_wrong_q",
+            "err_turn_on_listening",
         ):
             assert res[key], f"Expected validation error for {key}, got empty"
 
@@ -460,8 +499,18 @@ struct ListeningValidationProbe {
                         "schema_version": 1,
                         "template": "Communities relied on {{1}}, while the {{2}} remained intact.",
                         "blanks": [
-                            {"index": 1, "answer": "TIDAL MARSHES", "accepted_answers": ["tidal marshes"], "cue": "自然地貌"},
-                            {"index": 2, "answer": "island’s stone causeway", "accepted_answers": ["island's stone causeway"], "cue": "石质设施"},
+                            {
+                                "index": 1,
+                                "answer": "TIDAL MARSHES",
+                                "accepted_answers": ["tidal marshes"],
+                                "cue": "自然地貌",
+                            },
+                            {
+                                "index": 2,
+                                "answer": "island’s stone causeway",
+                                "accepted_answers": ["island's stone causeway"],
+                                "cue": "石质设施",
+                            },
                         ],
                         "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-a", "p1-b"]},
                     },
@@ -469,7 +518,9 @@ struct ListeningValidationProbe {
                 }
             ],
         }
-        ok = run_cli_json(["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=valid_payload)
+        ok = run_cli_json(
+            ["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=valid_payload
+        )
         assert ok["total_count"] == 1 and ok["alignment_errors"] == []
 
         negative_cases: list[tuple[str, dict[str, Any], str]] = [
@@ -477,15 +528,19 @@ struct ListeningValidationProbe {
                 "missing_block_id",
                 {
                     "log_id": log_id,
-                    "review_drills": [{
-                        "sort_order": 0,
-                        "payload": {
-                            "schema_version": 1,
-                            "template": "Found {{1}}.",
-                            "blanks": [{"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}],
-                            "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-nonexistent"]},
-                        },
-                    }],
+                    "review_drills": [
+                        {
+                            "sort_order": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "template": "Found {{1}}.",
+                                "blanks": [
+                                    {"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}
+                                ],
+                                "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-nonexistent"]},
+                            },
+                        }
+                    ],
                 },
                 "does not exist",
             ),
@@ -493,15 +548,17 @@ struct ListeningValidationProbe {
                 "partial_word_boundary_rejected",
                 {
                     "log_id": log_id,
-                    "review_drills": [{
-                        "sort_order": 0,
-                        "payload": {
-                            "schema_version": 1,
-                            "template": "Survey focused on {{1}}.",
-                            "blanks": [{"index": 1, "answer": "art", "accepted_answers": ["art"]}],
-                            "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-b"]},
-                        },
-                    }],
+                    "review_drills": [
+                        {
+                            "sort_order": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "template": "Survey focused on {{1}}.",
+                                "blanks": [{"index": 1, "answer": "art", "accepted_answers": ["art"]}],
+                                "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-b"]},
+                            },
+                        }
+                    ],
                 },
                 "exact case-insensitive substring",
             ),
@@ -509,15 +566,19 @@ struct ListeningValidationProbe {
                 "too_many_block_ids",
                 {
                     "log_id": log_id,
-                    "review_drills": [{
-                        "sort_order": 0,
-                        "payload": {
-                            "schema_version": 1,
-                            "template": "Found {{1}}.",
-                            "blanks": [{"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}],
-                            "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-a", "p1-b", "p1-c"]},
-                        },
-                    }],
+                    "review_drills": [
+                        {
+                            "sort_order": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "template": "Found {{1}}.",
+                                "blanks": [
+                                    {"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}
+                                ],
+                                "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-a", "p1-b", "p1-c"]},
+                            },
+                        }
+                    ],
                 },
                 "at most 2 blocks",
             ),
@@ -525,15 +586,19 @@ struct ListeningValidationProbe {
                 "duplicate_block_ids",
                 {
                     "log_id": log_id,
-                    "review_drills": [{
-                        "sort_order": 0,
-                        "payload": {
-                            "schema_version": 1,
-                            "template": "Found {{1}}.",
-                            "blanks": [{"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}],
-                            "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-a", "p1-a"]},
-                        },
-                    }],
+                    "review_drills": [
+                        {
+                            "sort_order": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "template": "Found {{1}}.",
+                                "blanks": [
+                                    {"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}
+                                ],
+                                "stimulus": {"kind": "passage_block", "part": 1, "block_ids": ["p1-a", "p1-a"]},
+                            },
+                        }
+                    ],
                 },
                 "duplicate block_id",
             ),
@@ -541,22 +606,28 @@ struct ListeningValidationProbe {
                 "reading_part_4_rejected",
                 {
                     "log_id": log_id,
-                    "review_drills": [{
-                        "sort_order": 0,
-                        "payload": {
-                            "schema_version": 1,
-                            "template": "Found {{1}}.",
-                            "blanks": [{"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}],
-                            "stimulus": {"kind": "passage_block", "part": 4, "block_ids": ["p1-a"]},
-                        },
-                    }],
+                    "review_drills": [
+                        {
+                            "sort_order": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "template": "Found {{1}}.",
+                                "blanks": [
+                                    {"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"]}
+                                ],
+                                "stimulus": {"kind": "passage_block", "part": 4, "block_ids": ["p1-a"]},
+                            },
+                        }
+                    ],
                 },
                 "1...3",
             ),
         ]
 
         for label, payload, expected_fragment in negative_cases:
-            res = run_cli_raw(["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=payload)
+            res = run_cli_raw(
+                ["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=payload
+            )
             assert res.returncode == 1, f"Case {label} unexpectedly succeeded: stdout={res.stdout}"
             err = json.loads(res.stderr)
             assert err["alignment_errors"], f"Case {label} missing alignment_errors: {err}"
@@ -577,17 +648,23 @@ struct ListeningValidationProbe {
 
         near_copy = {
             "writing_submission_id": sub_id,
-            "review_drills": [{
-                "sort_order": 0,
-                "payload": {
-                    "schema_version": 1,
-                    "template": "Many citizens believe that free subway systems can {{1}} traffic congestion significantly.",
-                    "blanks": [{"index": 1, "answer": "reduce", "accepted_answers": ["reduce"], "cue": "动词：减轻"}],
-                    "stimulus": {"kind": "transfer_prompt", "instruction": "补全句子"},
-                },
-            }],
+            "review_drills": [
+                {
+                    "sort_order": 0,
+                    "payload": {
+                        "schema_version": 1,
+                        "template": "Many citizens believe that free subway systems can {{1}} traffic congestion significantly.",
+                        "blanks": [
+                            {"index": 1, "answer": "reduce", "accepted_answers": ["reduce"], "cue": "动词：减轻"}
+                        ],
+                        "stimulus": {"kind": "transfer_prompt", "instruction": "补全句子"},
+                    },
+                }
+            ],
         }
-        res_jaccard = run_cli_raw(["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=near_copy)
+        res_jaccard = run_cli_raw(
+            ["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=near_copy
+        )
         assert res_jaccard.returncode == 1
         err_j = json.loads(res_jaccard.stderr)
         assert any("Jaccard" in e for e in err_j["alignment_errors"]), err_j
@@ -610,17 +687,23 @@ struct ListeningValidationProbe {
         for cue in bad_cues:
             bad_cue_payload = {
                 "writing_submission_id": sub_id,
-                "review_drills": [{
-                    "sort_order": 0,
-                    "payload": {
-                        "schema_version": 1,
-                        "template": "Solar adoption across rural provinces has {{1}} since 2015.",
-                        "blanks": [{"index": 1, "answer": "expanded", "accepted_answers": ["expanded"], "cue": cue}],
-                        "stimulus": {"kind": "transfer_prompt", "instruction": "填写学术动词"},
-                    },
-                }],
+                "review_drills": [
+                    {
+                        "sort_order": 0,
+                        "payload": {
+                            "schema_version": 1,
+                            "template": "Solar adoption across rural provinces has {{1}} since 2015.",
+                            "blanks": [
+                                {"index": 1, "answer": "expanded", "accepted_answers": ["expanded"], "cue": cue}
+                            ],
+                            "stimulus": {"kind": "transfer_prompt", "instruction": "填写学术动词"},
+                        },
+                    }
+                ],
             }
-            res = run_cli_raw(["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=bad_cue_payload)
+            res = run_cli_raw(
+                ["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=bad_cue_payload
+            )
             assert res.returncode == 1, f"Cue {cue!r} should have been rejected"
             err = json.loads(res.stderr)
             assert any("no-hint rule" in e for e in err["alignment_errors"]), f"Cue {cue!r} error: {err}"
@@ -635,7 +718,9 @@ struct ListeningValidationProbe {
             )
             assert res_fk.returncode == 1
 
-    def test_spoken_retell_payload_strict_validation_chinese_purity_and_unique_turn_ownership(self, tmp_path: Path) -> None:
+    def test_spoken_retell_payload_strict_validation_chinese_purity_and_unique_turn_ownership(
+        self, tmp_path: Path
+    ) -> None:
         db_path = tmp_path / "speaking_retell_validation.db"
         init_db(db_path)
         sid1, tid1, _ = _seed_speaking_session(db_path, status="graded")
@@ -732,10 +817,12 @@ struct ListeningValidationProbe {
                 "missing_speaking_turn_id",
                 {
                     "speaking_session_id": sid1,
-                    "review_drills": [{
-                        "sort_order": 0,
-                        "payload": {"schema_version": 1, "semantic_points_zh": ["直接表明自己更喜欢独自学习"]},
-                    }],
+                    "review_drills": [
+                        {
+                            "sort_order": 0,
+                            "payload": {"schema_version": 1, "semantic_points_zh": ["直接表明自己更喜欢独自学习"]},
+                        }
+                    ],
                 },
                 "speaking_turn_id is required",
             ),
@@ -763,7 +850,9 @@ struct ListeningValidationProbe {
         ]
 
         for label, payload, expected_fragment in negative_cases:
-            res = run_cli_raw(["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=payload)
+            res = run_cli_raw(
+                ["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=payload
+            )
             assert res.returncode == 1, f"Case {label} unexpectedly succeeded: stdout={res.stdout}"
             err = json.loads(res.stderr)
             joined = " | ".join(err.get("alignment_errors", [])) + " | " + str(err.get("error", ""))
@@ -771,17 +860,21 @@ struct ListeningValidationProbe {
 
         legacy_kind_payload = {
             "speaking_session_id": sid1,
-            "review_drills": [{
-                "drill_kind": "spoken_short_answer",
-                "speaking_turn_id": tid1,
-                "sort_order": 0,
-                "payload": {"schema_version": 1, "semantic_points_zh": ["说明偏好独自学习"]},
-            }],
+            "review_drills": [
+                {
+                    "drill_kind": "spoken_short_answer",
+                    "speaking_turn_id": tid1,
+                    "sort_order": 0,
+                    "payload": {"schema_version": 1, "semantic_points_zh": ["说明偏好独自学习"]},
+                }
+            ],
         }
         res_legacy = run_cli_raw(
             ["review-drills-sync", "--db", str(db_path), "--strict"], db_path=db_path, payload=legacy_kind_payload
         )
-        assert res_legacy.returncode == 1, f"Legacy spoken_short_answer drill_kind unexpectedly succeeded: {res_legacy.stdout}"
+        assert res_legacy.returncode == 1, (
+            f"Legacy spoken_short_answer drill_kind unexpectedly succeeded: {res_legacy.stdout}"
+        )
 
         swift_probe = r"""
 import Foundation
@@ -813,6 +906,7 @@ struct SpokenRetellValidationProbe {
         assert any("multi-word English phrase" in e for e in probe_res["phrase_leak"])
         assert any("4+ letters" in e for e in probe_res["word_leak"])
         assert any("Chinese character" in e for e in probe_res["no_cjk"])
+
 
 class TestDeterministicLocalGradingEngine:
     def test_evaluate_cloze_multi_blank_uk_us_punctuation_diff_and_eval_ms(self, tmp_path: Path) -> None:
@@ -965,13 +1059,19 @@ struct ClozeEvalProbe {
         cloze_drill_id = int(l_sync["drills"][0]["id"])
 
         s_drills_payload = [
-            _valid_speaking_drill(turn_id=tid1, sort_order=0, semantic_points_zh=["表明自己偏好独自学习", "解释能减少分心更高效"]),
+            _valid_speaking_drill(
+                turn_id=tid1, sort_order=0, semantic_points_zh=["表明自己偏好独自学习", "解释能减少分心更高效"]
+            ),
             _valid_speaking_drill(
                 turn_id=tid2,
                 sort_order=1,
                 semantic_points_zh=["点出地点是学校图书馆顶层", "说明常在考前冲刺时前往", "总结安静氛围带来的专注感"],
             ),
-            _valid_speaking_drill(turn_id=tid3, sort_order=2, semantic_points_zh=["指出城市喧嚣带来过度刺激", "强调安静空间有助于恢复精力"]),
+            _valid_speaking_drill(
+                turn_id=tid3,
+                sort_order=2,
+                semantic_points_zh=["指出城市喧嚣带来过度刺激", "强调安静空间有助于恢复精力"],
+            ),
         ]
         s_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
@@ -1094,7 +1194,11 @@ struct SpokenSubmitProbe {{
         assert insp_sub["submitted_count"] == 2 and "total_submitted_drill_count" not in insp_sub
         assert len(insp_sub["items"]) == 1
         sess_item = insp_sub["items"][0]
-        assert sess_item["total_count"] == 3 and sess_item["submitted_count"] == 2 and sess_item["is_awaiting_agy_review"] is False
+        assert (
+            sess_item["total_count"] == 3
+            and sess_item["submitted_count"] == 2
+            and sess_item["is_awaiting_agy_review"] is False
+        )
         assert [d["id"] for d in sess_item["drills"]] == [d1_id, d2_id]
         ctx1 = sess_item["drills"][0]["speaking_turn_context"]
         assert ctx1["speaking_turn_part"] == 1
@@ -1120,15 +1224,30 @@ struct SpokenSubmitProbe {{
 
         rollback_batches = [
             [
-                {"drill_id": d1_id, "passed": True, "user_transcript": "I prefer studying solo.", "agy_feedback": "Good!"},
+                {
+                    "drill_id": d1_id,
+                    "passed": True,
+                    "user_transcript": "I prefer studying solo.",
+                    "agy_feedback": "Good!",
+                },
                 {"drill_id": d3_id, "passed": True, "user_transcript": "Cities are noisy.", "agy_feedback": "Good!"},
             ],
             [
-                {"drill_id": d1_id, "passed": True, "user_transcript": "I prefer studying solo.", "agy_feedback": "Good!"},
+                {
+                    "drill_id": d1_id,
+                    "passed": True,
+                    "user_transcript": "I prefer studying solo.",
+                    "agy_feedback": "Good!",
+                },
                 {"drill_id": 999999, "passed": True, "user_transcript": "Missing.", "agy_feedback": "Missing."},
             ],
             [
-                {"drill_id": d1_id, "passed": True, "user_transcript": "I prefer studying solo.", "agy_feedback": "Good!"},
+                {
+                    "drill_id": d1_id,
+                    "passed": True,
+                    "user_transcript": "I prefer studying solo.",
+                    "agy_feedback": "Good!",
+                },
                 {"drill_id": cloze_drill_id, "passed": True, "user_transcript": "Cloze.", "agy_feedback": "Cloze."},
             ],
             [
@@ -1274,6 +1393,7 @@ struct SpokenRetestProbe {{
         assert rt["retest_fail_status"] == "retry"
         assert rt["retest_fail_is_passed"] is False
 
+
 class TestDrillSyncLifecycleAndAtomicBackfill:
     def test_review_drills_sync_strict_rollback_retest_preserve_and_reset_progress(self, tmp_path: Path) -> None:
         db_path = tmp_path / "sync_lifecycle.db"
@@ -1293,7 +1413,9 @@ class TestDrillSyncLifecycleAndAtomicBackfill:
         }
 
         input_file = tmp_path / "listening_drills.json"
-        input_file.write_text(json.dumps({"log_id": log_id, "review_drills": [d0, d1]}, ensure_ascii=False), encoding="utf-8")
+        input_file.write_text(
+            json.dumps({"log_id": log_id, "review_drills": [d0, d1]}, ensure_ascii=False), encoding="utf-8"
+        )
         sync1 = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--input-file", str(input_file), "--strict"],
             db_path=db_path,
@@ -1359,7 +1481,10 @@ struct AttemptProbe {{
         attempt_res = _run_swift_data_json(tmp_path, "drill_attempt_probe", swift_attempt_probe)
         assert attempt_res["d1_status"] == "retry" and attempt_res["d1_passed"] is False
         assert attempt_res["d0_status_after_pass"] == "passed" and attempt_res["d0_passed_after_pass"] is True
-        assert attempt_res["d0_still_passed_after_retest_fail"] is True and attempt_res["d0_status_after_retest_fail"] == "passed"
+        assert (
+            attempt_res["d0_still_passed_after_retest_fail"] is True
+            and attempt_res["d0_status_after_retest_fail"] == "passed"
+        )
         assert attempt_res["prog_total"] == 2 and attempt_res["prog_passed"] == 1 and attempt_res["prog_pending"] == 1
         assert attempt_res["prog_is_record_passed"] is False
         assert attempt_res["ro_blocked_attempt"] is True and attempt_res["ro_blocked_sync"] is True
@@ -1369,15 +1494,22 @@ struct AttemptProbe {{
             db_path=db_path,
             payload={
                 "log_id": log_id,
-                "review_drills": [{
-                    "sort_order": 0,
-                    "payload": {
-                        "schema_version": 1,
-                        "template": "Broken {{1}}.",
-                        "blanks": [{"index": 1, "answer": "Thursday", "accepted_answers": ["Thursday"]}],
-                        "stimulus": {"kind": "audio_clip", "part": 9, "audio_start_sec": 30.0, "audio_end_sec": 10.0},
-                    },
-                }],
+                "review_drills": [
+                    {
+                        "sort_order": 0,
+                        "payload": {
+                            "schema_version": 1,
+                            "template": "Broken {{1}}.",
+                            "blanks": [{"index": 1, "answer": "Thursday", "accepted_answers": ["Thursday"]}],
+                            "stimulus": {
+                                "kind": "audio_clip",
+                                "part": 9,
+                                "audio_start_sec": 30.0,
+                                "audio_end_sec": 10.0,
+                            },
+                        },
+                    }
+                ],
             },
         )
         assert bad_sync.returncode == 1
@@ -1414,8 +1546,14 @@ struct AttemptProbe {{
         )
         assert sync_partial_change["preserved_passed_count"] == 1
         assert sync_partial_change["inserted_count"] == 1 and sync_partial_change["deleted_count"] == 1
-        assert sync_partial_change["drills"][0]["id"] == drill0_id and sync_partial_change["drills"][0]["is_passed"] is True
-        assert sync_partial_change["drills"][1]["id"] != drill1_id and sync_partial_change["drills"][1]["is_passed"] is False
+        assert (
+            sync_partial_change["drills"][0]["id"] == drill0_id
+            and sync_partial_change["drills"][0]["is_passed"] is True
+        )
+        assert (
+            sync_partial_change["drills"][1]["id"] != drill1_id
+            and sync_partial_change["drills"][1]["is_passed"] is False
+        )
 
         sync_reset = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict", "--reset-progress"],
@@ -1434,15 +1572,17 @@ struct AttemptProbe {{
 
         bad_payload = {
             **_build_valid_writing_review(),
-            "review_drills": [{
-                "sort_order": 0,
-                "payload": {
-                    "schema_version": 1,
-                    "template": "Public transportation funding is {{1}} very fast in modern cities today.",
-                    "blanks": [{"index": 1, "answer": "rising", "accepted_answers": ["rising"]}],
-                    "stimulus": {"kind": "transfer_prompt"},
-                },
-            }],
+            "review_drills": [
+                {
+                    "sort_order": 0,
+                    "payload": {
+                        "schema_version": 1,
+                        "template": "Public transportation funding is {{1}} very fast in modern cities today.",
+                        "blanks": [{"index": 1, "answer": "rising", "accepted_answers": ["rising"]}],
+                        "stimulus": {"kind": "transfer_prompt"},
+                    },
+                }
+            ],
         }
         bad_file = tmp_path / "writing_bad.json"
         bad_file.write_text(json.dumps(bad_payload, ensure_ascii=False), encoding="utf-8")
@@ -1475,7 +1615,9 @@ struct AttemptProbe {{
         assert res_ok["review_drills_sync"]["total_count"] == 1
         assert res_ok["review_drills_sync"]["inserted_count"] == 1
         with open_conn(db_path) as conn:
-            raw_review = conn.execute("SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)).fetchone()[0]
+            raw_review = conn.execute(
+                "SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)
+            ).fetchone()[0]
             stored_review = json.loads(raw_review)
             assert "\n" not in raw_review and ": " not in raw_review
             assert "review_drills" not in stored_review
@@ -1483,7 +1625,12 @@ struct AttemptProbe {{
             assert stored_review["executive_diagnosis"] == "论点清晰但动词搭配与让步衔接偏弱。"
             assert stored_review["sentences"][0]["paragraph_index"] == 1
             assert all("score" not in c and "code_tokens" not in c for c in stored_review["criteria"])
-            assert conn.execute("SELECT COUNT(*) FROM review_drills WHERE writing_submission_id = ?;", (sub_id,)).fetchone()[0] == 1
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM review_drills WHERE writing_submission_id = ?;", (sub_id,)
+                ).fetchone()[0]
+                == 1
+            )
         w_sync_evs = run_cli_json(["obs-events", "--db", str(db_path), "--event-type", "drill_sync"], db_path=db_path)
         assert w_sync_evs["count"] == 1
         assert json.loads(w_sync_evs["events"][0]["meta_json"])["source"] == "writing-review-update"
@@ -1501,24 +1648,28 @@ struct AttemptProbe {{
             "lr_score": 6.0,
             "gra_score": 6.5,
             "p_score": 6.5,
-            "turns": [{
-                "source_question_key": qkey,
-                "user_transcript": "I very like study alone because I can focus better.",
-                "model_answer_text": "Honestly, I prefer working solo because it keeps me completely focused.",
-                "model_answer_audio_source_file": str(model_wav),
-            }],
+            "turns": [
+                {
+                    "source_question_key": qkey,
+                    "user_transcript": "I very like study alone because I can focus better.",
+                    "model_answer_text": "Honestly, I prefer working solo because it keeps me completely focused.",
+                    "model_answer_audio_source_file": str(model_wav),
+                }
+            ],
         }
 
         bad_update = {
             **base_update,
-            "review_drills": [{
-                "speaking_turn_id": tid,
-                "sort_order": 0,
-                "payload": {
-                    "schema_version": 1,
-                    "semantic_points_zh": ["表明偏好 working solo 保持专注"],
-                },
-            }],
+            "review_drills": [
+                {
+                    "speaking_turn_id": tid,
+                    "sort_order": 0,
+                    "payload": {
+                        "schema_version": 1,
+                        "semantic_points_zh": ["表明偏好 working solo 保持专注"],
+                    },
+                }
+            ],
         }
         res_bad = run_cli_raw(
             ["speaking-review-update", "--db", str(db_path), "--id", str(sid)],
@@ -1533,9 +1684,9 @@ struct AttemptProbe {{
         ingested_after_fail = list(attachments_dir.rglob("*.wav")) if attachments_dir.exists() else []
         assert ingested_after_fail == [], f"Orphan audio leaked after rollback: {ingested_after_fail}"
         with open_conn(db_path) as conn:
-            assert conn.execute("SELECT status, band_overall FROM speaking_sessions WHERE id = ?;", (sid,)).fetchone() == (
-                "recorded", None
-            )
+            assert conn.execute(
+                "SELECT status, band_overall FROM speaking_sessions WHERE id = ?;", (sid,)
+            ).fetchone() == ("recorded", None)
             assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 0
 
         good_update = {
@@ -1589,14 +1740,16 @@ struct AttemptProbe {{
             db_path=db_path,
             payload={
                 "speaking_session_id": s_sess_id,
-                "review_drills": [{
-                    "speaking_turn_id": s_turn_id,
-                    "sort_order": 0,
-                    "payload": {
-                        "schema_version": 1,
-                        "semantic_points_zh": ["说明偏好 working solo 专注学习"],
-                    },
-                }],
+                "review_drills": [
+                    {
+                        "speaking_turn_id": s_turn_id,
+                        "sort_order": 0,
+                        "payload": {
+                            "schema_version": 1,
+                            "semantic_points_zh": ["说明偏好 working solo 专注学习"],
+                        },
+                    }
+                ],
             },
         )
         s_drill_id = int(s_sync["drills"][0]["id"])
@@ -1629,7 +1782,9 @@ struct AttemptProbe {{
         assert ("writing_submission", w_sub_id) in pending_keys
         assert ("speaking_session", s_sess_id) in pending_keys
 
-        single_l = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--log-id", str(l_log_id)], db_path=db_path)
+        single_l = run_cli_json(
+            ["review-drills-inspect", "--db", str(db_path), "--log-id", str(l_log_id)], db_path=db_path
+        )
         assert single_l["is_record_passed"] is True and single_l["total_count"] == 1 and single_l["passed_count"] == 1
 
         wal_path = Path(str(db_path) + "-wal")
@@ -1692,7 +1847,9 @@ struct AttemptProbe {{
         os.chmod(db_path, 0o444)
         os.chmod(ro_dir, 0o555)
         try:
-            ro_sealed = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--skill", "writing"], db_path=db_path)
+            ro_sealed = run_cli_json(
+                ["review-drills-inspect", "--db", str(db_path), "--skill", "writing"], db_path=db_path
+            )
             assert ro_sealed["total_count"] == 1 and ro_sealed["pending_count"] == 1
             assert sorted(os.listdir(ro_dir)) == sealed_entries
             assert hashlib.sha256(db_path.read_bytes()).hexdigest() == sealed_sha
@@ -1707,6 +1864,7 @@ struct AttemptProbe {{
         assert not Path(str(missing_db) + "-wal").exists()
         assert not Path(str(missing_db) + "-shm").exists()
 
+
 class TestReviewVerificationObservabilitySpeechAndUI:
     def test_drill_telemetry_obs_summary_omission_aggregation_events_and_perf_metrics(self, tmp_path: Path) -> None:
         db_path = tmp_path / "drill_obs.db"
@@ -1718,7 +1876,12 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             payload={
                 "session_id": "sess-no-drills",
                 "ui_events": [
-                    {"ts": "2026-12-10T01:00:00.000Z", "event_type": "tab_switch", "entity_type": "tab", "entity_id": "review"}
+                    {
+                        "ts": "2026-12-10T01:00:00.000Z",
+                        "event_type": "tab_switch",
+                        "entity_type": "tab",
+                        "entity_id": "review",
+                    }
                 ],
             },
         )
@@ -1750,91 +1913,162 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                 "session_id": "sess-drills-1",
                 "ui_events": [
                     {
-                        "ts": "2026-12-10T02:00:00.000Z", "event_type": "drill_session",
-                        "entity_type": "writing_submission", "entity_id": str(sub_id),
+                        "ts": "2026-12-10T02:00:00.000Z",
+                        "event_type": "drill_session",
+                        "entity_type": "writing_submission",
+                        "entity_id": str(sub_id),
                         "meta_json": json.dumps({"outcome": "started", "skill": "writing"}),
                     },
                     {
-                        "ts": "2026-12-10T02:01:00.000Z", "event_type": "drill_session",
-                        "entity_type": "writing_submission", "entity_id": str(sub_id), "duration_ms": 60000,
+                        "ts": "2026-12-10T02:01:00.000Z",
+                        "event_type": "drill_session",
+                        "entity_type": "writing_submission",
+                        "entity_id": str(sub_id),
+                        "duration_ms": 60000,
                         "meta_json": json.dumps({"outcome": "passed", "skill": "writing", "all_passed": "1"}),
                     },
                     {
-                        "ts": "2026-12-10T02:01:30.000Z", "event_type": "drill_session",
-                        "entity_type": "speaking_session", "entity_id": "8", "duration_ms": 42000,
+                        "ts": "2026-12-10T02:01:30.000Z",
+                        "event_type": "drill_session",
+                        "entity_type": "speaking_session",
+                        "entity_id": "8",
+                        "duration_ms": 42000,
                         "meta_json": json.dumps({"outcome": "submitted", "skill": "speaking", "all_passed": "0"}),
                     },
                     {
-                        "ts": "2026-12-10T02:02:00.000Z", "event_type": "drill_session",
-                        "entity_type": "speaking_session", "entity_id": "9", "duration_ms": 15000,
+                        "ts": "2026-12-10T02:02:00.000Z",
+                        "event_type": "drill_session",
+                        "entity_type": "speaking_session",
+                        "entity_id": "9",
+                        "duration_ms": 15000,
                         "meta_json": json.dumps({"outcome": "abandoned", "skill": "speaking", "all_passed": "0"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:10.000Z", "event_type": "drill_attempt",
-                        "entity_type": "review_drill", "entity_id": "1",
+                        "ts": "2026-12-10T02:00:10.000Z",
+                        "event_type": "drill_attempt",
+                        "entity_type": "review_drill",
+                        "entity_id": "1",
                         "meta_json": json.dumps({"skill": "listening", "passed": "1"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:20.000Z", "event_type": "drill_attempt",
-                        "entity_type": "review_drill", "entity_id": "2",
+                        "ts": "2026-12-10T02:00:20.000Z",
+                        "event_type": "drill_attempt",
+                        "entity_type": "review_drill",
+                        "entity_id": "2",
                         "meta_json": json.dumps({"skill": "reading", "passed": "0", "fail_reason": "mismatch"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:30.000Z", "event_type": "drill_attempt",
-                        "entity_type": "review_drill", "entity_id": "3",
+                        "ts": "2026-12-10T02:00:30.000Z",
+                        "event_type": "drill_attempt",
+                        "entity_type": "review_drill",
+                        "entity_id": "3",
                         "meta_json": json.dumps({"skill": "writing", "passed": "1"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:40.000Z", "event_type": "drill_attempt",
-                        "entity_type": "review_drill", "entity_id": "4",
-                        "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "submitted"}),
+                        "ts": "2026-12-10T02:00:40.000Z",
+                        "event_type": "drill_attempt",
+                        "entity_type": "review_drill",
+                        "entity_id": "4",
+                        "meta_json": json.dumps(
+                            {"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "submitted"}
+                        ),
                     },
                     {
-                        "ts": "2026-12-10T02:00:40.500Z", "event_type": "drill_attempt",
-                        "entity_type": "review_drill", "entity_id": "5",
-                        "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "awaiting_agy_review"}),
+                        "ts": "2026-12-10T02:00:40.500Z",
+                        "event_type": "drill_attempt",
+                        "entity_type": "review_drill",
+                        "entity_id": "5",
+                        "meta_json": json.dumps(
+                            {"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "awaiting_agy_review"}
+                        ),
                     },
                     {
-                        "ts": "2026-12-10T02:00:41.000Z", "event_type": "audio_recording",
-                        "entity_type": "review_drill", "entity_id": "4", "duration_ms": 18200,
+                        "ts": "2026-12-10T02:00:41.000Z",
+                        "event_type": "audio_recording",
+                        "entity_type": "review_drill",
+                        "entity_id": "4",
+                        "duration_ms": 18200,
                         "meta_json": json.dumps({"outcome": "recorded", "stage": "recorded", "file_bytes": "144000"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:42.000Z", "event_type": "audio_recording",
-                        "entity_type": "review_drill", "entity_id": "4",
+                        "ts": "2026-12-10T02:00:42.000Z",
+                        "event_type": "audio_recording",
+                        "entity_type": "review_drill",
+                        "entity_id": "4",
                         "meta_json": json.dumps({"outcome": "mic_denied", "stage": "mic_denied"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:43.000Z", "event_type": "audio_recording",
-                        "entity_type": "review_drill", "entity_id": "4", "duration_ms": 300,
+                        "ts": "2026-12-10T02:00:43.000Z",
+                        "event_type": "audio_recording",
+                        "entity_type": "review_drill",
+                        "entity_id": "4",
+                        "duration_ms": 300,
                         "meta_json": json.dumps({"outcome": "too_short", "stage": "too_short"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:44.000Z", "event_type": "audio_recording",
-                        "entity_type": "review_drill", "entity_id": "4",
+                        "ts": "2026-12-10T02:00:44.000Z",
+                        "event_type": "audio_recording",
+                        "entity_type": "review_drill",
+                        "entity_id": "4",
                         "meta_json": json.dumps({"outcome": "error", "stage": "error"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:45.000Z", "event_type": "audio_recording",
-                        "entity_type": "review_drill", "entity_id": "4",
+                        "ts": "2026-12-10T02:00:45.000Z",
+                        "event_type": "audio_recording",
+                        "entity_type": "review_drill",
+                        "entity_id": "4",
                         "meta_json": json.dumps({"outcome": "cancelled", "stage": "cancelled"}),
                     },
                     {
-                        "ts": "2026-12-10T02:05:00.000Z", "event_type": "drill_grade",
-                        "entity_type": "speaking_sessions", "entity_id": "8", "duration_ms": 14,
-                        "meta_json": json.dumps({"graded_count": 3, "passed_count": 2, "retry_count": 1, "source": "review-drills-grade"}),
+                        "ts": "2026-12-10T02:05:00.000Z",
+                        "event_type": "drill_grade",
+                        "entity_type": "speaking_sessions",
+                        "entity_id": "8",
+                        "duration_ms": 14,
+                        "meta_json": json.dumps(
+                            {"graded_count": 3, "passed_count": 2, "retry_count": 1, "source": "review-drills-grade"}
+                        ),
                     },
                     {
-                        "ts": "2026-12-10T02:06:00.000Z", "event_type": "drill_grade",
-                        "entity_type": "speaking_sessions", "entity_id": "9", "duration_ms": 9,
-                        "meta_json": json.dumps({"graded_count": 2, "passed_count": 1, "retry_count": 1, "source": "review-drills-grade"}),
+                        "ts": "2026-12-10T02:06:00.000Z",
+                        "event_type": "drill_grade",
+                        "entity_type": "speaking_sessions",
+                        "entity_id": "9",
+                        "duration_ms": 9,
+                        "meta_json": json.dumps(
+                            {"graded_count": 2, "passed_count": 1, "retry_count": 1, "source": "review-drills-grade"}
+                        ),
                     },
                 ],
                 "perf_samples": [
-                    {"ts": "2026-12-10T02:00:10.000Z", "sample_kind": "fluidity", "metric_name": "drill_eval_ms", "value": 0.42, "unit": "ms"},
-                    {"ts": "2026-12-10T02:00:11.000Z", "sample_kind": "fluidity", "metric_name": "drill_eval_ms", "value": 0.88, "unit": "ms"},
-                    {"ts": "2026-12-10T02:00:12.000Z", "sample_kind": "fluidity", "metric_name": "recording_start_ms", "value": 38.5, "unit": "ms"},
-                    {"ts": "2026-12-10T02:00:13.000Z", "sample_kind": "fluidity", "metric_name": "recording_stop_ms", "value": 16.2, "unit": "ms"},
+                    {
+                        "ts": "2026-12-10T02:00:10.000Z",
+                        "sample_kind": "fluidity",
+                        "metric_name": "drill_eval_ms",
+                        "value": 0.42,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2026-12-10T02:00:11.000Z",
+                        "sample_kind": "fluidity",
+                        "metric_name": "drill_eval_ms",
+                        "value": 0.88,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2026-12-10T02:00:12.000Z",
+                        "sample_kind": "fluidity",
+                        "metric_name": "recording_start_ms",
+                        "value": 38.5,
+                        "unit": "ms",
+                    },
+                    {
+                        "ts": "2026-12-10T02:00:13.000Z",
+                        "sample_kind": "fluidity",
+                        "metric_name": "recording_stop_ms",
+                        "value": 16.2,
+                        "unit": "ms",
+                    },
                 ],
             },
         )
@@ -1854,16 +2088,36 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         assert [s["skill"] for s in rds["attempt_by_skill"]] == ["listening", "reading", "writing", "speaking"]
         by_skill = {s["skill"]: s for s in rds["attempt_by_skill"]}
         assert by_skill["listening"] == {
-            "skill": "listening", "attempt_count": 1, "passed_count": 1, "failed_count": 0, "submitted_count": 0, "pass_rate": 1.0,
+            "skill": "listening",
+            "attempt_count": 1,
+            "passed_count": 1,
+            "failed_count": 0,
+            "submitted_count": 0,
+            "pass_rate": 1.0,
         }
         assert by_skill["reading"] == {
-            "skill": "reading", "attempt_count": 1, "passed_count": 0, "failed_count": 1, "submitted_count": 0, "pass_rate": 0.0,
+            "skill": "reading",
+            "attempt_count": 1,
+            "passed_count": 0,
+            "failed_count": 1,
+            "submitted_count": 0,
+            "pass_rate": 0.0,
         }
         assert by_skill["writing"] == {
-            "skill": "writing", "attempt_count": 1, "passed_count": 1, "failed_count": 0, "submitted_count": 0, "pass_rate": 1.0,
+            "skill": "writing",
+            "attempt_count": 1,
+            "passed_count": 1,
+            "failed_count": 0,
+            "submitted_count": 0,
+            "pass_rate": 1.0,
         }
         assert by_skill["speaking"] == {
-            "skill": "speaking", "attempt_count": 2, "passed_count": 0, "failed_count": 0, "submitted_count": 2, "pass_rate": 0.0,
+            "skill": "speaking",
+            "attempt_count": 2,
+            "passed_count": 0,
+            "failed_count": 0,
+            "submitted_count": 2,
+            "pass_rate": 0.0,
         }
         assert rds["attempt_fail_reasons"] == {"mismatch": 1}
         assert rds["recording_total"] == 5
@@ -1872,13 +2126,23 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         assert rds["recording_too_short_count"] == 1
         assert rds["recording_failed_count"] == 1
         assert rds["recording_by_outcome"] == {
-            "recorded": 1, "mic_denied": 1, "too_short": 1, "error": 1, "cancelled": 1,
+            "recorded": 1,
+            "mic_denied": 1,
+            "too_short": 1,
+            "error": 1,
+            "cancelled": 1,
         }
         assert rds["sync_count"] == 1
         assert rds["grade_batch_count"] == 2
         assert rds["grade_passed_count"] == 3
         assert rds["grade_retry_count"] == 2
-        for removed_key in ("speech_total", "speech_success_count", "speech_permission_denied_count", "speech_no_speech_count", "speech_failed_count"):
+        for removed_key in (
+            "speech_total",
+            "speech_success_count",
+            "speech_permission_denied_count",
+            "speech_no_speech_count",
+            "speech_failed_count",
+        ):
             assert removed_key not in rds
 
         expected_counts = {
@@ -1903,9 +2167,13 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                 "session_id": "sess-speaking-only",
                 "ui_events": [
                     {
-                        "ts": "2026-12-10T03:00:00.000Z", "event_type": "drill_attempt",
-                        "entity_type": "review_drill", "entity_id": "99",
-                        "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "submitted"}),
+                        "ts": "2026-12-10T03:00:00.000Z",
+                        "event_type": "drill_attempt",
+                        "entity_type": "review_drill",
+                        "entity_id": "99",
+                        "meta_json": json.dumps(
+                            {"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "submitted"}
+                        ),
                     },
                 ],
             },
@@ -1920,7 +2188,14 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         assert sp_summary["attempt_submitted_count"] == 1
         assert sp_summary["attempt_pass_rate"] == pytest.approx(0.0)
         assert sp_summary["attempt_by_skill"] == [
-            {"skill": "speaking", "attempt_count": 1, "passed_count": 0, "failed_count": 0, "submitted_count": 1, "pass_rate": 0.0}
+            {
+                "skill": "speaking",
+                "attempt_count": 1,
+                "passed_count": 0,
+                "failed_count": 0,
+                "submitted_count": 1,
+                "pass_rate": 0.0,
+            }
         ]
 
         for metric, exp_n in (
@@ -2317,7 +2592,9 @@ struct TeardownRecordingTelemetryProbe {{
         inline_cloze_code = strip_swift_comments_and_strings(inline_cloze_raw)
         clips_sprint_code = strip_swift_comments_and_strings(clips_sprint_raw)
 
-        hint_pat = re.compile(r'"[^"]*(?:显示提示|看提示|首字母提示|给我提示|提示字母)[^"]*"|\bhintLevel\b|\brevealHint\b')
+        hint_pat = re.compile(
+            r'"[^"]*(?:显示提示|看提示|首字母提示|给我提示|提示字母)[^"]*"|\bhintLevel\b|\brevealHint\b'
+        )
         for label, raw_src in (
             ("sprint", sprint_raw),
             ("components", components_raw),
@@ -2415,8 +2692,16 @@ struct TeardownRecordingTelemetryProbe {{
             "submitSpokenReviewDrillRecording(",
         ):
             assert token in session_code, f"ReviewVerificationSessionModel missing {token}"
-        for removed_session_token in (".speechRecognition", "speechStartMs", "speechFirstPartialMs", "speechFinalizeMs", "ObsLog.speech"):
-            assert removed_session_token not in session_code, f"Removed ASR token still in SessionModel: {removed_session_token}"
+        for removed_session_token in (
+            ".speechRecognition",
+            "speechStartMs",
+            "speechFirstPartialMs",
+            "speechFinalizeMs",
+            "ObsLog.speech",
+        ):
+            assert removed_session_token not in session_code, (
+                f"Removed ASR token still in SessionModel: {removed_session_token}"
+            )
 
         assert "DSPageToolbar(" in scaffold_code
         assert "minHeight: geo.size.height, alignment: .center" in scaffold_code
@@ -2428,7 +2713,10 @@ struct TeardownRecordingTelemetryProbe {{
         ):
             assert scaffold_symbol in scaffold_code, f"Shared/SprintStageScaffold missing {scaffold_symbol}"
 
-        for sprint_label, src_code in (("ReviewVerificationSprintView", sprint_code), ("ClipConsolidationSprintView", clips_sprint_code)):
+        for sprint_label, src_code in (
+            ("ReviewVerificationSprintView", sprint_code),
+            ("ClipConsolidationSprintView", clips_sprint_code),
+        ):
             assert "SprintStageToolbar(" in src_code, f"{sprint_label} must reuse SprintStageToolbar"
             assert "SprintCenteredStageCanvas(" in src_code, f"{sprint_label} must reuse SprintCenteredStageCanvas"
             assert "SprintStateStage(" in src_code, f"{sprint_label} must reuse SprintStateStage"
@@ -2448,14 +2736,25 @@ struct TeardownRecordingTelemetryProbe {{
             )
 
         redline_pat = re.compile(r"(?:agy\s+-p|openai\.com|anthropic\.com|generativelanguage\.googleapis\.com)")
-        for raw_src in (sprint_raw, components_raw, cloze_raw, spoken_raw, session_raw, audio_raw, scaffold_raw, inline_cloze_raw):
+        for raw_src in (
+            sprint_raw,
+            components_raw,
+            cloze_raw,
+            spoken_raw,
+            session_raw,
+            audio_raw,
+            scaffold_raw,
+            inline_cloze_raw,
+        ):
             assert not redline_pat.search(raw_src)
 
         assert "AudioPlayerBar(" in cloze_code, "ClozeDrillStageView must reuse shared AudioPlayerBar for Listening"
         assert "secondaryControls: .persistent" in cloze_code
         assert "audioController.skip(by:" in cloze_code
         for dup_audio in ("ListeningDrillSliceAudioBar", "SliceProgressScrubber", "SliceRelativeTimeLeaf"):
-            assert dup_audio not in cloze_code, f"Duplicate listening audio struct {dup_audio} must be removed from ClozeDrillStageView"
+            assert dup_audio not in cloze_code, (
+                f"Duplicate listening audio struct {dup_audio} must be removed from ClozeDrillStageView"
+            )
         assert re.search(r"\bfunc\s+skip\s*\(\s*by\s+delta\s*:\s*Double\s*\)", audio_code), (
             "DrillClipAudioController must define func skip(by delta: Double)"
         )
@@ -2485,13 +2784,19 @@ struct TeardownRecordingTelemetryProbe {{
             assert verification_symbol in components_code, f"VerificationStageComponents missing {verification_symbol}"
 
         assert "InlineClozeEditorView(" in cloze_code
-        assert "SprintActionRow(" in cloze_code and "SprintActionRow(" in spoken_code and "SprintActionRow(" in clips_sprint_code
+        assert (
+            "SprintActionRow(" in cloze_code
+            and "SprintActionRow(" in spoken_code
+            and "SprintActionRow(" in clips_sprint_code
+        )
         assert "VerificationEvaluationBanner(" in cloze_code
         assert "VerificationRetryBadge(" in cloze_code and "VerificationRetryBadge(" in spoken_code
         assert "VerificationLabeledSection(" in cloze_code and "VerificationLabeledSection(" in spoken_code
-        assert "DSInputField(" not in cloze_code and "DSInputField(" not in components_code and "DSInputField(" not in inline_cloze_code, (
-            "Cloze stages must use inline-in-sentence blanks instead of stacked bottom DSInputField boxes"
-        )
+        assert (
+            "DSInputField(" not in cloze_code
+            and "DSInputField(" not in components_code
+            and "DSInputField(" not in inline_cloze_code
+        ), "Cloze stages must use inline-in-sentence blanks instead of stacked bottom DSInputField boxes"
 
         for label, code_src in (
             ("components", components_code),
@@ -2499,13 +2804,25 @@ struct TeardownRecordingTelemetryProbe {{
             ("cloze", cloze_code),
             ("spoken", spoken_code),
         ):
-            assert "DS.Color.surface" not in code_src, f"Open editorial canvas forbids DS.Color.surface card boxes in {label}"
+            assert "DS.Color.surface" not in code_src, (
+                f"Open editorial canvas forbids DS.Color.surface card boxes in {label}"
+            )
             assert "Divider(" not in code_src, f"Horizontal/vertical Divider() is forbidden in {label}"
-            assert "DS.TextMark.guessed" not in code_src, f"Empty blanks must not apply dashed DS.TextMark.guessed underline in {label}"
+            assert "DS.TextMark.guessed" not in code_src, (
+                f"Empty blanks must not apply dashed DS.TextMark.guessed underline in {label}"
+            )
 
-        assert "DS.Color.hairline" not in components_code and "DS.Color.hairline" not in inline_cloze_code and "DS.Color.hairline" not in spoken_code
+        assert (
+            "DS.Color.hairline" not in components_code
+            and "DS.Color.hairline" not in inline_cloze_code
+            and "DS.Color.hairline" not in spoken_code
+        )
         assert "DS.Color.fillHover" not in eval_feedback_body, "sourceMistakeRef must be unboxed on open canvas"
-        assert "(\\(idx))" not in cloze_raw and "(\\(index))" not in inline_cloze_raw and "(\\(blankIndex))" not in inline_cloze_raw
+        assert (
+            "(\\(idx))" not in cloze_raw
+            and "(\\(index))" not in inline_cloze_raw
+            and "(\\(blankIndex))" not in inline_cloze_raw
+        )
         assert "(\\(result.index))" not in cloze_raw
 
         cues_body = extract_method_body(inline_cloze_code, r"\bvar\s+cuesSection\b[^{]*\{")
@@ -2521,9 +2838,11 @@ struct TeardownRecordingTelemetryProbe {{
             "重播切片 R",
             "继续 Enter",
         ):
-            assert forbidden_cloze_hint not in cloze_raw and forbidden_cloze_hint not in inline_cloze_raw and forbidden_cloze_hint not in components_raw, (
-                f"Shortcut caption/key tooltip leaked in cloze UI: {forbidden_cloze_hint}"
-            )
+            assert (
+                forbidden_cloze_hint not in cloze_raw
+                and forbidden_cloze_hint not in inline_cloze_raw
+                and forbidden_cloze_hint not in components_raw
+            ), f"Shortcut caption/key tooltip leaked in cloze UI: {forbidden_cloze_hint}"
 
         for forbidden_spoken_hint in (
             "按住 Space",
@@ -2532,9 +2851,13 @@ struct TeardownRecordingTelemetryProbe {{
             "重播考官问题 R",
             "继续 Enter",
         ):
-            assert forbidden_spoken_hint not in spoken_raw, f"Shortcut caption/key tooltip leaked in SpokenDrillStageView: {forbidden_spoken_hint}"
+            assert forbidden_spoken_hint not in spoken_raw, (
+                f"Shortcut caption/key tooltip leaked in SpokenDrillStageView: {forbidden_spoken_hint}"
+            )
 
-        assert "按住 Space" not in session_raw, "Hardcoded Space shortcut text must not remain in ReviewVerificationSessionModel"
+        assert "按住 Space" not in session_raw, (
+            "Hardcoded Space shortcut text must not remain in ReviewVerificationSessionModel"
+        )
         assert ".onSubmit(" not in inline_cloze_code and ".onSubmit(" not in components_code, (
             "InlineBlankSlot must not wire TextField.onSubmit directly; VerificationKeyEventMonitor owns customizable confirmOrAdvance"
         )
@@ -2702,7 +3025,9 @@ struct InlineClozeTokenizerProbe {{
             "editor.insertionPointColor = DS.Color.nsAccent",
             "hasMarkedText()",
         ):
-            assert required_symbol in code, f"InlineClozeEditor.swift missing required caret-fix contract: {required_symbol}"
+            assert required_symbol in code, (
+                f"InlineClozeEditor.swift missing required caret-fix contract: {required_symbol}"
+            )
 
         caret_probe = r"""
 import AppKit

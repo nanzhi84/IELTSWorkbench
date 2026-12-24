@@ -22,9 +22,11 @@ OWNED_SUBDIRS: tuple[Path, ...] = (
     VIEWS_DIR / "Shared",
 )
 
+
 def _read(path: Path) -> tuple[str, str]:
     raw = path.read_text(encoding="utf-8")
     return raw, strip_swift_comments_and_strings(raw)
+
 
 def _compile_and_run_views_swift(tmp_path: Path, name: str, source: str) -> str:
     return compile_and_run_swift(
@@ -38,6 +40,7 @@ def _compile_and_run_views_swift(tmp_path: Path, name: str, source: str) -> str:
         compile_timeout=60.0,
         run_timeout=60.0,
     )
+
 
 class TestStage3ViewsStaticContracts:
     def test_review_selectable_text_view_defers_allocation_and_uses_matcher(self) -> None:
@@ -79,7 +82,9 @@ class TestStage3ViewsStaticContracts:
         assert "inlineBlankAttributedString(" not in meta_body
         assert "nsInlineBlankAttributedString(" not in meta_body
 
-        eq_body = extract_method_body(qgs_code, r"\bpublic\s+static\s+func\s+==\s*\(\s*lhs\s*:\s*QuestionGroupSection\b[^{]*\{")
+        eq_body = extract_method_body(
+            qgs_code, r"\bpublic\s+static\s+func\s+==\s*\(\s*lhs\s*:\s*QuestionGroupSection\b[^{]*\{"
+        )
         assert "lhs.dataEpoch" in eq_body and "rhs.dataEpoch" in eq_body
         for rel in ("ListeningReviewView.swift", "ReadingReviewView.swift"):
             assert "dataEpoch: renderDataEpoch" in _read(VIEWS_DIR / "Review" / rel)[1]
@@ -138,7 +143,14 @@ class TestStage3ViewsStaticContracts:
         bar_row_match = re.search(r"\bprivate\s+struct\s+DashboardHorizontalBarRow\s*:\s*View\s*\{", dc_code)
         assert bar_row_match is not None
         bar_row_body = extract_brace_block(dc_code, bar_row_match.end() - 1)
-        for removed in ("DSPressableButton", "chevronRight", "dsTrackHover", "dsInteractiveFill", "isHovered", "isEngaged"):
+        for removed in (
+            "DSPressableButton",
+            "chevronRight",
+            "dsTrackHover",
+            "dsInteractiveFill",
+            "isHovered",
+            "isEngaged",
+        ):
             assert removed not in bar_row_body
         assert "row.isTopItem ? DS.Color.accent : DS.Color.chartMuted" in bar_row_body
         assert ".accessibilityElement(children: .combine)" in bar_row_body
@@ -184,8 +196,11 @@ class TestStage3ViewsStaticContracts:
     def test_phase2_keep_alive_pane_isolation_motion_and_safety_guards(self) -> None:
         _, review_code = _read(VIEWS_DIR / "Review" / "ReviewView.swift")
         for token in (
-            "mountedSegments", "dirtySegments", "ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler",
-            "private struct ReviewToolbarLayout: Layout", "DesktopMenuManager.shared.closeActiveMenu(animated: false)",
+            "mountedSegments",
+            "dirtySegments",
+            "ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler",
+            "private struct ReviewToolbarLayout: Layout",
+            "DesktopMenuManager.shared.closeActiveMenu(animated: false)",
             "LocalDictionaryPopoverPresenter.shared.dismiss()",
         ):
             assert token in review_code
@@ -210,7 +225,10 @@ class TestStage3ViewsStaticContracts:
         ft_match = re.search(r"\bpublic\s+struct\s+FlatTabs\b[^{]*\{", prim_code)
         assert ft_match is not None
         ft_body = extract_brace_block(prim_code, ft_match.end() - 1)
-        assert all(t in ft_body for t in ("matchedGeometryEffect(", ".transition(.identity)", "DS.Motion.tabIndicatorAnimation("))
+        assert all(
+            t in ft_body
+            for t in ("matchedGeometryEffect(", ".transition(.identity)", "DS.Motion.tabIndicatorAnimation(")
+        )
         assert "withAnimation(" not in ft_body
 
         _, diag_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewDiagnosisSections.swift")
@@ -227,11 +245,16 @@ class TestStage3ViewsStaticContracts:
         assert ".transition(.identity)" in extract_brace_block(diag_code, tt_match.end() - 1)
 
         _, sel_code = _read(VIEWS_DIR / "Shared" / "Text" / "ReviewSelectableTextView.swift")
-        assert all(t in sel_code for t in ("isHoverTrackingEnabled", "func setHoverTrackingEnabled(", "!isHiddenOrHasHiddenAncestor"))
+        assert all(
+            t in sel_code
+            for t in ("isHoverTrackingEnabled", "func setHoverTrackingEnabled(", "!isHiddenOrHasHiddenAncestor")
+        )
         _, key_code = _read(VIEWS_DIR / "Shared" / "WindowKeyDownMonitor.swift")
         assert "!hostView.isHiddenOrHasHiddenAncestor" in key_code and "isIntentRevealActive" in key_code
         _, overlay_code = _read(VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift")
-        assert all(t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onOptimisticSave", "onSaveRollback"))
+        assert all(
+            t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onOptimisticSave", "onSaveRollback")
+        )
         _, host_code = _read(VIEWS_DIR / "Shared" / "ClipHostContainer.swift")
         assert all(
             t in host_code
@@ -273,7 +296,9 @@ class TestStage3ViewsStaticContracts:
     def test_review_and_shared_stage3_perf_isolation_and_caching_contracts(self) -> None:
         _, rec_code = _read(VIEWS_DIR / "Shared" / "LocalAudioRecorder.swift")
         assert "public final class LocalAudioRecorderMeterState: ObservableObject" in rec_code
-        rec_class = extract_brace_block(rec_code, re.search(r"\bpublic\s+final\s+class\s+LocalAudioRecorder\b[^{]*\{", rec_code).end() - 1)
+        rec_class = extract_brace_block(
+            rec_code, re.search(r"\bpublic\s+final\s+class\s+LocalAudioRecorder\b[^{]*\{", rec_code).end() - 1
+        )
         assert "public let meterState = LocalAudioRecorderMeterState()" in rec_class
         assert "@Published public private(set) var inputLevel" not in rec_class
         assert "@Published public private(set) var elapsedSeconds" not in rec_class
@@ -310,12 +335,20 @@ class TestStage3ViewsStaticContracts:
         assert not (VIEWS_DIR / "Review" / "Components" / "ReviewFlatMarkdownView.swift").exists()
 
         _, diag_fmt_code = _read(VIEWS_DIR / "Review" / "Components" / "Explanation" / "DiagnosisFormatter.swift")
-        assert "runInCache = BoundedValueCache<" in diag_fmt_code and "diagnosisCache = BoundedValueCache<" in diag_fmt_code
+        assert (
+            "runInCache = BoundedValueCache<" in diag_fmt_code
+            and "diagnosisCache = BoundedValueCache<" in diag_fmt_code
+        )
 
         _, col_code = _read(VIEWS_DIR / "Review" / "Components" / "ObjectiveReviewQuestionsColumn.swift")
-        assert "final class ObjectiveReviewActionBox" in col_code and "let actionBox = ObjectiveReviewActionBox()" in col_code
+        assert (
+            "final class ObjectiveReviewActionBox" in col_code
+            and "let actionBox = ObjectiveReviewActionBox()" in col_code
+        )
         assert "hosts.surfaceController.updateActions(" in col_code
-        left_ver_block = extract_brace_block(col_code, re.search(r"\bstruct\s+ObjectiveLeftPaneVersion\b[^{]*\{", col_code).end() - 1)
+        left_ver_block = extract_brace_block(
+            col_code, re.search(r"\bstruct\s+ObjectiveLeftPaneVersion\b[^{]*\{", col_code).end() - 1
+        )
         assert "onlyWrong" in left_ver_block and "errorType" in left_ver_block and "dataEpoch" in left_ver_block
 
         _, surf_code = _read(VIEWS_DIR / "Review" / "Components" / "SourceTextSurface.swift")
@@ -327,14 +360,23 @@ class TestStage3ViewsStaticContracts:
             assert token in surf_code
         surf_eq = extract_method_body(surf_code, r"\bstatic\s+func\s+==\s*\([^)]*Self[^)]*\)\s*->\s*Bool\s*\{")
         assert "!= nil" not in surf_eq
-        assert "fallbackSurfaceController.updateActions(" in _read(VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift")[1]
+        assert (
+            "fallbackSurfaceController.updateActions("
+            in _read(VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift")[1]
+        )
 
         for rel, decl in (
             ("Review/Components/SourceTextSurface.swift", "struct SourceTextSurface: NSViewRepresentable, Equatable"),
             ("Review/Writing/WritingDraftPaperView.swift", "struct WritingDraftPaperView: View, Equatable"),
             ("Review/Writing/WritingBenchmarkPaperView.swift", "struct WritingBenchmarkPaperView: View, Equatable"),
-            ("Review/Speaking/SpeakingUserAttemptPaneView.swift", "struct SpeakingUserAttemptPaneView: View, Equatable"),
-            ("Review/Speaking/SpeakingModelAndDiagnosisPaneView.swift", "struct SpeakingModelAndDiagnosisPaneView: View, Equatable"),
+            (
+                "Review/Speaking/SpeakingUserAttemptPaneView.swift",
+                "struct SpeakingUserAttemptPaneView: View, Equatable",
+            ),
+            (
+                "Review/Speaking/SpeakingModelAndDiagnosisPaneView.swift",
+                "struct SpeakingModelAndDiagnosisPaneView: View, Equatable",
+            ),
         ):
             assert decl in _read(VIEWS_DIR / rel)[1], f"{rel} missing {decl}"
 
@@ -383,6 +425,7 @@ class TestStage3ViewsStaticContracts:
             _, code = _read(VIEWS_DIR / rel)
             for token in tokens:
                 assert token in code, f"{rel} missing Stage 2 observability hook {token}"
+
 
 class TestStage3ViewsRuntimeParityAndBenchmarks:
     def test_clipped_text_matcher_exact_parity_and_speedup_and_deferred_init(self, tmp_path: Path) -> None:
@@ -580,7 +623,9 @@ struct Stage3ViewsBenchRunner {
     }
 }
 """
-        payload = json.loads(_compile_and_run_views_swift(tmp_path, "stage3_views_parity_bench", swift_code).strip().splitlines()[-1])
+        payload = json.loads(
+            _compile_and_run_views_swift(tmp_path, "stage3_views_parity_bench", swift_code).strip().splitlines()[-1]
+        )
         assert payload["parity_checks"] == 9
         assert int(payload["format_one_decimal_checks"]) >= 930
         assert payload["geist_faces"] == ["Geist-Regular", "Geist-Medium", "Geist-SemiBold", "Geist-Bold"]
@@ -845,7 +890,9 @@ struct Phase2PerfRuntimeRunner {
                     expr = code[start + 1 : idx]
                     if re.search(r"\.\$[A-Za-z_]", expr) and ".dropFirst(" not in expr:
                         violations.append(f"{swift_file.name}: .onReceive({expr.strip()})")
-        assert not violations, f"Inline @Published .onReceive without .dropFirst() risks re-subscription spin: {violations}"
+        assert not violations, (
+            f"Inline @Published .onReceive without .dropFirst() risks re-subscription spin: {violations}"
+        )
 
         _, practice_code = _read(VIEWS_DIR / "Practice" / "PracticeStudioView.swift")
         host_match = re.search(r"\bstruct\s+PracticeOfflineFallbackHost\b[^{]*\{", practice_code)
@@ -854,6 +901,8 @@ struct Phase2PerfRuntimeRunner {
         assert "self._hasObservedLoadStart = State(initialValue:" in host_body
         assert ".onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates())" in host_body
         assert ".onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates())" in host_body
+        assert (
+            ".onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates())" in host_body
+        )
         assert "if loading { hasObservedLoadStart = true }" not in host_body
         assert "if present { hasObservedLoadStart = false }" not in host_body

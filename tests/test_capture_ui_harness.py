@@ -111,8 +111,10 @@ class TestIsolatedVisualDatabase:
             [
                 "--prepare-db-only",
                 "--keep-temp-db",
-                "--source-db", str(prod_db),
-                "--speaking-fixture", str(SPEAKING_FIXTURE),
+                "--source-db",
+                str(prod_db),
+                "--speaking-fixture",
+                str(SPEAKING_FIXTURE),
             ],
             timeout=20.0,
         )
@@ -164,8 +166,10 @@ class TestIsolatedVisualDatabase:
             second = _run_capture_cli(
                 [
                     "--prepare-db-only",
-                    "--source-db", str(temp_db),
-                    "--speaking-fixture", str(SPEAKING_FIXTURE),
+                    "--source-db",
+                    str(temp_db),
+                    "--speaking-fixture",
+                    str(SPEAKING_FIXTURE),
                 ],
                 timeout=20.0,
             )
@@ -190,9 +194,12 @@ class TestCaptureEnvProtocolAndHelpers:
             res_bad = _run_capture_cli(
                 [
                     "--dry-run",
-                    "--sizes", bad_size,
-                    "--binary", str(fresh_bundle),
-                    "--source-db", str(prod_db),
+                    "--sizes",
+                    bad_size,
+                    "--binary",
+                    str(fresh_bundle),
+                    "--source-db",
+                    str(prod_db),
                 ],
                 timeout=15.0,
             )
@@ -201,10 +208,14 @@ class TestCaptureEnvProtocolAndHelpers:
         res_stale = _run_capture_cli(
             [
                 "--dry-run",
-                "--mode", "batch",
-                "--scenes", "dashboard",
-                "--binary", str(stale_bundle),
-                "--source-db", str(prod_db),
+                "--mode",
+                "batch",
+                "--scenes",
+                "dashboard",
+                "--binary",
+                str(stale_bundle),
+                "--source-db",
+                str(prod_db),
             ],
             timeout=15.0,
         )
@@ -214,10 +225,14 @@ class TestCaptureEnvProtocolAndHelpers:
         res_allowed = _run_capture_cli(
             [
                 "--dry-run",
-                "--mode", "batch",
-                "--scenes", "dashboard",
-                "--binary", str(stale_bundle),
-                "--source-db", str(prod_db),
+                "--mode",
+                "batch",
+                "--scenes",
+                "dashboard",
+                "--binary",
+                str(stale_bundle),
+                "--source-db",
+                str(prod_db),
                 "--allow-stale",
             ],
             timeout=15.0,
@@ -229,11 +244,16 @@ class TestCaptureEnvProtocolAndHelpers:
         res_fresh = _run_capture_cli(
             [
                 "--dry-run",
-                "--mode", "auto",
-                "--scenes", "all",
-                "--sizes", "1280x820,1024X680",
-                "--binary", str(fresh_bundle),
-                "--source-db", str(prod_db),
+                "--mode",
+                "auto",
+                "--scenes",
+                "all",
+                "--sizes",
+                "1280x820,1024X680",
+                "--binary",
+                str(fresh_bundle),
+                "--source-db",
+                str(prod_db),
             ],
             timeout=15.0,
         )
@@ -259,9 +279,7 @@ class TestCaptureEnvProtocolAndHelpers:
 
         textured_path = tmp_path / "fixture_textured.png"
         solid_path = tmp_path / "fixture_solid.png"
-        textured_path.write_bytes(
-            _make_png(64, 48, lambda x, y: (240, 240, 245) if (x + y) % 2 == 0 else (28, 32, 42))
-        )
+        textured_path.write_bytes(_make_png(64, 48, lambda x, y: (240, 240, 245) if (x + y) % 2 == 0 else (28, 32, 42)))
         solid_path.write_bytes(_make_png(32, 32, lambda _x, _y: (255, 255, 255)))
         env_dump_path = tmp_path / "received_env.json"
 
@@ -285,18 +303,27 @@ class TestCaptureEnvProtocolAndHelpers:
         out_dir = tmp_path / "captures"
         res_strict = _run_capture_cli(
             [
-                "--mode", "batch",
-                "--appearances", "dark",
-                "--sizes", "1024x680",
-                "--scenes", "dashboard,settings,menu-debug",
-                "--out-dir", str(out_dir),
-                "--source-db", str(prod_db),
-                "--binary", str(stub_bundle),
+                "--mode",
+                "batch",
+                "--appearances",
+                "dark",
+                "--sizes",
+                "1024x680",
+                "--scenes",
+                "dashboard,settings,menu-debug",
+                "--out-dir",
+                str(out_dir),
+                "--source-db",
+                str(prod_db),
+                "--binary",
+                str(stub_bundle),
             ],
             extra_env={"IELTS_DASHBOARD_SKILL": "reading"},
             timeout=20.0,
         )
-        assert res_strict.returncode == 1, f"Expected exit 1 when blank/invalid frames occur without --allow-partial:\n{res_strict.stdout}\n{res_strict.stderr}"
+        assert res_strict.returncode == 1, (
+            f"Expected exit 1 when blank/invalid frames occur without --allow-partial:\n{res_strict.stdout}\n{res_strict.stderr}"
+        )
 
         received_env = json.loads(env_dump_path.read_text(encoding="utf-8"))
         assert received_env["IELTS_APPEARANCE"] == "dark"
@@ -326,13 +353,20 @@ class TestCaptureEnvProtocolAndHelpers:
         # Passing --allow-partial exits 0 even with blank/invalid scenes
         res_partial = _run_capture_cli(
             [
-                "--mode", "batch",
-                "--appearances", "dark",
-                "--sizes", "1024x680",
-                "--scenes", "dashboard,settings,menu-debug",
-                "--out-dir", str(tmp_path / "captures_partial"),
-                "--source-db", str(prod_db),
-                "--binary", str(stub_bundle),
+                "--mode",
+                "batch",
+                "--appearances",
+                "dark",
+                "--sizes",
+                "1024x680",
+                "--scenes",
+                "dashboard,settings,menu-debug",
+                "--out-dir",
+                str(tmp_path / "captures_partial"),
+                "--source-db",
+                str(prod_db),
+                "--binary",
+                str(stub_bundle),
                 "--allow-partial",
             ],
             timeout=20.0,

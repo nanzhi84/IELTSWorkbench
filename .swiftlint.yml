@@ -1,0 +1,20 @@
+included:
+  - app/Sources
+  - app/Tests
+
+excluded:
+  - app/.build
+  - app/.swiftpm
+  - dist
+  - work
+  - artifacts
+
+only_rules:
+  - compiler_protocol_init
+  - duplicate_enum_cases
+  - duplicate_imports
+  - force_cast
+  - identical_operands
+  - unneeded_break_in_switch
+  - unused_setter_value
+  - xctfail_message

@@ -39,9 +39,11 @@ OWNED_SWIFT_FILES: tuple[Path, ...] = (
     VIEWS_DIR / "Shared" / "LocalDictionaryPopover.swift",
 )
 
+
 def _read(path: Path) -> tuple[str, str]:
     raw = path.read_text(encoding="utf-8")
     return raw, strip_swift_comments_and_strings(raw)
+
 
 class TestObservabilityArchitectureInvariants:
     def test_recorder_never_published_or_observed_object(self) -> None:
@@ -70,7 +72,9 @@ class TestObservabilityArchitectureInvariants:
             header = re.search(rf"\bclass\s+{cls_name}\b([^{{]*)\{{", code)
             assert header is not None, f"{path.name} must define {cls_name}"
             assert "ObservableObject" not in header.group(1), f"{cls_name} must NOT conform to ObservableObject"
-            assert "@Published" not in extract_class_body(code, cls_name), f"{cls_name} must have zero @Published fields"
+            assert "@Published" not in extract_class_body(code, cls_name), (
+                f"{cls_name} must have zero @Published fields"
+            )
 
     def test_capture_batch_mode_gates_all_telemetry_and_raw_prune(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
@@ -139,6 +143,7 @@ class TestObservabilityArchitectureInvariants:
             raw, _ = _read(path)
             assert not forbidden.search(raw), f"Domain redline violation in {path.name}"
 
+
 class TestUIEventHooks:
     def test_tab_switch_and_window_focus_and_dashboard_closed_loop_hooks_in_controller(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
@@ -154,7 +159,9 @@ class TestUIEventHooks:
         resign_body = extract_method_body(ctrl_code, r"\bfunc\s+handleAppWillResignActive\b[^{]*\{")
         assert ".windowFocus" in resign_body and "flushNow()" in resign_body
 
-        practice_body = extract_method_body(ctrl_code, r"\bfunc\s+openPracticeFromDashboard\s*\(\s*skill\s*:\s*Skill\s*\)[^{]*\{")
+        practice_body = extract_method_body(
+            ctrl_code, r"\bfunc\s+openPracticeFromDashboard\s*\(\s*skill\s*:\s*Skill\s*\)[^{]*\{"
+        )
         assert ".dashboardAction" in practice_body
         assert "entityId: skill.rawValue" in practice_body
         assert "webController.openCambridgePractice(skill: skill)" in practice_body
@@ -172,15 +179,22 @@ class TestUIEventHooks:
         review_raw, review_code = _read(VIEWS_DIR / "Review" / "ReviewView.swift")
         dwell_body = extract_class_body(review_code, "ReviewDwellTracker")
         for token in (
-            ".testOpen", ".testLeave", "ProcessInfo.processInfo.systemUptime",
-            "pauseForAppResign", "resumeForAppActive", "setWindowVisibility",
+            ".testOpen",
+            ".testLeave",
+            "ProcessInfo.processInfo.systemUptime",
+            "pauseForAppResign",
+            "resumeForAppActive",
+            "setWindowVisibility",
             "ObservabilityLifecycleBridge.shared.register",
         ):
             assert token in dwell_body
         assert "app_terminate" in review_raw
         for token in (
-            "syncActiveRecordDwell", "onChange(of: isActive)", "onChange(of: selectedSegment)",
-            "onChange(of: activeRecordKey)", "dwellTracker.detach()",
+            "syncActiveRecordDwell",
+            "onChange(of: isActive)",
+            "onChange(of: selectedSegment)",
+            "onChange(of: activeRecordKey)",
+            "dwellTracker.detach()",
         ):
             assert token in review_code
 
@@ -222,8 +236,15 @@ class TestUIEventHooks:
         assert f_idx != -1
         assert r_idx < f_idx
         for key in (
-            '"clip_id"', '"passed"', '"mode"', '"hint_level"', '"is_override"',
-            '"is_spot_check"', '"is_early_cooldown"', '"promoted"', '"demoted"',
+            '"clip_id"',
+            '"passed"',
+            '"mode"',
+            '"hint_level"',
+            '"is_override"',
+            '"is_spot_check"',
+            '"is_early_cooldown"',
+            '"promoted"',
+            '"demoted"',
         ):
             assert key in sprint_raw, f"clip_recall missing meta key {key}"
 
@@ -233,6 +254,7 @@ class TestUIEventHooks:
             assert key in dict_raw, f"dict_lookup missing meta key {key}"
         assert '"lookup_ms"' not in dict_raw
 
+
 class TestListeningAudioPlaySpans:
     def test_zero_recorder_or_db_writes_inside_5hz_periodic_time_observer(self) -> None:
         _, audio_code = _read(VIEWS_DIR / "Review" / "Components" / "ListeningAudioPlayerView.swift")
@@ -240,15 +262,22 @@ class TestListeningAudioPlaySpans:
         assert match is not None
         tick_block = extract_brace_block(audio_code, match.end() - 1)
         for forbidden in (
-            "observabilityRecorder", "recordAudioSpan", "insertObservabilityBatch",
-            "flushActiveSpan", "onAudioPlaySpanCompleted",
+            "observabilityRecorder",
+            "recordAudioSpan",
+            "insertObservabilityBatch",
+            "flushActiveSpan",
+            "onAudioPlaySpanCompleted",
         ):
             assert forbidden not in tick_block
 
     def test_scrub_preview_flushes_active_span_before_overwriting_current_time(self) -> None:
         _, audio_code = _read(VIEWS_DIR / "Review" / "Components" / "ListeningAudioPlayerView.swift")
         body = extract_method_body(audio_code, r"\bfunc\s+scrubPreview\b[^{]*\{")
-        g, f, s = body.find("pendingScrubTargetSeconds == nil"), body.find("flushActiveSpan()"), body.find("setCurrentTime(clamped)")
+        g, f, s = (
+            body.find("pendingScrubTargetSeconds == nil"),
+            body.find("flushActiveSpan()"),
+            body.find("setCurrentTime(clamped)"),
+        )
         assert -1 not in (g, f, s) and g < f < s
 
     def test_audio_span_flushed_on_pause_seek_rate_part_end_error_and_teardown(self) -> None:
@@ -257,7 +286,11 @@ class TestListeningAudioPlaySpans:
             (r"\bfunc\s+pause\b[^{]*\{", "flushActiveSpan()", "player?.pause()"),
             (r"\bfunc\s+seek\b[^{]*\{", "flushActiveSpan()", "setCurrentTime(clamped)"),
             (r"\bfunc\s+teardownPlayer\b[^{]*\{", "flushActiveSpan()", "cleanupBox.cleanupOnMain()"),
-            (r"@Published\s+public\s+var\s+playbackRate\s*:\s*Float\s*\{", "flushActiveSpan", "player?.rate = normalized"),
+            (
+                r"@Published\s+public\s+var\s+playbackRate\s*:\s*Float\s*\{",
+                "flushActiveSpan",
+                "player?.rate = normalized",
+            ),
         ):
             body = extract_method_body(audio_code, pat)
             assert body.find(before_tok) < body.find(after_tok)
@@ -292,6 +325,7 @@ class TestListeningAudioPlaySpans:
         assert w_idx < cfg_idx
         assert "logId: built.logId" in load_body
 
+
 class TestLaunchLifecycleMetricKitAndPerf:
     def test_all_seven_launch_and_resume_markers_instrumented(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
@@ -307,8 +341,10 @@ class TestLaunchLifecycleMetricKitAndPerf:
             assert token in apply_once
 
         for token in (
-            "ObsPerfMetricName.preMainMs", "ObsPerfMetricName.firstFrameMs",
-            "ObsPerfMetricName.ttiMs", "ObsPerfMetricName.warmResumeMs",
+            "ObsPerfMetricName.preMainMs",
+            "ObsPerfMetricName.firstFrameMs",
+            "ObsPerfMetricName.ttiMs",
+            "ObsPerfMetricName.warmResumeMs",
         ):
             assert token in ctrl_code
         for raw_token in ('"did_finish_launching_ms"', '"db_open_ms"', '"initial_query_ms"'):
@@ -325,8 +361,11 @@ class TestLaunchLifecycleMetricKitAndPerf:
 
         term_body = extract_method_body(delegate, r"\bfunc\s+applicationShouldTerminate\b[^{]*\{")
         for token in (
-            "prepareForTerminationOnMainActor()", "collectTerminationPerfSamplesAndFlush()",
-            ".terminateLater", ".milliseconds(500)", "reply(toApplicationShouldTerminate: true)",
+            "prepareForTerminationOnMainActor()",
+            "collectTerminationPerfSamplesAndFlush()",
+            ".terminateLater",
+            ".milliseconds(500)",
+            "reply(toApplicationShouldTerminate: true)",
         ):
             assert token in term_body
         will_term_body = extract_method_body(delegate, r"\bfunc\s+applicationWillTerminate\b[^{]*\{")
@@ -359,8 +398,12 @@ class TestLaunchLifecycleMetricKitAndPerf:
     def test_event_driven_runtime_perf_sampler_checkpoints_and_cooldown(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
         for cp in (
-            '"launch_tti"', '"tab_switch"', '"capture_complete"',
-            '"memory_pressure"', '"app_resign_active"', '"app_terminate"',
+            '"launch_tti"',
+            '"tab_switch"',
+            '"capture_complete"',
+            '"memory_pressure"',
+            '"app_resign_active"',
+            '"app_terminate"',
         ):
             assert cp in ctrl_raw, f"WorkbenchController missing RuntimePerfSampler checkpoint {cp}"
 
@@ -371,7 +414,9 @@ class TestLaunchLifecycleMetricKitAndPerf:
         assert "perfSampleCooldownSeconds" in cp_body and "priority: .utility" in cp_body
         assert re.search(r"perfSampleCooldownSeconds\s*:\s*TimeInterval\s*=\s*30\.0", ctrl_code)
 
-        collect_body = extract_method_body(ctrl_code, r"\bnonisolated\s+static\s+func\s+collectRuntimePerfDrafts\b[^{]*\{")
+        collect_body = extract_method_body(
+            ctrl_code, r"\bnonisolated\s+static\s+func\s+collectRuntimePerfDrafts\b[^{]*\{"
+        )
         assert "RuntimePerfSampler.shared.sample(" in collect_body
         assert "RuntimePerfSampler.shared.sampleDatabaseStorage(" in collect_body
         assert "statFileSizeBytes" not in collect_body
@@ -400,10 +445,14 @@ class TestLaunchLifecycleMetricKitAndPerf:
         _, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
         mem_body = extract_method_body(ctrl_code, r"\bfunc\s+handleMemoryPressure\b[^{]*\{")
         for token in (
-            "webController.handleMemoryPressure()", "AttachmentStore.purgeAllMemoryCaches()",
-            "purgeMemoryCaches(includeStaticCaches: true)", "DatabaseManager.purgeSharedMemoryCaches()",
-            "sweepStaleTempFiles()", "ViewsMemoryCacheRegistry.shared.purgeAll()",
-            "recordRuntimePerfCheckpoint(", "bypassCooldown: true",
+            "webController.handleMemoryPressure()",
+            "AttachmentStore.purgeAllMemoryCaches()",
+            "purgeMemoryCaches(includeStaticCaches: true)",
+            "DatabaseManager.purgeSharedMemoryCaches()",
+            "sweepStaleTempFiles()",
+            "ViewsMemoryCacheRegistry.shared.purgeAll()",
+            "recordRuntimePerfCheckpoint(",
+            "bypassCooldown: true",
         ):
             assert token in mem_body
 
@@ -412,9 +461,7 @@ class TestLaunchLifecycleMetricKitAndPerf:
 
 
 class TestGUIRuntimeObservabilitySmoke:
-    def test_gui_app_obs_smoke_writes_session_monotonic_launch_and_termination_flush(
-        self, tmp_path: Path
-    ) -> None:
+    def test_gui_app_obs_smoke_writes_session_monotonic_launch_and_termination_flush(self, tmp_path: Path) -> None:
         app_bin = BUILD_DIR / "IELTSWorkbench"
         assert app_bin.is_file(), f"IELTSWorkbench binary missing at {app_bin} (run `swift build --package-path app`)"
 
@@ -437,17 +484,19 @@ class TestGUIRuntimeObservabilitySmoke:
         )
         try:
             stdout, stderr = proc.communicate(timeout=30.0)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as err:
             proc.kill()
             stdout, stderr = proc.communicate(timeout=5.0)
             raise AssertionError(
                 f"IELTSWorkbench IELTS_OBS_SMOKE=1 timed out (>30s).\nstdout={stdout}\nstderr={stderr}"
-            )
+            ) from err
 
         assert proc.returncode == 0, f"IELTSWorkbench exited rc={proc.returncode}\nstdout={stdout}\nstderr={stderr}"
 
         with open_conn(db_path, row_factory=sqlite3.Row) as conn:
-            sessions = [dict(r) for r in conn.execute("SELECT * FROM obs_sessions ORDER BY started_at DESC;").fetchall()]
+            sessions = [
+                dict(r) for r in conn.execute("SELECT * FROM obs_sessions ORDER BY started_at DESC;").fetchall()
+            ]
             perf_rows = [dict(r) for r in conn.execute("SELECT * FROM obs_perf_samples ORDER BY id ASC;").fetchall()]
             ui_rows = [dict(r) for r in conn.execute("SELECT * FROM obs_ui_events ORDER BY id ASC;").fetchall()]
 
@@ -457,9 +506,7 @@ class TestGUIRuntimeObservabilitySmoke:
         assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
         assert sess["schema_version"] == "14.0", f"Expected schema_version == '14.0', got {sess['schema_version']!r}"
 
-        launch_by_metric = {
-            r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"
-        }
+        launch_by_metric = {r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"}
         for required_metric in ("pre_main_ms", "did_finish_launching_ms", "first_frame_ms", "tti_ms"):
             assert required_metric in launch_by_metric, (
                 f"Missing launch metric {required_metric!r}; found {sorted(launch_by_metric.keys())}"
@@ -485,14 +532,15 @@ class TestGUIRuntimeObservabilitySmoke:
                 if meta.get("state") == "become_active":
                     become_active_ts.append(datetime.fromisoformat(ev["ts"].replace("Z", "+00:00")))
         become_active_ts.sort()
-        for prev_ts, next_ts in zip(become_active_ts, become_active_ts[1:]):
+        for prev_ts, next_ts in zip(become_active_ts, become_active_ts[1:], strict=False):
             delta_ms = (next_ts - prev_ts).total_seconds() * 1000.0
             assert delta_ms >= 150.0, (
                 f"Detected duplicate become_active events within {delta_ms:.1f}ms (<150ms): {become_active_ts}"
             )
 
         term_tab_switches = [
-            ev for ev in ui_rows
+            ev
+            for ev in ui_rows
             if ev["event_type"] == "tab_switch" and json.loads(ev["meta_json"] or "{}").get("to") == "app_terminate"
         ]
         assert len(term_tab_switches) >= 1, f"Missing final tab_switch (to == 'app_terminate') in {ui_rows}"
@@ -501,17 +549,27 @@ class TestGUIRuntimeObservabilitySmoke:
         term_meta = json.loads(term_ev["meta_json"] or "{}")
         assert term_meta.get("from") and term_meta.get("reason") == "app_terminate"
         for redundant_key in ("prev_duration_ms", "dwell_ms", "last_tab"):
-            assert redundant_key not in term_meta, f"Redundant key {redundant_key!r} leaked into tab_switch meta: {term_meta}"
+            assert redundant_key not in term_meta, (
+                f"Redundant key {redundant_key!r} leaked into tab_switch meta: {term_meta}"
+            )
 
         all_metric_names = {r["metric_name"] for r in perf_rows}
         for required_runtime in ("phys_footprint_bytes", "peak_footprint_bytes", "thread_count", "disk_writes_bytes"):
             assert required_runtime in all_metric_names, (
                 f"Missing runtime perf metric {required_runtime!r}; found {sorted(all_metric_names)}"
             )
-        routine_metrics = {"phys_footprint_bytes", "peak_footprint_bytes", "thread_count", "db_file_bytes", "db_wal_bytes"}
+        routine_metrics = {
+            "phys_footprint_bytes",
+            "peak_footprint_bytes",
+            "thread_count",
+            "db_file_bytes",
+            "db_wal_bytes",
+        }
         for r in perf_rows:
             if r["metric_name"] in routine_metrics:
-                assert r["meta_json"] is None, f"Routine perf metric {r['metric_name']} should store NULL meta_json, got {r['meta_json']!r}"
+                assert r["meta_json"] is None, (
+                    f"Routine perf metric {r['metric_name']} should store NULL meta_json, got {r['meta_json']!r}"
+                )
         for r in perf_rows:
             if r["meta_json"]:
                 assert "checkpoint" not in json.loads(r["meta_json"]), f"Routine checkpoint noise leaked: {r}"
@@ -633,7 +691,15 @@ struct HangObserverProbe {{
             assert token in diag_code, f"DiagnosticsSheetView missing {token}"
         assert "try? db.fetchSLOReport" not in diag_code
         assert "try? db.fetchObservabilitySummary" not in diag_code
-        for label in ('"诊断信息"', '"复制诊断摘要"', '"打开数据目录"', '"概览与 SLO"', '"性能与链路"', '"存储与队列"', '"事件与错误"'):
+        for label in (
+            '"诊断信息"',
+            '"复制诊断摘要"',
+            '"打开数据目录"',
+            '"概览与 SLO"',
+            '"性能与链路"',
+            '"存储与队列"',
+            '"事件与错误"',
+        ):
             assert label in diag_raw, f"DiagnosticsSheetView missing UI label {label}"
 
         app_raw, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
@@ -646,8 +712,12 @@ struct HangObserverProbe {{
 
     def test_writing_speaking_and_selection_clip_telemetry_contracts(self) -> None:
         _, review_code = _read(VIEWS_DIR / "Review" / "ReviewView.swift")
-        assert re.search(r"WritingReviewView\([^)]*observabilityRecorder:\s*observabilityRecorder", review_code, re.DOTALL)
-        assert re.search(r"SpeakingReviewView\([^)]*observabilityRecorder:\s*observabilityRecorder", review_code, re.DOTALL)
+        assert re.search(
+            r"WritingReviewView\([^)]*observabilityRecorder:\s*observabilityRecorder", review_code, re.DOTALL
+        )
+        assert re.search(
+            r"SpeakingReviewView\([^)]*observabilityRecorder:\s*observabilityRecorder", review_code, re.DOTALL
+        )
 
         w_raw, w_code = _read(VIEWS_DIR / "Review" / "WritingReviewView.swift")
         assert re.search(r"observabilityRecorder\s*:\s*ObservabilityRecorder\?\s*=\s*nil", w_code)

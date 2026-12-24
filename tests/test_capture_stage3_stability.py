@@ -157,8 +157,12 @@ struct ParserPerfParityProbe {{
 }}
 """
         stdout = compile_and_run_swift(
-            tmp_path, "parser_perf_parity_probe", swift_src,
-            modules=("IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "parser_perf_parity_probe",
+            swift_src,
+            modules=("IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert stdout.strip().startswith("OK "), f"Unexpected output: {stdout}"
         m = re.search(r"per_parse_ms=([0-9.]+)", stdout)
@@ -188,7 +192,11 @@ struct ParserPerfParityProbe {{
         assert "WKWebsiteDataTypeLocalStorage" not in trim_body
         assert "cancelSurfaceLeaveMemoryTrim()" in webview
 
-        for token in ("struct PreparedSentenceRow", "lhs.dataEpoch == rhs.dataEpoch", "lhs.clippedMatcher === rhs.clippedMatcher"):
+        for token in (
+            "struct PreparedSentenceRow",
+            "lhs.dataEpoch == rhs.dataEpoch",
+            "lhs.clippedMatcher === rhs.clippedMatcher",
+        ):
             assert token in draft_paper
         assert "ReviewFlatMarkdownView" not in bench_paper
         assert not (APP_SOURCES / "Views" / "Review" / "Components" / "ReviewFlatMarkdownView.swift").exists()
@@ -387,8 +395,12 @@ struct Wave2RichnessProbe {{
 }}
 """
         stdout = compile_and_run_swift(
-            tmp_path, "wave2_richness_probe", swift_src,
-            modules=("IELTSViews", "IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "wave2_richness_probe",
+            swift_src,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert stdout.strip() == "OK", f"Wave2RichnessProbe failed: {stdout}"
 
@@ -432,11 +444,13 @@ class TestStage3CanonicalIdempotencyAndResilience:
                 q_start = (p - 1) * 10 + 1
                 for i in range(10):
                     qn = q_start + i
-                    groups.append({
-                        "childQuestionCode": f"ielts_c19_tl_t1_p{p}_q{qn}",
-                        "userAnswer": [f"{ans_prefix}{qn}"],
-                        "userResults": ["1" if ans_prefix == "ans" else "0"],
-                    })
+                    groups.append(
+                        {
+                            "childQuestionCode": f"ielts_c19_tl_t1_p{p}_q{qn}",
+                            "userAnswer": [f"{ans_prefix}{qn}"],
+                            "userResults": ["1" if ans_prefix == "ans" else "0"],
+                        }
+                    )
             return {"code": 0, "data": {"testResultId": rid, "testResultProcessVos": groups}}
 
         out = run_bridge_harness(
@@ -446,26 +460,55 @@ class TestStage3CanonicalIdempotencyAndResilience:
                 "enableMediaHandler": False,
                 "enableMutationObserver": False,
                 "actions": [
-                    {"type": "fetch", "url": "/chuguoapi/ielts/question/getQuestionData?paperId=9101", "responseBody": make_part_question(1, 1)},
-                    {"type": "fetch", "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88421", "responseBody": make_result(88421, [1])},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/question/getQuestionData?paperId=9101",
+                        "responseBody": make_part_question(1, 1),
+                    },
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88421",
+                        "responseBody": make_result(88421, [1]),
+                    },
                     {"type": "advance", "ms": 950},
                     {"type": "checkpoint", "name": "initial_1part"},
-                    {"type": "pushState", "url": "https://liuxue.koolearn.com/ielts/listen/result?testResultId=88421&from=share&fbclid=xyz#section2"},
+                    {
+                        "type": "pushState",
+                        "url": "https://liuxue.koolearn.com/ielts/listen/result?testResultId=88421&from=share&fbclid=xyz#section2",
+                    },
                     {"type": "advance", "ms": 950},
-                    {"type": "pushState", "url": "https://liuxue.koolearn.com/ielts/listen/analysis/?recordId=88421&source=nav"},
+                    {
+                        "type": "pushState",
+                        "url": "https://liuxue.koolearn.com/ielts/listen/analysis/?recordId=88421&source=nav",
+                    },
                     {"type": "advance", "ms": 950},
                     {"type": "pushState", "url": "https://ielts.koolearn.com/ielts/listen/detail/88421/?ts=999"},
                     {"type": "advance", "ms": 950},
                     {"type": "checkpoint", "name": "after_url_variants"},
-                    {"type": "fetch", "url": "/chuguoapi/ielts/question/getQuestionData?paperId=9102", "responseBody": make_part_question(2, 11)},
-                    {"type": "fetch", "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88421", "responseBody": make_result(88421, [1, 2])},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/question/getQuestionData?paperId=9102",
+                        "responseBody": make_part_question(2, 11),
+                    },
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88421",
+                        "responseBody": make_result(88421, [1, 2]),
+                    },
                     {"type": "advance", "ms": 950},
                     {"type": "checkpoint", "name": "after_2part_upgrade"},
-                    {"type": "pushState", "url": "https://liuxue.koolearn.com/ielts/listen/report?examId=88421&nonce=555"},
+                    {
+                        "type": "pushState",
+                        "url": "https://liuxue.koolearn.com/ielts/listen/report?examId=88421&nonce=555",
+                    },
                     {"type": "advance", "ms": 950},
                     {"type": "checkpoint", "name": "after_revisit_post_upgrade"},
                     {"type": "pushState", "url": "https://liuxue.koolearn.com/ielts/listen/result/?testResultId=88422"},
-                    {"type": "fetch", "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88422", "responseBody": make_result(88422, [1, 2], ans_prefix="retake")},
+                    {
+                        "type": "fetch",
+                        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88422",
+                        "responseBody": make_result(88422, [1, 2], ans_prefix="retake"),
+                    },
                     {"type": "advance", "ms": 950},
                     {"type": "checkpoint", "name": "after_genuine_retake"},
                 ],
@@ -488,7 +531,9 @@ class TestStage3CanonicalIdempotencyAndResilience:
                 f'<span class="correct-answer">c{q}</span></div>'
                 for q in range(1, 11)
             )
-            return f"<html><head><title>剑19 Test 2 Listening</title></head><body><h1>剑19 Test 2</h1>{rows}</body></html>"
+            return (
+                f"<html><head><title>剑19 Test 2 Listening</title></head><body><h1>剑19 Test 2</h1>{rows}</body></html>"
+            )
 
         hash_run_a = run_bridge_harness(
             {
@@ -527,7 +572,9 @@ class TestStage3CanonicalIdempotencyAndResilience:
         assert fp_hash_a == fp_hash_b
         assert fp_hash_retake != fp_hash_a
 
-    def test_swift_canonical_identity_schema_drift_media_normalization_and_webview_dedup_gate(self, tmp_path: Path) -> None:
+    def test_swift_canonical_identity_schema_drift_media_normalization_and_webview_dedup_gate(
+        self, tmp_path: Path
+    ) -> None:
         swift_src = """
 import Foundation
 import IELTSData
@@ -759,35 +806,63 @@ struct Stage3IdempotencyProbe {
 }
 """
         stdout = compile_and_run_swift(
-            tmp_path, "stage3_idempotency_probe", swift_src,
-            modules=("IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "stage3_idempotency_probe",
+            swift_src,
+            modules=("IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         assert stdout.strip().startswith("OK "), f"Stage3IdempotencyProbe failed: {stdout}"
 
     def test_bridge_js_malformed_json_resilience_cache_bounds_and_capture_throughput(self) -> None:
         html = (FIXTURES_DIR / "koolearn_listening_dom_sample.html").read_text(encoding="utf-8")
         actions: list[dict] = [
-            {"type": "fetch", "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=99100", "responseText": '{"code":0,"data":TRUNCATED'},
-            {"type": "xhr", "url": "/chuguoapi/ielts/question/getQuestionData?paperId=99100", "responseText": "not-json-at-all"},
+            {
+                "type": "fetch",
+                "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=99100",
+                "responseText": '{"code":0,"data":TRUNCATED',
+            },
+            {
+                "type": "xhr",
+                "url": "/chuguoapi/ielts/question/getQuestionData?paperId=99100",
+                "responseText": "not-json-at-all",
+            },
         ]
         for idx in range(25):
-            actions.append({
-                "type": "fetch",
-                "url": f"/chuguoapi/ielts/question/getQuestionData?paperId={99200 + idx}",
-                "responseBody": {
-                    "code": 0,
-                    "data": {
-                        "id": 99200 + idx,
-                        "ieltsName": f"剑19 Test {(idx % 4) + 1}",
-                        "questionName": f"Part {(idx % 4) + 1}",
-                        "question": {"children": [{"id": f"c_{idx}", "questionInfo": {"question": {"stem": f"<p>Stem {idx}</p>", "validation": {"valid_response": {"value": ["ok"]}}}}}]},
+            actions.append(
+                {
+                    "type": "fetch",
+                    "url": f"/chuguoapi/ielts/question/getQuestionData?paperId={99200 + idx}",
+                    "responseBody": {
+                        "code": 0,
+                        "data": {
+                            "id": 99200 + idx,
+                            "ieltsName": f"剑19 Test {(idx % 4) + 1}",
+                            "questionName": f"Part {(idx % 4) + 1}",
+                            "question": {
+                                "children": [
+                                    {
+                                        "id": f"c_{idx}",
+                                        "questionInfo": {
+                                            "question": {
+                                                "stem": f"<p>Stem {idx}</p>",
+                                                "validation": {"valid_response": {"value": ["ok"]}},
+                                            }
+                                        },
+                                    }
+                                ]
+                            },
+                        },
                     },
-                },
-            })
-        actions.extend([
-            {"type": "capture", "name": "after_stress"},
-            {"type": "advance", "ms": 950},
-        ])
+                }
+            )
+        actions.extend(
+            [
+                {"type": "capture", "name": "after_stress"},
+                {"type": "advance", "ms": 950},
+            ]
+        )
         out = run_bridge_harness(
             {
                 "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?testResultId=99100",
@@ -1007,8 +1082,12 @@ struct Stage2WebObsProbe {{
 }}
 """
         stdout = compile_and_run_swift(
-            tmp_path, "stage2_web_obs_probe", swift_src,
-            modules=("IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+            tmp_path,
+            "stage2_web_obs_probe",
+            swift_src,
+            modules=("IELTSWeb", "IELTSData"),
+            frameworks=UI_FRAMEWORKS,
+            parse_as_library=True,
         )
         probe_out = json.loads(stdout.strip())
         first_trace_id = probe_out["first_trace_id"]
@@ -1021,13 +1100,9 @@ struct Stage2WebObsProbe {{
             cap_runs = [dict(r) for r in conn.execute("SELECT * FROM obs_capture_runs ORDER BY id ASC;").fetchall()]
 
         dedup_outcomes = {
-            json.loads(e["meta_json"])["outcome"]
-            for e in ui_events
-            if e["event_type"] == "capture_dedup"
+            json.loads(e["meta_json"])["outcome"] for e in ui_events if e["event_type"] == "capture_dedup"
         }
-        assert dedup_outcomes == {
-            "new_record", "skipped_duplicate", "upgraded_in_place", "rejected_lower_quality"
-        }
+        assert dedup_outcomes == {"new_record", "skipped_duplicate", "upgraded_in_place", "rejected_lower_quality"}
 
         recoveries = {
             (json.loads(e["meta_json"]).get("category"), json.loads(e["meta_json"]).get("recovery"))
@@ -1062,7 +1137,9 @@ struct Stage2WebObsProbe {{
         dup_trace_id = json.loads(skipped_runs[0]["meta_json"]).get("trace_id")
         assert isinstance(dup_trace_id, str) and dup_trace_id.startswith("tr_")
 
-        first_timeline = run_cli_json(["obs-trace", "--db", str(db_path), "--trace-id", first_trace_id], db_path=db_path)
+        first_timeline = run_cli_json(
+            ["obs-trace", "--db", str(db_path), "--trace-id", first_trace_id], db_path=db_path
+        )
         assert first_timeline["trace_id"] == first_trace_id
         first_metrics = {e.get("name") for e in first_timeline["entries"] if e["source"] == "perf_sample"}
         assert {"bridge_extract_ms", "parse_ms", "dedup_check_ms", "media_download_ms"}.issubset(first_metrics)

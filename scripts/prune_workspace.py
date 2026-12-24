@@ -9,6 +9,7 @@ Prunes:
 HARD INVARIANT: Strictly NEVER touches data/ (data/ielts.db*, data/attachments/, data/backups/).
 Defaults to --dry-run; pass --apply to actually delete matched targets.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -94,11 +95,7 @@ def find_empty_work_dirs(repo_root: Path) -> list[Path]:
             continue
         if filenames:
             continue
-        remaining_children = [
-            (current / d).resolve()
-            for d in dirnames
-            if (current / d).resolve() not in planned
-        ]
+        remaining_children = [(current / d).resolve() for d in dirnames if (current / d).resolve() not in planned]
         if not remaining_children:
             _assert_safe_prune_target(current, repo_root)
             planned.add(current.resolve())
@@ -216,10 +213,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Safely prune stale artifacts/, empty work/ directories, and orphan tests/__pycache__/*.pyc (never touches data/).",
     )
     mode_group = parser.add_mutually_exclusive_group()
-    mode_group.add_argument("--dry-run", action="store_true", help="Preview prune targets without deleting anything (default).")
+    mode_group.add_argument(
+        "--dry-run", action="store_true", help="Preview prune targets without deleting anything (default)."
+    )
     mode_group.add_argument("--apply", action="store_true", help="Delete matched stale workspace items.")
-    parser.add_argument("--keep-artifacts", type=int, default=5, help="Number of newest artifacts/ entries to keep (default: 5).")
-    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Repository root path (default: auto-detected).")
+    parser.add_argument(
+        "--keep-artifacts", type=int, default=5, help="Number of newest artifacts/ entries to keep (default: 5)."
+    )
+    parser.add_argument(
+        "--repo-root", type=Path, default=REPO_ROOT, help="Repository root path (default: auto-detected)."
+    )
     parser.add_argument("--json", action="store_true", help="Output structured JSON summary.")
     return parser
 

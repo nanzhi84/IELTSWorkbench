@@ -17,7 +17,9 @@ from conftest import compile_and_run_swift, create_attachment, db_indexes, init_
 
 def _cli(cmd: str, payload: Any, db_path: Path, extra_args: list[str] | None = None) -> Any:
     args = [cmd, *(extra_args or [])]
-    return run_cli_json(args, raw_input="" if payload is None else json.dumps(payload, ensure_ascii=False), db_path=db_path)
+    return run_cli_json(
+        args, raw_input="" if payload is None else json.dumps(payload, ensure_ascii=False), db_path=db_path
+    )
 
 
 def _save_att(db_path: Path, kind: str, data: bytes, ext: str, remote_url: str | None = None) -> str:
@@ -51,13 +53,15 @@ def _reading_payload(title: str, questions: list[dict[str, Any]]) -> dict[str, A
 
 
 class TestConcurrentInitAndAtomicMigrations:
-    def test_parallel_init_db_and_cli_startup_succeed_without_busy_or_duplicate_column(
-        self, tmp_path: Path
-    ) -> None:
+    def test_parallel_init_db_and_cli_startup_succeed_without_busy_or_duplicate_column(self, tmp_path: Path) -> None:
         db_path = tmp_path / "concurrent_v12.db"
 
         def worker(idx: int) -> tuple[int, str]:
-            res = init_db(db_path, check=False) if idx % 2 == 0 else run_cli_raw("obs-prune", raw_input="", db_path=db_path)
+            res = (
+                init_db(db_path, check=False)
+                if idx % 2 == 0
+                else run_cli_raw("obs-prune", raw_input="", db_path=db_path)
+            )
             return (res.returncode, res.stderr)
 
         with ThreadPoolExecutor(max_workers=6) as pool:
@@ -70,17 +74,26 @@ class TestConcurrentInitAndAtomicMigrations:
             assert check.execute("PRAGMA user_version;").fetchone() == (1400,)
             indexes = db_indexes(check)
             required = {
-                "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_clips_skill_source",
-                "idx_raw_captures_status_created", "idx_writing_status_task", "idx_writing_date_id",
-                "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
-                "idx_review_drills_qitem", "idx_review_drills_sturn",
+                "idx_question_items_log_qnum",
+                "idx_qitems_log_part_qnum",
+                "idx_clips_skill_source",
+                "idx_raw_captures_status_created",
+                "idx_writing_status_task",
+                "idx_writing_date_id",
+                "idx_review_drills_log",
+                "idx_review_drills_writing",
+                "idx_review_drills_speaking",
+                "idx_review_drills_qitem",
+                "idx_review_drills_sturn",
             }
             assert required.issubset(indexes), f"Missing indexes: {required - indexes}"
 
-            log_id = int(check.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
-                "VALUES ('2026-12-01', 'reading', '剑16 Test 1 Passage 1', 10, 6.5);"
-            ).lastrowid)
+            log_id = int(
+                check.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                    "VALUES ('2026-12-01', 'reading', '剑16 Test 1 Passage 1', 10, 6.5);"
+                ).lastrowid
+            )
             check.execute(
                 "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, 1, 1, 'TRUE', 1);",
                 (log_id,),
@@ -101,24 +114,39 @@ class TestRichnessPreservingMerges:
 
         full_questions = [
             {
-                "q_num": i, "part": 1 if i <= 13 else (2 if i <= 26 else 3), "question_type": "tfng",
-                "correct_answer": "TRUE", "user_answer": "TRUE" if i <= 33 else "FALSE",
-                "is_correct": i <= 33, "is_guessed": (i == 1),
+                "q_num": i,
+                "part": 1 if i <= 13 else (2 if i <= 26 else 3),
+                "question_type": "tfng",
+                "correct_answer": "TRUE",
+                "user_answer": "TRUE" if i <= 33 else "FALSE",
+                "is_correct": i <= 33,
+                "is_guessed": (i == 1),
             }
             for i in range(1, 41)
         ]
         log_id = _cli("save-capture", _reading_payload("剑18 Test 1", full_questions), db_path)["id"]
 
-        rich_blocks = json.dumps([
-            {"id": "p1", "label": "A", "text": "Long detailed passage paragraph A with rich content." * 4},
-            {"id": "p2", "label": "B", "text": "Long detailed passage paragraph B with rich content." * 4},
-        ])
-        rich_groups = json.dumps([{
-            "group_index": 0, "q_start": 1, "q_end": 13, "question_type": "tfng",
-            "instruction": "Do the following statements agree with the information given in Reading Passage 1?",
-            "shared_stem": "", "options": [{"key": "A", "text": "Option A"}],
-            "allow_reuse": False, "image_local_paths": ["attachments/images/map1234567890abcd.png"],
-        }])
+        rich_blocks = json.dumps(
+            [
+                {"id": "p1", "label": "A", "text": "Long detailed passage paragraph A with rich content." * 4},
+                {"id": "p2", "label": "B", "text": "Long detailed passage paragraph B with rich content." * 4},
+            ]
+        )
+        rich_groups = json.dumps(
+            [
+                {
+                    "group_index": 0,
+                    "q_start": 1,
+                    "q_end": 13,
+                    "question_type": "tfng",
+                    "instruction": "Do the following statements agree with the information given in Reading Passage 1?",
+                    "shared_stem": "",
+                    "options": [{"key": "A", "text": "Option A"}],
+                    "allow_reuse": False,
+                    "image_local_paths": ["attachments/images/map1234567890abcd.png"],
+                }
+            ]
+        )
         with open_conn(db_path) as conn:
             conn.execute(
                 "UPDATE practice_logs SET test_name = '剑18 Test 1（整套模考）' WHERE id = ?;",
@@ -137,10 +165,27 @@ class TestRichnessPreservingMerges:
             )
             conn.commit()
 
-        sparse_payload = _reading_payload("剑18", [
-            {"q_num": 1, "part": 1, "correct_answer": "TRUE", "user_answer": "TRUE", "is_correct": True, "is_guessed": False},
-            {"q_num": 2, "part": 1, "correct_answer": "TRUE", "user_answer": "TRUE", "is_correct": True, "is_guessed": False},
-        ])
+        sparse_payload = _reading_payload(
+            "剑18",
+            [
+                {
+                    "q_num": 1,
+                    "part": 1,
+                    "correct_answer": "TRUE",
+                    "user_answer": "TRUE",
+                    "is_correct": True,
+                    "is_guessed": False,
+                },
+                {
+                    "q_num": 2,
+                    "part": 1,
+                    "correct_answer": "TRUE",
+                    "user_answer": "TRUE",
+                    "is_correct": True,
+                    "is_guessed": False,
+                },
+            ],
+        )
         assert _cli("save-capture", sparse_payload, db_path)["id"] == log_id
 
         with open_conn(db_path) as conn:
@@ -178,19 +223,26 @@ class TestRichnessPreservingMerges:
             "skill_hint": "writing",
             "source_fingerprint": "koolearn:writing:note-5501",
             "dom": {"title": "剑18 Test 1 Task 2"},
-            "network_cache": [{
-                "url": "https://ielts.koolearn.com/api/practice/writing/report?submissionId=w-5501",
-                "method": "GET",
-                "status": 200,
-                "body": {
-                    "code": 0,
-                    "data": {
-                        "paperName": "剑18 Test 1 Task 2", "skill": "writing", "taskType": "task2",
-                        "promptText": full_prompt, "essayText": full_essay,
-                        "wordCount": 260, "durationSec": 2100, "imageUrl": "",
+            "network_cache": [
+                {
+                    "url": "https://ielts.koolearn.com/api/practice/writing/report?submissionId=w-5501",
+                    "method": "GET",
+                    "status": 200,
+                    "body": {
+                        "code": 0,
+                        "data": {
+                            "paperName": "剑18 Test 1 Task 2",
+                            "skill": "writing",
+                            "taskType": "task2",
+                            "promptText": full_prompt,
+                            "essayText": full_essay,
+                            "wordCount": 260,
+                            "durationSec": 2100,
+                            "imageUrl": "",
+                        },
                     },
-                },
-            }],
+                }
+            ],
         }
         first = _cli("save-capture", first_payload, db_path)
         assert first["mode"] == "writing"
@@ -235,7 +287,12 @@ class TestCorruptDataAndNumericResilience:
         with open_conn(db_path) as conn:
             conn.executemany(
                 "UPDATE settings SET value = ? WHERE key = ?;",
-                [("nan", "stage1_overall"), ("inf", "stage1_min"), ("99.5", "stage2_overall"), ("2026-02-31", "return_date")],
+                [
+                    ("nan", "stage1_overall"),
+                    ("inf", "stage1_min"),
+                    ("99.5", "stage2_overall"),
+                    ("2026-02-31", "return_date"),
+                ],
             )
             conn.execute(
                 """
@@ -307,11 +364,21 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
             log_id = conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name) VALUES ('2026-12-05', 'listening', '剑16 Test 1 Part 2');"
             ).lastrowid
-            groups_json = json.dumps([{
-                "group_index": 0, "q_start": 15, "q_end": 20, "question_type": "map",
-                "instruction": "Label the map", "shared_stem": "", "options": [],
-                "allow_reuse": False, "image_local_paths": [map_rel],
-            }])
+            groups_json = json.dumps(
+                [
+                    {
+                        "group_index": 0,
+                        "q_start": 15,
+                        "q_end": 20,
+                        "question_type": "map",
+                        "instruction": "Label the map",
+                        "shared_stem": "",
+                        "options": [],
+                        "allow_reuse": False,
+                        "image_local_paths": [map_rel],
+                    }
+                ]
+            )
             conn.execute(
                 "INSERT INTO practice_materials (log_id, part, title, audio_local_path, question_groups_json) "
                 "VALUES (?, 2, 'Part 2 Map', ?, ?);",
@@ -345,11 +412,11 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
         assert fresh_tmp.exists(), "Fresh in-flight .tmp must not be deleted"
 
         (real_dir / proactive_rel).unlink()
-        assert _cli("attachment-index", {"action": "lookup", "remote_url": remote_url}, db_path)["relative_path"] is None
+        assert (
+            _cli("attachment-index", {"action": "lookup", "remote_url": remote_url}, db_path)["relative_path"] is None
+        )
 
-    def test_dedup_hit_refreshes_mtime_so_reused_attachment_survives_orphan_prune(
-        self, tmp_path: Path
-    ) -> None:
+    def test_dedup_hit_refreshes_mtime_so_reused_attachment_survives_orphan_prune(self, tmp_path: Path) -> None:
         db_path = tmp_path / "dedup_mtime.db"
         init_db(db_path)
 
@@ -429,7 +496,10 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
         init_db(db_path, timeout=15.0)
 
         existing_audio_rel = _save_att(
-            db_path, "audio", b"ID3" + (b"\x21\x22\x23\x24" * 32), "mp3",
+            db_path,
+            "audio",
+            b"ID3" + (b"\x21\x22\x23\x24" * 32),
+            "mp3",
             "https://chuguo-cos.koocdn.com/ielts/existing_before_corrupt.mp3",
         )
         assert (tmp_path / existing_audio_rel).is_file()
@@ -448,12 +518,16 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
         backups = sorted((tmp_path / "attachments").glob("media_url_index.json.corrupt.*"))
         assert len(backups) >= 1, "Expected AttachmentStore to back up corrupt media_url_index.json to .corrupt.<ts>"
         assert backups[0].read_bytes() == corrupt_bytes
-        assert index_path.read_bytes() == corrupt_bytes, "Read path must NOT silently wipe or overwrite corrupt media_url_index.json"
+        assert index_path.read_bytes() == corrupt_bytes, (
+            "Read path must NOT silently wipe or overwrite corrupt media_url_index.json"
+        )
 
         two_hours_ago = time.time() - 7200
         os.utime(tmp_path / existing_audio_rel, (two_hours_ago, two_hours_ago))
         assert _cli("attachment-prune", {"minimum_age_seconds": 0}, db_path)["deleted"] == 0
-        assert (tmp_path / existing_audio_rel).exists(), "Orphan prune must abort safely when media_url_index.json is corrupted!"
+        assert (tmp_path / existing_audio_rel).exists(), (
+            "Orphan prune must abort safely when media_url_index.json is corrupted!"
+        )
 
         recovered_url = "https://chuguo-cos.koocdn.com/ielts/recovered_after_corrupt.mp3"
         recovered_rel = _save_att(db_path, "audio", b"ID3" + (b"\x31\x32\x33\x34" * 32), "mp3", recovered_url)
@@ -514,8 +588,17 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
         eval_resp = _cli("clip-eval-answer", {"input": long_a, "expected": long_b}, db_path)
         classify_resp = _cli(
             "classify-listening",
-            [{"q_num": 1, "part": 1, "user_answer": long_a, "correct_answer": long_b,
-              "is_correct": False, "is_guessed": False, "official_explanation": ""}],
+            [
+                {
+                    "q_num": 1,
+                    "part": 1,
+                    "user_answer": long_a,
+                    "correct_answer": long_b,
+                    "is_correct": False,
+                    "is_guessed": False,
+                    "official_explanation": "",
+                }
+            ],
             db_path,
         )
         elapsed = time.monotonic() - t0
@@ -526,9 +609,15 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
     def test_semicolon_slash_and_optional_parenthetical_answer_variants(self, tmp_path: Path) -> None:
         db_path = tmp_path / "variants.db"
         cases = [
-            ("h", "H;h;", True), ("practise", "practice;practise;", True), ("color", "colour / color", True),
-            ("books", "book(s)", True), ("book", "book(s)", True), ("harbour", "(the) harbour", True),
-            ("the harbour", "(the) harbour", True), ("1", "1/2", False), ("1/2", "1/2", True),
+            ("h", "H;h;", True),
+            ("practise", "practice;practise;", True),
+            ("color", "colour / color", True),
+            ("books", "book(s)", True),
+            ("book", "book(s)", True),
+            ("harbour", "(the) harbour", True),
+            ("the harbour", "(the) harbour", True),
+            ("1", "1/2", False),
+            ("1/2", "1/2", True),
         ]
         for user_ans, correct_ans, expected in cases:
             resp = _cli("answers-match", {"user_answer": user_ans, "correct_answer": correct_ans}, db_path)
@@ -537,7 +626,13 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
         classified = _cli(
             "classify-listening",
             [
-                {"q_num": 1, "part": 1, "user_answer": "practce", "correct_answer": "practice;practise;", "is_correct": False},
+                {
+                    "q_num": 1,
+                    "part": 1,
+                    "user_answer": "practce",
+                    "correct_answer": "practice;practise;",
+                    "is_correct": False,
+                },
                 {"q_num": 2, "part": 1, "user_answer": "boks", "correct_answer": "book(s)", "is_correct": False},
             ],
             db_path,
@@ -615,7 +710,9 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
         assert stats["clip_consolidation_count"] == 1
         assert stats["first_matching_log_id"] == log1
 
-        stats_guessed = _cli("db-stats", {"skill": "reading", "only_wrong": True, "error_code": "guessed_lucky"}, db_path)
+        stats_guessed = _cli(
+            "db-stats", {"skill": "reading", "only_wrong": True, "error_code": "guessed_lucky"}, db_path
+        )
         assert stats_guessed["first_matching_log_id"] is None
 
         swift_src = f"""

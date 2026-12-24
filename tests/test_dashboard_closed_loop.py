@@ -24,8 +24,10 @@ MAIN_WINDOW_VIEW_SWIFT = APP_SOURCES / "App" / "MainWindowView.swift"
 WORKBENCH_CONTROLLER_SWIFT = APP_SOURCES / "App" / "WorkbenchController.swift"
 VOCAB_CLIPS_VIEW_SWIFT = VIEWS_DIR / "Clips" / "VocabClipsView.swift"
 
+
 def _snapshot(db_path: Path, *, now: str = "2026-12-10 12:00:00") -> dict:
     return run_cli_json(["dashboard-snapshot", "--db", str(db_path), "--now", now], raw_input="", db_path=db_path)
+
 
 def _insert_cloze_drill(
     conn: sqlite3.Connection,
@@ -36,12 +38,16 @@ def _insert_cloze_drill(
     sort_order: int = 0,
     is_passed: int = 0,
 ) -> int:
-    payload = json.dumps({
-        "schema_version": 1,
-        "template": "The answer is {{1}}.",
-        "blanks": [{"index": 1, "answer": "museum", "accepted_answers": ["museum"]}],
-        "stimulus": {"kind": "transfer_prompt"} if skill == "writing" else {"kind": "text_snippet", "snippet": "Visit the museum."},
-    })
+    payload = json.dumps(
+        {
+            "schema_version": 1,
+            "template": "The answer is {{1}}.",
+            "blanks": [{"index": 1, "answer": "museum", "accepted_answers": ["museum"]}],
+            "stimulus": {"kind": "transfer_prompt"}
+            if skill == "writing"
+            else {"kind": "text_snippet", "snippet": "Visit the museum."},
+        }
+    )
     return int(
         conn.execute(
             """
@@ -52,6 +58,7 @@ def _insert_cloze_drill(
         ).lastrowid
     )
 
+
 def _insert_speaking_drill(
     conn: sqlite3.Connection,
     *,
@@ -61,10 +68,13 @@ def _insert_speaking_drill(
     is_passed: int = 0,
     review_status: str | None = None,
 ) -> int:
-    payload = json.dumps({
-        "schema_version": 1,
-        "semantic_points_zh": ["直接说明自己目前的工作内容与主要职责"],
-    }, ensure_ascii=False)
+    payload = json.dumps(
+        {
+            "schema_version": 1,
+            "semantic_points_zh": ["直接说明自己目前的工作内容与主要职责"],
+        },
+        ensure_ascii=False,
+    )
     resolved_status = review_status if review_status is not None else ("passed" if is_passed else "pending")
     return int(
         conn.execute(
@@ -79,10 +89,9 @@ def _insert_speaking_drill(
         ).lastrowid
     )
 
+
 class TestDashboardClosedLoopPracticeVolume:
-    def test_four_skill_per_test_counting_with_writing_reconciliation_and_speaking_turns(
-        self, tmp_path: Path
-    ) -> None:
+    def test_four_skill_per_test_counting_with_writing_reconciliation_and_speaking_turns(self, tmp_path: Path) -> None:
         db_path = tmp_path / "closed_loop_volume.db"
         init_db(db_path)
 
@@ -200,19 +209,32 @@ class TestDashboardClosedLoopPracticeVolume:
 
         assert [item["skill"] for item in vol["by_skill"]] == ["listening", "reading", "writing", "speaking"]
         assert by_skill["listening"] == {
-            "skill": "listening", "complete_test_count": 3, "in_progress_test_count": 1, "standalone_count": 1,
+            "skill": "listening",
+            "complete_test_count": 3,
+            "in_progress_test_count": 1,
+            "standalone_count": 1,
         }
         assert by_skill["reading"] == {
-            "skill": "reading", "complete_test_count": 1, "in_progress_test_count": 1, "standalone_count": 1,
+            "skill": "reading",
+            "complete_test_count": 1,
+            "in_progress_test_count": 1,
+            "standalone_count": 1,
         }
         assert by_skill["writing"] == {
-            "skill": "writing", "complete_test_count": 1, "in_progress_test_count": 1, "standalone_count": 1,
+            "skill": "writing",
+            "complete_test_count": 1,
+            "in_progress_test_count": 1,
+            "standalone_count": 1,
         }
         assert by_skill["speaking"] == {
-            "skill": "speaking", "complete_test_count": 2, "in_progress_test_count": 1, "standalone_count": 1,
+            "skill": "speaking",
+            "complete_test_count": 2,
+            "in_progress_test_count": 1,
+            "standalone_count": 1,
         }
         assert vol["total_complete_tests"] == 7
         assert "recent_7d_complete_tests" not in vol
+
 
 class TestDashboardClosedLoopPendingReviews:
     def test_option_b_grouping_status_priority_target_resolution_and_zero_truncation(self, tmp_path: Path) -> None:
@@ -220,67 +242,83 @@ class TestDashboardClosedLoopPendingReviews:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            r_p1 = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                "VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12);"
-            ).lastrowid)
+            r_p1 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12);"
+                ).lastrowid
+            )
             _insert_cloze_drill(conn, skill="reading", log_id=r_p1, sort_order=0, is_passed=1)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p1, sort_order=1, is_passed=1)
 
-            r_p2 = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 10);"
-            ).lastrowid)
+            r_p2 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 10);"
+                ).lastrowid
+            )
             _insert_cloze_drill(conn, skill="reading", log_id=r_p2, sort_order=0, is_passed=1)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p2, sort_order=1, is_passed=0)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p2, sort_order=2, is_passed=0)
 
-            r_p3 = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                "VALUES ('2026-12-06', 'reading', '剑16 Test 1 Passage 3', 12);"
-            ).lastrowid)
+            r_p3 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-06', 'reading', '剑16 Test 1 Passage 3', 12);"
+                ).lastrowid
+            )
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) "
                 "VALUES (?, 27, 3, 'NO', 'YES', 0);",
                 (r_p3,),
             )
 
-            l_clean = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                "VALUES ('2026-12-09', 'listening', '剑16 Test 1 Part 1', 10);"
-            ).lastrowid)
+            l_clean = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-09', 'listening', '剑16 Test 1 Part 1', 10);"
+                ).lastrowid
+            )
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed) "
                 "VALUES (?, 1, 1, 'park', 'park', 1, 0);",
                 (l_clean,),
             )
 
-            l_missing = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                "VALUES ('2026-12-09', 'listening', '剑16 Test 2 Part 2', 8);"
-            ).lastrowid)
+            l_missing = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-09', 'listening', '剑16 Test 2 Part 2', 8);"
+                ).lastrowid
+            )
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, agy_diagnosis) "
                 "VALUES (?, 11, 2, 'A', 'B', 0, 'Missed speaker self-correction');",
                 (l_missing,),
             )
 
-            w_ungraded = int(conn.execute(
-                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
-                "VALUES ('2026-12-10', 'task2', '剑17 Test 1 Task 2', 'Prompt', 'Body', 260, 'submitted');"
-            ).lastrowid)
+            w_ungraded = int(
+                conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
+                    "VALUES ('2026-12-10', 'task2', '剑17 Test 1 Task 2', 'Prompt', 'Body', 260, 'submitted');"
+                ).lastrowid
+            )
 
-            s_missing = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
-                "VALUES ('2026-12-10', '剑17 Test 1 Part 1', 'part1', 'graded', 6.5);"
-            ).lastrowid)
+            s_missing = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
+                    "VALUES ('2026-12-10', '剑17 Test 1 Part 1', 'part1', 'graded', 6.5);"
+                ).lastrowid
+            )
 
             for idx in range(1, 10):
-                lid = int(conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                    "VALUES (?, 'listening', ?, 7);",
-                    (f"2026-11-{10 + idx:02d}", f"随机精听 #{idx}"),
-                ).lastrowid)
+                lid = int(
+                    conn.execute(
+                        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                        "VALUES (?, 'listening', ?, 7);",
+                        (f"2026-11-{10 + idx:02d}", f"随机精听 #{idx}"),
+                    ).lastrowid
+                )
                 _insert_cloze_drill(conn, skill="listening", log_id=lid, sort_order=0, is_passed=0)
 
             conn.executemany(
@@ -392,10 +430,16 @@ class TestDashboardClosedLoopPendingReviews:
         pending_row_idx = dv.index("private struct PendingReviewRow: View, Equatable")
         pending_row_block = extract_brace_block(dv, dv.index("{", pending_row_idx))
         status_body = extract_method_body(pending_row_block, r"\bprivate\s+var\s+statusText\s*:\s*String\s*\{")
-        assert "item.submittedDrillCount > 0 && (item.passedDrillCount + item.submittedDrillCount) >= item.totalDrillCount" in status_body
+        assert (
+            "item.submittedDrillCount > 0 && (item.passedDrillCount + item.submittedDrillCount) >= item.totalDrillCount"
+            in status_body
+        )
         assert 'return "待 AGY"' in status_body
-        assert r'return "已录 \(item.passedDrillCount + item.submittedDrillCount)/\(item.totalDrillCount)"' in status_body
+        assert (
+            r'return "已录 \(item.passedDrillCount + item.submittedDrillCount)/\(item.totalDrillCount)"' in status_body
+        )
         assert r'return "\(item.passedDrillCount)/\(item.totalDrillCount)"' in status_body
+
 
 class TestDashboardClosedLoopStudyClips:
     def test_clip_loop_reuses_day_clock_cooldown_and_spot_check_rules(self, tmp_path: Path) -> None:
@@ -416,8 +460,28 @@ class TestDashboardClosedLoopStudyClips:
                     ("c3", "Sentence 3", "", 2, 0, None, 1, "2026-12-08 09:00:00", "2026-12-08 09:00:00"),
                     ("c4", "Sentence 4", "释义4", 2, 0, None, 2, "2026-12-06 09:00:00", "2026-12-06 09:00:00"),
                     ("c5", "Sentence 5", "释义5", 3, 0, None, 2, "2026-12-03 09:00:00", "2026-12-03 09:00:00"),
-                    ("c6", "Sentence 6", "释义6", 3, 1, "2026-11-20 09:00:00", 3, "2026-11-20 09:00:00", "2026-11-20 09:00:00"),
-                    ("c7", "Sentence 7", "   ", 1, 1, "2026-11-19 09:00:00", 3, "2026-11-19 09:00:00", "2026-11-19 09:00:00"),
+                    (
+                        "c6",
+                        "Sentence 6",
+                        "释义6",
+                        3,
+                        1,
+                        "2026-11-20 09:00:00",
+                        3,
+                        "2026-11-20 09:00:00",
+                        "2026-11-20 09:00:00",
+                    ),
+                    (
+                        "c7",
+                        "Sentence 7",
+                        "   ",
+                        1,
+                        1,
+                        "2026-11-19 09:00:00",
+                        3,
+                        "2026-11-19 09:00:00",
+                        "2026-11-19 09:00:00",
+                    ),
                 ],
             )
             conn.commit()
@@ -430,42 +494,81 @@ class TestDashboardClosedLoopStudyClips:
             "total_count": 7,
         }
 
+
 class TestDashboardClosedLoopRealShapeAndContracts:
     def test_real_db_shaped_fixture_matches_expected_volume_and_pending_order(self, tmp_path: Path) -> None:
         db_path = tmp_path / "real_shaped.db"
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            r1 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12);").lastrowid)
-            r2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 6);").lastrowid)
-            r3 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11);").lastrowid)
+            r1 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12);"
+                ).lastrowid
+            )
+            r2 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 6);"
+                ).lastrowid
+            )
+            r3 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11);"
+                ).lastrowid
+            )
             for lid, count in ((r1, 4), (r2, 9), (r3, 3)):
                 for i in range(count):
                     _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=i, is_passed=0)
 
-            r4 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 1', 9);").lastrowid)
-            r5 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 2', 12);").lastrowid)
-            r6 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 3', 11);").lastrowid)
+            r4 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 1', 9);"
+                ).lastrowid
+            )
+            r5 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 2', 12);"
+                ).lastrowid
+            )
+            r6 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 3', 11);"
+                ).lastrowid
+            )
             for lid, count in ((r4, 4), (r5, 1), (r6, 3)):
                 for i in range(count):
                     _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=i, is_passed=0)
 
             l_ids = []
             for part, drill_n in ((1, 5), (2, 8), (3, 9), (4, 6)):
-                lid = int(conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                    "VALUES ('2026-12-05', 'listening', ?, 5);",
-                    (f"剑16 Test 1 Part {part}",),
-                ).lastrowid)
+                lid = int(
+                    conn.execute(
+                        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                        "VALUES ('2026-12-05', 'listening', ?, 5);",
+                        (f"剑16 Test 1 Part {part}",),
+                    ).lastrowid
+                )
                 l_ids.append(lid)
                 for i in range(drill_n):
                     _insert_cloze_drill(conn, skill="listening", log_id=lid, sort_order=i, is_passed=0)
-            l_t2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-07', 'listening', '剑16 Test 2 Part 1', 6);").lastrowid)
+            l_t2 = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-07', 'listening', '剑16 Test 2 Part 1', 6);"
+                ).lastrowid
+            )
             for i in range(4):
                 _insert_cloze_drill(conn, skill="listening", log_id=l_t2, sort_order=i, is_passed=0)
 
-            w1 = int(conn.execute("INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) VALUES ('2026-12-05', 'task1', '剑16 Test 1 Task 1', 'Chart', 'Essay 1', 160, 'graded', 5.0, 'fp:real:w1');").lastrowid)
-            w2 = int(conn.execute("INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) VALUES ('2026-12-07', 'task2', '剑16 Test 1 Task 2', 'Essay', 'Essay 2', 260, 'graded', 5.0, 'fp:real:w2');").lastrowid)
+            w1 = int(
+                conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) VALUES ('2026-12-05', 'task1', '剑16 Test 1 Task 1', 'Chart', 'Essay 1', 160, 'graded', 5.0, 'fp:real:w1');"
+                ).lastrowid
+            )
+            w2 = int(
+                conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) VALUES ('2026-12-07', 'task2', '剑16 Test 1 Task 2', 'Essay', 'Essay 2', 260, 'graded', 5.0, 'fp:real:w2');"
+                ).lastrowid
+            )
             for i in range(8):
                 _insert_cloze_drill(conn, skill="writing", writing_id=w1, sort_order=i, is_passed=0)
             for i in range(8):
@@ -477,11 +580,13 @@ class TestDashboardClosedLoopRealShapeAndContracts:
                 (2, "剑16 Test 1 Part 2", 4),
                 (3, "剑16 Test 1 Part 3", 8),
             ):
-                sid = int(conn.execute(
-                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
-                    "VALUES ('2026-12-08', ?, ?, 'graded', 5.0);",
-                    (title, f"part{part}"),
-                ).lastrowid)
+                sid = int(
+                    conn.execute(
+                        "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
+                        "VALUES ('2026-12-08', ?, ?, 'graded', 5.0);",
+                        (title, f"part{part}"),
+                    ).lastrowid
+                )
                 s_ids.append(sid)
                 conn.execute(
                     "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript) VALUES (?, ?, 1, 'Q', 'A');",
@@ -503,14 +608,19 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         by_skill = {item["skill"]: item for item in vol["by_skill"]}
         assert vol["total_complete_tests"] == 5
         assert "recent_7d_complete_tests" not in vol
-        assert by_skill["listening"]["complete_test_count"] == 1 and by_skill["listening"]["in_progress_test_count"] == 1
+        assert (
+            by_skill["listening"]["complete_test_count"] == 1 and by_skill["listening"]["in_progress_test_count"] == 1
+        )
         assert by_skill["reading"]["complete_test_count"] == 2
         assert by_skill["writing"]["complete_test_count"] == 1
         assert by_skill["speaking"]["complete_test_count"] == 1
 
         pending = snap["closed_loop"]["pending_reviews"]
         assert len(pending) == 6
-        assert [(p["skill"], p["title"], p["passed_drill_count"], p["total_drill_count"], p["target_record_id"]) for p in pending] == [
+        assert [
+            (p["skill"], p["title"], p["passed_drill_count"], p["total_drill_count"], p["target_record_id"])
+            for p in pending
+        ] == [
             ("reading", "剑16 Test 2", 0, 8, r4),
             ("speaking", "剑16 Test 1", 0, 19, s_ids[0]),
             ("listening", "剑16 Test 2", 0, 4, l_t2),
@@ -525,10 +635,12 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         db_path = tmp_path / "cache_invalidation.db"
         init_db(db_path)
         with open_conn(db_path) as conn:
-            lid = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
-                "VALUES ('2026-12-10', 'reading', '剑16 Test 1 Passage 1', 10);"
-            ).lastrowid)
+            lid = int(
+                conn.execute(
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-10', 'reading', '剑16 Test 1 Passage 1', 10);"
+                ).lastrowid
+            )
             drill_id = _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=0, is_passed=0)
             conn.commit()
 
@@ -565,16 +677,30 @@ struct CacheProbe {{
     }}
 }}
 """
-        out = compile_and_run_swift(tmp_path, "dashboard_cache_probe", swift_code, modules=("IELTSData",), parse_as_library=True)
+        out = compile_and_run_swift(
+            tmp_path, "dashboard_cache_probe", swift_code, modules=("IELTSData",), parse_as_library=True
+        )
         assert out.strip() == "OK", f"CacheProbe failed:\n{out}"
 
     def test_dashboard_view_closed_loop_layout_and_live_refresh_contracts(self) -> None:
         dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
         assert "import IELTSWeb" not in dv
         for removed in (
-            "PlanTaskRow", "activePlan", "circleEmpty", "tickCircle", "onToggleTask", "onNavigateTaskTarget",
-            "近 7 天完成", "冷却中", "条待补释", "recent7dCompleteTests", "coolingDownCount", "needsEnrichmentCount",
-            "去刷题", "ClosedLoopHeaderActionButton", "未掌握",
+            "PlanTaskRow",
+            "activePlan",
+            "circleEmpty",
+            "tickCircle",
+            "onToggleTask",
+            "onNavigateTaskTarget",
+            "近 7 天完成",
+            "冷却中",
+            "条待补释",
+            "recent7dCompleteTests",
+            "coolingDownCount",
+            "needsEnrichmentCount",
+            "去刷题",
+            "ClosedLoopHeaderActionButton",
+            "未掌握",
         ):
             assert removed not in dv, f"Legacy/slimmed token still present in DashboardView.swift: {removed}"
 
@@ -596,7 +722,7 @@ struct CacheProbe {{
         clip_sec = extract_method_body(dv, r"\bprivate\s+func\s+clipConsolidationSection\b[^{]*\{")
         assert 'Text("词句巩固")' in clip_sec and "Spacer(minLength: DS.Space.s2)" in clip_sec
         assert "Self.clipHeaderSummary(for: clipLoop)" in clip_sec
-        for tok in ('"0 待掌握"', r'\(clipLoop.unmasteredCount) 待掌握', '"已掌握"'):
+        for tok in ('"0 待掌握"', r"\(clipLoop.unmasteredCount) 待掌握", '"已掌握"'):
             assert tok in dv, f"Missing clip header summary token: {tok}"
 
         skill_row_idx = dv.index("private struct PracticeSkillRow: View, Equatable")
@@ -747,7 +873,9 @@ struct SkillJumpProbe {{
             assert tok in dv, f"DashboardView missing Stage 1 polish token: {tok}"
         top_row = extract_method_body(dv, r"\bprivate\s+func\s+topMetricRow\b[^{]*\{")
         for forbidden in ("detail:", "overallDetail", "detailText", "已达标", "目标日已到"):
-            assert forbidden not in top_row, f"DashboardView topMetricRow must not render 3rd-line detail subtitles ({forbidden})"
+            assert forbidden not in top_row, (
+                f"DashboardView topMetricRow must not render 3rd-line detail subtitles ({forbidden})"
+            )
         skill_col_idx = dv.index("private struct SkillMetricSelectorColumn:")
         skill_col = extract_brace_block(dv, dv.index("{", skill_col_idx))
         assert "detail:" not in skill_col and "detailText" not in skill_col
@@ -758,16 +886,36 @@ struct SkillJumpProbe {{
         for tok in ("WorkbenchRefreshHairlineOverlay", "DatabaseInitErrorView", "DSInlineDisclosure("):
             assert tok in main_win, f"MainWindowView missing Stage 1 polish token: {tok}"
         for forbidden in ("shortcutHint", "SidebarPracticeTrailingView"):
-            assert forbidden not in main_win, f"MainWindowView must not show inline sidebar shortcut hints ({forbidden})"
-            assert forbidden not in ctrl, f"WorkbenchController must not expose unused sidebar shortcutHint ({forbidden})"
+            assert forbidden not in main_win, (
+                f"MainWindowView must not show inline sidebar shortcut hints ({forbidden})"
+            )
+            assert forbidden not in ctrl, (
+                f"WorkbenchController must not expose unused sidebar shortcutHint ({forbidden})"
+            )
         app_raw = (APP_SOURCES / "App" / "IELTSWorkbenchApp.swift").read_text(encoding="utf-8")
         assert '.keyboardShortcut(",", modifiers: .command)' in app_raw
         assert 'KeyEquivalent(Character("\\(idx + 1)"))' in app_raw
-        for tok in ("refreshingStore", "isLoadingInitial", "openPracticePendingCaptures()", "copyDatabasePathToPasteboard()"):
+        for tok in (
+            "refreshingStore",
+            "isLoadingInitial",
+            "openPracticePendingCaptures()",
+            "copyDatabasePathToPasteboard()",
+        ):
             assert tok in ctrl, f"WorkbenchController missing Stage 1 polish token: {tok}"
-        for tok in ("PracticeLoginNoticeBar", "PracticeOfflineFallbackHost", "handlePureModeToggle", "DSIndeterminateHairline("):
+        for tok in (
+            "PracticeLoginNoticeBar",
+            "PracticeOfflineFallbackHost",
+            "handlePureModeToggle",
+            "DSIndeterminateHairline(",
+        ):
             assert tok in practice, f"PracticeStudioView missing Stage 1 polish token: {tok}"
-        for tok in ("showOnlyAttentionItems", "updateStatusBadge", "查看快照来源信息", "重试存入", "DSIndeterminateHairline("):
+        for tok in (
+            "showOnlyAttentionItems",
+            "updateStatusBadge",
+            "查看快照来源信息",
+            "重试存入",
+            "DSIndeterminateHairline(",
+        ):
             assert tok in capture_sheet, f"CaptureSheetView missing Stage 1 polish token: {tok}"
 
     def test_stage2_shell_dashboard_and_practice_observability_wiring(self) -> None:
@@ -789,9 +937,31 @@ struct SkillJumpProbe {{
             "recordViewRender(",
         ):
             assert tok in ctrl_raw, f"WorkbenchController missing Stage 2 observability hook: {tok}"
-        for tok in ("recordEdgeState(", "recordViewRender(", "UnobservedBox(Set<String>())", ".emptyDB", ".untestedSkill", ".zeroPendingReview", ".allGoalsMet"):
+        for tok in (
+            "recordEdgeState(",
+            "recordViewRender(",
+            "UnobservedBox(Set<String>())",
+            ".emptyDB",
+            ".untestedSkill",
+            ".zeroPendingReview",
+            ".allGoalsMet",
+        ):
             assert tok in dv_raw, f"DashboardView missing Stage 2 observability hook: {tok}"
-        for tok in ("recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", "recordCaptureDedup(", ".authRequired", ".offlineOrNetwork"):
+        for tok in (
+            "recordOptimisticUpdate(",
+            "recordEdgeState(",
+            "recordErrorAndRecovery(",
+            "recordCaptureDedup(",
+            ".authRequired",
+            ".offlineOrNetwork",
+        ):
             assert tok in practice_raw, f"PracticeStudioView missing Stage 2 observability hook: {tok}"
-        for tok in ("startTrace(", "recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", ".capturePartial", ".captureDuplicate"):
+        for tok in (
+            "startTrace(",
+            "recordOptimisticUpdate(",
+            "recordEdgeState(",
+            "recordErrorAndRecovery(",
+            ".capturePartial",
+            ".captureDuplicate",
+        ):
             assert tok in capture_raw, f"CaptureSheetView missing Stage 2 observability hook: {tok}"

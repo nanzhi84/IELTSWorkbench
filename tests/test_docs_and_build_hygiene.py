@@ -155,7 +155,9 @@ class TestBuildAndCodesignHygiene:
         assert "security find-identity -v -p codesigning" in text
         assert "NSAllowsArbitraryLoadsInWebContent" in text
 
-        res = subprocess.run(["bash", "-n", str(BUILD_APP_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
+        res = subprocess.run(
+            ["bash", "-n", str(BUILD_APP_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15
+        )
         assert res.returncode == 0, f"bash -n build_app.sh failed:\n{res.stderr}"
 
     def test_entitlements_and_setup_local_codesign_script_valid(self) -> None:
@@ -172,7 +174,9 @@ class TestBuildAndCodesignHygiene:
         assert "keyUsage" in setup_text and "digitalSignature" in setup_text
         assert "-T /usr/bin/codesign" in setup_text
 
-        res = subprocess.run(["bash", "-n", str(SETUP_CODESIGN_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
+        res = subprocess.run(
+            ["bash", "-n", str(SETUP_CODESIGN_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15
+        )
         assert res.returncode == 0, f"bash -n setup_local_codesign.sh failed:\n{res.stderr}"
 
 
@@ -198,8 +202,12 @@ class TestSharedPlumbingAndWorkspacePruner:
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.module == "_common":
                     imported_from_common.update(alias.name for alias in node.names)
-            assert "STALE_APP_ENV_KEYS" in imported_from_common, f"{script_path.name} must import STALE_APP_ENV_KEYS from _common"
-            assert "WINDOW_PROBE_SWIFT" in imported_from_common, f"{script_path.name} must import WINDOW_PROBE_SWIFT from _common"
+            assert "STALE_APP_ENV_KEYS" in imported_from_common, (
+                f"{script_path.name} must import STALE_APP_ENV_KEYS from _common"
+            )
+            assert "WINDOW_PROBE_SWIFT" in imported_from_common, (
+                f"{script_path.name} must import WINDOW_PROBE_SWIFT from _common"
+            )
             src = script_path.read_text(encoding="utf-8")
             assert "IELTS_DASHBOARD_SKILL" not in src, f"{script_path.name} must not duplicate stale env key literals"
 
@@ -220,8 +228,7 @@ class TestSharedPlumbingAndWorkspacePruner:
         bak_file.write_bytes(b"backup bytes")
         (ws / "data" / ".gitkeep").write_text("", encoding="utf-8")
         data_hashes_before = {
-            p.relative_to(ws): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (db_file, att_file, bak_file)
+            p.relative_to(ws): hashlib.sha256(p.read_bytes()).hexdigest() for p in (db_file, att_file, bak_file)
         }
 
         # 8 artifact run directories with ascending mtimes (keep newest 5 -> prune 3 oldest)
@@ -252,7 +259,10 @@ class TestSharedPlumbingAndWorkspacePruner:
         # 1) Default dry-run leaves everything intact
         dry = subprocess.run(
             [sys.executable, str(PRUNE_SCRIPT), "--repo-root", str(ws), "--keep-artifacts", "5", "--json"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert dry.returncode == 0, dry.stderr
         dry_data = json.loads(dry.stdout)
@@ -268,7 +278,10 @@ class TestSharedPlumbingAndWorkspacePruner:
         # 2) --apply removes only expected stale/empty/orphan items and preserves data/
         applied = subprocess.run(
             [sys.executable, str(PRUNE_SCRIPT), "--repo-root", str(ws), "--keep-artifacts", "5", "--apply", "--json"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert applied.returncode == 0, applied.stderr
         app_data = json.loads(applied.stdout)
@@ -294,7 +307,10 @@ class TestSharedPlumbingAndWorkspacePruner:
         # Protected data/ files and .gitkeep remain untouched even with --keep-artifacts 0
         zero_keep = subprocess.run(
             [sys.executable, str(PRUNE_SCRIPT), "--repo-root", str(ws), "--keep-artifacts", "0", "--apply", "--json"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         assert zero_keep.returncode == 0, zero_keep.stderr
         zero_data = json.loads(zero_keep.stdout)
@@ -324,12 +340,18 @@ class TestPytestSwiftCompilerCache:
         assert k1 == k2
 
         # Source change invalidates
-        k_src = compute_swift_cache_key(src + "// edit\n", modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
+        k_src = compute_swift_cache_key(
+            src + "// edit\n", modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0"
+        )
         assert k_src != k1
 
         # Compiler flag change invalidates
-        k_lib = compute_swift_cache_key(src, modules=("IELTSData",), parse_as_library=True, build_dir=bdir, swift_version="Swift 6.0")
-        k_fw = compute_swift_cache_key(src, modules=("IELTSData",), frameworks=("AppKit",), build_dir=bdir, swift_version="Swift 6.0")
+        k_lib = compute_swift_cache_key(
+            src, modules=("IELTSData",), parse_as_library=True, build_dir=bdir, swift_version="Swift 6.0"
+        )
+        k_fw = compute_swift_cache_key(
+            src, modules=("IELTSData",), frameworks=("AppKit",), build_dir=bdir, swift_version="Swift 6.0"
+        )
         k_ver = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.1")
         assert len({k1, k_lib, k_fw, k_ver}) == 4
 
@@ -348,16 +370,8 @@ class TestPytestSwiftCompilerCache:
 
         p1 = "/private/var/folders/d_/8w6ff22d7gn6r0vr84g21d5r0000gn/T/pytest-of-tester/pytest-852/test_demo0/sample.db"
         p2 = "/private/var/folders/d_/8w6ff22d7gn6r0vr84g21d5r0000gn/T/pytest-of-tester/pytest-853/test_demo0/sample.db"
-        src1 = (
-            "import Foundation\nimport IELTSData\n"
-            f'let p = "{p1}"\n'
-            f'let raw = #"{p1}"#\n'
-        )
-        src2 = (
-            "import Foundation\nimport IELTSData\n"
-            f'let p = "{p2}"\n'
-            f'let raw = #"{p1}"#\n'
-        )
+        src1 = f'import Foundation\nimport IELTSData\nlet p = "{p1}"\nlet raw = #"{p1}"#\n'
+        src2 = f'import Foundation\nimport IELTSData\nlet p = "{p2}"\nlet raw = #"{p1}"#\n'
         norm1, env1 = normalize_swift_source_for_cache(src1)
         norm2, env2 = normalize_swift_source_for_cache(src2)
         assert norm1 == norm2
@@ -365,7 +379,7 @@ class TestPytestSwiftCompilerCache:
         assert env2["IELTS_PYTEST_BASETEMP"].endswith("/pytest-853")
         # Raw strings must NOT be rewritten (Swift raw strings ignore \(...) interpolation)
         assert f'let raw = #"{p1}"#' in norm1
-        assert 'IELTS_PYTEST_BASETEMP' in norm1
+        assert "IELTS_PYTEST_BASETEMP" in norm1
 
         k1 = compute_swift_cache_key(norm1, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
         k2 = compute_swift_cache_key(norm2, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
@@ -434,9 +448,7 @@ class TestBlackBoxImportBoundaries:
             for line_no, line in enumerate(stripped.splitlines(), start=1):
                 if testable_attr_re.search(line):
                     offenders.append(f"{sf.relative_to(REPO_ROOT)}:{line_no}")
-        assert not offenders, (
-            f"SwiftPM tests must only import public library APIs (no @testable): {offenders}"
-        )
+        assert not offenders, f"SwiftPM tests must only import public library APIs (no @testable): {offenders}"
 
         pkg_text = strip_swift_comments_and_strings((APP_DIR / "Package.swift").read_text(encoding="utf-8"))
         test_target_match = re.search(r"\.testTarget\s*\((.*?)\)", pkg_text, re.DOTALL)
