@@ -14,9 +14,6 @@ public enum KoolearnMediaDownloader {
     private static let allowedHostSuffixes = [
         "koocdn.com", "koolearn.com", "xdf.cn",
     ]
-    /// Verified Koolearn-owned cloud storage bucket hostnames (e.g. exact Tencent COS / Alibaba OSS hosts).
-    /// Bare multi-tenant cloud suffixes (`myqcloud.com`, `qcloud.com`, `qcloudcdn.com`, `aliyuncs.com`)
-    /// must not be added to `allowedHostSuffixes`; add verified exact hostnames here if surfaced via `host_not_allowed` logs.
     private static let allowedCloudStorageHosts: Set<String> = []
     private static let logger = ObsLog.logger(category: "KoolearnMediaDownloader")
     private static let singleFlight = SingleFlightMediaCoordinator()
