@@ -5,6 +5,8 @@ import json
 import os
 import sqlite3
 import stat
+import statistics
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -350,7 +352,9 @@ class TestRawCaptureRetention:
             ("old_clean_3", "parsed", "2020-01-03 08:00:00"),
             ("recent_clean", "parsed", recent_ts),
             ("old_failed_status", "failed", old_ts),
+            ("old_failed_protected", "failed", old_ts),
             ("old_pending_status", "pending", old_ts),
+            ("old_pending_protected", "pending", old_ts),
             ("old_parse_error_run", "parsed", old_ts),
             ("old_anomalous_run", "parsed", old_ts),
             ("old_regressed_run", "parsed", old_ts),
@@ -373,6 +377,8 @@ class TestRawCaptureRetention:
                 [
                     ("run-clean-1", "saved", ids["old_clean_1"], "[]", 100, 120),
                     ("run-clean-2", "upgraded", ids["old_clean_2"], "[]", 120, 140),
+                    ("run-failed-anomalous", "saved", ids["old_failed_protected"], '[{"code":"parse_failed"}]', None, 0),
+                    ("run-pending-anomalous", "saved", ids["old_pending_protected"], '[{"code":"pending_stuck"}]', None, 0),
                     ("run-parse-err", "parse_error", ids["old_parse_error_run"], "[]", None, 0),
                     ("run-anomalous", "saved", ids["old_anomalous_run"], '[{"code":"missing_listening_audio"}]', None, 80),
                     ("run-regressed", "saved", ids["old_regressed_run"], "[]", 200, 90),
@@ -384,7 +390,7 @@ class TestRawCaptureRetention:
         first = _obs("obs-prune-raw-captures", db_path, None, *prune_args)
         assert first["pruned_count"] == 2
         assert first["kept_latest_clean_count"] == 2
-        assert first["preserved_anomalous_count"] == 4
+        assert first["preserved_anomalous_count"] == 6
         assert first["reclaimed_bytes"] > 3000
 
         with open_conn(db_path) as conn:
@@ -392,13 +398,168 @@ class TestRawCaptureRetention:
             assert payloads[ids["old_clean_1"]] == '{"pruned":true}'
             assert payloads[ids["old_clean_2"]] == '{"pruned":true}'
             for key in (
-                "old_clean_3", "recent_clean", "old_failed_status", "old_pending_status",
+                "old_clean_3", "recent_clean", "old_failed_status", "old_failed_protected",
+                "old_pending_status", "old_pending_protected",
                 "old_parse_error_run", "old_anomalous_run", "old_regressed_run",
             ):
                 assert payloads[ids[key]] == large_payload, f"{key} was unexpectedly pruned!"
 
         second = _obs("obs-prune-raw-captures", db_path, None, *prune_args)
         assert (second["pruned_count"], second["reclaimed_bytes"]) == (0, 0)
+        assert second["kept_latest_clean_count"] == 2
+        assert second["preserved_anomalous_count"] == 6
+
+        zero_days = _obs("obs-prune-raw-captures", db_path, None, "--older-than-days", "0", "--keep-latest-clean", "1")
+        assert zero_days["pruned_count"] == 1
+        assert zero_days["kept_latest_clean_count"] == 1
+        assert zero_days["preserved_anomalous_count"] == 6
+        assert zero_days["reclaimed_bytes"] > 1500
+
+        ro_probe = f"""
+import Foundation
+import IELTSData
+
+let db = try DatabaseManager(path: {json.dumps(str(db_path))}, readOnly: true)
+var threwReadOnly = false
+do {{
+    _ = try db.pruneOldCleanRawCaptures(olderThanDays: 14, keepLatestClean: 20)
+}} catch DatabaseError.readOnlyDatabase {{
+    threwReadOnly = true
+}}
+precondition(threwReadOnly, "Expected DatabaseError.readOnlyDatabase on read-only no-op prune")
+print("OK")
+"""
+        assert compile_and_run_swift(
+            tmp_path, "raw_capture_prune_ro_probe", ro_probe, modules=("IELTSData",), run_timeout=25.0
+        ).strip() == "OK"
+
+    def test_prune_discovery_uses_covering_index_and_avoids_temp_btree_and_write_lock(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "prune_plan_and_bench.db"
+        init_db(db_path)
+
+        tombstone = '{"pruned":true}'
+        with open_conn(db_path) as conn:
+            plan_queries: list[tuple[str, str, tuple[Any, ...], str]] = [
+                (
+                    "failed_count",
+                    "SELECT COUNT(*) FROM raw_captures WHERE status = 'failed';",
+                    (),
+                    "COVERING INDEX idx_raw_captures_status_created",
+                ),
+                (
+                    "pending_ids",
+                    "SELECT id FROM raw_captures WHERE status = 'pending';",
+                    (),
+                    "COVERING INDEX idx_raw_captures_status_created",
+                ),
+                (
+                    "parsed_meta_days",
+                    "SELECT id, CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END "
+                    "FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;",
+                    ("-14 days",),
+                    "COVERING INDEX idx_raw_captures_status_created",
+                ),
+                (
+                    "parsed_meta_zero_days",
+                    "SELECT id, 1 FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;",
+                    (),
+                    "COVERING INDEX idx_raw_captures_status_created",
+                ),
+                (
+                    "inspect_pk",
+                    "SELECT LENGTH(CAST(payload_json AS BLOB)) FROM raw_captures "
+                    "WHERE id = ? AND status = 'parsed' AND payload_json != ?;",
+                    (1, tombstone),
+                    "INTEGER PRIMARY KEY",
+                ),
+            ]
+            for label, sql, params, expected_token in plan_queries:
+                details = " | ".join(str(row[3]) for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+                assert expected_token in details, f"{label} plan missing '{expected_token}': {details}"
+                assert "TEMP B-TREE" not in details, f"{label} unexpectedly used temp B-tree: {details}"
+
+        obs_swift = (APP_SOURCES / "Data" / "DatabaseManager+Observability.swift").read_text(encoding="utf-8")
+        fn_start = obs_swift.index("public func pruneOldCleanRawCaptures(")
+        fn_end = obs_swift.index("public func pruneObservabilityTables(", fn_start)
+        fn_body = obs_swift[fn_start:fn_end]
+        assert "if isReadOnly { throw DatabaseError.readOnlyDatabase }" in fn_body
+        assert fn_body.index("if isReadOnly") < fn_body.index("performReadTx")
+        assert fn_body.index("performReadTx") < fn_body.index("performRawCaptureRetentionWrite")
+        assert "WHERE status = 'parsed'" in fn_body
+        assert "ORDER BY created_at DESC, id DESC" in fn_body
+        assert "discovery.toPrune.isEmpty" in fn_body
+        assert "WHERE id = ? AND status = 'parsed' AND payload_json != ?" in fn_body
+
+        # Steady-state benchmark & concurrent writer probe (600 rows, ~37 MiB total, 0 eligible to prune)
+        large_blob = json.dumps({"dom": "x" * 65_000})
+        rows: list[tuple[str, str, str, str, str, str]] = []
+        for i in range(20):
+            rows.append((f"https://ielts.koolearn.com/r/{i}", f"recent_{i}", "listening", large_blob, "parsed", f"2099-01-01 10:00:{i:02d}"))
+        for i in range(580):
+            rows.append((f"https://ielts.koolearn.com/f/{i}", f"failed_{i}", "listening", large_blob, "failed", f"2020-01-01 10:{i // 60:02d}:{i % 60:02d}"))
+        with open_conn(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?);",
+                rows,
+            )
+            conn.commit()
+
+        legacy_sql = (
+            "SELECT id, status, LENGTH(CAST(payload_json AS BLOB)), "
+            "CASE WHEN payload_json = ? THEN 1 ELSE 0 END, "
+            "CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END "
+            "FROM raw_captures ORDER BY created_at DESC, id DESC;"
+        )
+        indexed_failed_sql = "SELECT COUNT(*) FROM raw_captures WHERE status = 'failed';"
+        indexed_parsed_sql = (
+            "SELECT id, CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END "
+            "FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;"
+        )
+
+        reader = sqlite3.connect(db_path, isolation_level=None)
+        writer = sqlite3.connect(db_path, isolation_level=None)
+        writer.execute("PRAGMA busy_timeout = 0;")
+        try:
+            # Verify legacy BEGIN IMMEDIATE blocks concurrent writer, whereas BEGIN DEFERRED does not
+            reader.execute("BEGIN IMMEDIATE;")
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                writer.execute("BEGIN IMMEDIATE;")
+            reader.execute("ROLLBACK;")
+
+            reader.execute("BEGIN DEFERRED;")
+            assert reader.execute(indexed_failed_sql).fetchone()[0] == 580
+            writer.execute("BEGIN IMMEDIATE;")
+            writer.execute("ROLLBACK;")
+            reader.execute("ROLLBACK;")
+
+            legacy_samples_ms: list[float] = []
+            indexed_samples_ms: list[float] = []
+            for _ in range(5):
+                t0 = time.perf_counter()
+                reader.execute("BEGIN IMMEDIATE;")
+                _ = reader.execute(legacy_sql, (tombstone, "-14 days")).fetchall()
+                reader.execute("COMMIT;")
+                legacy_samples_ms.append((time.perf_counter() - t0) * 1000.0)
+
+                t1 = time.perf_counter()
+                reader.execute("BEGIN DEFERRED;")
+                failed_cnt = reader.execute(indexed_failed_sql).fetchone()[0]
+                parsed_rows = reader.execute(indexed_parsed_sql, ("-14 days",)).fetchall()
+                reader.execute("COMMIT;")
+                indexed_samples_ms.append((time.perf_counter() - t1) * 1000.0)
+                assert failed_cnt == 580 and len(parsed_rows) == 20
+
+            legacy_med = statistics.median(legacy_samples_ms)
+            indexed_med = statistics.median(indexed_samples_ms)
+            assert indexed_med < legacy_med, (
+                f"Expected indexed discovery ({indexed_med:.2f} ms) to beat legacy full scan ({legacy_med:.2f} ms)"
+            )
+        finally:
+            reader.close()
+            writer.close()
 
 
 class TestReadOnlyCLICommands:
