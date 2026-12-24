@@ -1367,3 +1367,179 @@ class TestSelectionContextExtraction:
         )
         assert len(proto_out["autoCaptureMessages"]) == 1
         assert _extract_auto_capture_parts(proto_out["autoCaptureMessages"][0])[0] == "koolearn:reading:result:90001014"
+
+
+class TestAutoCapturePassMemoizationAndBoundedSerialization:
+    def test_auto_capture_pass_memoizes_coverage_and_tier_and_preserves_capture_shape(self) -> None:
+        html = (FIXTURES_DIR / "koolearn_listening_dom_sample.html").read_text(encoding="utf-8")
+        out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?test=9981",
+                "html": html,
+                "enableMediaHandler": False,
+                "enableMutationObserver": False,
+                "instrumentCaptureMetrics": True,
+                "actions": [
+                    _req(
+                        "fetch",
+                        "/chuguoapi/ielts/question/getQuestionData?paperId=181",
+                        _sample_listening_question_response(181),
+                    ),
+                    _req(
+                        "fetch",
+                        "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
+                        _sample_listening_result_response(9981),
+                    ),
+                    {"type": "advance", "ms": 1200},
+                    {"type": "checkpoint", "name": "after_single_pass"},
+                    {"type": "capture", "name": "manual_capture"},
+                ],
+            },
+            timeout=20.0,
+        )
+        assert len(out["autoCaptureMessages"]) == 1
+        counts = out["checkpoints"]["after_single_pass"]["captureMetricCounts"]
+        assert counts == {
+            "computeLoadedQuestionCoverage": 1,
+            "computeCompletenessTier": 1,
+        }, f"Expected coverage and tier to run once per pass, got {counts}"
+
+        manual_payload = out["captures"]["manual_capture"]
+        assert set(manual_payload.keys()) == {
+            "source_url",
+            "page_title",
+            "skill_hint",
+            "source_fingerprint",
+            "route_context",
+            "dom",
+            "network_cache",
+            "pinned_cache",
+            "identity_hints",
+            "bridge_telemetry",
+        }
+        fp, auto_payload = _extract_auto_capture_parts(out["autoCaptureMessages"][0])
+        assert fp == manual_payload["source_fingerprint"]
+        assert auto_payload["source_fingerprint"] == manual_payload["source_fingerprint"]
+
+    def test_oversized_payload_serializes_caches_once_and_trims_excerpt(self) -> None:
+        long_excerpt_html = _html(
+            "剑18 Test 1 听力解析",
+            "<h1>剑18 Test 1</h1><article>" + ("Listening transcript excerpt sentence. " * 400) + "</article>",
+        )
+        big_blob = "A" * (1024 * 1024)
+        actions: list[dict[str, Any]] = [
+            # Pin a question response early, then push enough filler requests to evict it from network_cache into pinned_cache.
+            _req(
+                "fetch",
+                "/chuguoapi/ielts/question/getQuestionData?paperId=181&pinned=1",
+                {
+                    "code": 0,
+                    "data": {
+                        "paperId": 181,
+                        "paperName": "剑18 Test 1",
+                        "blob": big_blob,
+                        "questionList": [{"q_num": 1, "part": 1, "correct_answer": "45"}],
+                    },
+                },
+            ),
+        ]
+        for idx in range(16):
+            actions.append(
+                _req(
+                    "fetch",
+                    f"/chuguoapi/ielts/study/getQuestionDetail?filler={idx}",
+                    {"code": 0, "data": {"filler": idx}},
+                )
+            )
+        actions.extend(
+            [
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/question/getQuestionData?paperId=182",
+                    {"code": 0, "data": {"paperId": 182, "paperName": "剑18 Test 1", "blob": big_blob}},
+                ),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/question/getQuestionData?paperId=183",
+                    {"code": 0, "data": {"paperId": 183, "paperName": "剑18 Test 1", "blob": big_blob}},
+                ),
+                _req(
+                    "fetch",
+                    "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
+                    {
+                        "code": 0,
+                        "data": {
+                            "testResultId": 9981,
+                            "paperName": "剑18 Test 1",
+                            "skill": "listening",
+                            "blob": big_blob,
+                            "totalCount": 40,
+                            "correctCount": 26,
+                            "userAnswers": [{"q_num": 1, "user_answer": "45", "is_correct": True}],
+                        },
+                    },
+                ),
+                {"type": "advance", "ms": 1200},
+                {"type": "checkpoint", "name": "after_oversized_pass"},
+            ]
+        )
+        out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?test=9981",
+                "html": long_excerpt_html,
+                "enableMediaHandler": False,
+                "enableMutationObserver": False,
+                "instrumentJsonStringify": True,
+                "useRealPerfNow": True,
+                "actions": actions,
+            },
+            timeout=30.0,
+        )
+        assert len(out["autoCaptureMessages"]) == 1
+        msg = out["autoCaptureMessages"][0]["message"]
+        fp, payload = _extract_auto_capture_parts(out["autoCaptureMessages"][0])
+        assert "9981" in fp
+        assert len(payload["network_cache"]) >= 1
+        assert len(payload["pinned_cache"]) >= 1
+
+        stats = out["checkpoints"]["after_oversized_pass"]["jsonStringifyStats"]
+        assert stats["networkCacheSerializations"] == 1, f"Expected network_cache serialized once, got {stats}"
+        assert stats["pinnedCacheSerializations"] == 1, f"Expected pinned_cache serialized once, got {stats}"
+        assert stats["domSerializations"] == 2, f"Expected dom serialized twice (initial + trimmed), got {stats}"
+        assert stats["fullPayloadSerializations"] == 0, f"Expected no full-payload re-stringify, got {stats}"
+
+        telemetry = msg["bridge_telemetry"]
+        assert telemetry["diagnostics"]["trimmed_excerpt"] == 1
+        assert len(payload["dom"]["text_excerpt"]) == 8000
+        assert telemetry["payload_bytes"] == len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
+        assert isinstance(telemetry["js_capture_ms"], (int, float)) and telemetry["js_capture_ms"] >= 0
+
+    def test_post_auto_capture_dictionary_fallback_when_json_stringify_throws(self) -> None:
+        html = (FIXTURES_DIR / "koolearn_listening_dom_sample.html").read_text(encoding="utf-8")
+        out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?test=9981",
+                "html": html,
+                "enableMediaHandler": False,
+                "enableMutationObserver": False,
+                "throwOnPayloadStringify": True,
+                "actions": [
+                    _req(
+                        "fetch",
+                        "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=9981",
+                        _sample_listening_result_response(9981),
+                    ),
+                    {"type": "advance", "ms": 1200},
+                ],
+            },
+            timeout=20.0,
+        )
+        assert len(out["autoCaptureMessages"]) == 1
+        assert out["rawAutoCaptureMessages"][0]["raw"] is None
+        msg = out["autoCaptureMessages"][0]["message"]
+        fp, payload = _extract_auto_capture_parts(out["autoCaptureMessages"][0])
+        assert "9981" in fp
+        assert msg["bridge_telemetry"]["payload_bytes"] == 0
+        assert msg["bridge_telemetry"]["diagnostics"]["js_errors"] >= 1
+        assert payload["skill_hint"] == "listening"
+

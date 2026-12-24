@@ -188,6 +188,7 @@ extension DatabaseManager {
         commitCache(domains: domains, readEpochs: readEpochs) { cache in
             ReadCache.insertBounded(snapshot, forKey: dayKey, into: &cache.dashboardSnapshots, limit: ReadCache.maxDashboardEntries)
             ReadCache.insertBounded(snapshot, forKey: dayKey, into: &cache.dashboardCoreSnapshots, limit: ReadCache.maxDashboardEntries)
+            ReadCache.insertBounded(snapshot.closedLoop.clipLoop, forKey: dayKey, into: &cache.dashboardClipLoopSummaries, limit: ReadCache.maxDashboardEntries)
             if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = settings }
             cache.officialBandRecords = officialRecords
             cache.dashboardDiagnostics = snapshot.diagnostics
@@ -332,19 +333,43 @@ extension DatabaseManager {
     SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at FROM study_clips;
     """
 
-    private func fetchDashboardClipLoopSummaryUnlocked(
-        now: Date, on conn: SQLiteConnection
+    private static let clipLoopSummaryAggSQL = """
+    SELECT
+        COUNT(*),
+        COALESCE(SUM(CASE WHEN is_mastered != 0 THEN 1 ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN is_mastered = 0 THEN 1 ELSE 0 END), 0),
+        COALESCE(SUM(CASE
+            WHEN is_mastered != 0 THEN
+                CASE WHEN anchor IS NOT NULL AND substr(anchor, 1, 10) <= ? THEN 1 ELSE 0 END
+            WHEN recall_streak <= 0 THEN 1
+            WHEN recall_streak = 1 THEN
+                CASE WHEN anchor IS NULL OR substr(anchor, 1, 10) <= ? THEN 1 ELSE 0 END
+            ELSE
+                CASE WHEN anchor IS NULL OR substr(anchor, 1, 10) <= ? THEN 1 ELSE 0 END
+        END), 0),
+        COALESCE(SUM(CASE
+            WHEN is_mastered = 0 AND recall_streak <= 0 THEN 0
+            WHEN anchor IS NULL THEN 0
+            WHEN (length(anchor) = 19 AND datetime(anchor) = anchor AND anchor >= '0001')
+                 OR (length(anchor) = 10 AND date(anchor) = anchor AND anchor >= '0001')
+            THEN 0
+            ELSE 1
+        END), 0)
+    FROM (
+        SELECT
+            is_mastered,
+            recall_streak,
+            CASE
+                WHEN is_mastered != 0 THEN COALESCE(last_recalled_at, mastered_at, updated_at)
+                ELSE COALESCE(last_recalled_at, updated_at)
+            END AS anchor
+        FROM study_clips
+    );
+    """
+
+    private func fetchDashboardClipLoopSummaryFallbackUnlocked(
+        nowDay: Int, on conn: SQLiteConnection
     ) throws -> DashboardClipLoopSummary {
-        guard let nowDay = StudyClipConsolidationEngine.currentLocalGregorianCivilDay(for: now) else {
-            let cal = Calendar.current
-            let projs = try conn.queryRows(Self.clipLoopSummarySQL) { r in
-                StudyClipLoopProjection(
-                    isMastered: r.bool(0), recallStreak: r.i(1),
-                    lastRecalledAt: r.optStr(2), masteredAt: r.optStr(3), updatedAt: r.str(4)
-                )
-            }
-            return StudyClipConsolidationEngine.computeLoopSummary(from: projs, now: now, calendar: cal)
-        }
         var total = 0
         var mastered = 0
         var unmastered = 0
@@ -377,6 +402,33 @@ extension DatabaseManager {
         return DashboardClipLoopSummary(
             readyDueCount: readyDue, unmasteredCount: unmastered, masteredCount: mastered, totalCount: total
         )
+    }
+
+    private func fetchDashboardClipLoopSummaryUnlocked(
+        now: Date, on conn: SQLiteConnection
+    ) throws -> DashboardClipLoopSummary {
+        guard let nowDay = StudyClipConsolidationEngine.currentLocalGregorianCivilDay(for: now) else {
+            let cal = Calendar.current
+            let projs = try conn.queryRows(Self.clipLoopSummarySQL) { r in
+                StudyClipLoopProjection(
+                    isMastered: r.bool(0), recallStreak: r.i(1),
+                    lastRecalledAt: r.optStr(2), masteredAt: r.optStr(3), updatedAt: r.str(4)
+                )
+            }
+            return StudyClipConsolidationEngine.computeLoopSummary(from: projs, now: now, calendar: cal)
+        }
+        let cutoffSpot = DateFormatting.formatCivilDayYMD(nowDay - StudyClipConsolidationEngine.longTermSpotCheckDays)
+        let cutoff2 = DateFormatting.formatCivilDayYMD(nowDay - 2)
+        let cutoff7 = DateFormatting.formatCivilDayYMD(nowDay - 7)
+        if let row = try conn.queryOne(Self.clipLoopSummaryAggSQL, cutoffSpot, cutoff2, cutoff7, map: { r in
+            (total: r.i(0), mastered: r.i(1), unmastered: r.i(2), readyDue: r.i(3), anomalies: r.i(4))
+        }), row.anomalies == 0 {
+            return DashboardClipLoopSummary(
+                readyDueCount: row.readyDue, unmasteredCount: row.unmastered,
+                masteredCount: row.mastered, totalCount: row.total
+            )
+        }
+        return try fetchDashboardClipLoopSummaryFallbackUnlocked(nowDay: nowDay, on: conn)
     }
 
     private static func buildDashboardClosedLoopSummary(
@@ -595,18 +647,18 @@ extension DatabaseManager {
     }
 
     private func loadDashboardSerialUnlocked(
-        now: Date, includeClosedLoop: Bool, on conn: SQLiteConnection
+        now: Date, includeClosedLoop: Bool, cachedClipLoop: DashboardClipLoopSummary? = nil, on conn: SQLiteConnection
     ) throws -> (snapshot: DashboardSnapshot, settings: [String: String], records: [OfficialBandRecord]) {
         let maxLogId = (try? conn.queryInt64(Self.maxPracticeLogIdSQL)) ?? 0
         let compactParts = try fetchCompactItemPartsTableUnlocked(maxLogId: maxLogId, on: conn)
         let thin = try fetchThinPracticeLogsAscUnlocked(maxLogIdHint: maxLogId, compactParts: compactParts, dashboardMode: true, on: conn)
         let errorAcc = try accumulateObjectiveErrorCountsUnlocked(minExclusive: nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn)
         if includeClosedLoop {
-            let aux = try fetchDashboardAuxUnlocked(now: now, includeClipLoop: true, on: conn)
+            let aux = try fetchDashboardAuxUnlocked(now: now, includeClipLoop: cachedClipLoop == nil, on: conn)
             let closedLoopInputs = DashboardClosedLoopInputs(
                 writingRows: aux.writing.rows, speakingRows: aux.speaking.rows,
                 speakingTurnInfo: aux.speakingTurnInfo, drillCounts: aux.drillCounts,
-                clipLoop: aux.clipLoop ?? .empty, pendingCaptureCount: aux.pendingCount
+                clipLoop: cachedClipLoop ?? aux.clipLoop ?? .empty, pendingCaptureCount: aux.pendingCount
             )
             let built = try buildDashboardBundle(
                 settingsMap: aux.settingsMap, chronologicalLogs: thin.logs, compactParts: compactParts,
@@ -635,16 +687,19 @@ extension DatabaseManager {
         let domains = CacheDomain.dashboardReadDomains
         let coreDomains = CacheDomain.dashboardCoreReadDomains
         _ = refreshExternalDataVersionIfNeeded()
-        let (fullHit, coreHit, readEpochs, canCache, canCacheCore) = cacheLock.withLock {
-            () -> (DashboardSnapshot?, DashboardSnapshot?, DomainEpochs, Bool, Bool) in
+        let (fullHit, coreHit, clipHit, readEpochs, canCache, canCacheCore, canCacheClip) = cacheLock.withLock {
+            () -> (DashboardSnapshot?, DashboardSnapshot?, DashboardClipLoopSummary?, DomainEpochs, Bool, Bool, Bool) in
             let fullBlocked = domainInFlight.hasAny(in: domains)
             let coreBlocked = domainInFlight.hasAny(in: coreDomains)
+            let clipBlocked = domainInFlight.hasAny(in: .studyClips)
             return (
                 fullBlocked ? nil : readCache.dashboardSnapshots[dayKey],
                 coreBlocked ? nil : readCache.dashboardCoreSnapshots[dayKey],
+                clipBlocked ? nil : readCache.dashboardClipLoopSummaries[dayKey],
                 domainEpochs,
                 !fullBlocked,
-                !coreBlocked
+                !coreBlocked,
+                !clipBlocked
             )
         }
         if let hit = fullHit {
@@ -653,7 +708,18 @@ extension DatabaseManager {
         }
         ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
         if let core = coreHit {
-            let clipLoop = try performRead { try fetchDashboardClipLoopSummaryUnlocked(now: now, on: $0) }
+            let clipLoop: DashboardClipLoopSummary
+            if let cachedClip = clipHit {
+                clipLoop = cachedClip
+            } else {
+                let loadedClip = try performRead { try fetchDashboardClipLoopSummaryUnlocked(now: now, on: $0) }
+                clipLoop = loadedClip
+                if canCacheClip {
+                    commitCache(domains: .studyClips, readEpochs: readEpochs) { cache in
+                        ReadCache.insertBounded(loadedClip, forKey: dayKey, into: &cache.dashboardClipLoopSummaries, limit: ReadCache.maxDashboardEntries)
+                    }
+                }
+            }
             let merged = DashboardSnapshot(
                 config: core.config, countdownDays: core.countdownDays,
                 overallResult: core.overallResult, trendPoints: core.trendPoints,
@@ -668,43 +734,58 @@ extension DatabaseManager {
             if canCache {
                 commitCache(domains: domains, readEpochs: readEpochs) { cache in
                     ReadCache.insertBounded(merged, forKey: dayKey, into: &cache.dashboardSnapshots, limit: ReadCache.maxDashboardEntries)
+                    ReadCache.insertBounded(clipLoop, forKey: dayKey, into: &cache.dashboardClipLoopSummaries, limit: ReadCache.maxDashboardEntries)
                 }
             }
             return merged
         }
-        if canCache && !isInMemoryDatabase,
+        let attemptedParallel = canCache && !isInMemoryDatabase
+        if attemptedParallel,
            let parallel = try fetchDashboardSnapshotParallelIfEligible(
-               now: now, dayKey: dayKey, domains: domains, readEpochs: readEpochs
+               now: now, dayKey: dayKey, domains: domains, readEpochs: readEpochs, cachedClipLoop: clipHit
            )
         {
             return parallel
         }
-        let payload = try performReadTx { try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, on: $0) }
+        let serialCachedClipLoop = attemptedParallel ? nil : clipHit
+        let payload = try performReadTx {
+            try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, cachedClipLoop: serialCachedClipLoop, on: $0)
+        }
         if canCache {
             commitDashboardCache(
                 snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
                 dayKey: dayKey, domains: domains, readEpochs: readEpochs
             )
-        } else if canCacheCore {
-            commitCache(domains: coreDomains, readEpochs: readEpochs) { cache in
-                ReadCache.insertBounded(payload.snapshot, forKey: dayKey, into: &cache.dashboardCoreSnapshots, limit: ReadCache.maxDashboardEntries)
-                if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = payload.settings }
-                cache.officialBandRecords = payload.records
-                cache.dashboardDiagnostics = payload.snapshot.diagnostics
-                cache.pendingRawCaptureCount = payload.snapshot.pendingCaptureCount
+        } else {
+            if canCacheCore {
+                commitCache(domains: coreDomains, readEpochs: readEpochs) { cache in
+                    ReadCache.insertBounded(payload.snapshot, forKey: dayKey, into: &cache.dashboardCoreSnapshots, limit: ReadCache.maxDashboardEntries)
+                    if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = payload.settings }
+                    cache.officialBandRecords = payload.records
+                    cache.dashboardDiagnostics = payload.snapshot.diagnostics
+                    cache.pendingRawCaptureCount = payload.snapshot.pendingCaptureCount
+                }
+            }
+            if canCacheClip && serialCachedClipLoop == nil {
+                commitCache(domains: .studyClips, readEpochs: readEpochs) { cache in
+                    ReadCache.insertBounded(payload.snapshot.closedLoop.clipLoop, forKey: dayKey, into: &cache.dashboardClipLoopSummaries, limit: ReadCache.maxDashboardEntries)
+                }
             }
         }
         return payload.snapshot
     }
 
     private func fetchDashboardSnapshotParallelIfEligible(
-        now: Date, dayKey: Int, domains: CacheDomain, readEpochs: DomainEpochs
+        now: Date, dayKey: Int, domains: CacheDomain, readEpochs: DomainEpochs,
+        cachedClipLoop: DashboardClipLoopSummary?
     ) throws -> DashboardSnapshot? {
         try performRead { conn0 -> DashboardSnapshot? in
             let maxLogId = (try? conn0.queryInt64(Self.maxPracticeLogIdSQL)) ?? 0
-            let slots = maxLogId >= 30 ? acquireExtraReadSlots(maxExtra: 3) : []
+            let slots = maxLogId >= 30 ? acquireExtraReadSlots(maxExtra: cachedClipLoop == nil ? 3 : 2) : []
             if slots.isEmpty {
-                let payload = try inReadTransaction(on: conn0) { try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, on: conn0) }
+                let payload = try inReadTransaction(on: conn0) {
+                    try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, cachedClipLoop: cachedClipLoop, on: conn0)
+                }
                 commitDashboardCache(
                     snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
                     dayKey: dayKey, domains: domains, readEpochs: readEpochs
@@ -716,7 +797,7 @@ extension DatabaseManager {
                 try self.fetchCompactItemPartsTableUnlocked(maxLogId: maxLogId, on: conn)
             }
             let auxSlot: ReadPoolSlot? = slots.count >= 2 ? slots[1] : nil
-            let clipSlot: ReadPoolSlot? = slots.count >= 3 ? slots[2] : nil
+            let clipSlot: ReadPoolSlot? = (cachedClipLoop == nil && slots.count >= 3) ? slots[2] : nil
             let clipBox = clipSlot.map { slot in
                 dispatchReadSlot(slot, group: group) { conn in
                     try self.fetchDashboardClipLoopSummaryUnlocked(now: now, on: conn)
@@ -724,14 +805,16 @@ extension DatabaseManager {
             }
             let auxBox = auxSlot.map { slot in
                 dispatchReadSlot(slot, group: group) { conn in
-                    try self.inReadTransaction(on: conn) { try self.fetchDashboardAuxUnlocked(now: now, includeClipLoop: clipSlot == nil, on: conn) }
+                    try self.inReadTransaction(on: conn) {
+                        try self.fetchDashboardAuxUnlocked(now: now, includeClipLoop: cachedClipLoop == nil && clipSlot == nil, on: conn)
+                    }
                 }
             }
             let conn0Outcome = Result {
                 try inReadTransaction(on: conn0) {
                     let thin = try fetchThinPracticeLogsAscUnlocked(maxLogIdHint: maxLogId, compactParts: nil, dashboardMode: true, on: conn0)
                     let errorAcc = try accumulateObjectiveErrorCountsUnlocked(minExclusive: nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn0)
-                    let inlineAux = auxSlot == nil ? try fetchDashboardAuxUnlocked(now: now, includeClipLoop: true, on: conn0) : nil
+                    let inlineAux = auxSlot == nil ? try fetchDashboardAuxUnlocked(now: now, includeClipLoop: cachedClipLoop == nil, on: conn0) : nil
                     return (thin: thin, errorAcc: errorAcc, aux: inlineAux)
                 }
             }
@@ -740,7 +823,7 @@ extension DatabaseManager {
             let main = try conn0Outcome.get()
             guard let compactParts = try partsBox.value?.get(),
                   let aux = try auxBox?.value?.get() ?? main.aux,
-                  let clipLoop = try clipBox?.value?.get() ?? aux.clipLoop
+                  let clipLoop = try cachedClipLoop ?? clipBox?.value?.get() ?? aux.clipLoop
             else { return nil }
 
             var logs = main.thin.logs

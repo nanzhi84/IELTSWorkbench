@@ -28,7 +28,6 @@ public struct VocabClipsView: View {
         var hasConsolidatableClips = false
     }
 
-    private typealias ConsolidationSummarySnapshot = (hasConsolidatable: Bool, readyDue: Int, coolingDown: Int, earliestDays: Int?)
     private typealias ScopedMutationContext = (
         sequence: UInt64, startedNs: UInt64, mastered: ClipMasteredFilter, navFilter: ClipNavigationFilter,
         data: BrowseDataSnapshot, selectedId: Int64?
@@ -1124,12 +1123,8 @@ public struct VocabClipsView: View {
         recomputeFilteredRows()
     }
 
-    private nonisolated static func consolidationSummary(for clips: [StudyClip], now: Date = Date()) -> ConsolidationSummarySnapshot {
-        let queue = StudyClipConsolidationEngine.buildSprintQueue(
-            clips: clips, maxCount: max(1, clips.count), now: now, includeEarlyCooldown: false
-        )
-        let readyDue = queue.readyUnmasteredCount + queue.eligibleSpotCheckCount
-        return (readyDue > 0 || queue.coolingDownCount > 0, readyDue, queue.coolingDownCount, queue.earliestNextReadyDays)
+    private nonisolated static func consolidationSummary(for clips: [StudyClip], now: Date = Date()) -> StudyClipConsolidationSummary {
+        StudyClipConsolidationEngine.computeConsolidationSummary(from: clips, now: now)
     }
 
     private nonisolated static func isClipConsolidatable(_ clip: StudyClip, now: Date) -> Bool {
@@ -1173,15 +1168,16 @@ public struct VocabClipsView: View {
                     var fetched = try fetch(requestedFilter)
                     let resolved = Self.validateNavigationFilter(requestedFilter, against: fetched.skillSourceGroups)
                     if resolved != requestedFilter { fetched = try fetch(resolved) }
-                    let scopeClips = mastered == .all ? fetched.clips : try db.fetchClipsForConsolidation(filter: resolved)
-                    let summary = Self.consolidationSummary(for: scopeClips)
-                    let libraryCount = (scopeClips.isEmpty && resolved != .all)
-                        ? try db.fetchClipsForConsolidation(filter: .all).count
-                        : max(scopeClips.count, fetched.totalCount)
+                    let summary = mastered == .all
+                        ? Self.consolidationSummary(for: fetched.clips)
+                        : try db.fetchConsolidationSummary(filter: resolved)
+                    let libraryCount = (summary.totalCount == 0 && resolved != .all)
+                        ? try db.countClipsForConsolidation(filter: .all)
+                        : max(summary.totalCount, fetched.totalCount)
                     let models = fetched.clips.map(CompactClipRowModel.build(from:))
                     let snap = BrowseDataSnapshot(
-                        totalCount: fetched.totalCount, scopeAllStatusCount: scopeClips.count, libraryTotalCount: libraryCount,
-                        readyDueCount: summary.readyDue, coolingDownCount: summary.coolingDown, earliestNextReadyDays: summary.earliestDays,
+                        totalCount: fetched.totalCount, scopeAllStatusCount: summary.totalCount, libraryTotalCount: libraryCount,
+                        readyDueCount: summary.readyDueCount, coolingDownCount: summary.coolingDownCount, earliestNextReadyDays: summary.earliestNextReadyDays,
                         skillSourceGroups: fetched.skillSourceGroups, rowModels: models, rowIndexById: Self.buildRowIndex(for: models),
                         scopeMenuPlan: ClipsScopeMenuBuilder.preparePlan(
                             totalCount: fetched.totalCount, skillGroups: fetched.skillSourceGroups, forceBookHierarchy: forceBook
@@ -1246,7 +1242,7 @@ public struct VocabClipsView: View {
             return true
         }
         if capturedMastered == .unmastered {
-            applyCheckedConsolidatable((false, 0, 0, nil))
+            applyCheckedConsolidatable(.empty)
             return true
         }
         return data.hasConsolidatableClips
@@ -1546,13 +1542,16 @@ public struct VocabClipsView: View {
 
     private nonisolated static func checkConsolidatableIfNeeded(
         db: DatabaseManager, filter: ClipNavigationFilter, needed: Bool
-    ) throws -> ConsolidationSummarySnapshot? {
-        needed ? consolidationSummary(for: try db.fetchClipsForConsolidation(filter: filter)) : nil
+    ) throws -> StudyClipConsolidationSummary? {
+        needed ? try db.fetchConsolidationSummary(filter: filter) : nil
     }
 
-    private func applyCheckedConsolidatable(_ checked: ConsolidationSummarySnapshot?) {
+    private func applyCheckedConsolidatable(_ checked: StudyClipConsolidationSummary?) {
         guard let checked else { return }
-        (data.hasConsolidatableClips, data.readyDueCount, data.coolingDownCount, data.earliestNextReadyDays) = checked
+        data.hasConsolidatableClips = checked.hasConsolidatable
+        data.readyDueCount = checked.readyDueCount
+        data.coolingDownCount = checked.coolingDownCount
+        data.earliestNextReadyDays = checked.earliestNextReadyDays
     }
 
     private func mutateClipMasteryAsync(_ clip: StudyClip, markMastered: Bool, trigger: String = "unknown") {
@@ -1578,7 +1577,7 @@ public struct VocabClipsView: View {
         }
         let actionName = markMastered ? "mark_mastered" : "reset_progress"
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: ConsolidationSummarySnapshot?) in
+        ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: StudyClipConsolidationSummary?) in
             let saved = markMastered
                 ? try db.toggleStudyClipMastered(id: clip.id, isMastered: true)
                 : try db.resetStudyClipProgress(id: clip.id)
@@ -1648,7 +1647,7 @@ public struct VocabClipsView: View {
         removeClipOptimistically(id: clip.id, decrementsScopeTotal: true)
         let needsCheck = updateOptimisticConsolidatableFlag(capturedMastered: ctx.mastered)
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> ConsolidationSummarySnapshot? in
+        ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> StudyClipConsolidationSummary? in
             _ = try db.deleteStudyClip(id: clip.id)
             return try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck)
         }, onComplete: { result in

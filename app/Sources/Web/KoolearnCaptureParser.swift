@@ -163,6 +163,7 @@ public struct CaptureParseResult: Sendable {
     public var parseSource: String? = nil
     public var parseMeta: [String: String] = [:]
     public var canonicalIdentity: CaptureCanonicalIdentity? = nil
+    public var qualityAudit: CaptureQualityAuditResult? = nil
 }
 
 public enum KoolearnCaptureParser {
@@ -465,14 +466,19 @@ public enum KoolearnCaptureParser {
             pageKind: String = "snapshot", fp: String = "", telemetry: CaptureBridgeTelemetry? = nil,
             parseMeta: [String: String] = [:]
         ) -> CaptureParseResult {
-            CaptureParseResult(
-                draft: .snapshot(RawSnapshotDraft(
-                    sourceUrl: url, pageTitle: title, skillHint: skill,
-                    payloadJson: String(data: payloadData, encoding: .utf8) ?? "{}", status: .pending
-                )),
+            let snapshot = RawSnapshotDraft(
+                sourceUrl: url, pageTitle: title, skillHint: skill,
+                payloadJson: String(data: payloadData, encoding: .utf8) ?? "{}", status: .pending
+            )
+            let snapshotAudit: CaptureQualityAuditResult? = (code == "invalid_json" || code == "invalid_json_root")
+                ? nil
+                : CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil)
+            return CaptureParseResult(
+                draft: .snapshot(snapshot),
                 sourceUrl: url, pageKind: pageKind, outerFingerprint: fp, errorCode: code, errorDetail: detail,
                 diagnostics: collector.items, bridgeTelemetry: telemetry, parseMs: elapsedMs(),
-                parseSource: "snapshot_fallback", parseMeta: parseMeta
+                parseSource: "snapshot_fallback", parseMeta: parseMeta,
+                qualityAudit: snapshotAudit
             )
         }
         func failInvalidJSON(_ code: String, _ detail: String) -> CaptureParseResult {
@@ -532,7 +538,8 @@ public enum KoolearnCaptureParser {
                     outerFingerprint: sourceFingerprint, diagnostics: collector.items,
                     bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
                     parseSource: parseSource, parseMeta: [:],
-                    canonicalIdentity: CaptureCanonicalIdentity.compute(for: draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
+                    canonicalIdentity: CaptureCanonicalIdentity.compute(for: draft, normalizeHost: WebSharedJSON.canonicalPracticeHost),
+                    qualityAudit: CaptureQualityAuditor.audit(draft: draft, richnessBefore: nil)
                 ),
                 status: .ok
             )
@@ -2632,7 +2639,7 @@ public enum KoolearnCaptureParser {
                     instruction: dict.str("instruction") ?? "", sharedStem: dict.firstStr(["shared_stem", "sharedStem"]) ?? "",
                     options: options, allowReuse: WebSharedJSON.boolValue(dict.firstVal(["allow_reuse", "allowReuse"])) ?? false,
                     imageUrls: optStrArr(dict.firstVal(["image_urls", "imageUrls"])),
-                    imageLocalPaths: optStrArr(dict.firstVal(["image_local_paths", "imageLocalPaths"]))
+                    imageLocalPaths: nil
                 ))
             }
             return out
@@ -2648,7 +2655,13 @@ public enum KoolearnCaptureParser {
         guard JSONSerialization.isValidJSONObject(rawGroups) else {
             return warnDecode("Explicit question_groups payload is not a valid JSON object.")
         }
-        do { return try WebSharedJSON.decoder.decode([QuestionGroup].self, from: JSONSerialization.data(withJSONObject: rawGroups)) }
+        do {
+            return try WebSharedJSON.decoder.decode([QuestionGroup].self, from: JSONSerialization.data(withJSONObject: rawGroups)).map {
+                var group = $0
+                group.imageLocalPaths = nil
+                return group
+            }
+        }
         catch { return warnDecode("Failed to decode explicit question_groups: \(error.localizedDescription)") }
     }
 

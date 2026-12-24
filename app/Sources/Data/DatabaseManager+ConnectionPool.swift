@@ -57,6 +57,9 @@ extension DatabaseManager {
     }
 
     internal func openReadOnlyConnection(pragmasSQL: String) throws -> SQLiteConnection {
+        guard !isDatabaseClosed else {
+            throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+        }
         let baseFlags = SQLITE_OPEN_READONLY | (isReadOnly ? SQLITE_OPEN_FULLMUTEX : SQLITE_OPEN_NOMUTEX)
         func openAndInit(flags: Int32, pathOverride: String? = nil) throws -> SQLiteConnection {
             let handle = try openSQLiteHandle(flags: flags, pathOverride: pathOverride)
@@ -65,6 +68,10 @@ extension DatabaseManager {
                 try executeRaw(pragmasSQL, on: conn)
                 if isReadOnly {
                     _ = try conn.queryInt64("SELECT 1 FROM sqlite_master LIMIT 1;", cacheable: false)
+                }
+                if isDatabaseClosed {
+                    conn.close()
+                    throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
                 }
                 return conn
             } catch {
@@ -112,8 +119,16 @@ extension DatabaseManager {
     internal typealias ReadPoolSlot = UnsafeSendableBox<SQLiteConnection?>
 
     private func tryAcquireReadSlot() -> ReadPoolSlot? {
-        guard !isInMemoryDatabase, readSemaphore.wait(timeout: .now()) == .success else { return nil }
-        return ReadPoolSlot(readPoolLock.withLock { idleReadConnections.popLast() })
+        guard !isDatabaseClosed, !isInMemoryDatabase, readSemaphore.wait(timeout: .now()) == .success else { return nil }
+        let popped: (closed: Bool, conn: SQLiteConnection?) = readPoolLock.withLock {
+            if isReadPoolClosed { return (true, nil) }
+            return (false, idleReadConnections.popLast())
+        }
+        if popped.closed {
+            readSemaphore.signal()
+            return nil
+        }
+        return ReadPoolSlot(popped.conn)
     }
 
     internal func acquireExtraReadSlots(maxExtra: Int) -> [ReadPoolSlot] {
@@ -126,14 +141,52 @@ extension DatabaseManager {
         return slots
     }
 
-    private func withPooledReadConnection<T>(_ conn: SQLiteConnection, _ body: (SQLiteConnection) throws -> T) throws -> T {
+    public func verifyPooledReadRollbackDisposal() throws -> (connectionClosed: Bool, idleCountBefore: Int, idleCountAfter: Int) {
+        let conn = try openReadOnlyConnection(pragmasSQL: Self.readSessionPragmasSQL)
+        let idleBefore = readPoolLock.withLock { idleReadConnections.count }
+        try withPooledReadConnection(conn) { c in
+            c.transactionDepth = 1
+        }
+        let idleAfter = readPoolLock.withLock { idleReadConnections.count }
+        return (conn.isClosed, idleBefore, idleAfter)
+    }
+
+    internal func withPooledReadConnection<T>(_ conn: SQLiteConnection, _ body: (SQLiteConnection) throws -> T) throws -> T {
         var shouldDiscard = false
         defer {
-            if conn.transactionDepth > 0 || sqlite3_get_autocommit(conn.handle) == 0 {
-                try? conn.rollbackTransaction()
+            if conn.transactionDepth > 0 || (!conn.isClosed && sqlite3_get_autocommit(conn.handle) == 0) {
+                do {
+                    try conn.rollbackTransaction()
+                } catch {
+                    shouldDiscard = true
+                    recordNonFatalDatabaseError(
+                        code: "read_pool_rollback_failed",
+                        context: "Pooled read connection rollback failed; discarding connection",
+                        error: error
+                    )
+                }
                 conn.transactionDepth = 0
+                if !shouldDiscard && (conn.isClosed || sqlite3_get_autocommit(conn.handle) == 0) {
+                    shouldDiscard = true
+                    recordNonFatalDatabaseError(
+                        code: "read_pool_autocommit_stuck",
+                        message: "Pooled read connection remained outside autocommit after rollback; discarding connection"
+                    )
+                }
+            } else if conn.isClosed {
+                shouldDiscard = true
             }
-            if shouldDiscard { conn.close() } else { readPoolLock.withLock { idleReadConnections.append(conn) } }
+            let returnedToPool: Bool
+            if shouldDiscard {
+                returnedToPool = false
+            } else {
+                returnedToPool = readPoolLock.withLock {
+                    if isReadPoolClosed { return false }
+                    idleReadConnections.append(conn)
+                    return true
+                }
+            }
+            if !returnedToPool { conn.close() }
         }
         do {
             return try body(conn)
@@ -202,6 +255,9 @@ extension DatabaseManager {
 
     @inline(__always)
     internal func performRead<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
+        guard !isDatabaseClosed else {
+            throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+        }
         if isInMemoryDatabase {
             return try writeQueue.sync {
                 guard let conn = writeConn else {
@@ -211,7 +267,15 @@ extension DatabaseManager {
             }
         }
         readSemaphore.wait()
-        return try runOnReadSlot(ReadPoolSlot(readPoolLock.withLock { idleReadConnections.popLast() }), body)
+        let popped: (closed: Bool, conn: SQLiteConnection?) = readPoolLock.withLock {
+            if isReadPoolClosed { return (true, nil) }
+            return (false, idleReadConnections.popLast())
+        }
+        if popped.closed {
+            readSemaphore.signal()
+            throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+        }
+        return try runOnReadSlot(ReadPoolSlot(popped.conn), body)
     }
 
     internal func performReadTx<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
@@ -297,7 +361,17 @@ extension DatabaseManager {
                         }
                         return probePresent
                     }
-                    let writerDV = try? conn.queryDataVersion()
+                    let writerDV: Int64?
+                    do {
+                        writerDV = try conn.queryDataVersion()
+                    } catch {
+                        writerDV = nil
+                        recordNonFatalDatabaseError(
+                            code: "data_version_probe_failed",
+                            context: "Post-write writer PRAGMA data_version probe failed",
+                            error: error
+                        )
+                    }
                     if let writerDV {
                         externalChanged = hasWriteConnDataVersion && writerDV != lastWriteConnDataVersion
                         lastWriteConnDataVersion = writerDV
@@ -306,37 +380,40 @@ extension DatabaseManager {
                         externalChanged = hadProbeConn
                     }
                 }
-                var shouldInvalidateDedup = false
-                cacheLock.withLock {
+                let isCommitted = committed
+                let didMutateValue = didMutate
+                let didExternalChange = externalChanged
+                let shouldInvalidateDedup: Bool = cacheLock.withLock {
                     adjustInFlightLocked(isObservability: isObservability, domains: domains, delta: -1)
-                    guard committed else { return }
-                    if externalChanged {
+                    guard isCommitted else { return false }
+                    if didExternalChange {
                         externalChangeEpoch &+= 1
                     }
                     if isObservability {
-                        if externalChanged {
+                        if didExternalChange {
                             invalidateAllCacheLocked()
-                            shouldInvalidateDedup = true
                             attachmentWriteEpoch &+= 1
+                            return true
                         }
-                    } else if didMutate {
-                        let effectiveDomains: CacheDomain = externalChanged ? .all : domains
+                    } else if didMutateValue {
+                        let effectiveDomains: CacheDomain = didExternalChange ? .all : domains
                         mutationEpoch &+= 1
                         domainEpochs.bump(effectiveDomains)
-                        if externalChanged {
+                        if didExternalChange {
                             studyClipDedupResetEpoch &+= 1
-                            shouldInvalidateDedup = true
                         }
-                        if invalidateAttachments || externalChanged {
+                        if invalidateAttachments || didExternalChange {
                             attachmentWriteEpoch &+= 1
                             readCache.persistedCaptureRichness = [:]
                         }
                         readCache.clear(effectiveDomains)
-                    } else if externalChanged {
+                        return didExternalChange
+                    } else if didExternalChange {
                         invalidateAllCacheLocked()
-                        shouldInvalidateDedup = true
                         attachmentWriteEpoch &+= 1
+                        return true
                     }
+                    return false
                 }
                 if shouldInvalidateDedup { invalidateStudyClipDedupCacheUnlocked() }
             }
@@ -350,6 +427,7 @@ extension DatabaseManager {
     // MARK: - Decoupled Version Probe (guarded by versionProbeLock, NEVER cacheLock)
 
     internal func ensureVersionProbeLocked() -> SQLiteConnection? {
+        if isDatabaseClosed { return nil }
         if let existing = versionCheckConn { return existing }
         guard !isInMemoryDatabase else { return nil }
         do {
@@ -365,7 +443,7 @@ extension DatabaseManager {
     }
 
     internal func handleVersionProbeErrorLocked(_ error: Error, probeConn: SQLiteConnection, label: String) {
-        ObsLog.database.error("\(label, privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)")
+        recordNonFatalDatabaseError(code: "version_probe_failed", context: label, error: error)
         cachedFileStamp = nil
         if Self.shouldDiscardConnection(for: error) {
             probeConn.close()
@@ -383,7 +461,7 @@ extension DatabaseManager {
         }
         var walSt = Darwin.stat()
         guard fstat(walStatFd, &walSt) == 0, walSt.st_nlink > 0 else {
-            close(walStatFd)
+            Darwin.close(walStatFd)
             walStatFd = -1
             return nil
         }
@@ -396,7 +474,13 @@ extension DatabaseManager {
     internal func queryVersionProbeDataVersion() -> Int64? {
         guard !isInMemoryDatabase else { return nil }
         return versionProbeLock.withLock {
-            ensureVersionProbeLocked().flatMap { try? $0.queryDataVersion() }
+            guard let probeConn = ensureVersionProbeLocked() else { return nil }
+            do {
+                return try probeConn.queryDataVersion()
+            } catch {
+                handleVersionProbeErrorLocked(error, probeConn: probeConn, label: "Version probe PRAGMA data_version failed")
+                return nil
+            }
         }
     }
 
@@ -558,7 +642,7 @@ extension DatabaseManager {
         domains: CacheDomain, _ read: (ReadCache, UInt64) -> T
     ) -> (value: T?, epochs: DomainEpochs, dbAttachEpoch: UInt64, canCache: Bool) {
         _ = refreshExternalDataVersionIfNeeded()
-        return cacheLock.withLock {
+        return cacheLock.withLockUnchecked {
             let blocked = domainInFlight.hasAny(in: domains)
             return (blocked ? nil : read(readCache, attachmentWriteEpoch), domainEpochs, attachmentWriteEpoch, !blocked)
         }
@@ -582,7 +666,7 @@ extension DatabaseManager {
         extraGuard: () -> Bool = { true }, _ store: (inout ReadCache) -> Void
     ) -> Bool {
         if refreshExternalDataVersionIfNeeded() { return false }
-        return cacheLock.withLock {
+        return cacheLock.withLockUnchecked {
             guard !domainInFlight.hasAny(in: domains)
                 && domainEpochs.matches(readEpochs, for: domains) && extraGuard() else { return false }
             store(&readCache)
@@ -677,8 +761,29 @@ extension DatabaseManager {
             if depth == 0 { try conn.commitTransaction() } else { try executeRaw("RELEASE SAVEPOINT \(sp);", on: conn) }
             return value
         } catch {
-            if depth == 0 { if sqlite3_get_autocommit(conn.handle) == 0 { try? conn.rollbackTransaction() } }
-            else { try? executeRaw("ROLLBACK TO SAVEPOINT \(sp); RELEASE SAVEPOINT \(sp);", on: conn) }
+            if depth == 0 {
+                if !conn.isClosed && sqlite3_get_autocommit(conn.handle) == 0 {
+                    do {
+                        try conn.rollbackTransaction()
+                    } catch let rollbackError {
+                        recordNonFatalDatabaseError(
+                            code: "tx_rollback_failed",
+                            context: "Write transaction ROLLBACK failed",
+                            error: rollbackError
+                        )
+                    }
+                }
+            } else {
+                do {
+                    try executeRaw("ROLLBACK TO SAVEPOINT \(sp); RELEASE SAVEPOINT \(sp);", on: conn)
+                } catch let rollbackError {
+                    recordNonFatalDatabaseError(
+                        code: "savepoint_rollback_failed",
+                        context: "Savepoint \(sp) rollback failed",
+                        error: rollbackError
+                    )
+                }
+            }
             throw error
         }
     }
@@ -693,7 +798,17 @@ extension DatabaseManager {
             if sqlite3_get_autocommit(conn.handle) == 0 { try conn.commitTransaction() }
             return value
         } catch {
-            if sqlite3_get_autocommit(conn.handle) == 0 { try? conn.rollbackTransaction() }
+            if !conn.isClosed && sqlite3_get_autocommit(conn.handle) == 0 {
+                do {
+                    try conn.rollbackTransaction()
+                } catch let rollbackError {
+                    recordNonFatalDatabaseError(
+                        code: "read_tx_rollback_failed",
+                        context: "Read transaction ROLLBACK failed",
+                        error: rollbackError
+                    )
+                }
+            }
             throw error
         }
     }

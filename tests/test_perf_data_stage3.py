@@ -948,7 +948,7 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         esw_body = pool_src[esw_start:esw_end]
         p_stamp = esw_body.index("let stampBefore = probeExternalFileStampLocked()")
         p_probe = esw_body.index("try probeConn.queryDataVersion()")
-        p_writer = esw_body.index("let writerDV = try? conn.queryDataVersion()")
+        p_writer = esw_body.index("writerDV = try conn.queryDataVersion()")
         assert p_stamp < p_probe < p_writer
 
         ref_start = pool_src.index("internal func refreshExternalDataVersionIfNeeded(")
