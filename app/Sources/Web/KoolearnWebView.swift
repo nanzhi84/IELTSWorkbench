@@ -2368,6 +2368,51 @@ public final class KoolearnWebController: ObservableObject {
         return generated
     }
 
+    nonisolated public static func persistFailureRawSnapshotAndRecordRun(
+        db: DatabaseManager,
+        recorder: ObservabilityRecorder,
+        rawData: Data,
+        runId: String,
+        sourceUrl: String,
+        pageKind: String,
+        rawTitle: String,
+        rawSkillHint: String,
+        baseDetail: String?,
+        makeDraft: @Sendable (Int64?, String?) -> ObsCaptureRunDraft
+    ) {
+        let snap = RawSnapshotDraft(
+            sourceUrl: sourceUrl, pageTitle: rawTitle, skillHint: rawSkillHint,
+            payloadJson: KoolearnCaptureParser.sanitizeDiagnosticPayloadJSON(from: rawData), status: .failed
+        )
+        let savedRawId: Int64?
+        let resolvedDetail: String?
+        do {
+            savedRawId = try db.saveRawSnapshot(snap)
+            resolvedDetail = baseDetail
+        } catch {
+            savedRawId = nil
+            let sanitizedErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.capture.error(
+                "Failed persisting failure raw snapshot (run_id=\(runId, privacy: .public), page_kind=\(pageKind, privacy: .public)): \(sanitizedErr, privacy: .public)"
+            )
+            recorder.recordErrorAndRecovery(
+                category: .database,
+                source: "capture_web",
+                code: "raw_snapshot_save_failed",
+                message: sanitizedErr,
+                extra: [
+                    "run_id": runId,
+                    "page_kind": pageKind,
+                    "source_url": ObsSanitizer.sanitizeURL(sourceUrl),
+                ]
+            )
+            let trimmedBase = baseDetail?.webTrimmed ?? ""
+            let annotation = "[raw_snapshot_save_failed: \(sanitizedErr)]"
+            resolvedDetail = trimmedBase.isEmpty ? annotation : "\(trimmedBase) \(annotation)"
+        }
+        recorder.recordCaptureRun(makeDraft(savedRawId, resolvedDetail))
+    }
+
     private func recordFailureRun(
         runId: String = UUID().uuidString.lowercased(), sourceUrl: String, pageKind: String = "unknown",
         fp: String? = nil, outcome: ObsCaptureOutcome, parseMs: Double = 0,
@@ -2379,11 +2424,11 @@ public final class KoolearnWebController: ObservableObject {
         guard let recorder = observabilityRecorder else { return }
         let trimmedFp = fp?.webTrimmed
         let fpOpt = (trimmedFp?.isEmpty == false) ? trimmedFp : nil
-        let makeDraft: @Sendable (Int64?) -> ObsCaptureRunDraft = { rawId in
+        let makeDraft: @Sendable (Int64?, String?) -> ObsCaptureRunDraft = { rawId, detailOverride in
             ObsCaptureRunDraft(
                 runId: runId, sourceUrl: sourceUrl, pageKind: pageKind, captureFingerprint: fpOpt,
                 outcome: outcome, parseMs: parseMs, payloadBytes: payloadBytes,
-                errorCode: code, errorDetail: detail, rawCaptureId: rawId ?? rawCaptureID, qualityJSON: qualityJSON,
+                errorCode: code, errorDetail: detailOverride, rawCaptureId: rawId ?? rawCaptureID, qualityJSON: qualityJSON,
                 anomaliesJSON: anomaliesJSON, richnessAfter: richnessAfter, metaJSON: metaJSON,
                 attemptGroupID: attemptGroupID, parseSource: parseSource
             )
@@ -2399,13 +2444,20 @@ public final class KoolearnWebController: ObservableObject {
         }
         if shouldPersistRaw, let db = databaseManager, let rawData {
             Task.detached(priority: .utility) {
-                let snap = RawSnapshotDraft(
-                    sourceUrl: sourceUrl, pageTitle: rawTitle, skillHint: rawSkillHint,
-                    payloadJson: KoolearnCaptureParser.sanitizeDiagnosticPayloadJSON(from: rawData), status: .failed
+                Self.persistFailureRawSnapshotAndRecordRun(
+                    db: db,
+                    recorder: recorder,
+                    rawData: rawData,
+                    runId: runId,
+                    sourceUrl: sourceUrl,
+                    pageKind: pageKind,
+                    rawTitle: rawTitle,
+                    rawSkillHint: rawSkillHint,
+                    baseDetail: detail,
+                    makeDraft: makeDraft
                 )
-                recorder.recordCaptureRun(makeDraft(try? db.saveRawSnapshot(snap)))
             }
-        } else { recorder.recordCaptureRun(makeDraft(rawCaptureID)) }
+        } else { recorder.recordCaptureRun(makeDraft(rawCaptureID, detail)) }
     }
 
     private func recordContextFailure(

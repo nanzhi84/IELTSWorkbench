@@ -196,6 +196,7 @@ public struct CaptureSheetView: View {
     private let databaseManager: DatabaseManager
     private let observabilityRecorder: ObservabilityRecorder?
     private let runContext: CaptureRunContext?
+    private let priorRichnessLookupError: String?
     private let prepareMediaOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)?
     private let onMediaWarning: ((String) -> Void)?
     private let onSaveFailed: (() -> Void)?
@@ -227,6 +228,7 @@ public struct CaptureSheetView: View {
     public init(
         draft: CaptureDraft, databaseManager: DatabaseManager,
         observabilityRecorder: ObservabilityRecorder? = nil, runContext: CaptureRunContext? = nil,
+        priorRichnessLookupError: String? = nil,
         prepareDraftForSaveWithOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)? = nil,
         onMediaWarning: ((String) -> Void)? = nil, onSaveFailed: (() -> Void)? = nil,
         onSaved: @escaping (CaptureDraft) -> Void, onCancel: @escaping () -> Void
@@ -241,6 +243,7 @@ public struct CaptureSheetView: View {
         self.databaseManager = databaseManager
         self.observabilityRecorder = observabilityRecorder
         self.runContext = runContext
+        self.priorRichnessLookupError = priorRichnessLookupError
         self.prepareMediaOutcome = prepareDraftForSaveWithOutcome
         self.onMediaWarning = onMediaWarning
         self.onSaveFailed = onSaveFailed
@@ -284,8 +287,9 @@ public struct CaptureSheetView: View {
         }
     }
 
-    nonisolated private static func lookupActivePersistedMatch(
-        for draft: CaptureDraft, fingerprint: String, db: DatabaseManager, kind: String
+    nonisolated public static func lookupActivePersistedMatch(
+        for draft: CaptureDraft, fingerprint: String, db: DatabaseManager, kind: String,
+        observabilityRecorder: ObservabilityRecorder? = nil
     ) -> PersistedCaptureRichness? {
         do {
             guard let persisted = try db.fetchPersistedCaptureRichness(
@@ -295,7 +299,18 @@ public struct CaptureSheetView: View {
             }
             return persisted
         } catch {
-            logger.notice("\(kind, privacy: .public) canonical lookup failed: \(error.localizedDescription, privacy: .public)")
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            logger.notice("\(kind, privacy: .public) canonical lookup failed: \(detail, privacy: .public)")
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database,
+                source: "capture_sheet",
+                code: "canonical_lookup_failed",
+                message: detail,
+                extra: [
+                    "kind": kind.lowercased(),
+                    "fingerprint": fingerprint,
+                ]
+            )
             return nil
         }
     }
@@ -305,6 +320,7 @@ public struct CaptureSheetView: View {
         let initialDraft = draft
         let db = databaseManager
         let store = db.attachmentStore
+        let recorder = observabilityRecorder
         let fp = PracticeDraftHelpers.draftMetadata(of: initialDraft).fp
 
         switch initialDraft {
@@ -365,7 +381,9 @@ public struct CaptureSheetView: View {
             let shouldDecodeBitmaps = hasWritingImageRefs
             let prepared = await Task.detached(priority: .userInitiated) {
                 (
-                    Self.lookupActivePersistedMatch(for: initialDraft, fingerprint: fp, db: db, kind: "Writing") != nil,
+                    Self.lookupActivePersistedMatch(
+                        for: initialDraft, fingerprint: fp, db: db, kind: "Writing", observabilityRecorder: recorder
+                    ) != nil,
                     shouldDecodeBitmaps ? Self.loadWritingChartBitmaps(for: writing, attachmentStore: store) : []
                 )
             }.value
@@ -395,7 +413,9 @@ public struct CaptureSheetView: View {
                     })
                 }
                 return (
-                    Self.lookupActivePersistedMatch(for: initialDraft, fingerprint: fp, db: db, kind: "Speaking") != nil,
+                    Self.lookupActivePersistedMatch(
+                        for: initialDraft, fingerprint: fp, db: db, kind: "Speaking", observabilityRecorder: recorder
+                    ) != nil,
                     cachedKeys { ($0.userAudioLocalPath, $0.userAudioUrl) },
                     cachedKeys { ($0.questionAudioLocalPath, $0.questionAudioUrl) }
                 )
@@ -1039,6 +1059,7 @@ public struct CaptureSheetView: View {
                 mediaCachedCount: media?.cachedCount ?? 0, mediaFailedCount: media?.failedCount ?? 0,
                 mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
                 mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
+                priorRichnessLookupError: priorRichnessLookupError,
                 runContext: runContext, observabilityRecorder: observabilityRecorder
             )
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
@@ -1073,7 +1094,7 @@ public struct CaptureSheetView: View {
         allowClearGuessed: Bool = false, manualErrorOverrides: [Int: String] = [:], wasUpdatingExisting: Bool = false,
         mediaMs: Double = 0, mediaCachedCount: Int = 0, mediaFailedCount: Int = 0, mediaRejectedHostCount: Int = 0,
         mediaWarningMessage: String? = nil, mediaOutcome: KoolearnMediaDownloader.MediaCacheOutcome? = nil,
-        richnessLookupMs: Double? = nil,
+        richnessLookupMs: Double? = nil, priorRichnessLookupError: String? = nil,
         runContext: CaptureRunContext? = nil, observabilityRecorder: ObservabilityRecorder? = nil
     ) async -> Result<Int64, Error> {
         await Task.detached(priority: .userInitiated) {
@@ -1122,6 +1143,7 @@ public struct CaptureSheetView: View {
             let dbMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
 
             if let recorder = observabilityRecorder {
+                var rawSaveFailureAnomalies: [CaptureQualityAnomaly] = []
                 func saveRaw(_ label: String) -> Int64? {
                     if let prePersistedId = runContext?.prePersistedRawCaptureID { return prePersistedId }
                     guard let rawData = runContext?.rawPayloadData else { return nil }
@@ -1131,8 +1153,25 @@ public struct CaptureSheetView: View {
                     )
                     do { return try db.saveRawSnapshot(snap) }
                     catch {
-                        let msg = error.localizedDescription
+                        let msg = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
                         logger.notice("Diagnostic raw capture failed (\(label, privacy: .public)): \(msg, privacy: .public)")
+                        recorder.recordErrorAndRecovery(
+                            category: .database,
+                            source: "capture_sheet",
+                            code: "raw_snapshot_save_failed",
+                            message: msg,
+                            extra: [
+                                "stage": label,
+                                "page_kind": pageKind,
+                                "source_url": ObsSanitizer.sanitizeURL(sourceUrl),
+                            ]
+                        )
+                        rawSaveFailureAnomalies.append(.init(
+                            code: "raw_snapshot_save_failed",
+                            severity: "warning",
+                            message: "Diagnostic raw snapshot save failed (\(label)): \(msg)",
+                            details: ["stage": label]
+                        ))
                         return nil
                     }
                 }
@@ -1187,11 +1226,23 @@ public struct CaptureSheetView: View {
                         details: ["rejected_count": "\(resolvedMediaRejectedHostCount)"]
                     ))
                 }
-                if let richnessLookupError {
+                let effectiveRichnessLookupError = richnessLookupError?.dsNonEmpty ?? priorRichnessLookupError?.dsNonEmpty
+                if let effectiveRichnessLookupError {
+                    let sanitizedLookupErr = ObsSanitizer.sanitizeText(effectiveRichnessLookupError, maxLength: 256)
                     sharedExtraAnomalies.append(.init(
                         code: "db_richness_lookup_failed", severity: "warning",
-                        message: "Failed to read prior richness score before save: \(richnessLookupError)"
+                        message: "Failed to read prior richness score before save: \(sanitizedLookupErr)"
                     ))
+                    recorder.recordErrorAndRecovery(
+                        category: .database,
+                        source: "capture_sheet",
+                        code: "db_richness_lookup_failed",
+                        message: sanitizedLookupErr,
+                        extra: [
+                            "page_kind": pageKind,
+                            "origin": richnessLookupError != nil ? "persist_and_audit" : "auto_capture_lookup",
+                        ]
+                    )
                 }
 
                 let audit: CaptureQualityAuditResult
@@ -1209,7 +1260,7 @@ public struct CaptureSheetView: View {
                     audit = auditDraft(snapshotStatus: rawId != nil ? .failed : nil)
                     let failureExtra: [CaptureQualityAnomaly] = [.init(
                         code: "db_save_failed", severity: "error", message: "Database save failed: \(err.localizedDescription)"
-                    )] + sharedExtraAnomalies
+                    )] + sharedExtraAnomalies + rawSaveFailureAnomalies
                     anomaliesJSON = mergeAnomalies(audit, failureExtra)
                     (resolvedOutcome, resolvedErrorCode, resolvedErrorDetail, resolvedRawId, resolvedSavedLogID, resolvedTargetTable) = (
                         .incomplete, "db_save_failed", err.localizedDescription, rawId, nil, nil
@@ -1218,7 +1269,7 @@ public struct CaptureSheetView: View {
                 case .success(let savedLogId):
                     let snapStatus: RawCaptureStatus? = if case .snapshot(let s) = finalDraft { s.status } else { nil }
                     audit = auditDraft(snapshotStatus: snapStatus)
-                    anomaliesJSON = mergeAnomalies(audit, sharedExtraAnomalies)
+                    let initialAnomaliesJSON = mergeAnomalies(audit, sharedExtraAnomalies)
                     let (outcome, code, detail): (ObsCaptureOutcome, String?, String?) =
                         if resolvedMediaFailedCount > 0 || resolvedMediaRejectedHostCount > 0 {
                             (
@@ -1236,8 +1287,11 @@ public struct CaptureSheetView: View {
                             (((persistedBefore != nil && persistedBefore?.isArchivedMatch != true) || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
                         }
                     let rawId: Int64? = if isSnapshotDraft { savedLogId }
-                        else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
+                        else if outcome.isFailure || initialAnomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
+                    anomaliesJSON = rawSaveFailureAnomalies.isEmpty
+                        ? initialAnomaliesJSON
+                        : mergeAnomalies(audit, sharedExtraAnomalies + rawSaveFailureAnomalies)
                     let effectiveSavedLogID: Int64? = isSnapshotDraft ? nil : savedLogId
                     (resolvedOutcome, resolvedErrorCode, resolvedErrorDetail, resolvedRawId, resolvedSavedLogID, resolvedTargetTable) = (
                         outcome, code, detail, rawId, effectiveSavedLogID, PracticeDraftHelpers.targetTable(for: finalDraft)

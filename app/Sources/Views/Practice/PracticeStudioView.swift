@@ -251,6 +251,7 @@ public struct PracticeStudioView: View {
         return CaptureSheetView(
             draft: item.draft, databaseManager: databaseManager,
             observabilityRecorder: recorder, runContext: item.runContext,
+            priorRichnessLookupError: autoCapture.priorRichnessLookupError(for: item.id),
             prepareDraftForSaveWithOutcome: {
                 if let recorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
                 return await webController.cacheRemoteMediaWithDiagnostics($0, attachmentStore: store)
@@ -792,6 +793,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let richness: CaptureRichnessScore
         let runContext: CaptureRunContext?
         var lookupMs: Double?
+        var lookupError: String? = nil
     }
 
     private typealias RichnessLookupOutcome = (
@@ -811,6 +813,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let essayText: String?
         let mode: String
         let richnessLookupMs: Double?
+        let priorRichnessLookupError: String?
         var hasTerminalFailure: Bool
     }
 
@@ -1134,6 +1137,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             if !coord.skipIfIneligibleAfterLookup(item, lookup: lookup) {
                 var enriched = item
                 enriched.lookupMs = lookup.lookupMs
+                enriched.lookupError = lookup.error
                 coord.deliverOrEnqueue(enriched)
             }
         }
@@ -1303,6 +1307,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             } else {
                 var enriched = candidate
                 enriched.lookupMs = lookup.lookupMs
+                enriched.lookupError = lookup.error
                 if coord.isActive && !coord.isPresentingSheet {
                     coord.presentNow(enriched)
                 } else {
@@ -1312,11 +1317,15 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
+    public func priorRichnessLookupError(for sheetId: UUID) -> String? {
+        activeSheet?.id == sheetId ? activeSheet?.priorRichnessLookupError : nil
+    }
+
     private func activateSheet(
         id: UUID, draft: CaptureDraft, autoFingerprint: String?,
         outerFingerprint: String? = nil,
         richness: CaptureRichnessScore? = nil, runContext: CaptureRunContext?, mode: String,
-        richnessLookupMs: Double? = nil
+        richnessLookupMs: Double? = nil, priorRichnessLookupError: String? = nil
     ) {
         clearDismissalWatchdog()
         let score = richness ?? CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
@@ -1334,6 +1343,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             resolvedFingerprint: resolvedFp, outerFingerprint: resolvedOuter,
             autoFingerprint: autoFingerprint, essayText: essayText,
             mode: mode, richnessLookupMs: richnessLookupMs,
+            priorRichnessLookupError: priorRichnessLookupError,
             hasTerminalFailure: PracticeDraftHelpers.isTerminalParseFailure(runContext)
         )
         isPresentingSheet = true
@@ -1350,7 +1360,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             id: sheetId, draft: item.draft, autoFingerprint: item.fingerprint,
             outerFingerprint: item.outerFingerprint,
             richness: item.richness, runContext: item.runContext, mode: "auto",
-            richnessLookupMs: item.lookupMs
+            richnessLookupMs: item.lookupMs, priorRichnessLookupError: item.lookupError
         )
         onPresentDraft?(sheetId, item.draft, item.runContext)
     }
@@ -1627,7 +1637,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                 mediaMs: media?.durationMs ?? 0, mediaCachedCount: media?.cachedCount ?? 0,
                 mediaFailedCount: media?.failedCount ?? 0, mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
                 mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
-                richnessLookupMs: lookup.lookupMs,
+                richnessLookupMs: lookup.lookupMs, priorRichnessLookupError: lookup.error,
                 runContext: item.runContext, observabilityRecorder: recorder
             )
             guard !Task.isCancelled else { return }
@@ -1635,24 +1645,70 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             case .success(let sessionId):
                 let fallback: CapturedSpeakingDraft
                 if case .speaking(let s) = prepared { fallback = s } else { fallback = initialSpeaking }
-                let counts: (title: String, recorded: Int, total: Int) = await Task.detached(priority: .userInitiated) {
-                    let title = (try? db.fetchSpeakingSession(id: sessionId))?.topicTitle ?? fallback.topicTitle
-                    if let turns = try? db.fetchSpeakingTurns(sessionId: sessionId), !turns.isEmpty {
-                        return (title, turns.filter(\.hasUserAudio).count, turns.count)
-                    }
-                    return (title, fallback.recordedQuestionCount, fallback.questions.count)
+                let counts = await Task.detached(priority: .userInitiated) {
+                    Self.resolvePostSaveSpeakingCounts(
+                        db: db, sessionId: sessionId, fallback: fallback, observabilityRecorder: recorder
+                    )
                 }.value
                 guard !Task.isCancelled else { return }
                 self.recordSavedDraft(prepared, fingerprint: fp)
                 self.ackItem(item, status: "accepted")
                 self.onSpeakingAutoSaved?(counts.title, counts.recorded, counts.total, fp, media?.diagnosticMessage)
             case .failure(let error):
-                Self.logger.error("Silent speaking auto-save failed: \(error.localizedDescription, privacy: .public)")
+                let sanitizedErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                Self.logger.error("Silent speaking auto-save failed: \(sanitizedErr, privacy: .public)")
+                recorder?.recordErrorAndRecovery(
+                    category: .database,
+                    source: "speaking_auto_save",
+                    code: "speaking_auto_save_failed",
+                    message: sanitizedErr,
+                    extra: ["fingerprint": fp]
+                )
                 self.ackItem(item, status: "incomplete")
                 self.onSpeakingAutoSaveFailed?("自动保存口语录音失败：\(error.localizedDescription)")
             }
             self.advanceSpeakingSaveQueue(forKey: key)
         }
+    }
+
+    nonisolated public static func resolvePostSaveSpeakingCounts(
+        db: DatabaseManager,
+        sessionId: Int64,
+        fallback: CapturedSpeakingDraft,
+        observabilityRecorder: ObservabilityRecorder?
+    ) -> (title: String, recorded: Int, total: Int) {
+        let title: String
+        do {
+            title = try db.fetchSpeakingSession(id: sessionId)?.topicTitle ?? fallback.topicTitle
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            logger.error("Silent speaking post-save session read failed (session_id=\(sessionId)): \(detail, privacy: .public)")
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database,
+                source: "speaking_auto_save",
+                code: "post_save_session_read_failed",
+                message: detail,
+                extra: ["speaking_session_id": "\(sessionId)"]
+            )
+            title = fallback.topicTitle
+        }
+        do {
+            let turns = try db.fetchSpeakingTurns(sessionId: sessionId)
+            if !turns.isEmpty {
+                return (title, turns.filter(\.hasUserAudio).count, turns.count)
+            }
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            logger.error("Silent speaking post-save turns read failed (session_id=\(sessionId)): \(detail, privacy: .public)")
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database,
+                source: "speaking_auto_save",
+                code: "post_save_turns_read_failed",
+                message: detail,
+                extra: ["speaking_session_id": "\(sessionId)"]
+            )
+        }
+        return (title, fallback.recordedQuestionCount, fallback.questions.count)
     }
 }
 

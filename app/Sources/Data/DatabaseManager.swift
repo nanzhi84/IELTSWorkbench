@@ -886,6 +886,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     public func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+        attachmentStore.attachObservabilityRecorder(recorder)
         guard let recorder else {
             onSlowQuery = nil
             onBusyRetry = nil

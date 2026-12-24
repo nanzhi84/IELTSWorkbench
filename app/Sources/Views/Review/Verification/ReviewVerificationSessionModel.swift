@@ -564,7 +564,8 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         let db = databaseManager
         let target = request.target
         let skill = request.skill
-        let loadSpan = observabilityRecorder?.startTrace(
+        let recorder = observabilityRecorder
+        let loadSpan = recorder?.startTrace(
             name: "review_verification_load", kind: .drill,
             attributes: ["skill": skill.rawValue, "target": "\(target.targetType)#\(target.recordId)"],
             persistPerfSample: true, minPersistMs: 25.0
@@ -574,7 +575,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         loadTask = Task { @MainActor [weak self] in
             let loaded: Result<PreparedLoadPayload, Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    return .success(try Self.fetchAndPrepareSession(db: db, target: target, skill: skill))
+                    return .success(try Self.fetchAndPrepareSession(db: db, target: target, skill: skill, observabilityRecorder: recorder))
                 } catch {
                     return .failure(error)
                 }
@@ -963,7 +964,14 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             await priorTask?.value
             let result: Result<SavedSpokenTakePayload, Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    let fileData = try? Data(contentsOf: tempURL, options: .mappedIfSafe)
+                    let fileData = Self.readAudioDataForHash(
+                        at: tempURL,
+                        drillId: drillId,
+                        turnId: turnId,
+                        speakingSessionId: speakingSessionId,
+                        runId: runId,
+                        recorder: recorder
+                    )
                     let audioSHA256: String = fileData.map { data in
                         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     } ?? ""
@@ -984,12 +992,22 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                         sampleRate: sampleRate,
                         channelCount: channelCount
                     )
-                    let audioTakeId = try? db.fetchLatestSpeakingAudioTakeId(
-                        speakingTurnId: turnId > 0 ? turnId : nil,
-                        reviewDrillId: drillId,
-                        sourceKind: "drill_submitted"
+                    let audioTakeId = Self.lookupLatestAudioTakeId(
+                        db: db,
+                        turnId: turnId,
+                        drillId: drillId,
+                        recorder: recorder
                     )
-                    try? FileManager.default.removeItem(at: tempURL)
+                    do {
+                        try FileManager.default.removeItem(at: tempURL)
+                    } catch let nsError as NSError
+                        where nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileNoSuchFile.rawValue
+                    {
+                        // Already removed; no action needed.
+                    } catch {
+                        let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                        ObsLog.audioRecorder.warning("Failed removing temporary drill recording \(ObsSanitizer.sanitizeText(tempURL.path, maxLength: 256), privacy: .public): \(detail, privacy: .public)")
+                    }
                     return .success(SavedSpokenTakePayload(
                         updated: updated,
                         relPath: relPath,
@@ -1710,10 +1728,118 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         let invalidDrillErrors: [String]
     }
 
+    public nonisolated static func readAudioDataForHash(
+        at url: URL,
+        drillId: Int64,
+        turnId: Int64,
+        speakingSessionId: Int64,
+        runId: String,
+        recorder: ObservabilityRecorder?
+    ) -> Data? {
+        do {
+            return try Data(contentsOf: url, options: .mappedIfSafe)
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.audioRecorder.error(
+                "Failed reading spoken drill audio for SHA-256 (drill_id=\(drillId), turn_id=\(turnId)): \(detail, privacy: .public)"
+            )
+            recorder?.recordAudioEvent(
+                action: .loadError,
+                playSessionId: runId,
+                source: "native",
+                skill: "speaking",
+                barSurface: "spoken_drill_recorder",
+                entityType: "speaking_session",
+                entityId: speakingSessionId,
+                speakingTurnId: turnId > 0 ? turnId : nil,
+                reviewDrillId: drillId,
+                trackKind: "drill_submitted",
+                audioLocalPath: ObsSanitizer.sanitizeText(url.lastPathComponent, maxLength: 128),
+                wasPlaying: false,
+                trigger: "hash_read",
+                endReason: "audio_hash_read_failed",
+                meta: [
+                    "error_code": "audio_hash_read_failed",
+                    "message": detail,
+                ]
+            )
+            recordDrillUIError(
+                recorder: recorder,
+                code: "audio_hash_read_failed",
+                skill: "speaking",
+                detail: detail,
+                extra: [
+                    "review_drill_id": "\(drillId)",
+                    "speaking_turn_id": "\(turnId)",
+                    "speaking_session_id": "\(speakingSessionId)",
+                ]
+            )
+            return nil
+        }
+    }
+
+    public nonisolated static func lookupLatestAudioTakeId(
+        db: DatabaseManager,
+        turnId: Int64,
+        drillId: Int64,
+        recorder: ObservabilityRecorder?
+    ) -> Int64? {
+        do {
+            return try db.fetchLatestSpeakingAudioTakeId(
+                speakingTurnId: turnId > 0 ? turnId : nil,
+                reviewDrillId: drillId,
+                sourceKind: "drill_submitted"
+            )
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.drills.error(
+                "Failed fetching latest speaking audio take id (drill_id=\(drillId), turn_id=\(turnId)): \(detail, privacy: .public)"
+            )
+            recordDrillUIError(
+                recorder: recorder,
+                code: "audio_take_id_lookup_failed",
+                skill: "speaking",
+                detail: detail,
+                extra: [
+                    "review_drill_id": "\(drillId)",
+                    "speaking_turn_id": "\(turnId)",
+                ]
+            )
+            return nil
+        }
+    }
+
+    public nonisolated static func loadActiveDrillSpeakingAudioTakes(
+        db: DatabaseManager,
+        sessionId: Int64,
+        skill: String = "speaking",
+        recorder: ObservabilityRecorder?
+    ) -> [SpeakingAudioTakeRecord] {
+        do {
+            return try db.fetchSpeakingAudioTakes(
+                speakingSessionID: sessionId, sourceKind: "drill_submitted", activeOnly: true, limit: 200
+            )
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.drills.error(
+                "Failed fetching speaking audio takes for drills (session_id=\(sessionId)): \(detail, privacy: .public)"
+            )
+            recordDrillUIError(
+                recorder: recorder,
+                code: "speaking_audio_takes_load_failed",
+                skill: skill,
+                detail: detail,
+                extra: ["speaking_session_id": "\(sessionId)"]
+            )
+            return []
+        }
+    }
+
     private nonisolated static func fetchAndPrepareSession(
         db: DatabaseManager,
         target: ReviewDrillTarget,
-        skill: ReviewDrillSkill
+        skill: ReviewDrillSkill,
+        observabilityRecorder: ObservabilityRecorder? = nil
     ) throws -> PreparedLoadPayload {
         let records = try db.fetchReviewDrills(target: target)
         guard !records.isEmpty else {
@@ -1762,9 +1888,12 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             for turn in turns {
                 speakingTurnById[turn.id] = turn
             }
-            let takes = (try? db.fetchSpeakingAudioTakes(
-                speakingSessionID: target.recordId, sourceKind: "drill_submitted", activeOnly: true, limit: 200
-            )) ?? []
+            let takes = loadActiveDrillSpeakingAudioTakes(
+                db: db,
+                sessionId: target.recordId,
+                skill: skill.rawValue,
+                recorder: observabilityRecorder
+            )
             for take in takes {
                 if let did = take.review_drill_id, activeTakeIdByDrillId[did] == nil {
                     activeTakeIdByDrillId[did] = take.id

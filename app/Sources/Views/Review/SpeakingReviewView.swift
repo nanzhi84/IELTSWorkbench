@@ -401,7 +401,9 @@ struct SpeakingReviewView: View {
             let sessionTurns = await PreparedSpeakingTurn.buildSessionTurns(from: rawTurns, attachmentStore: attachmentStore)
             let review = SpeakingSessionReviewPayload.decode(from: reviewJSON)
             let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, fallbackTitle: rawTopicTitle)
-            let activeTakes = (try? db.fetchSpeakingAudioTakes(speakingSessionID: sessionId, activeOnly: true, limit: 200)) ?? []
+            let activeTakes = SpeakingReviewAudioTakeLoader.loadActiveSpeakingAudioTakes(
+                db: db, sessionId: sessionId, observabilityRecorder: recorder
+            )
             var takeIdByTrack: [SpeakingAudioTrackID: Int64] = [:]
             for take in activeTakes where take.review_drill_id == nil {
                 let kind: SpeakingAudioTrackKind = take.source_kind == "model_answer_audio" ? .modelAnswer : .userAnswer
@@ -532,4 +534,27 @@ final class SpeakingPromptMirrorStore: ObservableObject {
     }
 
     func reset() { if !heightByTurnId.isEmpty { heightByTurnId.removeAll(keepingCapacity: false) } }
+}
+
+public enum SpeakingReviewAudioTakeLoader {
+    public nonisolated static func loadActiveSpeakingAudioTakes(
+        db: DatabaseManager, sessionId: Int64, observabilityRecorder: ObservabilityRecorder?
+    ) -> [SpeakingAudioTakeRecord] {
+        do {
+            return try db.fetchSpeakingAudioTakes(speakingSessionID: sessionId, activeOnly: true, limit: 200)
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.ui.error(
+                "Speaking review failed to fetch audio takes (session_id=\(sessionId)): \(detail, privacy: .public)"
+            )
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database,
+                source: "speaking_review",
+                code: "speaking_audio_takes_load_failed",
+                message: detail,
+                extra: ["speaking_session_id": "\(sessionId)"]
+            )
+            return []
+        }
+    }
 }

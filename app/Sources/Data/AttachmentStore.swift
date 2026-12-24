@@ -126,12 +126,95 @@ public struct AttachmentStore: Sendable {
     private static var relativeVersionCache: [String: String] = [:]
     #endif
 
+    private final class RecorderBox: @unchecked Sendable {
+        private let lock = UnfairLock()
+        private weak var recorder: ObservabilityRecorder?
+        private var lastCleanupErrorNsByKey: [String: UInt64] = [:]
+        private static let cleanupThrottleIntervalNs: UInt64 = 60_000_000_000
+        private static let maxTrackedCleanupKeys = 64
+
+        func set(_ recorder: ObservabilityRecorder?) {
+            lock.withLock { self.recorder = recorder }
+        }
+
+        func get() -> ObservabilityRecorder? {
+            lock.withLock { recorder }
+        }
+
+        func shouldEmitThrottledCleanupError(forKey key: String) -> Bool {
+            let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            return lock.withLock {
+                if let last = lastCleanupErrorNsByKey[key], nowNs >= last, (nowNs - last) < Self.cleanupThrottleIntervalNs {
+                    return false
+                }
+                if lastCleanupErrorNsByKey.count >= Self.maxTrackedCleanupKeys && lastCleanupErrorNsByKey[key] == nil {
+                    lastCleanupErrorNsByKey.removeAll(keepingCapacity: true)
+                }
+                lastCleanupErrorNsByKey[key] = nowNs
+                return true
+            }
+        }
+    }
+
     public let databasePath: String
     private let baseDirectoryURL: URL
     public let attachmentsDirectoryURL: URL
     public let tempDirectoryURL: URL
     private let mediaIndexURL: URL
     private let mediaIndexLockURL: URL
+    private let recorderBox = RecorderBox()
+
+    public func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+        recorderBox.set(recorder)
+    }
+
+    private func recordAttachmentError(
+        code: String,
+        message: String,
+        path: String? = nil,
+        extra: [String: String]? = nil,
+        throttledCleanupKey: String? = nil
+    ) {
+        if let throttledCleanupKey, !recorderBox.shouldEmitThrottledCleanupError(forKey: throttledCleanupKey) {
+            return
+        }
+        guard let recorder = recorderBox.get() else { return }
+        let sanitizedMessage = ObsSanitizer.sanitizeText(message, maxLength: 256)
+        var mergedExtra = extra ?? [:]
+        if let path, !path.isEmpty {
+            mergedExtra["path"] = ObsSanitizer.sanitizeText(path, maxLength: 256)
+        }
+        recorder.recordErrorAndRecovery(
+            category: .storage,
+            source: "attachment_store",
+            code: code,
+            message: sanitizedMessage,
+            extra: mergedExtra.isEmpty ? nil : mergedExtra
+        )
+    }
+
+    private func removeTempFileWithTelemetry(_ url: URL, context: String, fileManager fm: FileManager = .default) {
+        do {
+            try fm.removeItem(at: url)
+        } catch let nsError as NSError
+            where nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileNoSuchFile.rawValue
+        {
+            return
+        } catch {
+            let sanitizedPath = ObsSanitizer.sanitizeText(url.path, maxLength: 256)
+            let sanitizedErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.attachments.warning(
+                "Failed removing temp attachment file (\(context, privacy: .public)) at \(sanitizedPath, privacy: .public): \(sanitizedErr, privacy: .public)"
+            )
+            recordAttachmentError(
+                code: "temp_cleanup_failed",
+                message: "Failed removing temp file (\(context)): \(sanitizedErr)",
+                path: url.path,
+                extra: ["context": context],
+                throttledCleanupKey: "\(context)|\(url.deletingLastPathComponent().path)"
+            )
+        }
+    }
 
     public static func defaultDirectoryURL(
         databasePath: String? = nil,
@@ -232,6 +315,7 @@ public struct AttachmentStore: Sendable {
             try fm.createDirectory(at: tempDirectoryURL, withIntermediateDirectories: true)
         } catch {
             ObsLog.attachments.error("Failed creating attachments temp directory \(tempDirectoryURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            recordAttachmentError(code: "create_dir_failed", message: error.localizedDescription, path: tempDirectoryURL.path)
             throw AttachmentStoreError.writeFailed(path: tempDirectoryURL.path, underlying: error.localizedDescription)
         }
         let cleaned = prefix.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
@@ -259,18 +343,18 @@ public struct AttachmentStore: Sendable {
         let hash = sha256HexPrefix16.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isValidHex16 = hash.count == 16 && hash.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
         guard isValidHex16 else {
-            try? fm.removeItem(at: tempFileURL)
+            removeTempFileWithTelemetry(tempFileURL, context: "commit_invalid_hash", fileManager: fm)
             throw AttachmentStoreError.invalidPath(sha256HexPrefix16)
         }
         guard byteCount > 0 else {
-            try? fm.removeItem(at: tempFileURL)
+            removeTempFileWithTelemetry(tempFileURL, context: "commit_empty_payload", fileManager: fm)
             throw AttachmentStoreError.emptyPayload
         }
         let remoteKey: String?
         do {
             remoteKey = try remoteURL.map(requireRemoteKey)
         } catch {
-            try? fm.removeItem(at: tempFileURL)
+            removeTempFileWithTelemetry(tempFileURL, context: "commit_invalid_remote_url", fileManager: fm)
             throw error
         }
         return try persistStreamedTempFile(
@@ -290,8 +374,9 @@ public struct AttachmentStore: Sendable {
         let fm = FileManager.default
         do { try fm.createDirectory(at: targetDir, withIntermediateDirectories: true) }
         catch {
-            try? fm.removeItem(at: tempFileURL)
+            removeTempFileWithTelemetry(tempFileURL, context: "streamed_create_dir_failed", fileManager: fm)
             ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            recordAttachmentError(code: "create_dir_failed", message: error.localizedDescription, path: targetDir.path)
             throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
         }
 
@@ -301,6 +386,7 @@ public struct AttachmentStore: Sendable {
                     try fm.setAttributes([.modificationDate: now], ofItemAtPath: targetURL.path)
                 } catch {
                     ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    recordAttachmentError(code: "mtime_refresh_failed", message: error.localizedDescription, path: targetURL.path)
                 }
             }
             if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath, now: now) }
@@ -309,17 +395,20 @@ public struct AttachmentStore: Sendable {
         do {
             try withMediaIndexLock(createDirectory: true) {
                 if Self.statStamp(forPath: targetURL.path)?.size == expectedSize {
-                    try? fm.removeItem(at: tempFileURL)
+                    removeTempFileWithTelemetry(tempFileURL, context: "streamed_reuse_existing", fileManager: fm)
                 } else {
-                    try Self.atomicRenameOrReplace(tempFileURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
+                    try atomicRenameOrReplace(tempFileURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
                 }
                 try touchAndRecordUnlocked()
             }
             invalidateCachedImageKeys(forAbsolutePath: targetURL.path, relativePath: relPath)
             return relPath
         } catch {
-            try? fm.removeItem(at: tempFileURL)
+            removeTempFileWithTelemetry(tempFileURL, context: "streamed_commit_failed", fileManager: fm)
             ObsLog.attachments.error("Failed committing streamed attachment \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            if !(error is AttachmentStoreError) {
+                recordAttachmentError(code: "commit_streamed_failed", message: error.localizedDescription, path: targetURL.path)
+            }
             throw (error as? AttachmentStoreError)
                 ?? AttachmentStoreError.writeFailed(path: targetURL.path, underlying: error.localizedDescription)
         }
@@ -333,7 +422,18 @@ public struct AttachmentStore: Sendable {
         var removed = 0
 
         func sweepDirectory(_ dir: URL, match: (String) -> Bool) {
-            guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+            let entries: [URL]
+            do {
+                entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)
+            } catch let nsError as NSError
+                where nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoSuchFile.rawValue
+            {
+                return
+            } catch {
+                ObsLog.attachments.warning("Failed listing temp sweep directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                recordAttachmentError(code: "dir_list_failed", message: error.localizedDescription, path: dir.path)
+                return
+            }
             for fileURL in entries {
                 let name = fileURL.lastPathComponent
                 guard match(name) else { continue }
@@ -347,6 +447,13 @@ public struct AttachmentStore: Sendable {
                     removed += 1
                 } catch {
                     ObsLog.attachments.warning("Failed removing stale temp file \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    recordAttachmentError(
+                        code: "temp_cleanup_failed",
+                        message: "Failed removing stale temp file: \(error.localizedDescription)",
+                        path: fileURL.path,
+                        extra: ["context": "sweep_stale_temp"],
+                        throttledCleanupKey: "sweep_stale_temp|\(dir.path)"
+                    )
                 }
             }
         }
@@ -379,6 +486,7 @@ public struct AttachmentStore: Sendable {
             }
         } catch {
             ObsLog.attachments.error("Failed reading source attachment \(sourceURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            recordAttachmentError(code: "source_read_failed", message: error.localizedDescription, path: sourceURL.path)
             throw AttachmentStoreError.writeFailed(path: sourceURL.path, underlying: error.localizedDescription)
         }
         guard totalBytes > 0 else { throw AttachmentStoreError.emptyPayload }
@@ -400,6 +508,7 @@ public struct AttachmentStore: Sendable {
         do { try fm.createDirectory(at: targetDir, withIntermediateDirectories: true) }
         catch {
             ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            recordAttachmentError(code: "create_dir_failed", message: error.localizedDescription, path: targetDir.path)
             throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
         }
 
@@ -409,6 +518,7 @@ public struct AttachmentStore: Sendable {
                     try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: targetURL.path)
                 } catch {
                     ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    recordAttachmentError(code: "mtime_refresh_failed", message: error.localizedDescription, path: targetURL.path)
                 }
             }
             if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath) }
@@ -430,14 +540,17 @@ public struct AttachmentStore: Sendable {
         do {
             try stageTempFile(tempURL)
             try withMediaIndexLock(createDirectory: true) {
-                try Self.moveOrReplace(tempURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
+                try moveOrReplace(tempURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
                 try touchAndRecordUnlocked()
             }
             invalidateCachedImageKeys(forAbsolutePath: targetURL.path, relativePath: relPath)
             return relPath
         } catch {
-            try? fm.removeItem(at: tempURL)
+            removeTempFileWithTelemetry(tempURL, context: "persist_payload_failed", fileManager: fm)
             ObsLog.attachments.error("Failed persisting attachment \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            if !(error is AttachmentStoreError) {
+                recordAttachmentError(code: "persist_failed", message: error.localizedDescription, path: targetURL.path)
+            }
             throw (error as? AttachmentStoreError)
                 ?? AttachmentStoreError.writeFailed(path: targetURL.path, underlying: error.localizedDescription)
         }
@@ -450,6 +563,7 @@ public struct AttachmentStore: Sendable {
                     try FileManager.default.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
                 } catch {
                     ObsLog.attachments.error("Failed creating attachments dir for lock \(attachmentsDirectoryURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    recordAttachmentError(code: "create_dir_failed", message: error.localizedDescription, path: attachmentsDirectoryURL.path)
                     throw AttachmentStoreError.writeFailed(path: attachmentsDirectoryURL.path, underlying: error.localizedDescription)
                 }
             }
@@ -461,6 +575,12 @@ public struct AttachmentStore: Sendable {
             }
             guard fd >= 0 else {
                 ObsLog.attachments.error("Failed opening media index lock \(mediaIndexLockURL.path, privacy: .public): errno=\(openErrno)")
+                recordAttachmentError(
+                    code: "media_index_lock_failed",
+                    message: "Failed opening media index lock (errno=\(openErrno): \(String(cString: strerror(openErrno))))",
+                    path: mediaIndexLockURL.path,
+                    extra: ["errno": "\(openErrno)", "lock_mode": shared ? "SH" : "EX"]
+                )
                 throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: openErrno)
             }
             defer {
@@ -473,17 +593,23 @@ public struct AttachmentStore: Sendable {
                 let flockErr = errno
                 if flockErr == EINTR { continue }
                 ObsLog.attachments.error("Failed acquiring flock(\(shared ? "SH" : "EX", privacy: .public)) on \(mediaIndexLockURL.path, privacy: .public): errno=\(flockErr)")
+                recordAttachmentError(
+                    code: "media_index_lock_failed",
+                    message: "Failed acquiring flock(\(shared ? "SH" : "EX")) (errno=\(flockErr): \(String(cString: strerror(flockErr))))",
+                    path: mediaIndexLockURL.path,
+                    extra: ["errno": "\(flockErr)", "lock_mode": shared ? "SH" : "EX"]
+                )
                 throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: flockErr)
             }
             return try body()
         }
     }
 
-    private static func atomicRenameOrReplace(
+    private func atomicRenameOrReplace(
         _ tempURL: URL, to targetURL: URL, reuseIfSizeMatches expectedSize: Int64? = nil, fileManager fm: FileManager
     ) throws {
-        if let expectedSize, statStamp(forPath: targetURL.path)?.size == expectedSize {
-            try? fm.removeItem(at: tempURL)
+        if let expectedSize, Self.statStamp(forPath: targetURL.path)?.size == expectedSize {
+            removeTempFileWithTelemetry(tempURL, context: "atomic_rename_reuse_existing", fileManager: fm)
             return
         }
         if Darwin.rename(tempURL.path, targetURL.path) == 0 { return }
@@ -494,17 +620,17 @@ public struct AttachmentStore: Sendable {
             do {
                 try fm.copyItem(at: tempURL, to: stagedURL)
                 try moveOrReplace(stagedURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
-                try? fm.removeItem(at: tempURL)
+                removeTempFileWithTelemetry(tempURL, context: "exdev_source_cleanup", fileManager: fm)
                 return
             } catch {
-                try? fm.removeItem(at: stagedURL)
+                removeTempFileWithTelemetry(stagedURL, context: "exdev_staged_cleanup", fileManager: fm)
                 throw error
             }
         }
         try moveOrReplace(tempURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
     }
 
-    private static func moveOrReplace(
+    private func moveOrReplace(
         _ tempURL: URL, to targetURL: URL, reuseIfSizeMatches expectedSize: Int64? = nil, fileManager fm: FileManager
     ) throws {
         do {
@@ -514,8 +640,8 @@ public struct AttachmentStore: Sendable {
                 || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EEXIST))
                 || fm.fileExists(atPath: targetURL.path)
         {
-            if let expectedSize, statStamp(forPath: targetURL.path)?.size == expectedSize {
-                try? fm.removeItem(at: tempURL)
+            if let expectedSize, Self.statStamp(forPath: targetURL.path)?.size == expectedSize {
+                removeTempFileWithTelemetry(tempURL, context: "move_replace_reuse_existing", fileManager: fm)
                 return
             }
             _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
@@ -619,15 +745,23 @@ public struct AttachmentStore: Sendable {
         guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return nil }
         let keys = Self.remoteURLVariants(for: urlString)
         guard !keys.isEmpty else { return nil }
-        return (try? withMediaIndexLock(shared: true) { () -> Date? in
-            guard case .loaded(let index) = loadMediaIndexUnlocked(isExclusive: false) else { return nil }
-            for key in keys {
-                if let entry = index[key], entry.lastAccessedAt > 0 {
-                    return Date(timeIntervalSince1970: TimeInterval(entry.lastAccessedAt))
+        do {
+            return try withMediaIndexLock(shared: true) { () -> Date? in
+                guard case .loaded(let index) = loadMediaIndexUnlocked(isExclusive: false) else { return nil }
+                for key in keys {
+                    if let entry = index[key], entry.lastAccessedAt > 0 {
+                        return Date(timeIntervalSince1970: TimeInterval(entry.lastAccessedAt))
+                    }
                 }
+                return nil
+            }
+        } catch {
+            ObsLog.attachments.error("cachedMediaLastAccessedAt lock failed: \(error.localizedDescription, privacy: .public)")
+            if !(error is AttachmentStoreError) {
+                recordAttachmentError(code: "media_index_lock_failed", message: error.localizedDescription, path: mediaIndexLockURL.path)
             }
             return nil
-        }) ?? nil
+        }
     }
 
     public func recordCachedMedia(remoteURL urlString: String, relativePath: String) throws {
@@ -728,6 +862,7 @@ public struct AttachmentStore: Sendable {
                     try FileManager.default.removeItem(at: mediaIndexURL)
                 } catch {
                     ObsLog.attachments.warning("Failed removing already-backed-up corrupt index \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    recordAttachmentError(code: "corrupt_index_remove_failed", message: error.localizedDescription, path: path)
                 }
             }
             return existing.backupPath
@@ -748,9 +883,20 @@ public struct AttachmentStore: Sendable {
             if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
             Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
             ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
+            recordAttachmentError(
+                code: "media_index_corrupted",
+                message: reason,
+                path: path,
+                extra: ["backup_path": ObsSanitizer.sanitizeText(backupURL.path, maxLength: 256)]
+            )
             return backupURL.path
         } catch {
             ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)) AND backup failed: \(error.localizedDescription, privacy: .public)")
+            recordAttachmentError(
+                code: "media_index_backup_failed",
+                message: "\(reason); backup failed: \(error.localizedDescription)",
+                path: path
+            )
             return nil
         }
     }
@@ -764,6 +910,7 @@ public struct AttachmentStore: Sendable {
             if err == ENOENT { return .missing }
             let reason = "stat failed with errno=\(err) (\(String(cString: strerror(err))))"
             ObsLog.attachments.error("Failed stat on media_url_index.json at \(path, privacy: .public): \(reason, privacy: .public)")
+            recordAttachmentError(code: "media_index_stat_failed", message: reason, path: path, extra: ["errno": "\(err)"])
             return .corrupted(reason: reason, backupPath: nil)
         }
         let stamp = MediaIndexStatStamp(
@@ -806,13 +953,14 @@ public struct AttachmentStore: Sendable {
         do {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
             try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
-            try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
+            try moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
             let path = mediaIndexURL.path
             if let stamp = Self.statStamp(forPath: path) { Self.storeCachedMediaIndex(index, stamp: stamp, path: path) }
             else { Self.mediaIndexCache.removeValue(forKey: path) }
         } catch {
-            try? fm.removeItem(at: tempURL)
+            removeTempFileWithTelemetry(tempURL, context: "media_index_save_failed", fileManager: fm)
             ObsLog.attachments.error("Failed saving media_url_index.json at \(mediaIndexURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            recordAttachmentError(code: "media_index_save_failed", message: error.localizedDescription, path: mediaIndexURL.path)
             throw AttachmentStoreError.writeFailed(path: mediaIndexURL.path, underlying: error.localizedDescription)
         }
     }
@@ -1046,6 +1194,7 @@ public struct AttachmentStore: Sendable {
                 continue
             } catch {
                 ObsLog.attachments.warning("Failed listing attachment directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                recordAttachmentError(code: "dir_list_failed", message: error.localizedDescription, path: dir.path)
                 continue
             }
             for fileURL in files {
@@ -1074,6 +1223,7 @@ public struct AttachmentStore: Sendable {
                             return true
                         } catch {
                             ObsLog.attachments.warning("Failed deleting orphan attachment \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                            recordAttachmentError(code: "orphan_delete_failed", message: error.localizedDescription, path: fileURL.path)
                             return false
                         }
                     }
