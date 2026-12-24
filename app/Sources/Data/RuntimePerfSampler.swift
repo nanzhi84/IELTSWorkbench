@@ -530,16 +530,23 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         (self.onHang, self.onHitch) = (onHang, onHitch)
     }
 
+    private static let fluidityQueue = DispatchQueue(
+        label: "io.github.nanzhi84.IELTSWorkbench.main-thread-fluidity",
+        qos: .utility
+    )
+
     private static func makeFluidityHandler(
         metric: String, thresholdMs: Double, logHang: Bool, recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])?
     ) -> @Sendable (Double) -> Void {
         let thresholdStr = String(format: "%.0f", max(16.0, thresholdMs))
         return { [weak recorder] elapsedMs in
             guard let recorder else { return }
-            var meta = metaProvider?() ?? [:]
-            meta["source"] = "runloop_observer"; meta["threshold_ms"] = thresholdStr
-            recorder.recordPerfSample(kind: .fluidity, metricName: metric, value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: meta)
-            if logHang { ObsLog.performance.warning("Main thread hang detected: \(String(format: "%.1f", elapsedMs), privacy: .public)ms") }
+            Self.fluidityQueue.async {
+                var meta = metaProvider?() ?? [:]
+                meta["source"] = "runloop_observer"; meta["threshold_ms"] = thresholdStr
+                recorder.recordPerfSample(kind: .fluidity, metricName: metric, value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: meta)
+                if logHang { ObsLog.performance.warning("Main thread hang detected: \(String(format: "%.1f", elapsedMs), privacy: .public)ms") }
+            }
         }
     }
 

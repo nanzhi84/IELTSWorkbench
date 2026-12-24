@@ -117,7 +117,7 @@ public actor ObservabilityRecorder {
             sessionId: sessionId, ts: eventTS, rawEventType: type.rawValue,
             entityType: entityType, entityId: entityId, durationMs: durationMs,
             metaJSON: resolvedMetaJSON, source: source, surface: surface, controlId: controlId, traceId: resolvedTraceId
-        ), recordError: false)
+        ), recordError: false, metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordClick(
@@ -166,20 +166,24 @@ public actor ObservabilityRecorder {
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
         let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        recordInputEvent(ObsInputEventDraft(
+        recordInputEventInternal(ObsInputEventDraft(
             sessionId: sessionId, ts: ts ?? "",
             source: source, surface: surface, fieldName: fieldName, action: action,
             entityType: entityType, entityId: entityId, trigger: trigger,
             contentText: contentText, previousText: previousText,
             outcome: outcome, metaJSON: resolvedMetaJSON
-        ))
+        ), metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordInputEvent(_ draft: ObsInputEventDraft) {
+        recordInputEventInternal(draft, metaAlreadyNormalized: false)
+    }
+
+    private nonisolated func recordInputEventInternal(_ draft: ObsInputEventDraft, metaAlreadyNormalized: Bool) {
         let cappedContent = ObsSanitizer.capLearningContent(draft.contentText, maxLength: ObsSanitizer.maxInputContentLength)
         let cappedPrev = draft.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
         let resolvedHash = DataDomainUtil.nonEmpty(draft.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
-        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let normalizedMeta = metaAlreadyNormalized ? draft.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         let itemBytes = cappedContent.utf8.count + (cappedPrev?.utf8.count ?? 0)
         enqueueStamped(draft, extra: {
             $0.contentText = cappedContent
@@ -223,7 +227,7 @@ public actor ObservabilityRecorder {
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
         let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        recordAudioEvent(ObsAudioEventDraft(
+        recordAudioEventInternal(ObsAudioEventDraft(
             sessionId: sessionId, ts: ts ?? "", playSessionId: playSessionId,
             source: source, skill: skill, barSurface: barSurface,
             entityType: entityType, entityId: entityId,
@@ -233,12 +237,16 @@ public actor ObservabilityRecorder {
             fromSec: fromSec, toSec: toSec, deltaSec: deltaSec,
             trackDurationSec: trackDurationSec, fromRate: fromRate, toRate: toRate,
             wasPlaying: wasPlaying, trigger: trigger, endReason: endReason, metaJSON: resolvedMetaJSON
-        ))
+        ), metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordAudioEvent(_ draft: ObsAudioEventDraft) {
+        recordAudioEventInternal(draft, metaAlreadyNormalized: false)
+    }
+
+    private nonisolated func recordAudioEventInternal(_ draft: ObsAudioEventDraft, metaAlreadyNormalized: Bool) {
         guard !DataDomainUtil.trimWS(draft.action).isEmpty else { return }
-        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let normalizedMeta = metaAlreadyNormalized ? draft.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.audioEvents.append($1) }
     }
 
@@ -252,11 +260,13 @@ public actor ObservabilityRecorder {
     }
 
     public nonisolated func recordUIEvent(_ draft: ObsUIEventDraft) {
-        recordUIEventInternal(draft, recordError: true)
+        recordUIEventInternal(draft, recordError: true, metaAlreadyNormalized: false)
     }
 
-    private nonisolated func recordUIEventInternal(_ draft: ObsUIEventDraft, recordError: Bool) {
-        let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON(draft.metaJSON, eventType: draft.eventType)
+    private nonisolated func recordUIEventInternal(_ draft: ObsUIEventDraft, recordError: Bool, metaAlreadyNormalized: Bool) {
+        let normalizedMeta = metaAlreadyNormalized
+            ? draft.metaJSON
+            : ObsCompactJSON.normalizeUIEventMetaJSON(draft.metaJSON, eventType: draft.eventType)
         if recordError && draft.eventType == ObsUIEventType.uiError.rawValue {
             var source = draft.entityType ?? "ui"
             var code = draft.entityId
@@ -282,7 +292,9 @@ public actor ObservabilityRecorder {
                 ts: draft.ts.isEmpty ? nil : draft.ts
             )
         }
-        let resolvedTraceId = Self.extractTraceId(explicit: draft.traceId, meta: nil, metaJSON: normalizedMeta)
+        let resolvedTraceId = metaAlreadyNormalized
+            ? draft.traceId
+            : Self.extractTraceId(explicit: draft.traceId, meta: nil, metaJSON: normalizedMeta)
         enqueueStamped(draft, extra: {
             $0.metaJSON = normalizedMeta
             $0.traceId = resolvedTraceId
@@ -303,6 +315,7 @@ public actor ObservabilityRecorder {
         var sanitized = draft
         sanitized.sourceUrl = ObsSanitizer.sanitizeURL(draft.sourceUrl)
         sanitized.errorDetail = ObsSanitizer.sanitizeOptionalText(draft.errorDetail, maxLength: 512)
+        sanitized.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         let isFailure = (ObsCaptureOutcome(rawValue: sanitized.outcome)?.isFailure ?? false)
             || DataDomainUtil.nonEmpty(sanitized.errorCode) != nil
         if isFailure {
@@ -323,16 +336,21 @@ public actor ObservabilityRecorder {
         meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil
     ) {
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(meta)
-        recordPerfSample(ObsPerfSampleDraft(
+        recordPerfSampleInternal(ObsPerfSampleDraft(
             sessionId: sessionId, ts: ts ?? "", sampleKind: kind,
             metricName: metricName, value: value, unit: unit,
             metaJSON: ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON) ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        ))
+        ), metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordPerfSample(_ draft: ObsPerfSampleDraft) {
+        recordPerfSampleInternal(draft, metaAlreadyNormalized: false)
+    }
+
+    private nonisolated func recordPerfSampleInternal(_ draft: ObsPerfSampleDraft, metaAlreadyNormalized: Bool) {
         guard draft.value.isFinite else { return }
-        enqueueStamped(draft) { $0.batch.perfSamples.append($1) }
+        let normalizedMeta = metaAlreadyNormalized ? draft.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.perfSamples.append($1) }
     }
 
     public nonisolated func recordPerfSamples(_ drafts: [ObsPerfSampleDraft]) {
@@ -342,6 +360,7 @@ public actor ObservabilityRecorder {
         enqueue {
             $0.batch.perfSamples.append(contentsOf: valid.map { draft in
                 var item = draft
+                item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(item.metaJSON)
                 self.stampSessionAndTS(&item, now: now)
                 return item
             })
@@ -671,7 +690,7 @@ public actor ObservabilityRecorder {
         }
         let batch = drainStagingBatch()
         guard !batch.isEmpty else { return 0 }
-        do { return try database.insertObservabilityBatch(batch) }
+        do { return try database.insertObservabilityBatch(batch, alreadyNormalized: true) }
         catch {
             let errDesc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
             ObsLog.observability.error("Synchronous termination flush failed (batch=\(batch.totalCount)): \(errDesc, privacy: .public)")
@@ -852,7 +871,7 @@ public actor ObservabilityRecorder {
                 let db = self.database
                 let flushStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let written = try await db.performAsync(qos: .utility) { manager in
-                    try manager.insertObservabilityBatch(batch)
+                    try manager.insertObservabilityBatch(batch, alreadyNormalized: true)
                 }
                 let flushEndNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let flushMs = Double(flushEndNs >= flushStartNs ? (flushEndNs - flushStartNs) : 0) / 1_000_000.0
