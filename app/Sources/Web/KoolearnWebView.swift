@@ -3467,7 +3467,7 @@ public final class KoolearnWebController: ObservableObject {
             return (lowerAbs == "about:blank" || lowerAbs == "about:srcdoc") ? .allow : .cancel
         }
         if scheme == "data" || scheme == "blob" {
-            return (!isMainFrame || !isUserInitiatedLink) ? .allow : .cancel
+            return !isMainFrame ? .allow : .cancel
         }
         guard scheme == "https" || scheme == "http" else { return .cancel }
         if isAllowedNavigationHost(url.host) { return .allow }
