@@ -42,6 +42,7 @@ class Node {
     if (child.parentNode) child.parentNode.removeChild(child);
     child.parentNode = this;
     this.childNodes.push(child);
+    recordMutation("childList", this, { addedNodes: [child], removedNodes: [] });
     return child;
   }
   removeChild(child) {
@@ -49,6 +50,7 @@ class Node {
     if (idx >= 0) {
       this.childNodes.splice(idx, 1);
       child.parentNode = null;
+      recordMutation("childList", this, { addedNodes: [], removedNodes: [child] });
     }
     return child;
   }
@@ -59,6 +61,7 @@ class Node {
       prev.parentNode = null;
       next.parentNode = this;
       this.childNodes[idx] = next;
+      recordMutation("childList", this, { addedNodes: [next], removedNodes: [prev] });
     }
     return prev;
   }
@@ -80,6 +83,73 @@ class Text extends Node {
   }
   set textContent(v) {
     this.nodeValue = String(v || "");
+    recordMutation("characterData", this, {});
+  }
+}
+
+class Comment extends Node {
+  constructor(val) {
+    super(8);
+    this.nodeValue = String(val || "");
+  }
+  get textContent() {
+    return this.nodeValue;
+  }
+}
+
+const activeMutationObservers = new Set();
+function recordMutation(type, target, extra) {
+  if (!activeMutationObservers.size) return;
+  for (const obs of Array.from(activeMutationObservers)) {
+    for (const entry of obs._targets) {
+      const opts = entry.options || {};
+      if (type === "childList" && !opts.childList) continue;
+      if (type === "characterData" && !opts.characterData) continue;
+      if (type === "attributes") {
+        if (!opts.attributes) continue;
+        if (Array.isArray(opts.attributeFilter) && !opts.attributeFilter.includes(extra.attributeName)) continue;
+      }
+      const matchesTarget = target === entry.target || (opts.subtree && entry.target.contains(target));
+      if (!matchesTarget) continue;
+      obs._records.push(Object.assign({ type, target }, extra || {}));
+      break;
+    }
+  }
+}
+
+class MutationObserverMock {
+  constructor(cb) {
+    this._cb = cb;
+    this._targets = [];
+    this._records = [];
+  }
+  observe(target, options) {
+    this._targets.push({ target, options: options || {} });
+    activeMutationObservers.add(this);
+  }
+  disconnect() {
+    this._targets = [];
+    this._records = [];
+    activeMutationObservers.delete(this);
+  }
+  takeRecords() {
+    const out = this._records.slice();
+    this._records.length = 0;
+    return out;
+  }
+}
+
+function flushMutationObservers() {
+  for (let guard = 0; guard < 20; guard += 1) {
+    let delivered = false;
+    for (const obs of Array.from(activeMutationObservers)) {
+      if (obs._records.length) {
+        const recs = obs.takeRecords();
+        delivered = true;
+        obs._cb(recs, obs);
+      }
+    }
+    if (!delivered) break;
   }
 }
 
@@ -96,13 +166,23 @@ class Element extends Node {
       this.setAttribute(k, v);
     }
     this.classList = {
-      add: (c) => this._classes.add(c),
-      remove: (c) => this._classes.delete(c),
+      add: (c) => {
+        this._classes.add(c);
+        this.attributes.class = this.className;
+        recordMutation("attributes", this, { attributeName: "class" });
+      },
+      remove: (c) => {
+        this._classes.delete(c);
+        this.attributes.class = this.className;
+        recordMutation("attributes", this, { attributeName: "class" });
+      },
       contains: (c) => this._classes.has(c),
       toggle: (c, force) => {
         const on = force === true ? true : force === false ? false : !this._classes.has(c);
         if (on) this._classes.add(c);
         else this._classes.delete(c);
+        this.attributes.class = this.className;
+        recordMutation("attributes", this, { attributeName: "class" });
         return on;
       },
     };
@@ -133,12 +213,17 @@ class Element extends Node {
         if (idx > 0) this.style[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
       }
     }
+    recordMutation("attributes", this, { attributeName: key });
   }
   getAttribute(name) {
     return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
   }
   removeAttribute(name) {
-    delete this.attributes[name];
+    const key = String(name);
+    delete this.attributes[key];
+    if (key === "class") this._classes.clear();
+    else if (key === "style") this.style = {};
+    recordMutation("attributes", this, { attributeName: key });
   }
   get textContent() {
     return this.childNodes.map((c) => c.textContent).join("");
@@ -334,6 +419,7 @@ Range.END_TO_START = 3;
 const namedNodes = new Map();
 function buildNodeFromSpec(spec) {
   if (typeof spec === "string") return new Text(spec);
+  if (spec && typeof spec === "object" && spec.comment !== undefined) return new Comment(spec.comment);
   const attrs = Object.assign({}, spec.attrs || {});
   if (spec.id) attrs.id = spec.id;
   if (spec.class) attrs.class = spec.class;
@@ -526,6 +612,7 @@ const historyObj = {
   },
 };
 
+let computedStyleCalls = 0;
 const sandbox = {
   console,
   URL,
@@ -546,6 +633,7 @@ const sandbox = {
   performance: { now: () => nowMs - 1700000000000 },
   getSelection: () => selectionObj,
   getComputedStyle: (el) => {
+    computedStyleCalls += 1;
     if (!el || el.nodeType !== 1) return { display: "block", visibility: "visible" };
     return {
       display: el.computedStyle.display || el.style.display || (BLOCK_TAGS.has(el.tagName) ? "block" : "inline"),
@@ -555,6 +643,9 @@ const sandbox = {
   addEventListener: (t, fn) => addListener(winListeners, t, fn),
   removeEventListener: (t, fn) => removeListener(winListeners, t, fn),
 };
+if (config.enableMutationObserver) {
+  sandbox.MutationObserver = MutationObserverMock;
+}
 sandbox.window = sandbox;
 sandbox.self = sandbox;
 sandbox.globalThis = sandbox;
@@ -574,14 +665,31 @@ vm.createContext(sandbox);
 vm.runInContext(bridgeCode, sandbox, { filename: "KoolearnCaptureBridge.js" });
 
 function resolveNodeRef(ref) {
+  if (ref === "HTML" || ref === "DOCUMENT_ELEMENT") return documentElement;
+  if (ref === "HEAD") return headElement;
   if (ref === "BODY") return bodyElement;
   if (typeof ref === "string" && namedNodes.has(ref)) return namedNodes.get(ref);
   if (Array.isArray(ref)) {
-    let cur = ref[0] === "BODY" ? bodyElement : namedNodes.get(ref[0]);
+    let cur =
+      ref[0] === "HTML" || ref[0] === "DOCUMENT_ELEMENT"
+        ? documentElement
+        : ref[0] === "HEAD"
+        ? headElement
+        : ref[0] === "BODY"
+        ? bodyElement
+        : namedNodes.get(ref[0]);
     for (let i = 1; i < ref.length; i += 1) cur = cur.childNodes[ref[i]];
     return cur;
   }
   throw new Error("Unknown node ref: " + JSON.stringify(ref));
+}
+
+function applyComputedStylesMap(stylesMap) {
+  if (!stylesMap || typeof stylesMap !== "object") return;
+  for (const [ref, styles] of Object.entries(stylesMap)) {
+    const target = resolveNodeRef(ref);
+    Object.assign(target.computedStyle, styles);
+  }
 }
 
 function getActiveCssHighlightTexts() {
@@ -673,6 +781,46 @@ for (const step of config.steps || []) {
   } else if (step.op === "pushState") {
     historyObj.pushState({}, "", step.url);
     if (step.body) setBodyChildren(step.body);
+  } else if (step.op === "resetComputedStyleCalls") {
+    computedStyleCalls = 0;
+  } else if (step.op === "getComputedStyleCalls") {
+    results[step.name] = {
+      calls: computedStyleCalls,
+      activeObservers: activeMutationObservers.size,
+    };
+  } else if (step.op === "setAttr") {
+    const el = resolveNodeRef(step.ref);
+    if (step.computedStyle) Object.assign(el.computedStyle, step.computedStyle);
+    applyComputedStylesMap(step.computedStyles);
+    el.setAttribute(step.attr, step.value);
+  } else if (step.op === "removeAttr") {
+    const el = resolveNodeRef(step.ref);
+    if (step.computedStyle) Object.assign(el.computedStyle, step.computedStyle);
+    applyComputedStylesMap(step.computedStyles);
+    el.removeAttribute(step.attr);
+  } else if (step.op === "toggleClass") {
+    const el = resolveNodeRef(step.ref);
+    applyComputedStylesMap(step.computedStyles);
+    el.classList.toggle(step.className, step.force);
+  } else if (step.op === "setText") {
+    const node = resolveNodeRef(step.ref);
+    applyComputedStylesMap(step.computedStyles);
+    node.textContent = step.value;
+  } else if (step.op === "appendChild") {
+    const parent = resolveNodeRef(step.parent || "BODY");
+    applyComputedStylesMap(step.computedStyles);
+    parent.appendChild(buildNodeFromSpec(step.node));
+  } else if (step.op === "removeChild") {
+    const node = resolveNodeRef(step.ref);
+    if (node && node.parentNode) node.parentNode.removeChild(node);
+  } else if (step.op === "flushMutations") {
+    flushMutationObservers();
+  } else if (step.op === "renderHighlights") {
+    results[step.name] = {
+      res: bridge.renderHighlights(),
+      cssHighlights: getActiveCssHighlightTexts(),
+      computedStyleCalls,
+    };
   }
 }
 
@@ -682,6 +830,7 @@ process.stdout.write(
     postedMessages,
     finalCssHighlights: getActiveCssHighlightTexts(),
     storage: Object.fromEntries(storageMap.entries()),
+    computedStyleCalls,
   })
 );
 """
@@ -705,6 +854,7 @@ def _run_dom_scenario(
     page_url: str = "https://liuxue.koolearn.com/ielts/read/answer/?id=4217&label=1097&source=order",
     pure_mode: bool = True,
     seed_storage: dict[str, Any] | None = None,
+    enable_mutation_observer: bool = False,
 ) -> dict[str, Any]:
     node = shutil.which("node")
     assert node is not None, "node executable is required for bridge DOM tests"
@@ -714,6 +864,7 @@ def _run_dom_scenario(
         "pureMode": pure_mode,
         "body": body,
         "steps": steps,
+        "enableMutationObserver": enable_mutation_observer,
     }
     if seed_storage is not None:
         payload["seedStorage"] = seed_storage
@@ -1145,3 +1296,380 @@ class TestSwiftWebViewHighlightContract:
         ):
             assert token in src
         assert "JSONDecoder()" not in src
+
+
+class TestNormalizedTextMapCachingAndStyleScoping:
+    @staticmethod
+    def _realistic_multi_paragraph_body() -> list[dict[str, Any]]:
+        return [
+            {"comment": "top-level template comment"},
+            {"tag": "script", "children": ["window.__ignored = true;"]},
+            {"tag": "svg", "children": [{"tag": "path"}]},
+            {"tag": "div", "attrs": {"hidden": ""}, "children": ["Hidden attribute banner"]},
+            {"tag": "div", "attrs": {"aria-hidden": "true"}, "children": ["Aria hidden icon text"]},
+            {"tag": "div", "attrs": {"data-ielts-wb-clutter": "1"}, "children": ["Clutter sidebar"]},
+            {"tag": "div", "style": {"display": "none"}, "children": ["Inline display none"]},
+            {"tag": "span", "ref": "empty_leading"},
+            {
+                "tag": "article",
+                "ref": "art",
+                "children": [
+                    {
+                        "tag": "p",
+                        "ref": "p1",
+                        "children": [
+                            "Polar bears inhabit ",
+                            {"tag": "span", "ref": "s1", "children": ["Arctic sea ice"]},
+                            " across northern regions.",
+                            {"tag": "br"},
+                            {"tag": "span", "ref": "empty_after_br"},
+                        ],
+                    },
+                    {
+                        "tag": "p",
+                        "ref": "p2",
+                        "children": [
+                            "Their ",
+                            {"tag": "span", "computedStyle": {"display": "none"}, "children": ["CSS HIDDEN"]},
+                            " ",
+                            {"tag": "span", "ref": "s2", "children": ["thick insulation"]},
+                            " conserves body heat.",
+                        ],
+                    },
+                    {
+                        "tag": "p",
+                        "ref": "p3",
+                        "children": [
+                            {
+                                "tag": "span",
+                                "computedStyle": {"visibility": "hidden"},
+                                "children": [
+                                    "Hidden prefix ",
+                                    {
+                                        "tag": "span",
+                                        "ref": "vis_child",
+                                        "computedStyle": {"visibility": "visible"},
+                                        "children": ["Visible descendant"],
+                                    },
+                                ],
+                            },
+                            " remains selectable.",
+                        ],
+                    },
+                ],
+            },
+        ]
+
+    def test_cmd_e_halves_computed_style_calls_and_skips_cheap_nodes_without_mutation_observer(self) -> None:
+        # Elements under body that legitimately require getComputedStyle:
+        # article (1), p1 (1), s1 (1), p2 (1), css-hidden span (1), s2 (1),
+        # p3 (1), vis-hidden span (1), vis_child span (1) => 9 total.
+        # Skipped without getComputedStyle: comment, script, svg (+path),
+        # hidden div, aria-hidden div, clutter div, inline display:none div,
+        # empty_leading span (prevWasSpace=true), br, empty_after_br span (prevWasSpace=true).
+        r = _run_dom_scenario(
+            body=self._realistic_multi_paragraph_body(),
+            enable_mutation_observer=False,
+            steps=[
+                {"op": "resetComputedStyleCalls"},
+                _sel(["s1", 0], 0, ["s1", 0], 14),
+                {"op": "extract", "name": "ext1"},
+                {"op": "getComputedStyleCalls", "name": "after_extract"},
+                {"op": "resetComputedStyleCalls"},
+                {"op": "cmdE", "name": "cmd_e_apply"},
+                {"op": "getComputedStyleCalls", "name": "after_cmd_e_apply"},
+                {"op": "resetComputedStyleCalls"},
+                _sel(["s1", 0], 0, ["s1", 0], 14),
+                {"op": "cmdE", "name": "cmd_e_remove"},
+                {"op": "getComputedStyleCalls", "name": "after_cmd_e_remove"},
+                _sel(["vis_child", 0], 0, ["vis_child", 0], 18),
+                {"op": "highlight", "name": "hl_vis_child"},
+                _sel(["p2", 0], 0, ["s2", 0], 16),
+                {"op": "highlight", "name": "hl_skip_css_hidden"},
+            ],
+        )["results"]
+
+        single_walk_calls = r["after_extract"]["calls"]
+        assert single_walk_calls == 9
+        # Cmd+E shares a single precomputed text map across isSelectionFullyHighlighted + apply/remove.
+        assert r["after_cmd_e_apply"]["calls"] == single_walk_calls
+        assert _texts(r["cmd_e_apply"]) == ["Arctic sea ice"]
+        assert r["after_cmd_e_remove"]["calls"] == single_walk_calls
+        assert _texts(r["cmd_e_remove"]) == []
+        # Stylesheet-hidden and visibility:visible descendant semantics remain exact.
+        assert r["hl_vis_child"]["res"]["ok"] is True
+        assert _texts(r["hl_vis_child"]) == ["Visible descendant"]
+        assert r["hl_skip_css_hidden"]["res"]["ok"] is True
+        assert all("CSS HIDDEN" not in t for t in _texts(r["hl_skip_css_hidden"]))
+
+    def test_cached_text_map_reused_across_selections_and_invalidated_on_mutations(self) -> None:
+        r = _run_dom_scenario(
+            body=self._realistic_multi_paragraph_body(),
+            enable_mutation_observer=True,
+            steps=[
+                {"op": "resetComputedStyleCalls"},
+                _sel(["s1", 0], 0, ["s1", 0], 14),
+                {"op": "extract", "name": "ext1"},
+                {"op": "getComputedStyleCalls", "name": "c_after_ext1"},
+                {"op": "resetComputedStyleCalls"},
+                _sel(["s2", 0], 0, ["s2", 0], 16),
+                {"op": "extract", "name": "ext2"},
+                {"op": "state", "name": "state1"},
+                {"op": "cmdE", "name": "cmd_e_apply"},
+                {"op": "getComputedStyleCalls", "name": "c_after_cached_ops"},
+                # Synchronous characterData mutation (without flushing observer callbacks):
+                # takeRecords() must catch it and rebuild cleanly.
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setText", "ref": ["s2", 0], "value": "dense blubber"},
+                _sel(["s2", 0], 0, ["s2", 0], 13),
+                {"op": "extract", "name": "ext_after_sync_text"},
+                {"op": "getComputedStyleCalls", "name": "c_after_sync_text"},
+                # Asynchronous childList mutation burst: one-shot observer disconnects on first flush.
+                {"op": "appendChild", "parent": "art", "node": {"tag": "p", "ref": "p4", "children": ["Migratory seals travel far."]}},
+                {"op": "flushMutations"},
+                {"op": "getComputedStyleCalls", "name": "c_after_flush"},
+                {"op": "resetComputedStyleCalls"},
+                _sel(["p4", 0], 0, ["p4", 0], 15),
+                {"op": "extract", "name": "ext_p4"},
+                {"op": "getComputedStyleCalls", "name": "c_after_p4"},
+                # Visibility attribute mutation invalidates cache cleanly.
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setAttr", "ref": "s2", "attr": "hidden", "value": ""},
+                {"op": "flushMutations"},
+                _sel(["p4", 0], 0, ["p4", 0], 15),
+                {"op": "extract", "name": "ext_after_attr"},
+                {"op": "getComputedStyleCalls", "name": "c_after_attr"},
+                # Route change via pushState invalidates cache cleanly.
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "pushState",
+                    "url": "https://liuxue.koolearn.com/ielts/read/answer/?id=9999&label=2000&source=order",
+                    "body": [_p("Fresh passage text for route two.", "p_new")],
+                },
+                _sel(["p_new", 0], 0, ["p_new", 0], 13),
+                {"op": "extract", "name": "ext_route2"},
+                {"op": "getComputedStyleCalls", "name": "c_after_route2"},
+            ],
+        )["results"]
+
+        assert r["c_after_ext1"]["calls"] == 9
+        # Repeated extract, state, and Cmd+E all reuse the cached map with zero getComputedStyle calls.
+        assert r["c_after_cached_ops"]["calls"] == 0
+        assert _texts(r["cmd_e_apply"]) == ["thick insulation"]
+        # Synchronous text change invalidated cache via takeRecords().
+        assert r["ext_after_sync_text"]["selected_text"] == "dense blubber"
+        assert r["c_after_sync_text"]["calls"] == 9
+        # One-shot observer disconnected on flush, then rebuilt cleanly on next extract (+1 for p4 => 10).
+        assert r["c_after_flush"]["activeObservers"] < r["c_after_ext1"]["activeObservers"]
+        assert r["ext_p4"]["selected_text"] == "Migratory seals"
+        assert r["c_after_p4"]["calls"] == 10
+        # Visibility attribute mutation invalidated cache; hidden s2 is now skipped (-1 => 9).
+        assert r["c_after_attr"]["calls"] == 9
+        # Route reset invalidated cache and rebuilt for new single-paragraph body (1 call).
+        assert r["ext_route2"]["selected_text"] == "Fresh passage"
+        assert r["c_after_route2"]["calls"] == 1
+
+    def test_highlight_restore_skips_duplicate_synchronous_attempt_when_body_exists(self) -> None:
+        # Seed an offscreen highlight so initial restore does not satisfy all saved highlights
+        # and proceeds into startObs(false). With the duplicate synchronous attempt() removed,
+        # initial load only traverses the DOM once (2 calls: art + p1).
+        out = _run_dom_scenario(
+            body=[
+                {
+                    "tag": "article",
+                    "ref": "art",
+                    "children": [_p("Polar bears live in the Arctic.")],
+                }
+            ],
+            enable_mutation_observer=True,
+            seed_storage={
+                "ielts_wb_hl_v1:read:4217": [
+                    {"id": "hl_offscreen", "text": "Offscreen passage highlight", "prefix": "", "suffix": ""}
+                ]
+            },
+            steps=[],
+        )
+        assert out["computedStyleCalls"] == 2
+
+    def test_cache_invalidates_on_pure_mode_root_attrs_collapsible_and_head_style_updates(self) -> None:
+        # Verifies that getNormalizedTextMap's one-shot MutationObserver observes
+        # document.documentElement without a narrow attributeFilter, so:
+        # 1) Pure Mode `.ielts-wb-pure` toggles on <html>,
+        # 2) `data-*` attribute mutations,
+        # 3) `aria-expanded` attribute mutations,
+        # 4) `<details open>` attribute mutations, and
+        # 5) `<head><style>` insertions and textContent updates
+        # all invalidate the cached text map (both synchronously via takeRecords()
+        # and asynchronously via observer flush) and preserve exact highlight/selection offsets.
+        body = [
+            {
+                "tag": "div",
+                "ref": "pure_banner",
+                "computedStyle": {"display": "none"},
+                "children": ["Pure Mode banner text"],
+            },
+            {
+                "tag": "div",
+                "ref": "data_panel",
+                "attrs": {"data-state": "closed"},
+                "computedStyle": {"display": "none"},
+                "children": ["Data panel text"],
+            },
+            {
+                "tag": "button",
+                "ref": "accordion_btn",
+                "attrs": {"aria-expanded": "false"},
+                "children": ["Toggle"],
+            },
+            {
+                "tag": "div",
+                "ref": "accordion_panel",
+                "computedStyle": {"display": "none"},
+                "children": ["Accordion body text"],
+            },
+            {
+                "tag": "details",
+                "ref": "details_el",
+                "children": [
+                    {"tag": "summary", "ref": "details_sum", "children": ["Hint"]},
+                    {
+                        "tag": "p",
+                        "ref": "details_body",
+                        "computedStyle": {"display": "none"},
+                        "children": ["Collapsible details text"],
+                    },
+                ],
+            },
+            {
+                "tag": "p",
+                "ref": "styled_para",
+                "computedStyle": {"display": "block"},
+                "children": ["Dynamic head-styled paragraph"],
+            },
+            {
+                "tag": "p",
+                "ref": "passage",
+                "children": ["Glaciers retreat rapidly in warmer decades."],
+            },
+        ]
+
+        r = _run_dom_scenario(
+            body=body,
+            pure_mode=True,
+            enable_mutation_observer=True,
+            steps=[
+                # Warm the cache and highlight a phrase in the passage.
+                {"op": "resetComputedStyleCalls"},
+                _sel(["passage", 0], 0, ["passage", 0], 16),
+                {"op": "highlight", "name": "hl_initial"},
+                {"op": "getComputedStyleCalls", "name": "c_initial"},
+                # 1) Toggle Pure Mode off on <html> (synchronously, without flushing observers):
+                # pure_banner becomes visible; cache must invalidate via takeRecords() and
+                # re-render / extract offsets accurately.
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "toggleClass",
+                    "ref": "HTML",
+                    "className": "ielts-wb-pure",
+                    "force": False,
+                    "computedStyles": {"pure_banner": {"display": "block"}},
+                },
+                _sel(["pure_banner", 0], 0, ["pure_banner", 0], 16),
+                {"op": "highlight", "name": "hl_after_pure_toggle"},
+                {"op": "getComputedStyleCalls", "name": "c_after_pure_toggle"},
+                # 2) data-* attribute mutation on data_panel (with flush):
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "data_panel",
+                    "attr": "data-state",
+                    "value": "open",
+                    "computedStyles": {"data_panel": {"display": "block"}},
+                },
+                {"op": "flushMutations"},
+                _sel(["data_panel", 0], 0, ["data_panel", 0], 15),
+                {"op": "highlight", "name": "hl_after_data_attr"},
+                {"op": "getComputedStyleCalls", "name": "c_after_data_attr"},
+                # 3) aria-expanded attribute mutation (synchronous takeRecords):
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "accordion_btn",
+                    "attr": "aria-expanded",
+                    "value": "true",
+                    "computedStyles": {"accordion_panel": {"display": "block"}},
+                },
+                _sel(["accordion_panel", 0], 0, ["accordion_panel", 0], 19),
+                {"op": "highlight", "name": "hl_after_aria_expanded"},
+                {"op": "getComputedStyleCalls", "name": "c_after_aria_expanded"},
+                # 4) <details open> attribute mutation:
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "details_el",
+                    "attr": "open",
+                    "value": "",
+                    "computedStyles": {"details_body": {"display": "block"}},
+                },
+                {"op": "flushMutations"},
+                _sel(["details_body", 0], 0, ["details_body", 0], 24),
+                {"op": "highlight", "name": "hl_after_details_open"},
+                {"op": "getComputedStyleCalls", "name": "c_after_details_open"},
+                # 5a) <head><style> insertion hiding styled_para:
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "appendChild",
+                    "parent": "HEAD",
+                    "node": {"tag": "style", "ref": "dyn_style", "children": ["#styled { display: none; }"]},
+                    "computedStyles": {"styled_para": {"display": "none"}},
+                },
+                {"op": "flushMutations"},
+                {"op": "renderHighlights", "name": "render_after_head_style_add"},
+                {"op": "getComputedStyleCalls", "name": "c_after_head_style_add"},
+                # 5b) <head><style> textContent update restoring styled_para (synchronous):
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setText",
+                    "ref": "dyn_style",
+                    "value": "#styled { display: block; }",
+                    "computedStyles": {"styled_para": {"display": "block"}},
+                },
+                _sel(["styled_para", 0], 0, ["styled_para", 0], 19),
+                {"op": "highlight", "name": "hl_after_head_style_edit"},
+                {"op": "getComputedStyleCalls", "name": "c_after_head_style_edit"},
+            ],
+        )["results"]
+
+        assert r["c_initial"]["calls"] > 0
+        assert _texts(r["hl_initial"]) == ["Glaciers retreat"]
+
+        # 1) Pure Mode toggle on <html> invalidated cache and mapped newly visible banner + kept highlight intact.
+        assert r["c_after_pure_toggle"]["calls"] > 0
+        assert r["hl_after_pure_toggle"]["res"]["ok"] is True
+        assert set(_texts(r["hl_after_pure_toggle"])) == {"Glaciers retreat", "Pure Mode banner"}
+
+        # 2) data-* mutation invalidated cache and mapped newly visible data_panel.
+        assert r["c_after_data_attr"]["calls"] > 0
+        assert r["hl_after_data_attr"]["res"]["ok"] is True
+        assert "Data panel text" in _texts(r["hl_after_data_attr"])
+
+        # 3) aria-expanded mutation invalidated cache and mapped newly visible accordion_panel.
+        assert r["c_after_aria_expanded"]["calls"] > 0
+        assert r["hl_after_aria_expanded"]["res"]["ok"] is True
+        assert "Accordion body text" in _texts(r["hl_after_aria_expanded"])
+
+        # 4) <details open> mutation invalidated cache and mapped newly visible details_body.
+        assert r["c_after_details_open"]["calls"] > 0
+        assert r["hl_after_details_open"]["res"]["ok"] is True
+        assert "Collapsible details text" in _texts(r["hl_after_details_open"])
+
+        # 5a) <head><style> insertion invalidated cache and re-resolved highlights cleanly.
+        assert r["c_after_head_style_add"]["calls"] > 0
+        assert "Glaciers retreat" in _texts(r["render_after_head_style_add"])
+
+        # 5b) <head><style> textContent update invalidated cache and mapped restored styled_para.
+        assert r["c_after_head_style_edit"]["calls"] > 0
+        assert r["hl_after_head_style_edit"]["res"]["ok"] is True
+        assert "Dynamic head-styled" in _texts(r["hl_after_head_style_edit"])
+        assert "Glaciers retreat" in _texts(r["hl_after_head_style_edit"])
+
