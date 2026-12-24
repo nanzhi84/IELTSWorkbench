@@ -1007,7 +1007,11 @@ final class SystemHardeningTests: XCTestCase {
             includingPropertiesForKeys: nil
         )
         let backups = filesInAttachDir.filter { $0.lastPathComponent.hasPrefix("media_url_index.json.corrupt.") }
-        XCTAssertFalse(backups.isEmpty, "Corrupt index read must create at least one .corrupt backup file")
+        XCTAssertEqual(
+            backups.count,
+            1,
+            "Concurrent readers encountering the same corrupt media_url_index.json must create exactly one .corrupt backup without filename race"
+        )
     }
 
     func testAttachmentStoreBatchedOrphanPrunePreservesProtectionAgeCorruptFailClosedAndCancellation() throws {

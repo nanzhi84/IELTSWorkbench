@@ -82,6 +82,7 @@ public struct AttachmentStore: Sendable {
 
     private static let mediaIndexLock = ReadWriteLock()
     private static let mediaIndexCacheLock = NSLock()
+    private static let corruptBackupLock = NSLock()
     private static let imageKeyLock = NSLock()
     private static let extensionTrimSet = CharacterSet(charactersIn: ". \t\n\r")
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
@@ -803,42 +804,44 @@ public struct AttachmentStore: Sendable {
     }
 
     private func backupCorruptMediaIndexUnlocked(stamp: MediaIndexStatStamp, isExclusive: Bool, reason: String) -> String? {
-        let path = mediaIndexURL.path
-        let existingBackup = Self.mediaIndexCacheLock.withLock { Self.backedUpCorruptStamps[path] }
-        if let existing = existingBackup, existing.stamp == stamp,
-           FileManager.default.fileExists(atPath: existing.backupPath)
-        {
-            if isExclusive {
-                do {
-                    try FileManager.default.removeItem(at: mediaIndexURL)
-                } catch {
-                    ObsLog.attachments.warning("Failed removing already-backed-up corrupt index \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        Self.corruptBackupLock.withLock {
+            let path = mediaIndexURL.path
+            let existingBackup = Self.mediaIndexCacheLock.withLock { Self.backedUpCorruptStamps[path] }
+            if let existing = existingBackup, existing.stamp == stamp,
+               FileManager.default.fileExists(atPath: existing.backupPath)
+            {
+                if isExclusive {
+                    do {
+                        try FileManager.default.removeItem(at: mediaIndexURL)
+                    } catch {
+                        ObsLog.attachments.warning("Failed removing already-backed-up corrupt index \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
                 }
+                return existing.backupPath
             }
-            return existing.backupPath
-        }
-        let ts = Int64(Date().timeIntervalSince1970)
-        var backupURL = attachmentsDirectoryURL.appendingPathComponent("media_url_index.json.corrupt.\(ts)", isDirectory: false)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: backupURL.path) {
-            let suffix = UUID().uuidString.prefix(8).lowercased()
-            backupURL = attachmentsDirectoryURL.appendingPathComponent("media_url_index.json.corrupt.\(ts).\(suffix)", isDirectory: false)
-        }
-        do {
-            if isExclusive {
-                try fm.moveItem(at: mediaIndexURL, to: backupURL)
-            } else {
-                try fm.copyItem(at: mediaIndexURL, to: backupURL)
+            let ts = Int64(Date().timeIntervalSince1970)
+            var backupURL = attachmentsDirectoryURL.appendingPathComponent("media_url_index.json.corrupt.\(ts)", isDirectory: false)
+            let fm = FileManager.default
+            if fm.fileExists(atPath: backupURL.path) {
+                let suffix = UUID().uuidString.prefix(8).lowercased()
+                backupURL = attachmentsDirectoryURL.appendingPathComponent("media_url_index.json.corrupt.\(ts).\(suffix)", isDirectory: false)
             }
-            Self.mediaIndexCacheLock.withLock {
-                if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
-                Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
+            do {
+                if isExclusive {
+                    try fm.moveItem(at: mediaIndexURL, to: backupURL)
+                } else {
+                    try fm.copyItem(at: mediaIndexURL, to: backupURL)
+                }
+                Self.mediaIndexCacheLock.withLock {
+                    if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
+                    Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
+                }
+                ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
+                return backupURL.path
+            } catch {
+                ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)) AND backup failed: \(error.localizedDescription, privacy: .public)")
+                return nil
             }
-            ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
-            return backupURL.path
-        } catch {
-            ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)) AND backup failed: \(error.localizedDescription, privacy: .public)")
-            return nil
         }
     }
 
