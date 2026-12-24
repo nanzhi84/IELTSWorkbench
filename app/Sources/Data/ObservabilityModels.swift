@@ -11,6 +11,7 @@ public enum ObsLog {
     public static let web = logger(category: "Web"), lifecycle = logger(category: "Lifecycle")
     public static let drills = logger(category: "ReviewDrills"), audioRecorder = logger(category: "LocalAudioRecorder")
     public static let trace = logger(category: "Trace"), cache = logger(category: "Cache")
+    public static let cli = logger(category: "CLI")
 
     public static func logger(category: String) -> Logger { Logger(subsystem: subsystem, category: category) }
     public static func debug(_ message: String, category: String = "General") { logger(category: category).debug("\(message, privacy: .public)") }

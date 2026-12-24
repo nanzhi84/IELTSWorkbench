@@ -121,6 +121,25 @@ private struct JSONInput {
     }
 }
 
+private struct CLIExecutionContext {
+    var subcommand: String = "<missing>"
+    var startNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    var failureRecorded: Bool = false
+
+    func elapsedMs() -> Int {
+        let endNs = DispatchTime.now().uptimeNanoseconds
+        return Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+    }
+
+    mutating func reset() {
+        subcommand = "<missing>"
+        startNs = DispatchTime.now().uptimeNanoseconds
+        failureRecorded = false
+    }
+}
+
+private var cliContext = CLIExecutionContext()
+
 private struct CLIFlags {
     private var values: [String: String] = [:]
     private var bools: Set<String> = []
@@ -905,14 +924,70 @@ private func persistCLIObsEvent(
     db: DatabaseManager, type: ObsUIEventType, entityType: String, entityId: String?,
     durationMs: Int, meta: [String: JSONVal], warningLabel: String
 ) {
-    let metaJSON = (try? cliJSONEncoder.encode(JSONVal.object(meta))).flatMap { String(data: $0, encoding: .utf8) }
+    guard !db.isReadOnly else { return }
+    let metaJSON: String?
+    do {
+        let encoded = try cliJSONEncoder.encode(JSONVal.object(meta))
+        metaJSON = String(data: encoded, encoding: .utf8)
+    } catch {
+        let safeErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+        ObsLog.cli.warning("Failed to encode \(warningLabel, privacy: .public) telemetry metadata: \(safeErr, privacy: .public)")
+        metaJSON = nil
+    }
     let event = ObsUIEventDraft(
         sessionId: "cli-\(UUID().uuidString.lowercased())", ts: ObsTimestamp.nowISO8601(),
         rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
         durationMs: max(0, durationMs), metaJSON: metaJSON
     )
     do { _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event])) }
-    catch { ObsLog.drills.warning("Failed to persist \(warningLabel, privacy: .public) telemetry event: \(error.localizedDescription, privacy: .public)") }
+    catch {
+        let safeErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+        ObsLog.cli.warning("Failed to persist \(warningLabel, privacy: .public) telemetry event: \(safeErr, privacy: .public)")
+    }
+}
+
+private func classifyCLIError(_ error: Error) -> (category: ObsErrorCategory, errorType: String) {
+    if let cliErr = error as? CLIError {
+        switch cliErr {
+        case .missingSubcommand: return (.validation, "missing_subcommand")
+        case .unknownSubcommand: return (.validation, "unknown_subcommand")
+        case .emptyInput: return (.validation, "empty_input")
+        case .invalidArgument: return (.validation, "invalid_argument")
+        case .strictAlignmentFailed: return (.validation, "strict_alignment_failed")
+        }
+    }
+    if error is DatabaseError { return (.database, String(describing: type(of: error))) }
+    if error is AttachmentStoreError { return (.storage, String(describing: type(of: error))) }
+    if error is BandCalculationError || error is DecodingError { return (.validation, String(describing: type(of: error))) }
+    return (.unknown, String(describing: type(of: error)))
+}
+
+private func logCLIFailure(
+    subcommand: String,
+    category: ObsErrorCategory,
+    errorType: String,
+    errorMessage: String,
+    durationMs: Int,
+    targetType: String? = nil,
+    recordId: Int64? = nil,
+    alignmentErrorCount: Int? = nil
+) {
+    let safeSubcommand = ObsSanitizer.sanitizeText(subcommand, maxLength: 128)
+    let safeErrorType = ObsSanitizer.sanitizeText(errorType, maxLength: 128)
+    let safeSummary = ObsSanitizer.sanitizeText(errorMessage, maxLength: 512)
+    let clampedDurationMs = max(0, durationMs)
+    if let targetType, !targetType.isEmpty {
+        let safeTargetType = ObsSanitizer.sanitizeText(targetType, maxLength: 128)
+        let recordLabel = recordId.map(String.init) ?? "none"
+        let alignmentCount = max(0, alignmentErrorCount ?? 0)
+        ObsLog.cli.error(
+            "CLI command=\(safeSubcommand, privacy: .public) failed category=\(category.rawValue, privacy: .public) error_type=\(safeErrorType, privacy: .public) target=\(safeTargetType, privacy: .public)#\(recordLabel, privacy: .public) alignment_errors=\(alignmentCount) duration_ms=\(clampedDurationMs) detail=\(safeSummary, privacy: .public)"
+        )
+    } else {
+        ObsLog.cli.error(
+            "CLI command=\(safeSubcommand, privacy: .public) failed category=\(category.rawValue, privacy: .public) error_type=\(safeErrorType, privacy: .public) duration_ms=\(clampedDurationMs) detail=\(safeSummary, privacy: .public)"
+        )
+    }
 }
 
 private func recordDrillSyncTelemetry(
@@ -943,13 +1018,39 @@ private func executeStrictDrillOp<T>(
     do {
         value = try body()
     } catch {
+        let endNs = DispatchTime.now().uptimeNanoseconds
+        let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        var alignmentErrors: [String] = []
         if strict {
-            let errs = (try? db.preflightReviewDrills(target: target, drills: drills)) ?? []
-            if !errs.isEmpty {
+            do {
+                alignmentErrors = try db.preflightReviewDrills(target: target, drills: drills)
+            } catch let preflightError {
+                let safePreflightErr = ObsSanitizer.sanitizeText(preflightError.localizedDescription, maxLength: 256)
+                ObsLog.cli.warning(
+                    "CLI \(sourceCommand, privacy: .public) preflightReviewDrills failed for \(target.targetType, privacy: .public)#\(target.recordId): \(safePreflightErr, privacy: .public)"
+                )
+            }
+            if !alignmentErrors.isEmpty {
                 let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                throw CLIError.strictAlignmentFailed(message: msg, alignmentErrors: errs, targetType: target.targetType, recordId: target.recordId)
+                logCLIFailure(
+                    subcommand: sourceCommand, category: .validation, errorType: "strict_alignment_failed",
+                    errorMessage: msg, durationMs: durationMs,
+                    targetType: target.targetType, recordId: target.recordId,
+                    alignmentErrorCount: alignmentErrors.count
+                )
+                cliContext.failureRecorded = true
+                throw CLIError.strictAlignmentFailed(message: msg, alignmentErrors: alignmentErrors, targetType: target.targetType, recordId: target.recordId)
             }
         }
+        let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        let (category, errorType) = classifyCLIError(error)
+        logCLIFailure(
+            subcommand: sourceCommand, category: category, errorType: errorType,
+            errorMessage: msg, durationMs: durationMs,
+            targetType: target.targetType, recordId: target.recordId,
+            alignmentErrorCount: alignmentErrors.count
+        )
+        cliContext.failureRecorded = true
         throw error
     }
     if let syncRes = extractSync(value) {
@@ -1486,7 +1587,13 @@ private func handleDbVerifyBackup(args: [String]) throws {
     }
     let result = try DatabaseManager.verifyBackupSnapshot(at: backupPath)
     try writeJSON(result)
-    if !result.ok { exit(1) }
+    if !result.ok {
+        let firstErr = ObsSanitizer.sanitizeText(result.errors.first ?? "backup verification failed", maxLength: 256)
+        ObsLog.cli.error(
+            "CLI command=db-verify-backup failed check ok=false errors=\(result.errors.count) missing_tables=\(result.missing_tables.count) fk_violations=\(result.foreign_key_violations) duration_ms=\(cliContext.elapsedMs()) detail=\(firstErr, privacy: .public)"
+        )
+        exit(1)
+    }
 }
 
 private func handleAgyLint(args: [String]) throws {
@@ -1494,7 +1601,13 @@ private func handleAgyLint(args: [String]) throws {
     let db = try f.openDB(readOnly: true)
     let report = try db.runAgyLint()
     try writeJSON(report)
-    if !report.ok { exit(1) }
+    if !report.ok {
+        let firstIssue = ObsSanitizer.sanitizeText(report.issues.first?.message ?? "agy-lint reported errors", maxLength: 256)
+        ObsLog.cli.error(
+            "CLI command=agy-lint failed check ok=false error_count=\(report.error_count) warning_count=\(report.warning_count) issues=\(report.issues.count) duration_ms=\(cliContext.elapsedMs()) detail=\(firstIssue, privacy: .public)"
+        )
+        exit(1)
+    }
 }
 
 private func handleDbHealth(args: [String]) throws {
@@ -1682,7 +1795,15 @@ private func handleObsCrashReports(args: [String]) throws {
     let matched: [(url: URL, modDate: Date, size: Int64)] = items.compactMap { url in
         let lower = url.lastPathComponent.lowercased()
         guard lower.hasSuffix(".ips"), lower.hasPrefix("ieltsworkbench") || lower.hasPrefix("ielts-cli") else { return nil }
-        let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
+        let rv: URLResourceValues?
+        do {
+            rv = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
+        } catch {
+            let safeFile = ObsSanitizer.sanitizeText(url.lastPathComponent, maxLength: 128)
+            let safeErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.cli.warning("CLI obs-crash-reports failed reading file attributes for \(safeFile, privacy: .public): \(safeErr, privacy: .public)")
+            rv = nil
+        }
         guard rv?.isRegularFile != false else { return nil }
         return (url, rv?.contentModificationDate ?? .distantPast, Int64(rv?.fileSize ?? 0))
     }.sorted { $0.modDate != $1.modDate ? $0.modDate > $1.modDate : $0.url.lastPathComponent > $1.url.lastPathComponent }
@@ -1710,9 +1831,11 @@ private func parseClipEditArgs(
 }
 
 private func runCLI() throws {
+    cliContext.reset()
     let args = CommandLine.arguments
     guard args.count >= 2 else { throw CLIError.missingSubcommand }
     let subcommand = args[1]
+    cliContext.subcommand = subcommand
 
     func parseFlags(_ values: Set<String> = [], bools: Set<String> = [], positional: Bool = false) throws -> CLIFlags {
         try CLIFlags.parse(args: args, subcommand: subcommand, valueFlags: values, boolFlags: bools, allowPositional: positional)
@@ -2103,7 +2226,14 @@ private func runCLI() throws {
         var clipCache: [Skill: (siblings: [(sourceTest: String, sourceUrl: String)], related: [String: String])] = [:]
         let candidates: [JSONVal] = try db.fetchLogsNeedingMaterialBackfill(skill: skillFilter).map { log in
             let entry = clipCache[log.skill] ?? {
-                let loaded = (try? db.findRelatedStudyClipSourceUrls(skill: log.skill.rawValue)) ?? []
+                let loaded: [(sourceTest: String, sourceUrl: String)]
+                do {
+                    loaded = try db.findRelatedStudyClipSourceUrls(skill: log.skill.rawValue)
+                } catch {
+                    let safeErr = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                    ObsLog.cli.warning("CLI backfill-candidates failed loading related study clips for skill=\(log.skill.rawValue, privacy: .public): \(safeErr, privacy: .public)")
+                    loaded = []
+                }
                 let rel = Dictionary(loaded.compactMap { e -> (String, String)? in
                     let k = trim(e.sourceTest).lowercased()
                     return k.isEmpty ? nil : (k, e.sourceUrl)
@@ -2543,7 +2673,28 @@ private func runCLI() throws {
     }
 }
 
-private func exitWithStderrError(_ payload: [String: JSONVal], fallback: String) -> Never {
+private func exitWithStderrError(
+    _ payload: [String: JSONVal],
+    fallback: String,
+    category: ObsErrorCategory,
+    errorType: String,
+    targetType: String? = nil,
+    recordId: Int64? = nil,
+    alignmentErrorCount: Int? = nil
+) -> Never {
+    if !cliContext.failureRecorded {
+        logCLIFailure(
+            subcommand: cliContext.subcommand,
+            category: category,
+            errorType: errorType,
+            errorMessage: fallback,
+            durationMs: cliContext.elapsedMs(),
+            targetType: targetType,
+            recordId: recordId,
+            alignmentErrorCount: alignmentErrorCount
+        )
+        cliContext.failureRecorded = true
+    }
     if var data = try? cliJSONEncoder.encode(JSONVal.object(payload)) {
         data.append(0x0A)
         try? FileHandle.standardError.write(contentsOf: data)
@@ -2556,15 +2707,20 @@ private func exitWithStderrError(_ payload: [String: JSONVal], fallback: String)
 do {
     try runCLI()
 } catch let cliErr as CLIError {
+    let (category, errorType) = classifyCLIError(cliErr)
     if case .strictAlignmentFailed(let message, let alignmentErrors, let targetType, let recordId) = cliErr {
         var payload: [String: JSONVal] = ["error": j(message), "alignment_errors": j(alignmentErrors)]
         if let targetType { payload["target_type"] = j(targetType) }
         if let recordId { payload["record_id"] = j(recordId) }
-        exitWithStderrError(payload, fallback: message)
+        exitWithStderrError(
+            payload, fallback: message, category: category, errorType: errorType,
+            targetType: targetType, recordId: recordId, alignmentErrorCount: alignmentErrors.count
+        )
     }
     let msg = cliErr.errorDescription ?? String(describing: cliErr)
-    exitWithStderrError(["error": j(msg)], fallback: msg)
+    exitWithStderrError(["error": j(msg)], fallback: msg, category: category, errorType: errorType)
 } catch {
     let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-    exitWithStderrError(["error": j(msg)], fallback: msg)
+    let (category, errorType) = classifyCLIError(error)
+    exitWithStderrError(["error": j(msg)], fallback: msg, category: category, errorType: errorType)
 }
