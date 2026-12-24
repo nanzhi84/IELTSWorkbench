@@ -44,16 +44,6 @@ public enum InlineClozeToken: Identifiable, Hashable, Sendable {
             return id
         }
     }
-
-    public var isGluedToPrevious: Bool {
-        switch self {
-        case .word(_, _, let glued),
-             .blank(_, _, _, _, let glued):
-            return glued
-        case .lineBreak:
-            return false
-        }
-    }
 }
 
 public enum InlineClozeTokenizer {

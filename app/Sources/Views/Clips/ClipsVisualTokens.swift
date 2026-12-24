@@ -66,16 +66,6 @@ enum ClipsHelpers {
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    static func errorBanner(
-        _ message: String, isBar: Bool = false,
-        onRetry: (() -> Void)? = nil, onDismiss: @escaping () -> Void
-    ) -> some View {
-        DSInlineBanner(message, icon: .warning, style: isBar ? .bar : .compact) {
-            if let onRetry { DSTextButton("重试", flushRail: .horizontal, slotHeight: DS.Font.lh20, action: onRetry) }
-            DSIconButton(.xmark, label: "关闭错误提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline, action: onDismiss)
-        }
-    }
-
     static func updating(
         _ clip: StudyClip, note: String? = nil, isMastered: Bool? = nil,
         masteredAt: String?? = nil, recallStreak: Int? = nil, lastRecalledAt: String?? = nil
