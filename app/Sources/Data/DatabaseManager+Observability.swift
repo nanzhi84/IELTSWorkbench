@@ -300,7 +300,7 @@ extension DatabaseManager {
     """
 
     @discardableResult
-    public func insertObservabilityBatch(_ batch: ObsBatch) throws -> Int {
+    public func insertObservabilityBatch(_ batch: ObsBatch, alreadyNormalized: Bool = false) throws -> Int {
         guard !batch.isEmpty else { return 0 }
         return try performObservabilityWrite { conn in
             try inTransaction(on: conn) {
@@ -320,8 +320,12 @@ extension DatabaseManager {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
-                    let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
-                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
+                    let normalizedMeta = alreadyNormalized
+                        ? $1.metaJSON
+                        : ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
+                    let resolvedTrace = alreadyNormalized
+                        ? $1.traceId
+                        : (DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id"))
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.eventType, $1.entityType,
                         $1.entityId, $1.durationMs.map(Int64.init), normalizedMeta,
@@ -338,18 +342,25 @@ extension DatabaseManager {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
-                    let cappedContent = ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
-                    let cappedPrev = $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
-                    let hash = DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
+                    let cappedContent = alreadyNormalized
+                        ? $1.contentText
+                        : ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
+                    let cappedPrev = alreadyNormalized
+                        ? $1.previousText
+                        : $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
+                    let hash = alreadyNormalized
+                        ? $1.contentHash
+                        : (DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent))
+                    let normalizedMeta = alreadyNormalized ? $1.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.source, $1.surface, $1.fieldName, $1.action,
                         $1.entityType, $1.entityId, $1.trigger, cappedContent, cappedPrev, hash,
-                        $1.outcome, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        $1.outcome, normalizedMeta
                     )
                 }
 
                 try writeBatch(
-                    batch.audioSpans.filter(\.isPersistable),
+                    alreadyNormalized ? batch.audioSpans : batch.audioSpans.filter(\.isPersistable),
                     sql: """
                     INSERT INTO obs_audio_play_spans (
                         session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
@@ -369,7 +380,7 @@ extension DatabaseManager {
                 }
 
                 try writeBatch(
-                    batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty },
+                    alreadyNormalized ? batch.audioEvents : batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty },
                     sql: """
                     INSERT INTO obs_audio_events (
                         session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
@@ -379,13 +390,14 @@ extension DatabaseManager {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = alreadyNormalized ? $1.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.playSessionId, $1.source, $1.skill, $1.barSurface,
                         $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
                         $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.action,
                         $1.fromSec, $1.toSec, $1.deltaSec, $1.trackDurationSec, $1.fromRate, $1.toRate,
                         $1.wasPlaying.map { Int64($0 ? 1 : 0) }, $1.trigger, $1.endReason,
-                        ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        normalizedMeta
                     )
                 }
 
@@ -416,28 +428,30 @@ extension DatabaseManager {
                         parse_source = COALESCE(excluded.parse_source, obs_capture_runs.parse_source);
                     """
                 ) { stmt, r in
-                    let cleanURL = ObsSanitizer.sanitizeURL(r.sourceUrl)
-                    let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                    let cleanURL = alreadyNormalized ? r.sourceUrl : ObsSanitizer.sanitizeURL(r.sourceUrl)
+                    let cleanDetail = alreadyNormalized ? r.errorDetail : ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                    let normalizedMeta = alreadyNormalized ? r.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON)
                     bindParams(
                         stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
                         r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
                         r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
                         r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
-                        ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
+                        normalizedMeta,
                         r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
                     )
                 }
 
                 try writeBatch(
-                    batch.perfSamples.filter(\.value.isFinite),
+                    alreadyNormalized ? batch.perfSamples : batch.perfSamples.filter(\.value.isFinite),
                     sql: """
                     INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
                     VALUES (?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = alreadyNormalized ? $1.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.sampleKind, $1.metricName,
-                        $1.value, $1.unit, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        $1.value, $1.unit, normalizedMeta
                     )
                 }
                 return written

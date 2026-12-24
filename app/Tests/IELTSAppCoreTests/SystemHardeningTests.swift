@@ -1,3 +1,4 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 import SQLite3
@@ -525,5 +526,276 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(prunedOrphans, 0, "Historical speaking_audio_takes must be protected from orphan pruning")
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
+    }
+
+    func testObsCompactJSONConcurrentEncodingProducesIdenticalSortedCompactJSON() {
+        struct SamplePayload: Encodable {
+            let z: String
+            let a: String
+            let m: String
+        }
+
+        let expected = #"{"a":"https://ielts.koolearn.com/a/b","m":"mid","z":"last"}"#
+        let lock = NSLock()
+        var mismatches: [String] = []
+
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            for _ in 0..<200 {
+                let dictJSON = ObsCompactJSON.encodeDictionary([
+                    "z": "last",
+                    "a": "https://ielts.koolearn.com/a/b",
+                    "m": "mid",
+                ])
+                let structJSON = ObsCompactJSON.encode(
+                    SamplePayload(z: "last", a: "https://ielts.koolearn.com/a/b", m: "mid")
+                )
+                if dictJSON != expected || structJSON != expected {
+                    lock.lock()
+                    mismatches.append("dict=\(dictJSON ?? "nil") struct=\(structJSON ?? "nil")")
+                    lock.unlock()
+                }
+            }
+        }
+
+        XCTAssertTrue(mismatches.isEmpty, "Concurrent ObsCompactJSON encoding mismatches: \(mismatches.prefix(3))")
+        XCTAssertNil(ObsCompactJSON.encodeDictionary(nil))
+        XCTAssertNil(ObsCompactJSON.encodeDictionary([:]))
+    }
+
+    func testObsQueryRuntimeTrackerShardedConcurrencyAndReset() {
+        let tracker = ObsQueryRuntimeTracker(maxSlowQueries: 16)
+        let threadCount = 8
+
+        DispatchQueue.concurrentPerform(iterations: threadCount) { threadIdx in
+            for _ in 0..<100 {
+                tracker.recordQuery(durationMs: 2.0, sql: "SELECT 1", slowThresholdMs: 100.0)
+            }
+            for slowIdx in 0..<2 {
+                tracker.recordQuery(
+                    durationMs: 120.0 + Double(threadIdx),
+                    sql: "SELECT * FROM study_clips WHERE idx=\(slowIdx)",
+                    slowThresholdMs: 100.0
+                )
+            }
+            for _ in 0..<5 {
+                tracker.recordTransaction(durationMs: 5.0, label: "fast_tx", slowThresholdMs: 100.0)
+            }
+            tracker.recordTransaction(
+                durationMs: 150.0 + Double(threadIdx),
+                label: "slow_tx_\(threadIdx)",
+                slowThresholdMs: 100.0
+            )
+            for i in 0..<10 {
+                tracker.recordPreparedStatement(hit: true)
+                if i < 2 {
+                    tracker.recordPreparedStatement(hit: false, eviction: i == 0)
+                }
+            }
+            for _ in 0..<6 {
+                tracker.recordReadCache(hit: true)
+            }
+            tracker.recordReadCache(hit: false)
+            for _ in 0..<4 {
+                tracker.recordMediaCache(hit: true)
+            }
+            tracker.recordCache(name: "custom_cache", hit: true)
+            tracker.recordCache(name: "custom_cache", hit: false, eviction: true)
+        }
+
+        let snap = tracker.snapshot()
+        XCTAssertEqual(snap.total_queries, Int64(threadCount * 102))
+        XCTAssertEqual(snap.slow_query_count, Int64(threadCount * 2))
+        XCTAssertEqual(snap.max_query_ms, 127.0)
+        XCTAssertEqual(snap.total_transactions, Int64(threadCount * 6))
+        XCTAssertEqual(snap.slow_transaction_count, Int64(threadCount))
+        XCTAssertEqual(snap.max_transaction_ms, 157.0)
+        XCTAssertEqual(snap.recent_slow_queries.count, 16)
+
+        let expectedTotalQueryMs = Double(threadCount) * (100.0 * 2.0) + (0..<threadCount).reduce(0.0) { acc, idx in
+            acc + 2.0 * (120.0 + Double(idx))
+        }
+        let expectedAvgMs = ((expectedTotalQueryMs / Double(threadCount * 102)) * 1000.0).rounded() / 1000.0
+        XCTAssertEqual(snap.avg_query_ms, expectedAvgMs)
+
+        let cachesByName = Dictionary(uniqueKeysWithValues: snap.caches.map { ($0.cache_name, $0) })
+        XCTAssertEqual(snap.caches.map(\.cache_name), ["custom_cache", "media_cache", "prepared_statement", "read_cache"])
+        XCTAssertEqual(cachesByName["prepared_statement"]?.hits, Int64(threadCount * 10))
+        XCTAssertEqual(cachesByName["prepared_statement"]?.misses, Int64(threadCount * 2))
+        XCTAssertEqual(cachesByName["prepared_statement"]?.evictions, Int64(threadCount))
+        XCTAssertEqual(cachesByName["read_cache"]?.hits, Int64(threadCount * 6))
+        XCTAssertEqual(cachesByName["read_cache"]?.misses, Int64(threadCount))
+        XCTAssertEqual(cachesByName["media_cache"]?.hits, Int64(threadCount * 4))
+        XCTAssertEqual(cachesByName["custom_cache"]?.hits, Int64(threadCount))
+        XCTAssertEqual(cachesByName["custom_cache"]?.misses, Int64(threadCount))
+        XCTAssertEqual(cachesByName["custom_cache"]?.evictions, Int64(threadCount))
+
+        tracker.reset()
+        let afterReset = tracker.snapshot()
+        XCTAssertEqual(afterReset.total_queries, 0)
+        XCTAssertEqual(afterReset.slow_query_count, 0)
+        XCTAssertEqual(afterReset.max_query_ms, 0)
+        XCTAssertEqual(afterReset.avg_query_ms, 0)
+        XCTAssertEqual(afterReset.total_transactions, 0)
+        XCTAssertEqual(afterReset.slow_transaction_count, 0)
+        XCTAssertEqual(afterReset.max_transaction_ms, 0)
+        XCTAssertTrue(afterReset.caches.isEmpty)
+        XCTAssertTrue(afterReset.recent_slow_queries.isEmpty)
+    }
+
+    func testObservabilityBatchNormalizationOnRecorderAndDirectInsert() async throws {
+        let dbURL = tempDir.appendingPathComponent("obs_norm_paths.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-rec-norm", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        recorder.recordUIEvent(
+            type: .tabSwitch,
+            entityType: "tab",
+            entityId: "review",
+            meta: [
+                "from": "dashboard",
+                "to": "review",
+                "prev_duration_ms": "1234",
+                "dwell_ms": "1234",
+                "last_tab": "dashboard",
+                "trace_id": "tr_rec_1",
+            ]
+        )
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            runId: "run-rec-1",
+            sourceUrl: "https://ielts.koolearn.com/test?token=secret123&id=42",
+            pageKind: "reading",
+            outcome: .parseError,
+            errorCode: "parse_failed",
+            errorDetail: "Contact alice@example.com for help",
+            metaJSON: " { } "
+        ))
+        recorder.recordPerfSample(ObsPerfSampleDraft(
+            sampleKind: .fluidity,
+            metricName: "custom_metric",
+            value: 12.5,
+            unit: "ms",
+            metaJSON: "{}"
+        ))
+        _ = await recorder.flushNow()
+
+        let recEvents = try db.fetchObservabilityEvents(sessionID: "sess-rec-norm")
+        XCTAssertEqual(recEvents.count, 1)
+        XCTAssertEqual(recEvents[0].trace_id, "tr_rec_1")
+        XCTAssertEqual(recEvents[0].meta_json, #"{"from":"dashboard","to":"review","trace_id":"tr_rec_1"}"#)
+
+        let recRuns = try db.fetchObservabilityRuns(sessionID: "sess-rec-norm")
+        XCTAssertEqual(recRuns.count, 1)
+        XCTAssertTrue(recRuns[0].source_url.contains("token=REDACTED"))
+        XCTAssertFalse(recRuns[0].source_url.contains("secret123"))
+        XCTAssertTrue(recRuns[0].error_detail?.contains("[REDACTED_EMAIL]") == true)
+        XCTAssertNil(recRuns[0].meta_json)
+
+        // Direct insertObservabilityBatch without alreadyNormalized must still normalize and sanitize
+        let directWritten = try db.insertObservabilityBatch(ObsBatch(
+            uiEvents: [
+                ObsUIEventDraft(
+                    sessionId: "sess-direct-norm",
+                    ts: "2026-12-24T00:00:00.000Z",
+                    rawEventType: ObsUIEventType.tabSwitch.rawValue,
+                    metaJSON: #"{"prev_duration_ms":"500","from":"clips","trace_id":"tr_direct_1"}"#
+                ),
+            ],
+            inputEvents: [
+                ObsInputEventDraft(
+                    sessionId: "sess-direct-norm",
+                    ts: "2026-12-24T00:00:01.000Z",
+                    surface: "clips",
+                    fieldName: "note",
+                    contentText: "direct input body",
+                    metaJSON: " { } "
+                ),
+            ],
+            captureRuns: [
+                ObsCaptureRunDraft(
+                    runId: "run-direct-1",
+                    sessionId: "sess-direct-norm",
+                    ts: "2026-12-24T00:00:02.000Z",
+                    sourceUrl: "https://ielts.koolearn.com/test?api_key=xyz999",
+                    pageKind: "listening",
+                    outcome: .mediaFailed,
+                    errorDetail: "Bearer secretTokenValue123",
+                    metaJSON: "   "
+                ),
+            ]
+        ))
+        XCTAssertEqual(directWritten, 3)
+
+        let directEvents = try db.fetchObservabilityEvents(sessionID: "sess-direct-norm")
+        XCTAssertEqual(directEvents.count, 1)
+        XCTAssertEqual(directEvents[0].trace_id, "tr_direct_1")
+        XCTAssertEqual(directEvents[0].meta_json, #"{"from":"clips","trace_id":"tr_direct_1"}"#)
+
+        let directInputs = try db.fetchObservabilityInputEvents(sessionID: "sess-direct-norm")
+        XCTAssertEqual(directInputs.count, 1)
+        XCTAssertEqual(directInputs[0].content_hash, ObsSanitizer.sha256Hex("direct input body"))
+        XCTAssertNil(directInputs[0].meta_json)
+
+        let directRuns = try db.fetchObservabilityRuns(sessionID: "sess-direct-norm")
+        XCTAssertEqual(directRuns.count, 1)
+        XCTAssertTrue(directRuns[0].source_url.contains("api_key=REDACTED"))
+        XCTAssertFalse(directRuns[0].source_url.contains("xyz999"))
+        XCTAssertTrue(directRuns[0].error_detail?.contains("Bearer REDACTED") == true)
+        XCTAssertNil(directRuns[0].meta_json)
+    }
+
+    func testMainThreadHangObserverDispatchesFluidityHandlerOffMainThread() throws {
+        final class MainThreadProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var calledOnMainValues: [Bool] = []
+            private var signaled = false
+            let sem = DispatchSemaphore(value: 0)
+
+            func record(isMain: Bool) {
+                lock.lock()
+                calledOnMainValues.append(isMain)
+                let shouldSignal = !signaled
+                signaled = true
+                lock.unlock()
+                if shouldSignal { sem.signal() }
+            }
+
+            func values() -> [Bool] {
+                lock.lock()
+                defer { lock.unlock() }
+                return calledOnMainValues
+            }
+        }
+
+        XCTAssertTrue(Thread.isMainThread)
+        let dbURL = tempDir.appendingPathComponent("hang_observer_off_main.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-hang-off-main", flushBatchSize: 50, flushIntervalSeconds: 60.0
+        )
+        let probe = MainThreadProbe()
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 20.0, hangThresholdMs: 40.0, hitchCooldownSeconds: 0.0, recorder: recorder
+        ) {
+            probe.record(isMain: Thread.isMainThread)
+            return ["tab": "review"]
+        }
+
+        observer.start()
+        let mainRL = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {
+            usleep(65_000)
+        }
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+        let waitResult = probe.sem.wait(timeout: .now() + 2.0)
+        observer.stop()
+
+        XCTAssertEqual(waitResult, .success, "Expected MainThreadHangObserver fluidity handler to run on background queue")
+        let vals = probe.values()
+        XCTAssertFalse(vals.isEmpty)
+        XCTAssertTrue(vals.allSatisfy { !$0 }, "metaProvider must run off the main thread, got: \(vals)")
+        XCTAssertGreaterThanOrEqual(observer.fluidityStats().hang_count, 1)
     }
 }
