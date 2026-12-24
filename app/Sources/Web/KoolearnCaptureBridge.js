@@ -636,10 +636,7 @@
       if (!byteLen || byteLen > MAX_PAYLOAD_BYTES) return null;
       const decoded = tryRun(() => {
         const bytes = isAB ? new Uint8Array(rawBody) : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
-        if (typeof TextDecoder === "function") return new TextDecoder("utf-8").decode(bytes);
-        let rawStr = "";
-        for (let i = 0; i < bytes.length; i += 1) rawStr += String.fromCharCode(bytes[i]);
-        return tryRun(() => decodeURIComponent(escape(rawStr)), rawStr);
+        return new TextDecoder("utf-8").decode(bytes);
       }, "", "net_decode_req_bytes");
       return decoded ? parseRequestBody(decoded) : null;
     }

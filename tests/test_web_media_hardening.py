@@ -378,7 +378,7 @@ for (const noisyUrl of [
   x._emitLoad();
 }
 
-// 4. Uint8Array & ArrayBuffer request bodies are decoded in XHR send
+// 4. Uint8Array & ArrayBuffer request bodies (including multibyte UTF-8) are decoded in XHR send
 const enc = new TextEncoder();
 const binPayload = enc.encode(JSON.stringify({ questionId: 4192, status: 1, content: "This is a full binary-encoded formal essay submission." }));
 const xhrBin = new win.XMLHttpRequest();
@@ -390,9 +390,21 @@ xhrBin.responseURL = "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssa
 xhrBin.send(binPayload);
 xhrBin._emitLoad();
 
+const abBytes = enc.encode(JSON.stringify({ questionId: 4193, status: 1, content: "雅思写作正式提交 — café 🌍" }));
+const abPayload = abBytes.buffer.slice(abBytes.byteOffset, abBytes.byteOffset + abBytes.byteLength);
+const xhrAb = new win.XMLHttpRequest();
+xhrAb.open("POST", "/chuguoapi/ielts/writeModelEssay/saveUserNote?fmt=ab");
+xhrAb.responseType = "json";
+xhrAb.response = { status: 0, data: true };
+xhrAb.status = 200;
+xhrAb.responseURL = "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/saveUserNote?fmt=ab";
+xhrAb.send(abPayload);
+xhrAb._emitLoad();
+
 const cached = win.__ieltsWorkbenchBridge.getCachedResponses();
 const resEntry = cached.find((e) => e.url.includes("getTestResultInfoByResultId"));
-const binEntry = cached.find((e) => e.url.includes("saveUserNote"));
+const binEntry = cached.find((e) => e.url.endsWith("saveUserNote"));
+const abEntry = cached.find((e) => e.url.includes("saveUserNote?fmt=ab"));
 const cycEntry = cached.find((e) => e.url.includes("getQuestionByCode"));
 const wordbookCached = cached.filter((e) => /userwordbook|\/dict\/|\/dictionary\//i.test(e.url));
 
@@ -402,6 +414,8 @@ process.stdout.write(JSON.stringify({
   wordbookCachedCount: wordbookCached.length,
   binReqStatus: binEntry?.request_body?.status ?? null,
   binReqContent: binEntry?.request_body?.content ?? null,
+  abReqStatus: abEntry?.request_body?.status ?? null,
+  abReqContent: abEntry?.request_body?.content ?? null,
 }));
 """
         res = _run_node_bridge_probe(probe)
@@ -410,6 +424,8 @@ process.stdout.write(JSON.stringify({
         assert res["wordbookCachedCount"] == 0, "userWordBook / dict endpoints must not enter ring buffer"
         assert res["binReqStatus"] == 1
         assert "binary-encoded formal essay" in (res["binReqContent"] or "")
+        assert res["abReqStatus"] == 1
+        assert res["abReqContent"] == "雅思写作正式提交 — café 🌍"
 
     def test_writing_tab_my_blank_html_and_speaking_my_record_burst_dedup_and_spa_auth_reemit(self) -> None:
         # 1. Writing ?tab=my with blank HTML content ("<p><br></p>") or null list must NOT trigger writing_result
