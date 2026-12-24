@@ -131,17 +131,16 @@ public final class ObsSignposter: @unchecked Sendable {
 }
 
 public enum ObsLaunchClock {
-    private final class State: @unchecked Sendable {
+    private struct State {
         var mainEntryUptimeNs: UInt64 = 0
         var processAgeAtMainMs: Double?
     }
 
-    private static let lock = UnfairLock()
-    private static let state = State()
+    private static let state = OSAllocatedUnfairLock<State>(initialState: State())
 
     @discardableResult
     public static func markMainEntryIfNeeded() -> UInt64 {
-        lock.withLock {
+        state.withLock { state in
             if state.mainEntryUptimeNs == 0 {
                 state.mainEntryUptimeNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 state.processAgeAtMainMs = RuntimePerfSampler.elapsedSinceProcessStartMs()
@@ -154,7 +153,7 @@ public enum ObsLaunchClock {
 
     public static var processAgeAtMainMs: Double? {
         _ = markMainEntryIfNeeded()
-        return lock.withLock { state.processAgeAtMainMs }
+        return state.withLock { $0.processAgeAtMainMs }
     }
 
     public static func monotonicElapsedMs(
@@ -204,9 +203,12 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         let walBytes: Int64
     }
 
-    private let stateLock = UnfairLock()
-    private var previousSample: PreviousSample?
-    private var previousDBStorageByPath: [String: PreviousDBStorage] = [:]
+    private struct State {
+        var previousSample: PreviousSample?
+        var previousDBStorageByPath: [String: PreviousDBStorage] = [:]
+    }
+
+    private let stateLock = OSAllocatedUnfairLock<State>(initialState: State())
 
     private init() {}
 
@@ -263,14 +265,14 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         let totalWakeups = pkgIdleWakeups &+ interruptWakeups
 
         let deltaState: (cpuPct: Double?, wakeupsPerSec: Double?, diskDelta: UInt64?, emitCompressed: Bool, emitThermal: Bool) =
-            stateLock.withLock {
+            stateLock.withLock { state in
                 defer {
-                    previousSample = PreviousSample(
+                    state.previousSample = PreviousSample(
                         wallNs: nowWallNs, cpuTimeNs: totalCpuNs, totalWakeups: totalWakeups,
                         diskWritesBytes: currentDiskWrites, compressedBytes: compressed, thermalState: thermalLevel
                     )
                 }
-                guard let prev = previousSample else {
+                guard let prev = state.previousSample else {
                     return (nil, nil, nil, compressed > 0, thermalLevel > 0)
                 }
                 let emitComp = compressed > 0 || compressed != prev.compressedBytes
@@ -386,9 +388,9 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         }
         let dbBytes = statBytes(databasePath)
         let walBytes = statBytes(databasePath + "-wal")
-        let (dbDelta, walDelta): (Int64?, Int64?) = stateLock.withLock {
-            defer { previousDBStorageByPath[databasePath] = PreviousDBStorage(dbBytes: dbBytes, walBytes: walBytes) }
-            guard let prev = previousDBStorageByPath[databasePath] else { return (nil, nil) }
+        let (dbDelta, walDelta): (Int64?, Int64?) = stateLock.withLock { state in
+            defer { state.previousDBStorageByPath[databasePath] = PreviousDBStorage(dbBytes: dbBytes, walBytes: walBytes) }
+            guard let prev = state.previousDBStorageByPath[databasePath] else { return (nil, nil) }
             return (dbBytes - prev.dbBytes, walBytes - prev.walBytes)
         }
         let ts = ObsTimestamp.nowISO8601()
@@ -431,9 +433,15 @@ public struct MainThreadFluidityStats: Codable, Equatable, Hashable, Sendable {
 }
 
 public final class ObsActiveSpan: @unchecked Sendable {
+    private struct State {
+        var attributes: [String: String]
+        var ended = false
+        var completed: ObsCompletedSpan?
+    }
+
     public let context: ObsTraceContext, name: String, kind: ObsSpanKind, startedAt: String, startUptimeNs: UInt64
-    private let lock = UnfairLock(), signpostHandle: ObsSignpostHandle?, metricName: String?, persistPerfSample: Bool, minPersistMs: Double
-    private var attributes: [String: String], ended = false, completed: ObsCompletedSpan?
+    private let lock: OSAllocatedUnfairLock<State>
+    private let signpostHandle: ObsSignpostHandle?, metricName: String?, persistPerfSample: Bool, minPersistMs: Double
     private weak var recorder: ObservabilityRecorder?
 
     public init(
@@ -443,12 +451,13 @@ public final class ObsActiveSpan: @unchecked Sendable {
     ) {
         (self.context, self.name, self.kind, self.startedAt, self.startUptimeNs) =
             (context, name, kind, ObsTimestamp.nowISO8601(), RuntimePerfSampler.monotonicUptimeNanoseconds())
-        (self.attributes, self.signpostHandle, self.metricName, self.persistPerfSample, self.minPersistMs, self.recorder) =
-            (attributes ?? [:], signpostHandle, metricName, persistPerfSample, max(0, minPersistMs), recorder)
+        self.lock = OSAllocatedUnfairLock(initialState: State(attributes: attributes ?? [:]))
+        (self.signpostHandle, self.metricName, self.persistPerfSample, self.minPersistMs, self.recorder) =
+            (signpostHandle, metricName, persistPerfSample, max(0, minPersistMs), recorder)
     }
 
     public func setAttribute(_ key: String, _ value: String) {
-        lock.withLock { if !ended { attributes[key] = value } }
+        lock.withLock { state in if !state.ended { state.attributes[key] = value } }
     }
 
     public func child(
@@ -462,18 +471,18 @@ public final class ObsActiveSpan: @unchecked Sendable {
     @discardableResult
     public func end(status: ObsSpanStatus = .ok, attributes extra: [String: String]? = nil) -> ObsCompletedSpan {
         let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        let result: (span: ObsCompletedSpan, firstEnd: Bool) = lock.withLock {
-            if let existing = completed { return (existing, false) }
-            ended = true
-            if let extra { for (k, v) in extra { attributes[k] = v } }
+        let result: (span: ObsCompletedSpan, firstEnd: Bool) = lock.withLock { state in
+            if let existing = state.completed { return (existing, false) }
+            state.ended = true
+            if let extra { for (k, v) in extra { state.attributes[k] = v } }
             let elapsedMs = Double(nowNs >= startUptimeNs ? (nowNs - startUptimeNs) : 0) / 1_000_000.0
-            let sanitized = ObsSanitizer.sanitizeMetaDictionary(attributes)
+            let sanitized = ObsSanitizer.sanitizeMetaDictionary(state.attributes)
             let span = ObsCompletedSpan(
                 trace_id: context.traceId, span_id: context.spanId, parent_span_id: context.parentSpanId,
                 name: name, kind: kind.rawValue, status: status.rawValue, started_at: startedAt,
                 duration_ms: elapsedMs, attributes: (sanitized?.isEmpty == false) ? sanitized : nil
             )
-            completed = span
+            state.completed = span
             return (span, true)
         }
         if result.firstEnd {
@@ -488,7 +497,7 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     public let thresholdMs: Double
     public let hitchThresholdMs: Double?
 
-    private final class ObserverHolder: @unchecked Sendable {
+    private struct ObserverState {
         var startObserver: CFRunLoopObserver?, endObserver: CFRunLoopObserver?
         var turnStartActiveNs: UInt64 = 0, isRunning = false
         var hangCount = 0, hitchCount = 0, maxTurnMs = 0.0
@@ -507,7 +516,7 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         }
     }
 
-    private let lock = UnfairLock(), holder = ObserverHolder(), hitchCooldownNs: UInt64
+    private let lock = OSAllocatedUnfairLock<ObserverState>(initialState: ObserverState()), hitchCooldownNs: UInt64
     private let onHang: @Sendable (Double) -> Void, onHitch: (@Sendable (Double) -> Void)?
 
     public init(
@@ -546,29 +555,29 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     }
 
     public func fluidityStats() -> MainThreadFluidityStats {
-        func r(_ v: Double) -> Double { (v * 1000.0).rounded() / 1000.0 }
-        return lock.withLock {
-            MainThreadFluidityStats(
-                hang_count: holder.hangCount, hitch_count: holder.hitchCount, max_turn_ms: r(holder.maxTurnMs),
-                last_hang_ms: holder.lastHangMs.map(r), last_hitch_ms: holder.lastHitchMs.map(r),
+        lock.withLock { state in
+            func r(_ v: Double) -> Double { (v * 1000.0).rounded() / 1000.0 }
+            return MainThreadFluidityStats(
+                hang_count: state.hangCount, hitch_count: state.hitchCount, max_turn_ms: r(state.maxTurnMs),
+                last_hang_ms: state.lastHangMs.map(r), last_hitch_ms: state.lastHitchMs.map(r),
                 hitch_threshold_ms: hitchThresholdMs, hang_threshold_ms: thresholdMs
             )
         }
     }
 
-    private func takeDetachBoxLocked() -> DetachBox? {
-        holder.isRunning = false; holder.turnStartActiveNs = 0
-        let s = holder.startObserver, e = holder.endObserver
-        holder.startObserver = nil; holder.endObserver = nil
+    private static func takeDetachBoxLocked(_ state: inout ObserverState) -> DetachBox? {
+        state.isRunning = false; state.turnStartActiveNs = 0
+        let s = state.startObserver, e = state.endObserver
+        state.startObserver = nil; state.endObserver = nil
         return (s != nil || e != nil) ? DetachBox(s, e) : nil
     }
 
-    deinit { lock.withLock { takeDetachBoxLocked() }?.detachOnMain() }
+    deinit { lock.withLock { Self.takeDetachBoxLocked(&$0) }?.detachOnMain() }
 
     public func start() {
-        let shouldAttach = lock.withLock { () -> Bool in
-            guard !holder.isRunning else { return false }
-            holder.isRunning = true
+        let shouldAttach = lock.withLock { state -> Bool in
+            guard !state.isRunning else { return false }
+            state.isRunning = true
             return true
         }
         guard shouldAttach else { return }
@@ -577,13 +586,13 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     }
 
     public func stop() {
-        guard let box = lock.withLock({ takeDetachBoxLocked() }) else { return }
+        guard let box = lock.withLock({ Self.takeDetachBoxLocked(&$0) }) else { return }
         if Thread.isMainThread { box.detachOnMain() }
         else { DispatchQueue.main.async { box.detachOnMain() } }
     }
 
     private func attachOnMainRunLoop() {
-        let stillRunning = lock.withLock { holder.isRunning && holder.startObserver == nil && holder.endObserver == nil }
+        let stillRunning = lock.withLock { $0.isRunning && $0.startObserver == nil && $0.endObserver == nil }
         guard stillRunning else { return }
 
         let startActivities: CFRunLoopActivity = [.entry, .afterWaiting, .beforeTimers]
@@ -599,11 +608,11 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         }
 
         let mainRL = CFRunLoopGetMain()
-        let attached = lock.withLock { () -> Bool in
-            guard holder.isRunning, let startObs, let endObs else { return false }
-            holder.startObserver = startObs
-            holder.endObserver = endObs
-            holder.turnStartActiveNs = 0
+        let attached = lock.withLockUnchecked { state -> Bool in
+            guard state.isRunning, let startObs, let endObs else { return false }
+            state.startObserver = startObs
+            state.endObserver = endObs
+            state.turnStartActiveNs = 0
             return true
         }
         if attached, let startObs, let endObs {
@@ -617,40 +626,42 @@ public final class MainThreadHangObserver: @unchecked Sendable {
 
     private func handleRunLoopActivity(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
         let nowNs = RuntimePerfSampler.activeUptimeNanoseconds()
-        var detectedHangMs: Double?
-        var detectedHitchMs: Double?
-        lock.withLock {
-            guard holder.isRunning else {
-                holder.turnStartActiveNs = 0
-                return
+        let isBeforeTimers = activity.contains(.beforeTimers)
+        let (detectedHangMs, detectedHitchMs): (Double?, Double?) = lock.withLock { state in
+            guard state.isRunning else {
+                state.turnStartActiveNs = 0
+                return (nil, nil)
             }
-            func evaluateTurnLocked() {
-                guard holder.turnStartActiveNs > 0, nowNs > holder.turnStartActiveNs else { return }
-                let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
+            var hangMs: Double?
+            var hitchMs: Double?
+            func evaluateTurnLocked(_ state: inout ObserverState) {
+                guard state.turnStartActiveNs > 0, nowNs > state.turnStartActiveNs else { return }
+                let elapsedMs = Double(nowNs - state.turnStartActiveNs) / 1_000_000.0
                 guard elapsedMs.isFinite else { return }
-                if elapsedMs > holder.maxTurnMs { holder.maxTurnMs = elapsedMs }
+                if elapsedMs > state.maxTurnMs { state.maxTurnMs = elapsedMs }
                 if elapsedMs >= thresholdMs {
-                    holder.hangCount += 1
-                    holder.lastHangMs = elapsedMs
-                    detectedHangMs = elapsedMs
+                    state.hangCount += 1
+                    state.lastHangMs = elapsedMs
+                    hangMs = elapsedMs
                 } else if let hitchMin = hitchThresholdMs, elapsedMs >= hitchMin {
-                    holder.hitchCount += 1
-                    holder.lastHitchMs = elapsedMs
-                    if hitchCooldownNs == 0 || holder.lastHitchEmitNs == 0 || (nowNs &- holder.lastHitchEmitNs) >= hitchCooldownNs {
-                        holder.lastHitchEmitNs = nowNs
-                        detectedHitchMs = elapsedMs
+                    state.hitchCount += 1
+                    state.lastHitchMs = elapsedMs
+                    if hitchCooldownNs == 0 || state.lastHitchEmitNs == 0 || (nowNs &- state.lastHitchEmitNs) >= hitchCooldownNs {
+                        state.lastHitchEmitNs = nowNs
+                        hitchMs = elapsedMs
                     }
                 }
             }
             if isEndPhase {
-                evaluateTurnLocked()
-                holder.turnStartActiveNs = 0
-            } else if activity.contains(.beforeTimers) {
-                evaluateTurnLocked()
-                holder.turnStartActiveNs = nowNs
-            } else if holder.turnStartActiveNs == 0 {
-                holder.turnStartActiveNs = nowNs
+                evaluateTurnLocked(&state)
+                state.turnStartActiveNs = 0
+            } else if isBeforeTimers {
+                evaluateTurnLocked(&state)
+                state.turnStartActiveNs = nowNs
+            } else if state.turnStartActiveNs == 0 {
+                state.turnStartActiveNs = nowNs
             }
+            return (hangMs, hitchMs)
         }
         if let hangMs = detectedHangMs {
             onHang(hangMs)
