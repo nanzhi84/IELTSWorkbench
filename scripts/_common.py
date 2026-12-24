@@ -259,7 +259,7 @@ def check_binary_freshness(
         info["reason"] = f"Cannot compare git SHA (bundle={bundle_sha}, head={head_short})."
         return info
 
-    bundle_base = bundle_sha[:-6] if bundle_sha.endswith("-dirty") else bundle_sha
+    bundle_base = bundle_sha.removesuffix("-dirty")
     matches = bool(bundle_base) and (
         head_full.startswith(bundle_base)
         or bundle_base.startswith(head_short)

@@ -222,6 +222,72 @@ final class SystemHardeningTests: XCTestCase {
             ),
             .cancel
         )
+        let dataURL = URL(string: "data:text/html,MARKER_MAINFRAME_DATA")
+        let blobURL = URL(string: "blob:https://liuxue.koolearn.com/00000000-0000-0000-0000-000000000000")
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: true,
+                isUserInitiatedLink: false
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: true,
+                isUserInitiatedLink: true
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: false,
+                isUserInitiatedLink: false
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: false,
+                isUserInitiatedLink: true
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: true,
+                isUserInitiatedLink: false
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: true,
+                isUserInitiatedLink: true
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: false,
+                isUserInitiatedLink: false
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: false,
+                isUserInitiatedLink: true
+            ),
+            .allow
+        )
     }
 
     func testAdBlockRulesContentHashIdentifierAndADR0002Compliance() throws {

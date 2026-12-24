@@ -702,28 +702,6 @@ extension DatabaseManager {
         }
     }
 
-    @discardableResult
-    public func runIncrementalVacuum(pages: Int = 64) throws -> Bool {
-        if isReadOnly { throw DatabaseError.readOnlyDatabase }
-        let clampedPages = max(1, min(pages, 4096))
-        return try performObservabilityWrite { conn in
-            let autoVacuum: Int64
-            do {
-                autoVacuum = try conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false) ?? 0
-            } catch {
-                recordNonFatalDatabaseError(
-                    code: "incremental_vacuum_probe_failed",
-                    context: "Incremental vacuum PRAGMA auto_vacuum probe failed",
-                    error: error
-                )
-                return false
-            }
-            guard autoVacuum == 2 else { return false }
-            try executeRaw("PRAGMA incremental_vacuum(\(clampedPages));", on: conn)
-            return true
-        }
-    }
-
     public func checkpointWALPassive() throws -> WALCheckpointResult {
         if isReadOnly { throw DatabaseError.readOnlyDatabase }
         let walPath = databasePath + "-wal"

@@ -1664,13 +1664,6 @@ extension DatabaseManager {
     private static let speakingRecordFilenameRegex = DataDomainUtil.rx(
         #"ieltsrecord_\d{10,}"#, [.caseInsensitive]
     )
-    private static let speakingMultiSlashRegex = DataDomainUtil.rx(#"/{2,}"#)
-    private static let speakingHtmlIdRegex = DataDomainUtil.rx(
-        #"/ielts/speak/([^/?#]+?)(?:\.(?:html\.json|html|json))$"#, [.caseInsensitive]
-    )
-    private static let speakingFingerprintEntityRegex = DataDomainUtil.rx(
-        #"^[^:]+:speaking:(?:q|part23):([^:]+)(?::\d{4}-\d{2}-\d{2})?$"#, [.caseInsensitive]
-    )
 
     internal static func canonicalSpeakingAudioMatchKey(_ raw: String) -> String {
         guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return "" }
@@ -1715,16 +1708,6 @@ extension DatabaseManager {
             }
         }
         return validId(DataDomainUtil.firstCapture(htmlRegex, in: lowerPath))
-    }
-
-    private static func extractSpeakingEntityId(fingerprint: String, sourceUrl: String) -> String? {
-        if let hit = DataDomainUtil.nonEmpty(DataDomainUtil.firstCapture(speakingFingerprintEntityRegex, in: fingerprint.trimmed)) {
-            return hit.lowercased()
-        }
-        return extractURLEntityId(
-            from: sourceUrl, pathTokens: ["/speak"], queryKeys: ["id", "questionId", "question_id", "parentLabelId"],
-            nonEntity: ["answer", "result", "list", "index", "practice", "part2", "part3", "part23"], htmlRegex: speakingHtmlIdRegex
-        )
     }
 
     public static func canonicalWritingComparisonText(_ raw: String) -> String {
