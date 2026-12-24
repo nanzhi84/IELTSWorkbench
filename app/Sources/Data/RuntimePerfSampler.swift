@@ -488,37 +488,57 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     public let thresholdMs: Double
     public let hitchThresholdMs: Double?
 
+    private static let willStartLiveScrollNotification = Notification.Name("NSScrollViewWillStartLiveScrollNotification")
+    private static let didEndLiveScrollNotification = Notification.Name("NSScrollViewDidEndLiveScrollNotification")
+    private static let eventTrackingRunLoopMode = "NSEventTrackingRunLoopMode"
+
     private final class ObserverHolder: @unchecked Sendable {
         var startObserver: CFRunLoopObserver?, endObserver: CFRunLoopObserver?
+        var scrollStartObserver: NSObjectProtocol?, scrollEndObserver: NSObjectProtocol?
         var turnStartActiveNs: UInt64 = 0, isRunning = false
+        var activeLiveScrollCount = 0, turnSawLiveScroll = false
         var hangCount = 0, hitchCount = 0, maxTurnMs = 0.0
         var lastHangMs: Double?, lastHitchMs: Double?, lastHitchEmitNs: UInt64 = 0
     }
 
     private final class DetachBox: @unchecked Sendable {
         let startObserver: CFRunLoopObserver?, endObserver: CFRunLoopObserver?
-        init(_ start: CFRunLoopObserver?, _ end: CFRunLoopObserver?) { (startObserver, endObserver) = (start, end) }
+        let scrollStartObserver: NSObjectProtocol?, scrollEndObserver: NSObjectProtocol?
+        init(
+            _ start: CFRunLoopObserver?, _ end: CFRunLoopObserver?,
+            _ scrollStart: NSObjectProtocol?, _ scrollEnd: NSObjectProtocol?
+        ) {
+            (startObserver, endObserver, scrollStartObserver, scrollEndObserver) = (start, end, scrollStart, scrollEnd)
+        }
         func detachOnMain() {
             let mainRL = CFRunLoopGetMain()
             for obs in [startObserver, endObserver].compactMap({ $0 }) {
                 CFRunLoopRemoveObserver(mainRL, obs, .commonModes)
                 CFRunLoopObserverInvalidate(obs)
             }
+            let center = NotificationCenter.default
+            for token in [scrollStartObserver, scrollEndObserver].compactMap({ $0 }) {
+                center.removeObserver(token)
+            }
         }
     }
 
     private let lock = UnfairLock(), holder = ObserverHolder(), hitchCooldownNs: UInt64
-    private let onHang: @Sendable (Double) -> Void, onHitch: (@Sendable (Double) -> Void)?
+    private let onHang: @Sendable (Double) -> Void
+    private let onHitch: (@Sendable (Double) -> Void)?
+    private let onScrollHitch: (@Sendable (Double) -> Void)?
 
     public init(
         thresholdMs: Double = 250.0, hitchThresholdMs: Double?, hitchCooldownSeconds: TimeInterval = 1.0,
-        onHang: @escaping @Sendable (Double) -> Void, onHitch: (@Sendable (Double) -> Void)? = nil
+        onHang: @escaping @Sendable (Double) -> Void,
+        onHitch: (@Sendable (Double) -> Void)? = nil,
+        onScrollHitch: (@Sendable (Double) -> Void)? = nil
     ) {
         let resolvedHang = max(16.0, thresholdMs)
         self.thresholdMs = resolvedHang
         self.hitchThresholdMs = hitchThresholdMs.flatMap { $0.isFinite ? max(16.0, $0) : nil }.flatMap { $0 < resolvedHang ? $0 : nil }
         self.hitchCooldownNs = UInt64(max(0, hitchCooldownSeconds) * 1_000_000_000.0)
-        (self.onHang, self.onHitch) = (onHang, onHitch)
+        (self.onHang, self.onHitch, self.onScrollHitch) = (onHang, onHitch, onScrollHitch)
     }
 
     private static func makeFluidityHandler(
@@ -534,6 +554,18 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         }
     }
 
+    private static func makeScrollHitchHandler(
+        recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])?
+    ) -> @Sendable (Double) -> Void {
+        return { [weak recorder] elapsedMs in
+            guard let recorder else { return }
+            let meta = metaProvider?() ?? [:]
+            let rawView = meta["view"] ?? meta["screen"] ?? meta["tab"] ?? "scroll_view"
+            let sanitizedView = ObsSanitizer.sanitizeText(rawView, maxLength: 64)
+            recorder.recordScrollHitch(view: sanitizedView.isEmpty ? "scroll_view" : sanitizedView, durationMs: elapsedMs)
+        }
+    }
+
     public convenience init(
         hitchThresholdMs: Double = 32.0, hangThresholdMs: Double = 250.0, hitchCooldownSeconds: TimeInterval = 1.0,
         recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])? = nil
@@ -541,7 +573,8 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         self.init(
             thresholdMs: hangThresholdMs, hitchThresholdMs: hitchThresholdMs, hitchCooldownSeconds: hitchCooldownSeconds,
             onHang: Self.makeFluidityHandler(metric: ObsPerfMetricName.hangMs, thresholdMs: hangThresholdMs, logHang: true, recorder: recorder, metaProvider: metaProvider),
-            onHitch: Self.makeFluidityHandler(metric: ObsPerfMetricName.hitchMs, thresholdMs: hitchThresholdMs, logHang: false, recorder: recorder, metaProvider: metaProvider)
+            onHitch: Self.makeFluidityHandler(metric: ObsPerfMetricName.hitchMs, thresholdMs: hitchThresholdMs, logHang: false, recorder: recorder, metaProvider: metaProvider),
+            onScrollHitch: Self.makeScrollHitchHandler(recorder: recorder, metaProvider: metaProvider)
         )
     }
 
@@ -558,9 +591,12 @@ public final class MainThreadHangObserver: @unchecked Sendable {
 
     private func takeDetachBoxLocked() -> DetachBox? {
         holder.isRunning = false; holder.turnStartActiveNs = 0
+        holder.activeLiveScrollCount = 0; holder.turnSawLiveScroll = false
         let s = holder.startObserver, e = holder.endObserver
+        let ss = holder.scrollStartObserver, se = holder.scrollEndObserver
         holder.startObserver = nil; holder.endObserver = nil
-        return (s != nil || e != nil) ? DetachBox(s, e) : nil
+        holder.scrollStartObserver = nil; holder.scrollEndObserver = nil
+        return (s != nil || e != nil || ss != nil || se != nil) ? DetachBox(s, e, ss, se) : nil
     }
 
     deinit { lock.withLock { takeDetachBoxLocked() }?.detachOnMain() }
@@ -582,6 +618,18 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         else { DispatchQueue.main.async { box.detachOnMain() } }
     }
 
+    private func handleLiveScrollChange(started: Bool) {
+        lock.withLock {
+            guard holder.isRunning else { return }
+            if started {
+                holder.activeLiveScrollCount += 1
+                holder.turnSawLiveScroll = true
+            } else {
+                holder.activeLiveScrollCount = max(0, holder.activeLiveScrollCount - 1)
+            }
+        }
+    }
+
     private func attachOnMainRunLoop() {
         let stillRunning = lock.withLock { holder.isRunning && holder.startObserver == nil && holder.endObserver == nil }
         guard stillRunning else { return }
@@ -598,12 +646,24 @@ public final class MainThreadHangObserver: @unchecked Sendable {
             self?.handleRunLoopActivity(activity, isEndPhase: true)
         }
 
+        let center = NotificationCenter.default
+        let scrollStartObs = center.addObserver(forName: Self.willStartLiveScrollNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.handleLiveScrollChange(started: true)
+        }
+        let scrollEndObs = center.addObserver(forName: Self.didEndLiveScrollNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.handleLiveScrollChange(started: false)
+        }
+
         let mainRL = CFRunLoopGetMain()
         let attached = lock.withLock { () -> Bool in
             guard holder.isRunning, let startObs, let endObs else { return false }
             holder.startObserver = startObs
             holder.endObserver = endObs
+            holder.scrollStartObserver = scrollStartObs
+            holder.scrollEndObserver = scrollEndObs
             holder.turnStartActiveNs = 0
+            holder.activeLiveScrollCount = 0
+            holder.turnSawLiveScroll = false
             return true
         }
         if attached, let startObs, let endObs {
@@ -612,18 +672,25 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         } else {
             if let startObs { CFRunLoopObserverInvalidate(startObs) }
             if let endObs { CFRunLoopObserverInvalidate(endObs) }
+            center.removeObserver(scrollStartObs)
+            center.removeObserver(scrollEndObs)
         }
     }
 
     private func handleRunLoopActivity(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
         let nowNs = RuntimePerfSampler.activeUptimeNanoseconds()
+        let isTrackingMode = (CFRunLoopCopyCurrentMode(CFRunLoopGetMain())?.rawValue as String?) == Self.eventTrackingRunLoopMode
         var detectedHangMs: Double?
         var detectedHitchMs: Double?
+        var detectedScrollHitch = false
         lock.withLock {
             guard holder.isRunning else {
                 holder.turnStartActiveNs = 0
+                holder.turnSawLiveScroll = false
                 return
             }
+            let isScrollingNow = holder.activeLiveScrollCount > 0 || isTrackingMode
+            if isScrollingNow { holder.turnSawLiveScroll = true }
             func evaluateTurnLocked() {
                 guard holder.turnStartActiveNs > 0, nowNs > holder.turnStartActiveNs else { return }
                 let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
@@ -639,23 +706,31 @@ public final class MainThreadHangObserver: @unchecked Sendable {
                     if hitchCooldownNs == 0 || holder.lastHitchEmitNs == 0 || (nowNs &- holder.lastHitchEmitNs) >= hitchCooldownNs {
                         holder.lastHitchEmitNs = nowNs
                         detectedHitchMs = elapsedMs
+                        detectedScrollHitch = holder.turnSawLiveScroll || isScrollingNow
                     }
                 }
             }
             if isEndPhase {
                 evaluateTurnLocked()
                 holder.turnStartActiveNs = 0
+                holder.turnSawLiveScroll = holder.activeLiveScrollCount > 0
             } else if activity.contains(.beforeTimers) {
                 evaluateTurnLocked()
                 holder.turnStartActiveNs = nowNs
+                holder.turnSawLiveScroll = isScrollingNow
             } else if holder.turnStartActiveNs == 0 {
                 holder.turnStartActiveNs = nowNs
+                holder.turnSawLiveScroll = isScrollingNow
             }
         }
         if let hangMs = detectedHangMs {
             onHang(hangMs)
         } else if let hitchMs = detectedHitchMs {
-            onHitch?(hitchMs)
+            if detectedScrollHitch, let onScrollHitch {
+                onScrollHitch(hitchMs)
+            } else {
+                onHitch?(hitchMs)
+            }
         }
     }
 }

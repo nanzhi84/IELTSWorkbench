@@ -528,6 +528,9 @@ class TestHangObserverDiagnosticsAndExpandedContracts:
             "CFRunLoopRemoveObserver",
             "ObsPerfMetricName.hangMs",
             "activeUptimeNanoseconds()",
+            "NSScrollViewWillStartLiveScrollNotification",
+            "NSScrollViewDidEndLiveScrollNotification",
+            "recordScrollHitch",
         ):
             assert token in hang_body, f"MainThreadHangObserver missing {token}"
         forbidden_timers = re.compile(
@@ -782,6 +785,75 @@ struct HitchAndHangProbe {{
         assert float(metrics["hitch_ms"]["value"]) >= 25.0
         assert float(metrics["hang_ms"]["value"]) >= 80.0
         assert json.loads(metrics["hitch_ms"]["meta_json"])["tab"] == "clips"
+
+    def test_scroll_hitch_emits_scroll_hitch_ms_while_non_scroll_emits_hitch_ms(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "scroll_hitch_observer.db"
+        init_db(db_path, timeout=15.0)
+        swift_code = f"""
+import CoreFoundation
+import Foundation
+import IELTSData
+
+@main
+struct ScrollHitchProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-scroll-hitch", flushBatchSize: 50, flushIntervalSeconds: 60.0
+        )
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 25.0, hangThresholdMs: 250.0, hitchCooldownSeconds: 0.0, recorder: recorder
+        ) {{
+            ["tab": "clips"]
+        }}
+        observer.start()
+        let mainRL = CFRunLoopGetMain()
+        let center = NotificationCenter.default
+
+        // 1. Hitch during active live-scroll emits scroll_hitch_ms
+        center.post(name: Notification.Name("NSScrollViewWillStartLiveScrollNotification"), object: nil)
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
+            usleep(40_000)
+        }}
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.12, false)
+        center.post(name: Notification.Name("NSScrollViewDidEndLiveScrollNotification"), object: nil)
+
+        // 2. Hitch outside live-scroll emits hitch_ms
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
+            usleep(40_000)
+        }}
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.12, false)
+        observer.stop()
+
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "scroll_hitch_probe",
+            swift_code,
+            modules=("IELTSData",),
+            frameworks=("CoreFoundation",),
+            parse_as_library=True,
+            run_timeout=20.0,
+        )
+        assert stdout.strip() == "OK"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            metrics = {
+                r["metric_name"]: r
+                for r in conn.execute(
+                    "SELECT sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE metric_name IN ('scroll_hitch_ms', 'hitch_ms');"
+                ).fetchall()
+            }
+        assert "scroll_hitch_ms" in metrics and "hitch_ms" in metrics
+        assert float(metrics["scroll_hitch_ms"]["value"]) >= 25.0
+        assert float(metrics["hitch_ms"]["value"]) >= 25.0
+        assert json.loads(metrics["scroll_hitch_ms"]["meta_json"])["view"] == "clips"
 
     def test_data_observability_module_isolation_and_zero_koolearn_leak(self) -> None:
         obs_data_files = (

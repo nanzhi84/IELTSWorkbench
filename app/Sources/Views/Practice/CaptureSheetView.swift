@@ -1244,6 +1244,15 @@ public struct CaptureSheetView: View {
                     )
                 }
 
+                recorder.recordCaptureStage(
+                    stage: .dbCommit,
+                    durationMs: dbMs,
+                    runId: runContext?.runId,
+                    pageKind: pageKind,
+                    attemptGroupId: runContext?.attemptGroupID,
+                    trace: runContext?.traceContext,
+                    extra: ["outcome": resolvedOutcome.rawValue]
+                )
                 recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
                     draft: finalDraft, fingerprint: fp, runContext: runContext, outcome: resolvedOutcome,
                     sourceUrlOverride: sourceUrl, pageKindOverride: pageKind, mediaMs: resolvedMediaMs, dbMs: dbMs,

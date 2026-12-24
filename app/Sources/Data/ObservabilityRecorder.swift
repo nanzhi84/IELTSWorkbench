@@ -389,17 +389,33 @@ public actor ObservabilityRecorder {
         let isHumanScaleSession = Self.humanScaleSessionSpanNames.contains(span.name)
         let isSlowOrFailed = (!isHumanScaleSession && span.duration_ms >= Self.slowOperationThresholdMs)
             || span.status != ObsSpanStatus.ok.rawValue
+        let isMilestone = isHumanScaleSession
+            || (span.attributes?["milestone"].map { !$0.isEmpty && $0 != "0" && $0.lowercased() != "false" } ?? false)
         stagingLock.withLock {
             Self.appendRing(&staging.recentSpans, span, cap: Self.maxRecentSpans)
             if isSlowOrFailed { Self.appendRing(&staging.recentSlowOperations, span, cap: Self.maxRecentSlowOperations) }
         }
-        guard persistPerfSample, !isHumanScaleSession, span.duration_ms.isFinite, span.duration_ms >= max(0, minPersistMs) else { return }
-        let kind = ObsSpanKind(rawValue: span.kind) ?? .custom
         var meta = span.attributes ?? [:]
         meta["trace_id"] = span.trace_id; meta["span_id"] = span.span_id
         if let parentId = span.parent_span_id, !parentId.isEmpty { meta["parent_span_id"] = parentId }
         meta["span_name"] = span.name; meta["span_kind"] = span.kind
         if span.status != ObsSpanStatus.ok.rawValue { meta["status"] = span.status }
+        if isSlowOrFailed || isMilestone {
+            var eventMeta = meta
+            eventMeta["outcome"] = span.status
+            let roundedMs = span.duration_ms.isFinite ? Int(max(0, span.duration_ms).rounded()) : nil
+            recordUIEvent(
+                type: .spanEvent,
+                entityType: span.kind,
+                entityId: span.name,
+                durationMs: roundedMs,
+                meta: eventMeta,
+                ts: span.started_at,
+                traceId: span.trace_id
+            )
+        }
+        guard persistPerfSample, !isHumanScaleSession, span.duration_ms.isFinite, span.duration_ms >= max(0, minPersistMs) else { return }
+        let kind = ObsSpanKind(rawValue: span.kind) ?? .custom
         recordPerfSample(kind: kind.defaultPerfSampleKind, metricName: metricName ?? ObsPerfMetricName.spanDurationMs,
                          value: span.duration_ms, unit: "ms", meta: meta, ts: span.started_at)
     }
@@ -571,6 +587,15 @@ public actor ObservabilityRecorder {
         }
     }
 
+    public nonisolated func recordTransactionSample(
+        operation: String, durationMs: Double, trace: ObsTraceContext? = nil
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let rounded = Self.roundMs(durationMs)
+        let meta = ObsCompactJSON.mergingMeta(["op": ObsSanitizer.sanitizeText(operation, maxLength: 160)], trace: trace)
+        recordPerfSample(kind: .database, metricName: ObsPerfMetricName.dbTransactionMs, value: rounded, unit: "ms", meta: meta)
+    }
+
     public nonisolated func recordSlowQuerySample(
         operation: String, durationMs: Double, trace: ObsTraceContext? = nil
     ) {
@@ -621,6 +646,14 @@ public actor ObservabilityRecorder {
         recordPerfSample(kind: .disk, metricName: "db_wal_bytes", value: Double(result.wal_bytes_after), unit: "bytes")
     }
 
+    private static let selfHealthMetricNames: Set<String> = [
+        ObsPerfMetricName.obsDroppedOverflow,
+        ObsPerfMetricName.obsFailedFlush,
+        ObsPerfMetricName.obsBackpressureCount,
+        ObsPerfMetricName.obsFlushMs,
+        ObsPerfMetricName.obsQueueDepth,
+    ]
+
     public func recordSelfHealthIfNeeded() {
         let (curOverflow, curBackpressure) = stagingLock.withLock { (staging.droppedOverflowCount, staging.backpressureEventsCount) }
         let dOver = max(0, curOverflow - lastReportedDroppedOverflow)
@@ -630,6 +663,8 @@ public actor ObservabilityRecorder {
         guard dOver > 0 || dFail > 0 || dBack > 0 || slowFlush != nil else { return }
         let now = ObsTimestamp.nowISO8601()
         stagingLock.withLock {
+            let currentDepth = staging.batch.totalCount
+            let peakDepth = max(currentDepth, staging.peakBufferedCount)
             func upsert(_ metric: String, delta: Int, key: String, total: Int) {
                 var combined = Double(delta)
                 if let idx = staging.batch.perfSamples.firstIndex(where: { $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == metric }) {
@@ -648,6 +683,15 @@ public actor ObservabilityRecorder {
                 pendingSlowFlushMs = nil
                 staging.batch.perfSamples.append(ObsPerfSampleDraft(sessionId: sessionId, ts: now, sampleKind: .stability, metricName: ObsPerfMetricName.obsFlushMs, value: flushMs, unit: "ms"))
             }
+            if let idx = staging.batch.perfSamples.firstIndex(where: { $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == ObsPerfMetricName.obsQueueDepth }) {
+                staging.batch.perfSamples.remove(at: idx)
+            }
+            let reportedDepth = currentDepth > 0 ? currentDepth : peakDepth
+            staging.batch.perfSamples.append(ObsPerfSampleDraft(
+                sessionId: sessionId, ts: now, sampleKind: .stability, metricName: ObsPerfMetricName.obsQueueDepth,
+                value: Double(reportedDepth), unit: "count",
+                metaJSON: ObsCompactJSON.encodeDictionary(["current": "\(currentDepth)", "peak": "\(peakDepth)"])
+            ))
             enforceBufferCapLocked()
         }
     }
@@ -740,7 +784,20 @@ public actor ObservabilityRecorder {
             items.removeFirst(drop)
             overflow -= drop
         }
-        trim(&staging.batch.perfSamples)
+        if overflow > 0 && !staging.batch.perfSamples.isEmpty {
+            var kept: [ObsPerfSampleDraft] = []
+            kept.reserveCapacity(staging.batch.perfSamples.count)
+            for sample in staging.batch.perfSamples {
+                let isSelfHealth = sample.sampleKind == ObsPerfSampleKind.stability.rawValue
+                    && Self.selfHealthMetricNames.contains(sample.metricName)
+                if overflow > 0 && !isSelfHealth {
+                    overflow -= 1
+                    continue
+                }
+                kept.append(sample)
+            }
+            staging.batch.perfSamples = kept
+        }
         trim(&staging.batch.uiEvents)
         trim(&staging.batch.audioSpans)
         trim(&staging.batch.audioEvents)
@@ -750,6 +807,7 @@ public actor ObservabilityRecorder {
             staging.recomputeStagedInputBytes()
         }
         trim(&staging.batch.captureRuns)
+        trim(&staging.batch.perfSamples)
     }
 
     private nonisolated func drainStagingBatch() -> ObsBatch {

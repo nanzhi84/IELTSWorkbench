@@ -841,6 +841,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private var maxQueryMsValue: Double = 0
     private var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
     private var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+    private var transactionCallback: (@Sendable (_ elapsedMs: Double, _ label: String) -> Void)?
 
     public var onSlowQuery: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)? {
         get { runtimeMetricsLock.withLock { slowQueryCallback } }
@@ -850,6 +851,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public var onBusyRetry: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)? {
         get { runtimeMetricsLock.withLock { busyRetryCallback } }
         set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
+    }
+
+    public var onTransaction: (@Sendable (_ elapsedMs: Double, _ label: String) -> Void)? {
+        get { runtimeMetricsLock.withLock { transactionCallback } }
+        set { runtimeMetricsLock.withLock { transactionCallback = newValue } }
     }
 
     internal static let currentSchemaVersionString = "14.0"
@@ -889,6 +895,7 @@ public final class DatabaseManager: @unchecked Sendable {
         guard let recorder else {
             onSlowQuery = nil
             onBusyRetry = nil
+            onTransaction = nil
             return
         }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
@@ -897,6 +904,14 @@ public final class DatabaseManager: @unchecked Sendable {
         onBusyRetry = { [weak recorder] rc, attempt, context in
             recorder?.recordBusyRetrySample(rc: rc, attempt: attempt, operation: Self.abbreviatedSQL(context))
         }
+        onTransaction = { [weak recorder] elapsedMs, label in
+            recorder?.recordTransactionSample(operation: label, durationMs: elapsedMs)
+        }
+    }
+
+    internal func recordTransactionTelemetry(elapsedMs: Double, label: String) {
+        let cb: (@Sendable (Double, String) -> Void)? = runtimeMetricsLock.withLock { transactionCallback }
+        cb?(elapsedMs, label)
     }
 
     internal func recordBusyRetry(rc: Int32, attempt: Int, context: String) {

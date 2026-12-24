@@ -653,22 +653,32 @@ extension DatabaseManager {
         }
     }
 
-    internal func inTransaction<T>(on conn: SQLiteConnection, _ body: () throws -> T) throws -> T {
+    internal func inTransaction<T>(
+        on conn: SQLiteConnection,
+        recordTelemetry: Bool = true,
+        _ body: () throws -> T
+    ) throws -> T {
         let depth = conn.transactionDepth
-        let startNs: UInt64 = depth == 0 ? RuntimePerfSampler.monotonicUptimeNanoseconds() : 0
+        let startNs: UInt64 = (depth == 0 && recordTelemetry) ? RuntimePerfSampler.monotonicUptimeNanoseconds() : 0
         let sp = "sp_\(depth)"
         if depth == 0 { try conn.beginImmediate() } else { try executeRaw("SAVEPOINT \(sp);", on: conn) }
         conn.transactionDepth = depth + 1
         defer {
             conn.transactionDepth = depth
-            if depth == 0 && isReadyForQueryTelemetry {
+            if depth == 0 && recordTelemetry && isReadyForQueryTelemetry {
                 let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 if endNs > startNs {
+                    let elapsedNs = endNs - startNs
+                    let elapsedMs = Double(elapsedNs) / 1_000_000.0
                     ObsQueryRuntimeTracker.shared.recordTransaction(
-                        durationMs: Double(endNs - startNs) / 1_000_000.0,
+                        durationMs: elapsedMs,
                         label: "write_tx",
                         slowThresholdMs: Double(Self.slowQueryThresholdNs) / 1_000_000.0
                     )
+                    recordTransactionTelemetry(elapsedMs: elapsedMs, label: "write_tx")
+                    if elapsedNs >= Self.slowQueryThresholdNs {
+                        recordSlowQuery(elapsedMs: elapsedMs, sql: "TRANSACTION write_tx")
+                    }
                 }
             }
         }

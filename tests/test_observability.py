@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 from pathlib import Path
@@ -1684,16 +1685,23 @@ struct TraceSpanProbe {{
         assert trace_id.startswith("tr_")
 
         events = _obs("obs-events", db_path, None, "--trace-id", trace_id)
-        assert events["count"] == 1
-        assert events["events"][0]["event_type"] == "screen_impression"
+        assert events["count"] == 2
+        event_types = {e["event_type"] for e in events["events"]}
+        assert event_types == {"screen_impression", "span_event"}
+        span_ev = next(e for e in events["events"] if e["event_type"] == "span_event")
+        assert span_ev["entity_id"] == "slow_fallback_op"
+        assert span_ev["trace_id"] == trace_id
 
         timeline = _obs("obs-trace", db_path, None, "--trace-id", trace_id)
         assert timeline["trace_id"] == trace_id
-        assert timeline["entry_count"] == 5
-        assert timeline["span_count"] == 5
-        assert timeline["error_count"] == 1
+        assert timeline["entry_count"] == 6
+        assert timeline["span_count"] == 6
+        assert timeline["error_count"] == 2
         names = {e["name"] for e in timeline["entries"]}
-        assert {"screen_impression", "open_review_screen", "fetch_listening_log", "render_review_split", "slow_fallback_op"} == names
+        assert {
+            "screen_impression", "open_review_screen", "fetch_listening_log",
+            "render_review_split", "slow_fallback_op", "span_event",
+        } == names
 
         other_timeline = _obs("obs-trace", db_path, None, "--trace-id", trace_id + "_other")
         assert other_timeline["entry_count"] == 0
@@ -1902,6 +1910,83 @@ struct BackpressureProbe {{
         stab_map = {m["metric_name"]: m for m in perf_stab["by_category"]["stability"]}
         assert "obs_dropped_overflow" in stab_map
         assert "obs_backpressure_count" in stab_map
+        assert "obs_queue_depth" in stab_map
+        assert stab_map["obs_queue_depth"]["max"] >= 1.0
+
+    def test_write_transaction_emits_db_transaction_ms_and_skips_observability_flushes(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "tx_telemetry.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct TransactionTelemetryProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-tx-1", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        // 1. Business write transaction should emit db_transaction_ms
+        _ = try db.upsertStudyClip(
+            selectedText: "ubiquitous",
+            contextSentence: "Smartphones have become ubiquitous in modern classrooms.",
+            note: "common everywhere",
+            meaning: "无处不在的",
+            skill: .reading,
+            sourceTest: "Cambridge 19 Test 1",
+            sourceURL: "https://ielts.koolearn.com/read/1"
+        )
+
+        // 2. Flushing observability batch must NOT emit recursive db_transaction_ms or schedule a follow-up flush
+        let firstFlushed = await recorder.flushNow()
+        precondition(firstFlushed >= 1, "Expected db_transaction_ms to be flushed, got \\(firstFlushed)")
+        let statsAfterFirstFlush = await recorder.stats()
+        precondition(statsAfterFirstFlush.buffered_count == 0, "Expected 0 buffered items after flush, got \\(statsAfterFirstFlush.buffered_count)")
+        precondition(!statsAfterFirstFlush.is_timer_scheduled, "Expected idle recorder timer after flush")
+
+        // 3. Direct insertObservabilityBatch must NOT enqueue db_transaction_ms
+        var manualBatch = ObsBatch()
+        manualBatch.uiEvents.append(ObsUIEventDraft(
+            sessionId: recorder.sessionId,
+            ts: ObsTimestamp.nowISO8601(),
+            rawEventType: ObsUIEventType.uiClick.rawValue,
+            source: "native",
+            surface: "diagnostics",
+            controlId: "btn.refresh"
+        ))
+        _ = try db.insertObservabilityBatch(manualBatch)
+        let statsAfterManualInsert = await recorder.stats()
+        precondition(statsAfterManualInsert.buffered_count == 0, "insertObservabilityBatch must not emit db_transaction_ms")
+        precondition(!statsAfterManualInsert.is_timer_scheduled, "insertObservabilityBatch must not arm flush timer")
+
+        // 4. Milestone span emits span_event linked by trace_id
+        let milestoneSpan = recorder.startTrace(
+            name: "capture_pipeline_milestone", kind: .captureStage,
+            attributes: ["milestone": "1", "stage": "commit"]
+        )
+        _ = milestoneSpan.end(status: .ok)
+        _ = await recorder.flushNow()
+        print(milestoneSpan.context.traceId)
+    }}
+}}
+"""
+        trace_id = compile_and_run_swift(
+            tmp_path, "tx_telemetry_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        ).strip()
+        assert trace_id.startswith("tr_")
+
+        perf_db = _obs("obs-perf", db_path, None, "--kind", "database")
+        db_map = {m["metric_name"]: m for m in perf_db["by_category"]["database"]}
+        assert "db_transaction_ms" in db_map
+        assert db_map["db_transaction_ms"]["count"] == 1
+
+        events = _obs("obs-events", db_path, None, "--trace-id", trace_id)
+        assert events["count"] == 1
+        assert events["events"][0]["event_type"] == "span_event"
+        assert events["events"][0]["entity_id"] == "capture_pipeline_milestone"
 
     def test_obs_slo_evaluation_healthy_warning_critical_and_no_data(self, tmp_path: Path) -> None:
         empty_db = tmp_path / "slo_empty.db"
@@ -2107,3 +2192,142 @@ struct BackpressureProbe {{
         # 6. speaking-takes read-only CLI works cleanly
         takes = _obs("speaking-takes", db_path)
         assert takes["count"] == 0 and takes["takes"] == []
+
+
+def _strip_swift_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _extract_swift_functions(code: str) -> dict[str, str]:
+    funcs: dict[str, str] = {}
+    for m in re.finditer(r"\bfunc\s+(\w+)\s*(?:<[^>]*>)?\s*\(", code):
+        name = m.group(1)
+        pos = m.end()
+        paren_depth = 1
+        while pos < len(code) and paren_depth > 0:
+            ch = code[pos]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth -= 1
+            pos += 1
+        brace_start = code.find("{", pos)
+        if brace_start < 0:
+            continue
+        depth = 0
+        i = brace_start
+        while i < len(code):
+            ch = code[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    funcs[name] = funcs.get(name, "") + "\n" + code[brace_start:i + 1]
+                    break
+            i += 1
+    return funcs
+
+
+class TestStage2TelemetryStaticWiring:
+    def test_all_stage2_metrics_and_signals_have_production_emitters(self) -> None:
+        models_code = _strip_swift_comments((APP_SOURCES / "Data" / "ObservabilityModels.swift").read_text(encoding="utf-8"))
+        obs_db_code = _strip_swift_comments((APP_SOURCES / "Data" / "DatabaseManager+Observability.swift").read_text(encoding="utf-8"))
+        recorder_code = _strip_swift_comments((APP_SOURCES / "Data" / "ObservabilityRecorder.swift").read_text(encoding="utf-8"))
+
+        enum_match = re.search(r"public enum ObsPerfMetricName\s*\{(.*?)\n\}", models_code, flags=re.S)
+        assert enum_match, "ObsPerfMetricName enum not found"
+        const_map = dict(re.findall(r'(\w+)\s*=\s*"([^"]+)"', enum_match.group(1)))
+
+        def parse_metric_array(source: str, array_name: str) -> list[str]:
+            m = re.search(rf"\blet\s+{array_name}\s*=\s*\[([^\]]+)\]", source, flags=re.S)
+            assert m, f"Metric array {array_name} not found"
+            return [item.strip().replace("ObsPerfMetricName.", "") for item in m.group(1).split(",") if item.strip()]
+
+        required_groups = {
+            "navigationMetrics": parse_metric_array(models_code, "navigationMetrics"),
+            "captureStageMetrics": parse_metric_array(models_code, "captureStageMetrics"),
+            "databasePerfMetrics": parse_metric_array(models_code, "databasePerfMetrics"),
+            "priorityMetrics": parse_metric_array(obs_db_code, "priorityMetrics"),
+        }
+        required_symbols = sorted({sym for syms in required_groups.values() for sym in syms} | {"obsQueueDepth"})
+        assert len(required_symbols) >= 24
+
+        stage_match = re.search(
+            r"public enum ObsCaptureStage\b.*?public var metricName:\s*String\s*\{(.*?)\n    \}",
+            models_code,
+            flags=re.S,
+        )
+        assert stage_match, "ObsCaptureStage.metricName not found"
+        sym_to_stage = {
+            sym: case_name
+            for case_name, sym in re.findall(r"case\s+\.(\w+):\s*ObsPerfMetricName\.(\w+)", stage_match.group(1))
+        }
+
+        non_recorder_files: dict[str, str] = {}
+        for swift_file in sorted(APP_SOURCES.rglob("*.swift")):
+            rel = str(swift_file.relative_to(APP_SOURCES))
+            if rel in ("Data/ObservabilityModels.swift", "Data/DatabaseManager+Observability.swift", "Data/ObservabilityRecorder.swift"):
+                continue
+            non_recorder_files[rel] = _strip_swift_comments(swift_file.read_text(encoding="utf-8"))
+        combined_non_recorder = "\n".join(non_recorder_files.values())
+
+        recorder_funcs = _extract_swift_functions(recorder_code)
+        live_recorder_funcs: set[str] = set()
+        for fn_name in recorder_funcs:
+            if re.search(rf"\b{re.escape(fn_name)}\s*\(", combined_non_recorder):
+                live_recorder_funcs.add(fn_name)
+
+        # Propagate internal call graph within ObservabilityRecorder (e.g., performFlush -> recordSelfHealthIfNeeded)
+        # Seed with public entry points that are live or called by recorder lifecycle.
+        lifecycle_seeds = {"performFlush", "flushNow", "flushSynchronouslyForTermination"}
+        live_recorder_funcs |= (lifecycle_seeds & set(recorder_funcs))
+        changed = True
+        while changed:
+            changed = False
+            for caller in list(live_recorder_funcs):
+                body = recorder_funcs.get(caller, "")
+                for callee in recorder_funcs:
+                    if callee not in live_recorder_funcs and re.search(rf"\b{re.escape(callee)}\s*\(", body):
+                        live_recorder_funcs.add(callee)
+                        changed = True
+
+        unwired: list[str] = []
+        for sym in required_symbols:
+            raw_name = const_map[sym]
+            stage_case = sym_to_stage.get(sym)
+
+            def has_emitter(code: str) -> bool:
+                if f"ObsPerfMetricName.{sym}" in code or f'"{raw_name}"' in code:
+                    return True
+                if stage_case and re.search(rf"recordCaptureStage\s*\([^)]*stage:\s*\.{stage_case}\b", code):
+                    return True
+                return False
+
+            wired_outside = any(has_emitter(code) for code in non_recorder_files.values())
+            wired_via_live_helper = any(has_emitter(recorder_funcs[fn]) for fn in live_recorder_funcs)
+            if not (wired_outside or wired_via_live_helper):
+                unwired.append(f"{sym} ({raw_name})")
+
+        assert not unwired, f"Stage 2 metrics with zero production emitters in app/Sources: {unwired}"
+
+        # Verify ObsUIEventType.spanEvent is emitted from a live production path (recordSpan)
+        span_wired_outside = any(
+            ("ObsUIEventType.spanEvent" in code or re.search(r"type:\s*\.spanEvent\b", code))
+            for code in non_recorder_files.values()
+        )
+        span_wired_in_live_recorder = any(
+            ("ObsUIEventType.spanEvent" in recorder_funcs[fn] or re.search(r"type:\s*\.spanEvent\b", recorder_funcs[fn]))
+            for fn in live_recorder_funcs
+        )
+        assert span_wired_outside or span_wired_in_live_recorder, "ObsUIEventType.spanEvent has zero production emitters"
+
+        # Verify observability internal write transactions opt out of recursive db_transaction_ms
+        obs_funcs = _extract_swift_functions(obs_db_code)
+        for fn_name in ("insertObservabilityBatch", "recordSessionStart", "recordSessionEnd", "pruneObservabilityTables"):
+            assert fn_name in obs_funcs, f"Missing {fn_name} in DatabaseManager+Observability.swift"
+            assert "recordTelemetry: false" in obs_funcs[fn_name], (
+                f"{fn_name} must pass recordTelemetry: false to inTransaction to avoid recursive telemetry"
+            )
+

@@ -303,7 +303,7 @@ extension DatabaseManager {
     public func insertObservabilityBatch(_ batch: ObsBatch) throws -> Int {
         guard !batch.isEmpty else { return 0 }
         return try performObservabilityWrite { conn in
-            try inTransaction(on: conn) {
+            try inTransaction(on: conn, recordTelemetry: false) {
                 var written = 0
                 func writeBatch<T>(_ items: [T], sql: String, bind: (OpaquePointer, T) -> Void) throws {
                     guard !items.isEmpty else { return }
@@ -460,7 +460,7 @@ extension DatabaseManager {
         let resolvedSchema = schemaVersion ?? Self.currentSchemaVersionString
         let resolvedOS = osVersion ?? ProcessInfo.processInfo.operatingSystemVersionString
         try performObservabilityWrite { conn in
-            try inTransaction(on: conn) {
+            try inTransaction(on: conn, recordTelemetry: false) {
                 let sql = """
                 INSERT INTO obs_sessions (
                     session_id, started_at, app_version, build_version, git_sha, os_version, schema_version
@@ -483,7 +483,7 @@ extension DatabaseManager {
     public func recordSessionEnd(sessionId: String, endedAt: String = ObsTimestamp.nowISO8601()) throws {
         guard let trimmedId = DataDomainUtil.nonEmpty(sessionId) else { return }
         try performObservabilityWrite { conn in
-            try inTransaction(on: conn) {
+            try inTransaction(on: conn, recordTelemetry: false) {
                 try conn.exec("UPDATE obs_sessions SET ended_at = ? WHERE session_id = ?;", endedAt, trimmedId)
             }
         }
@@ -593,7 +593,7 @@ extension DatabaseManager {
         let sessionCut = cutoffISO(for: effectiveSessionDays)
 
         return try performObservabilityWrite { conn in
-            let counts: (ui: Int, perf: Int, audio: Int, cap: Int, inputs: Int, audioEv: Int, sessions: Int) = try inTransaction(on: conn) {
+            let counts: (ui: Int, perf: Int, audio: Int, cap: Int, inputs: Int, audioEv: Int, sessions: Int) = try inTransaction(on: conn, recordTelemetry: false) {
                 func pruneSimple(_ table: String, cutoff: String?, maxRows: Int?) throws -> Int {
                     var deleted = 0
                     if let cutoff {

@@ -1837,3 +1837,11 @@ struct CaptureStageDedupHarness {{
         sources = {e["source"] for e in timeline["entries"]}
         assert sources == {"ui_event", "perf_sample", "capture_run"}
         assert timeline["entry_count"] >= 12
+
+    def test_capture_sheet_persist_emits_db_commit_stage(self) -> None:
+        code = CAPTURE_SHEET_SWIFT.read_text(encoding="utf-8")
+        assert re.search(
+            r"recorder\.recordCaptureStage\s*\([^)]*stage:\s*\.dbCommit\b[^)]*durationMs:\s*dbMs\b",
+            code,
+            flags=re.S,
+        ), "CaptureSheetView.persistAndAuditDraft must call recorder.recordCaptureStage(stage: .dbCommit, durationMs: dbMs, ...)"
