@@ -613,10 +613,6 @@ public final class WorkbenchController: ObservableObject {
         }
     }
 
-    public func handleAppDidResignActive() {
-        handleAppWillResignActive()
-    }
-
     private func elapsedMs(since startUptime: TimeInterval) -> Double {
         max(0, (ProcessInfo.processInfo.systemUptime - startUptime) * 1000.0)
     }
@@ -786,29 +782,6 @@ public final class WorkbenchController: ObservableObject {
             source: "native", surface: surface, controlId: controlId, traceId: trace?.traceId
         )
         Self.appendBounded(draft, to: &pendingEarlyUIEvents, limit: 64)
-    }
-
-    public func recordInput(
-        surface: String,
-        fieldName: String,
-        action: String = "submit",
-        contentText: String,
-        previousText: String? = nil,
-        source: String = "native",
-        entityType: String = "",
-        entityId: String = "",
-        trigger: String = "",
-        outcome: String = "",
-        trace: ObsTraceContext? = nil,
-        meta: [String: String]? = nil
-    ) {
-        guard !isCaptureBatchMode else { return }
-        observabilityRecorder?.recordInputEvent(
-            surface: surface, fieldName: fieldName, action: action,
-            contentText: contentText, previousText: previousText, source: source,
-            entityType: entityType, entityId: entityId, trigger: trigger,
-            outcome: outcome, trace: trace, meta: meta
-        )
     }
 
     public func recordAudioEvent(

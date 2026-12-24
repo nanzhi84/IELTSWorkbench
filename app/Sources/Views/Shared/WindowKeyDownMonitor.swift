@@ -101,6 +101,7 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
     }
     var isActive: Bool
     var ignoreWhenTextInputFocused = false
+    var onKeyUp: ((NSEvent) -> Bool)? = nil
     var handler: (NSEvent) -> Bool
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
 
@@ -186,17 +187,24 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
 
     @MainActor
     public final class Coordinator {
-        weak var hostView: NSView?
-        var isActive = false
-        var ignoreWhenTextInputFocused = false
-        var handler: ((NSEvent) -> Bool)?
+        public weak var hostView: NSView?
+        public var isActive = false
+        public var ignoreWhenTextInputFocused = false
+        public var handler: ((NSEvent) -> Bool)?
+        public var onKeyUp: ((NSEvent) -> Bool)?
         private var monitor: Any?
+        public private(set) var activeEventMask: NSEvent.EventTypeMask?
 
-        func syncMonitorState() {
+        public init() {}
+
+        public func syncMonitorState() {
             guard isActive else { return uninstall() }
-            guard monitor == nil else { return }
-            WindowKeyDownMonitor.recordMonitorDelta(1)
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let desiredMask: NSEvent.EventTypeMask = onKeyUp != nil ? [.keyDown, .keyUp] : .keyDown
+            if monitor != nil {
+                if activeEventMask == desiredMask { return }
+                uninstall()
+            }
+            let installed = NSEvent.addLocalMonitorForEvents(matching: desiredMask) { [weak self] event in
                 guard Thread.isMainThread else { return event }
                 let handled = MainActor.assumeIsolated {
                     guard let self, self.isActive, let hostView = self.hostView, !hostView.isHiddenOrHasHiddenAncestor,
@@ -206,17 +214,29 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
                         WindowKeyDownMonitor.recordEventOutcome(handled: false, bypassedForTextInput: true)
                         return false
                     }
-                    let didHandle = self.handler?(event) ?? false
+                    let didHandle: Bool = switch event.type {
+                    case .keyDown:
+                        self.handler?(event) ?? false
+                    case .keyUp:
+                        self.onKeyUp?(event) ?? false
+                    default:
+                        false
+                    }
                     WindowKeyDownMonitor.recordEventOutcome(handled: didHandle, bypassedForTextInput: false)
                     return didHandle
                 }
                 return handled ? nil : event
             }
+            guard let installed else { return }
+            monitor = installed
+            activeEventMask = desiredMask
+            WindowKeyDownMonitor.recordMonitorDelta(1)
         }
 
-        func uninstall() {
+        public func uninstall() {
             guard let monitor else { return }
             self.monitor = nil
+            self.activeEventMask = nil
             WindowKeyDownMonitor.recordMonitorDelta(-1)
             NSEvent.removeMonitor(monitor)
         }
@@ -234,6 +254,7 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
         coordinator.isActive = isActive && isSurfaceActive && context.environment.isIntentRevealActive
         coordinator.ignoreWhenTextInputFocused = ignoreWhenTextInputFocused
         coordinator.handler = handler
+        coordinator.onKeyUp = onKeyUp
         coordinator.syncMonitorState()
     }
 
@@ -248,6 +269,7 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
     public static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         coordinator.isActive = false
         coordinator.handler = nil
+        coordinator.onKeyUp = nil
         coordinator.hostView = nil
         coordinator.uninstall()
     }

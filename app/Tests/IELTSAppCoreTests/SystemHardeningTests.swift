@@ -223,6 +223,72 @@ final class SystemHardeningTests: XCTestCase {
             ),
             .cancel
         )
+        let dataURL = URL(string: "data:text/html,MARKER_MAINFRAME_DATA")
+        let blobURL = URL(string: "blob:https://liuxue.koolearn.com/00000000-0000-0000-0000-000000000000")
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: true,
+                isUserInitiatedLink: false
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: true,
+                isUserInitiatedLink: true
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: false,
+                isUserInitiatedLink: false
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: dataURL,
+                isMainFrame: false,
+                isUserInitiatedLink: true
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: true,
+                isUserInitiatedLink: false
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: true,
+                isUserInitiatedLink: true
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: false,
+                isUserInitiatedLink: false
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            KoolearnWebController.navigationDecision(
+                for: blobURL,
+                isMainFrame: false,
+                isUserInitiatedLink: true
+            ),
+            .allow
+        )
     }
 
     func testAdBlockRulesContentHashIdentifierAndADR0002Compliance() throws {
@@ -598,8 +664,6 @@ final class SystemHardeningTests: XCTestCase {
             for _ in 0..<4 {
                 tracker.recordMediaCache(hit: true)
             }
-            tracker.recordCache(name: "custom_cache", hit: true)
-            tracker.recordCache(name: "custom_cache", hit: false, eviction: true)
         }
 
         let snap = tracker.snapshot()
@@ -618,16 +682,13 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(snap.avg_query_ms, expectedAvgMs)
 
         let cachesByName = Dictionary(uniqueKeysWithValues: snap.caches.map { ($0.cache_name, $0) })
-        XCTAssertEqual(snap.caches.map(\.cache_name), ["custom_cache", "media_cache", "prepared_statement", "read_cache"])
+        XCTAssertEqual(snap.caches.map(\.cache_name), ["media_cache", "prepared_statement", "read_cache"])
         XCTAssertEqual(cachesByName["prepared_statement"]?.hits, Int64(threadCount * 10))
         XCTAssertEqual(cachesByName["prepared_statement"]?.misses, Int64(threadCount * 2))
         XCTAssertEqual(cachesByName["prepared_statement"]?.evictions, Int64(threadCount))
         XCTAssertEqual(cachesByName["read_cache"]?.hits, Int64(threadCount * 6))
         XCTAssertEqual(cachesByName["read_cache"]?.misses, Int64(threadCount))
         XCTAssertEqual(cachesByName["media_cache"]?.hits, Int64(threadCount * 4))
-        XCTAssertEqual(cachesByName["custom_cache"]?.hits, Int64(threadCount))
-        XCTAssertEqual(cachesByName["custom_cache"]?.misses, Int64(threadCount))
-        XCTAssertEqual(cachesByName["custom_cache"]?.evictions, Int64(threadCount))
 
         tracker.reset()
         let afterReset = tracker.snapshot()

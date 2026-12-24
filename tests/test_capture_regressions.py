@@ -48,7 +48,7 @@ def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
     hasher = hashlib.sha256(SWIFT_LAYER2_SRC.read_bytes())
     for lib in artifacts[2:]:
         st = lib.stat()
-        hasher.update(f"{lib.name}:{st.st_size}:{st.st_mtime_ns}".encode("utf-8"))
+        hasher.update(f"{lib.name}:{st.st_size}:{st.st_mtime_ns}".encode())
     cache_key = hasher.hexdigest()[:16]
 
     cache_dir = Path(tempfile.gettempdir()) / "ielts-capture-regression-cache"
