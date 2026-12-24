@@ -8,57 +8,42 @@ private final class SprintSessionTracker {
     private var activeSprintId: String?
     private var scopeLabel = "all"
     private var initialCount = 0, totalJudgments = 0, passedJudgments = 0, settledCount = 0, promotedCount = 0
-    private var includeEarlyCooldown = false, isAppActive = true, isWindowVisible = true, isTabActive = true
-    private var accumulatedActiveSec: TimeInterval = 0
-    private var activeResumeUptime: TimeInterval?
-    private let tokenBox = UncheckedSendableBox<UInt64?>(nil)
+    private var includeEarlyCooldown = false
+    private let observer = ForegroundDwellObserver(tracksTabActivity: true)
+    private var clock = ActiveUptimeClock()
 
-    private var isCounting: Bool { activeSprintId != nil && isAppActive && isWindowVisible && isTabActive }
-
-    deinit {
-        let box = tokenBox
-        dsRunOnMain { MainActor.assumeIsolated { Self.unregister(box) } }
-    }
-
-    private static func unregister(_ box: UncheckedSendableBox<UInt64?>) {
-        guard let token = box.value else { return }
-        box.value = nil
-        ObservabilityLifecycleBridge.shared.unregister(token)
-    }
+    private var isCounting: Bool { activeSprintId != nil && observer.isForegroundActive }
 
     func attach(recorder: ObservabilityRecorder?, isTabActive: Bool) {
-        (self.recorder, self.isTabActive) = (recorder, isTabActive)
-        isAppActive = NSApp?.isActive ?? true
-        let activeWindow = NSApp?.keyWindow ?? NSApp?.mainWindow ?? NSApp?.windows.first { $0.canBecomeMain }
-        isWindowVisible = ObservabilityLifecycleBridge.shared.isWindowVisible
-            && !(NSApp?.isHidden ?? false) && !(activeWindow?.isMiniaturized ?? false)
-        syncClock()
-        guard tokenBox.value == nil else { return }
-        tokenBox.value = ObservabilityLifecycleBridge.shared.register(
-            onResignActive: { [weak self] in self?.setForeground(appActive: false) },
-            onBecomeActive: { [weak self] in self?.setForeground(appActive: true) },
-            onVisibilityChanged: { [weak self] in self?.setForeground(windowVisible: $0) },
+        self.recorder = recorder
+        observer.attach(
+            isTabActive: isTabActive,
+            onForegroundChanged: { [weak self] in
+                guard let self else { return }
+                self.clock.sync(isCounting: self.isCounting)
+            },
             onTerminate: { [weak self] in self?.end(reason: "app_terminate") }
         )
     }
 
     func detach(reason: String) {
         end(reason: reason)
-        Self.unregister(tokenBox)
+        observer.detach()
     }
 
-    func setTabActive(_ active: Bool) { setForeground(tabActive: active) }
+    func setTabActive(_ active: Bool) { observer.setTabActive(active) }
 
     func start(
         recorder: ObservabilityRecorder?, scope: String, initialCount: Int,
         includeEarlyCooldown: Bool, isTabActive: Bool
     ) {
-        (self.recorder, self.isTabActive) = (recorder, isTabActive)
+        self.recorder = recorder
+        observer.setTabActive(isTabActive, notify: false)
         if activeSprintId != nil { end(reason: "restart") }
         let sprintId = UUID().uuidString.lowercased()
         (activeSprintId, scopeLabel, self.initialCount, self.includeEarlyCooldown) = (sprintId, scope, initialCount, includeEarlyCooldown)
-        (totalJudgments, passedJudgments, settledCount, promotedCount, accumulatedActiveSec) = (0, 0, 0, 0, 0)
-        activeResumeUptime = isCounting ? ProcessInfo.processInfo.systemUptime : nil
+        (totalJudgments, passedJudgments, settledCount, promotedCount) = (0, 0, 0, 0)
+        clock.reset(isCounting: isCounting)
         recorder?.recordScreenImpression(
             screen: "clips_sprint", tab: "clips", segment: "sprint",
             extra: ["scope": scope, "initial_count": "\(initialCount)"]
@@ -81,10 +66,9 @@ private final class SprintSessionTracker {
 
     func end(reason: String) {
         guard let sprintId = activeSprintId else { return }
-        flushActiveClock()
-        let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
+        let durationMs = clock.finishDurationMs()
         let passRate = totalJudgments > 0 ? Double(passedJudgments) / Double(totalJudgments) : 0.0
-        (activeSprintId, accumulatedActiveSec) = (nil, 0)
+        activeSprintId = nil
         recorder?.recordScreenImpression(
             screen: "clips_sprint", tab: "clips", segment: "sprint", dwellMs: durationMs,
             extra: ["reason": reason, "scope": scopeLabel]
@@ -99,27 +83,6 @@ private final class SprintSessionTracker {
                 "early_cooldown": includeEarlyCooldown ? "1" : "0",
             ]
         )
-    }
-
-    private func setForeground(appActive: Bool? = nil, windowVisible: Bool? = nil, tabActive: Bool? = nil) {
-        if let appActive { isAppActive = appActive }
-        if let windowVisible { isWindowVisible = windowVisible }
-        if let tabActive { isTabActive = tabActive }
-        syncClock()
-    }
-
-    private func flushActiveClock() {
-        guard let started = activeResumeUptime else { return }
-        accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
-        activeResumeUptime = nil
-    }
-
-    private func syncClock() {
-        if isCounting {
-            if activeResumeUptime == nil { activeResumeUptime = ProcessInfo.processInfo.systemUptime }
-        } else {
-            flushActiveClock()
-        }
     }
 }
 
