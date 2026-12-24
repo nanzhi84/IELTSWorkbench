@@ -4,7 +4,7 @@ import IELTSData
 import IELTSViews
 import SwiftUI
 
-struct DiagnosticsSheetView: View {
+public struct DiagnosticsSheetView: View {
     private enum ConsoleTab: String, CaseIterable, Identifiable, Hashable {
         case overview, performance, storage, events
         var id: String { rawValue }
@@ -18,23 +18,63 @@ struct DiagnosticsSheetView: View {
         }
     }
 
-    private struct DiagnosticsSnapshot: Sendable {
-        let capturedAt, sessionId, appVersion, buildVersion, gitSha, osVersion, databasePath: String
-        let dbInitError, dbHealthError: String?
-        let dbHealth: DatabaseHealthReport?
-        let dbRuntime: DatabaseRuntimeMetrics?
-        let queryCacheStats: ObsQueryAndCacheSnapshot
-        let livePerf: RuntimePerfSnapshot
-        let sloReport: ObsSLOReport?
-        let obsSummary: ObsSummaryReport?
-        let recorderStats: ObservabilityRecorderStats?
-        let recentSpans, recentSlowOps: [ObsCompletedSpan]
-        let recentErrors: [ObsRecentErrorEvent]
-        let keyMonitorStats: WindowKeyDownMonitorStats
-        let cacheCounts: (purgeHandlers: Int, mainActorEvictionHandlers: Int)
+    public struct DiagnosticsSnapshot: Sendable {
+        public let capturedAt, sessionId, appVersion, buildVersion, gitSha, osVersion, databasePath: String
+        public let dbInitError, dbHealthError: String?
+        public let dbHealth: DatabaseHealthReport?
+        public let dbRuntime: DatabaseRuntimeMetrics?
+        public let queryCacheStats: ObsQueryAndCacheSnapshot
+        public let livePerf: RuntimePerfSnapshot
+        public let sloReport: ObsSLOReport?
+        public let obsSummary: ObsSummaryReport?
+        public let recorderStats: ObservabilityRecorderStats?
+        public let recentSpans, recentSlowOps: [ObsCompletedSpan]
+        public let recentErrors: [ObsRecentErrorEvent]
+        public let keyMonitorStats: WindowKeyDownMonitorStats
+        public let cacheCounts: (purgeHandlers: Int, mainActorEvictionHandlers: Int)
+
+        public init(
+            capturedAt: String, sessionId: String, appVersion: String, buildVersion: String,
+            gitSha: String, osVersion: String, databasePath: String,
+            dbInitError: String? = nil, dbHealthError: String? = nil,
+            dbHealth: DatabaseHealthReport? = nil, dbRuntime: DatabaseRuntimeMetrics? = nil,
+            queryCacheStats: ObsQueryAndCacheSnapshot, livePerf: RuntimePerfSnapshot,
+            sloReport: ObsSLOReport? = nil, obsSummary: ObsSummaryReport? = nil,
+            recorderStats: ObservabilityRecorderStats? = nil,
+            recentSpans: [ObsCompletedSpan] = [], recentSlowOps: [ObsCompletedSpan] = [],
+            recentErrors: [ObsRecentErrorEvent] = [],
+            keyMonitorStats: WindowKeyDownMonitorStats,
+            cacheCounts: (purgeHandlers: Int, mainActorEvictionHandlers: Int) = (0, 0)
+        ) {
+            self.capturedAt = capturedAt
+            self.sessionId = sessionId
+            self.appVersion = appVersion
+            self.buildVersion = buildVersion
+            self.gitSha = gitSha
+            self.osVersion = osVersion
+            self.databasePath = databasePath
+            self.dbInitError = dbInitError
+            self.dbHealthError = dbHealthError
+            self.dbHealth = dbHealth
+            self.dbRuntime = dbRuntime
+            self.queryCacheStats = queryCacheStats
+            self.livePerf = livePerf
+            self.sloReport = sloReport
+            self.obsSummary = obsSummary
+            self.recorderStats = recorderStats
+            self.recentSpans = recentSpans
+            self.recentSlowOps = recentSlowOps
+            self.recentErrors = recentErrors
+            self.keyMonitorStats = keyMonitorStats
+            self.cacheCounts = cacheCounts
+        }
     }
 
-    let controller: WorkbenchController
+    public let controller: WorkbenchController
+
+    public init(controller: WorkbenchController) {
+        self.controller = controller
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,7 +91,7 @@ struct DiagnosticsSheetView: View {
     @State private var expandedSpanId: String?
     @State private var copyFeedbackTask: Task<Void, Never>?
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
             headerBar
             if isLoading && snapshot == nil {
@@ -676,12 +716,12 @@ struct DiagnosticsSheetView: View {
         )
     }
 
-    private static func buildPlainTextSummary(_ snap: DiagnosticsSnapshot) -> String {
+    public static func buildPlainTextSummary(_ snap: DiagnosticsSnapshot) -> String {
         var lines = [
             "=== IELTS Workbench Diagnostics ===",
             "captured_at: \(snap.capturedAt)", "session_id: \(snap.sessionId)",
             "app_version: \(snap.appVersion) (\(snap.buildVersion))", "git_sha: \(snap.gitSha)",
-            "os_version: \(snap.osVersion)", "database_path: \(snap.databasePath)",
+            "os_version: \(snap.osVersion)", "database_path: \(ObsSanitizer.sanitizePath(snap.databasePath))",
             "live_perf: phys=\(formatBytes(Int64(snap.livePerf.phys_footprint_bytes))), peak=\(formatBytes(Int64(snap.livePerf.peak_footprint_bytes))), threads=\(snap.livePerf.thread_count), thermal=\(snap.livePerf.thermal_state_label)",
         ]
         if let err = snap.dbInitError { lines.append("db_init_error: \(ObsSanitizer.sanitizeText(err, maxLength: 256))") }
@@ -691,7 +731,7 @@ struct DiagnosticsSheetView: View {
             lines.append("sizes: db=\(formatBytes(h.db_file_bytes)), wal=\(formatBytes(h.wal_file_bytes)), shm=\(formatBytes(h.shm_file_bytes))")
             lines.append("obs_ratio: \(obsTableMetrics(h.tables).summary)")
             lines.append("tables: \(h.tables.map { "\($0.name)=\($0.row_count)" }.joined(separator: ", "))")
-        } else if let err = snap.dbHealthError { lines.append("db_health_error: \(err)") }
+        } else if let err = snap.dbHealthError { lines.append("db_health_error: \(ObsSanitizer.sanitizeText(err, maxLength: 256))") }
         if let rt = snap.dbRuntime {
             lines.append("db_runtime: busy_retries=\(rt.busy_retry_count), slow_queries=\(rt.slow_query_count), max_query_ms=\(String(format: "%.1f", rt.max_query_ms))")
         }

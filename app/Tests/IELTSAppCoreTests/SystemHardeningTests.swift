@@ -2,7 +2,9 @@ import CryptoKit
 import Foundation
 import SQLite3
 import XCTest
+import IELTSAppCore
 import IELTSData
+import IELTSViews
 import IELTSWeb
 
 final class SystemHardeningTests: XCTestCase {
@@ -525,5 +527,163 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(prunedOrphans, 0, "Historical speaking_audio_takes must be protected from orphan pruning")
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
+    }
+
+    func testObsSanitizerRedactsHomePathsURLParamsAndArbitraryMetaKeys() {
+        // 1. macOS home path redaction (direct helper + free text + idempotency)
+        let rawPath = "/Users/alice.smith/Library/Application Support/IELTSWorkbench/ielts.db"
+        let redactedPath = ObsSanitizer.sanitizePath(rawPath)
+        XCTAssertEqual(redactedPath, "/Users/[REDACTED_USER]/Library/Application Support/IELTSWorkbench/ielts.db")
+        XCTAssertEqual(ObsSanitizer.sanitizePath(redactedPath), redactedPath, "sanitizePath must be idempotent")
+
+        let errText = "Failed opening /Users/alice/ielts.db for alice@example.com phone 13800138000 sign=deadbeef sessionid=sess999"
+        let cleanText = ObsSanitizer.sanitizeText(errText, maxLength: 512)
+        XCTAssertFalse(cleanText.contains("/Users/alice/"))
+        XCTAssertTrue(cleanText.contains("/Users/[REDACTED_USER]/ielts.db"))
+        XCTAssertFalse(cleanText.contains("alice@example.com"))
+        XCTAssertTrue(cleanText.contains("[REDACTED_EMAIL]"))
+        XCTAssertFalse(cleanText.contains("13800138000"))
+        XCTAssertTrue(cleanText.contains("[REDACTED_PHONE]"))
+        XCTAssertFalse(cleanText.contains("deadbeef"))
+        XCTAssertFalse(cleanText.contains("sess999"))
+
+        // 2. URL query & fragment redaction for sign, signature, sessionid, phone, mobile, email while keeping route params
+        let rawURL = "https://ielts.koolearn.com/read/test?id=4220&questionNo=14&tab=review&part=2&source=web&sign=sig1&signature=sig2&sessionid=sid3&phone=13800138000&mobile=13912345678&email=alice@example.com#part=2&sign=fragSig&sessionid=fragSid&email=bob@example.com"
+        let cleanURL = ObsSanitizer.sanitizeURL(rawURL)
+        for kept in ["id=4220", "questionNo=14", "tab=review", "part=2", "source=web"] {
+            XCTAssertTrue(cleanURL.contains(kept), "Expected practice route param \(kept) to be preserved in \(cleanURL)")
+        }
+        for leaked in ["sig1", "sig2", "sid3", "13800138000", "13912345678", "alice@example.com", "fragSig", "fragSid", "bob@example.com"] {
+            XCTAssertFalse(cleanURL.contains(leaked), "Expected sensitive URL value \(leaked) to be redacted in \(cleanURL)")
+        }
+
+        // 3. Unmapped meta dictionary keys also redact paths, emails, phones, and tokens while preserving domain keys
+        let meta: [String: String] = [
+            "session_id": "sess-404",
+            "drill_session_id": "ds-101",
+            "user_answer": "renewable energy",
+            "custom_path": "/Users/bob/Library/Application Support/ielts.db",
+            "contact_note": "reach alice@example.com or 13800138000 with Bearer secret_tok_987654",
+            "signature": "hmac_abc123",
+            "sessionid": "jsess_xyz",
+            "mobile": "13912345678",
+            "email": "bob@example.com",
+        ]
+        let cleanMeta = ObsSanitizer.sanitizeMetaDictionary(meta) ?? [:]
+        XCTAssertEqual(cleanMeta["session_id"], "sess-404")
+        XCTAssertEqual(cleanMeta["drill_session_id"], "ds-101")
+        XCTAssertEqual(cleanMeta["user_answer"], "renewable energy")
+        XCTAssertEqual(cleanMeta["custom_path"], "/Users/[REDACTED_USER]/Library/Application Support/ielts.db")
+        XCTAssertFalse((cleanMeta["contact_note"] ?? "").contains("alice@example.com"))
+        XCTAssertFalse((cleanMeta["contact_note"] ?? "").contains("13800138000"))
+        XCTAssertFalse((cleanMeta["contact_note"] ?? "").contains("secret_tok_987654"))
+        for redactedKey in ["signature", "sessionid", "mobile", "email"] {
+            XCTAssertEqual(cleanMeta[redactedKey], "REDACTED", "Expected \(redactedKey) to be REDACTED")
+        }
+    }
+
+    func testObservabilityRecorderAndBatchInsertSanitizePreEncodedJSON() async throws {
+        let dbURL = tempDir.appendingPathComponent("obs_json_sanitize.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-json", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let rawMetaJSON = #"{"custom_note":"open /Users/alice/ielts.db by alice@example.com phone 13800138000","sessionid":"raw_sid_1","signature":"raw_sig_2","session_id":"sess-keep","nested":{"token":"tok_nested_3","url":"https://ielts.koolearn.com/listen?id=99&sign=abc&email=u@x.com"}}"#
+        let rawAnomaliesJSON = #"[{"code":"capture_failed","message":"Error at /Users/alice/tmp.json for bob@example.com Bearer supersecret123","severity":"error"}]"#
+
+        recorder.recordUIEvent(type: .uiError, entityType: "test", entityId: "e1", metaJSON: rawMetaJSON)
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            runId: "run-rec-1",
+            sourceUrl: "https://ielts.koolearn.com/read?id=7&sign=s1&phone=13800138000",
+            pageKind: "reading",
+            outcome: .incomplete,
+            errorCode: "err",
+            errorDetail: "Failed /Users/alice/file.json",
+            anomaliesJSON: rawAnomaliesJSON,
+            metaJSON: rawMetaJSON
+        ))
+        _ = await recorder.flushNow()
+
+        // Also test direct DatabaseManager.insertObservabilityBatch path bypassing ObservabilityRecorder
+        _ = try db.insertObservabilityBatch(ObsBatch(
+            uiEvents: [
+                ObsUIEventDraft(
+                    sessionId: "sess-batch", ts: ObsTimestamp.nowISO8601(),
+                    rawEventType: ObsUIEventType.uiClick.rawValue,
+                    metaJSON: rawMetaJSON
+                ),
+            ],
+            captureRuns: [
+                ObsCaptureRunDraft(
+                    runId: "run-batch-1", sessionId: "sess-batch", ts: ObsTimestamp.nowISO8601(),
+                    sourceUrl: "https://ielts.koolearn.com/write?id=8&signature=s2&email=z@y.com",
+                    pageKind: "writing", outcome: .parseError,
+                    anomaliesJSON: rawAnomaliesJSON, metaJSON: rawMetaJSON
+                ),
+            ]
+        ))
+
+        let uiEvents = try db.fetchObservabilityEvents(sessionID: "sess-json")
+            + db.fetchObservabilityEvents(sessionID: "sess-batch")
+        XCTAssertEqual(uiEvents.count, 2)
+        for ev in uiEvents {
+            let json = ev.meta_json ?? ""
+            for leaked in ["/Users/alice/", "alice@example.com", "13800138000", "raw_sid_1", "raw_sig_2", "tok_nested_3", "u@x.com", "sign=abc"] {
+                XCTAssertFalse(json.contains(leaked), "Leaked \(leaked) in obs_ui_events.meta_json: \(json)")
+            }
+            XCTAssertTrue(json.contains("/Users/[REDACTED_USER]/ielts.db"))
+            XCTAssertTrue(json.contains("sess-keep"))
+        }
+
+        let runs = try db.fetchObservabilityRuns(sessionID: "sess-json")
+            + db.fetchObservabilityRuns(sessionID: "sess-batch")
+        XCTAssertEqual(runs.count, 2)
+        for run in runs {
+            let anomalies = run.anomalies_json ?? ""
+            for leaked in ["/Users/alice/", "bob@example.com", "supersecret123"] {
+                XCTAssertFalse(anomalies.contains(leaked), "Leaked \(leaked) in anomalies_json: \(anomalies)")
+            }
+            XCTAssertTrue(anomalies.contains("/Users/[REDACTED_USER]/tmp.json"))
+
+            let meta = run.meta_json ?? ""
+            for leaked in ["/Users/alice/", "alice@example.com", "13800138000", "raw_sid_1", "raw_sig_2", "tok_nested_3"] {
+                XCTAssertFalse(meta.contains(leaked), "Leaked \(leaked) in capture_run.meta_json: \(meta)")
+            }
+        }
+    }
+
+    func testDiagnosticsPlainTextSummaryRedactsDatabasePathAndErrors() {
+        let snap = DiagnosticsSheetView.DiagnosticsSnapshot(
+            capturedAt: "2026-12-24T00:00:00.000Z",
+            sessionId: "sess-diag-1",
+            appVersion: "1.0.0",
+            buildVersion: "1",
+            gitSha: "abc1234",
+            osVersion: "macOS 14.0",
+            databasePath: "/Users/alice/Library/Application Support/IELTSWorkbench/ielts.db",
+            dbInitError: "Cannot open /Users/alice/ielts.db (token=init_secret_1)",
+            dbHealthError: "Health check failed on /Users/alice/ielts.db for alice@example.com phone 13800138000",
+            dbHealth: nil,
+            dbRuntime: nil,
+            queryCacheStats: ObsQueryRuntimeTracker.shared.snapshot(),
+            livePerf: RuntimePerfSampler.shared.sample(checkpoint: "test"),
+            sloReport: nil,
+            obsSummary: nil,
+            recorderStats: nil,
+            recentSpans: [],
+            recentSlowOps: [],
+            recentErrors: [],
+            keyMonitorStats: WindowKeyDownMonitor.stats(),
+            cacheCounts: (purgeHandlers: 0, mainActorEvictionHandlers: 0)
+        )
+        let summary = DiagnosticsSheetView.buildPlainTextSummary(snap)
+        XCTAssertFalse(summary.contains("/Users/alice/"), "database_path or error leaked raw username: \(summary)")
+        XCTAssertTrue(summary.contains("database_path: /Users/[REDACTED_USER]/Library/Application Support/IELTSWorkbench/ielts.db"))
+        XCTAssertFalse(summary.contains("init_secret_1"))
+        XCTAssertFalse(summary.contains("alice@example.com"))
+        XCTAssertFalse(summary.contains("13800138000"))
+        XCTAssertTrue(summary.contains("[REDACTED_EMAIL]"))
+        XCTAssertTrue(summary.contains("[REDACTED_PHONE]"))
     }
 }

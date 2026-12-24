@@ -1200,7 +1200,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         do { persisted = try db.fetchPersistedCaptureRichness(forFingerprint: item.fingerprint, fallbackDraft: item.draft) }
         catch {
             err = error.localizedDescription
-            logger.notice("\(logPrefix, privacy: .public) richness lookup failed: \(error.localizedDescription, privacy: .public)")
+            logger.notice("\(logPrefix, privacy: .public) richness lookup failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
         }
         let shouldPresent = PracticeStudioView.shouldPresentAgainstPersisted(
             persisted, draft: item.draft, incomingRichness: item.richness, attachmentStore: db.attachmentStore
@@ -1647,7 +1647,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                 self.ackItem(item, status: "accepted")
                 self.onSpeakingAutoSaved?(counts.title, counts.recorded, counts.total, fp, media?.diagnosticMessage)
             case .failure(let error):
-                Self.logger.error("Silent speaking auto-save failed: \(error.localizedDescription, privacy: .public)")
+                Self.logger.error("Silent speaking auto-save failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 self.ackItem(item, status: "incomplete")
                 self.onSpeakingAutoSaveFailed?("自动保存口语录音失败：\(error.localizedDescription)")
             }

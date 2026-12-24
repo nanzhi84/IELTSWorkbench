@@ -295,7 +295,7 @@ public struct CaptureSheetView: View {
             }
             return persisted
         } catch {
-            logger.notice("\(kind, privacy: .public) canonical lookup failed: \(error.localizedDescription, privacy: .public)")
+            logger.notice("\(kind, privacy: .public) canonical lookup failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             return nil
         }
     }
@@ -1102,7 +1102,7 @@ public struct CaptureSheetView: View {
                     }
                 } catch {
                     richnessLookupError = error.localizedDescription
-                    logger.notice("Failed to fetch richness_before: \(error.localizedDescription, privacy: .public)")
+                    logger.notice("Failed to fetch richness_before: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 }
                 measuredRichnessLookupMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- lookupStart) / 1_000_000.0
             }

@@ -13,10 +13,10 @@ public enum ObsLog {
     public static let trace = logger(category: "Trace"), cache = logger(category: "Cache")
 
     public static func logger(category: String) -> Logger { Logger(subsystem: subsystem, category: category) }
-    public static func debug(_ message: String, category: String = "General") { logger(category: category).debug("\(message, privacy: .public)") }
-    public static func info(_ message: String, category: String = "General") { logger(category: category).info("\(message, privacy: .public)") }
-    public static func warning(_ message: String, category: String = "General") { logger(category: category).warning("\(message, privacy: .public)") }
-    public static func error(_ message: String, category: String = "General") { logger(category: category).error("\(message, privacy: .public)") }
+    public static func debug(_ message: String, category: String = "General") { logger(category: category).debug("\(ObsSanitizer.sanitizeText(message), privacy: .public)") }
+    public static func info(_ message: String, category: String = "General") { logger(category: category).info("\(ObsSanitizer.sanitizeText(message), privacy: .public)") }
+    public static func warning(_ message: String, category: String = "General") { logger(category: category).warning("\(ObsSanitizer.sanitizeText(message), privacy: .public)") }
+    public static func error(_ message: String, category: String = "General") { logger(category: category).error("\(ObsSanitizer.sanitizeText(message), privacy: .public)") }
 }
 
 public enum ObsSanitizer {
@@ -29,6 +29,7 @@ public enum ObsSanitizer {
         "secret", "sms_code", "verify_code", "captcha", "credit_card", "cvv",
         "api_key", "access_key", "private_key", "auth_token", "refresh_token",
         "session_token", "session_cookie", "sid", "jsessionid",
+        "sign", "signature", "sessionid", "phone", "mobile", "email",
     ]
 
     private static let sensitiveSubstrings: [String] = [
@@ -36,10 +37,20 @@ public enum ObsSanitizer {
         "secret", "sms_code", "verify_code", "captcha", "credit_card", "cvv",
         "api_key", "access_key", "private_key", "auth_token", "refresh_token",
         "session_token", "session_cookie",
+        "signature", "sessionid", "phone", "mobile", "email",
+    ]
+
+    private static let sensitiveJSONMarkers: [String] = [
+        "/users/", "\\/users\\/", "://", "@", "bearer",
+        "password", "passwd", "pwd", "token", "ticket", "cookie", "authorization",
+        "secret", "sms_code", "verify_code", "captcha", "credit_card", "cvv",
+        "api_key", "api-key", "apikey", "access_key", "access-key", "accesskey",
+        "private_key", "private-key", "privatekey",
+        "sid", "sign", "sessionid", "phone", "mobile", "email",
     ]
 
     private static let fallbackQuerySecretRegex = DataDomainUtil.rx(
-        #"([?&#][^=&#]*?(?:password|passwd|pwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api_key|access_key|private_key|auth_token|refresh_token|session_token|session_cookie|sid|jsessionid)[^=&#]*)=([^&#]*)"#,
+        #"([?&#](?:[^=&#]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api_key|access_key|private_key|auth_token|refresh_token|session_token|session_cookie|signature|sessionid|phone|mobile|email)[^=&#]*|(?:[^=&#]*[_.-])?(?:pwd|sid|jsessionid|sign)))=([^&#]*)"#,
         [.caseInsensitive]
     )
 
@@ -54,7 +65,7 @@ public enum ObsSanitizer {
     )
 
     private static let kvSecretRegex = DataDomainUtil.rx(
-        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)"#
+        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie|signature|sessionid|phone|mobile|email))|(?:pwd|sid|jsessionid|sign))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)"#
     )
 
     private static let emailRegex = DataDomainUtil.rx(
@@ -63,6 +74,11 @@ public enum ObsSanitizer {
 
     private static let cnPhoneRegex = DataDomainUtil.rx(
         #"(?<![0-9])1[3-9]\d{9}(?![0-9])"#
+    )
+
+    private static let macOSHomePathRegex = DataDomainUtil.rx(
+        #"(?<![A-Za-z0-9_])(/Users/)([^/\s"'<>()\[\],;:}]+)"#,
+        [.caseInsensitive]
     )
 
     public static func isSensitiveParameterName(_ rawName: String) -> Bool {
@@ -154,6 +170,11 @@ public enum ObsSanitizer {
         return DataDomainUtil.replaceMatches(rx, in: trimmed, with: "$1=\(redactedPlaceholder)")
     }
 
+    public static func sanitizePath(_ path: String) -> String {
+        guard !path.isEmpty else { return path }
+        return DataDomainUtil.replaceMatches(macOSHomePathRegex, in: path, with: "$1[REDACTED_USER]")
+    }
+
     public static func sanitizeText(_ text: String, maxLength: Int = 512) -> String {
         guard !text.isEmpty else { return "" }
         var out = text
@@ -171,6 +192,7 @@ public enum ObsSanitizer {
                 out = mutable as String
             }
         }
+        out = sanitizePath(out)
         out = DataDomainUtil.replaceMatches(bearerTokenRegex, in: out, with: "$1 \(redactedPlaceholder)")
         out = DataDomainUtil.replaceMatches(kvSecretRegex, in: out, with: "$1$2\(redactedPlaceholder)")
         out = DataDomainUtil.replaceMatches(emailRegex, in: out, with: "[REDACTED_EMAIL]")
@@ -204,16 +226,90 @@ public enum ObsSanitizer {
         for (k, v) in meta {
             let lower = k.lowercased()
             let replacement: String
-            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") { replacement = sanitizeURL(v) }
+            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") { replacement = sanitizePath(sanitizeURL(v)) }
             else if isSensitiveParameterName(k) { replacement = redactedPlaceholder }
-            else if lower.contains("error") || lower.contains("detail") || lower.contains("message") { replacement = sanitizeText(v, maxLength: 512) }
-            else { continue }
+            else { replacement = sanitizeText(v, maxLength: 512) }
             if replacement != v {
                 if out == nil { out = meta }
                 out?[k] = replacement
             }
         }
         return out ?? meta
+    }
+
+    private static func mayContainSensitiveJSONContent(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        for marker in sensitiveJSONMarkers where lower.contains(marker) { return true }
+        if text.contains("1"), let rx = cnPhoneRegex {
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            if rx.firstMatch(in: text, options: [], range: range) != nil { return true }
+        }
+        return false
+    }
+
+    private static func sanitizeJSONValue(_ value: Any, key: String?) -> (value: Any, changed: Bool) {
+        if let dict = value as? [String: Any] {
+            var changed = false
+            var out = dict
+            for (k, v) in dict {
+                if isSensitiveParameterName(k) {
+                    if (v as? String) != redactedPlaceholder {
+                        out[k] = redactedPlaceholder
+                        changed = true
+                    }
+                } else {
+                    let sub = sanitizeJSONValue(v, key: k)
+                    if sub.changed {
+                        out[k] = sub.value
+                        changed = true
+                    }
+                }
+            }
+            return (changed ? out : dict, changed)
+        }
+        if let arr = value as? [Any] {
+            var changed = false
+            var out: [Any] = []
+            out.reserveCapacity(arr.count)
+            for elem in arr {
+                let sub = sanitizeJSONValue(elem, key: nil)
+                if sub.changed { changed = true }
+                out.append(sub.value)
+            }
+            return (changed ? out : arr, changed)
+        }
+        if let str = value as? String {
+            let lowerKey = key?.lowercased() ?? ""
+            let clean: String
+            if lowerKey == "url" || lowerKey == "source_url" || lowerKey.hasSuffix("_url") {
+                clean = sanitizePath(sanitizeURL(str))
+            } else {
+                clean = sanitizeText(str, maxLength: 512)
+            }
+            return (clean, clean != str)
+        }
+        return (value, false)
+    }
+
+    public static func sanitizeJSONString(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = DataDomainUtil.trimWS(raw)
+        guard !trimmed.isEmpty else { return nil }
+        guard mayContainSensitiveJSONContent(trimmed) else { return trimmed }
+        guard let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        else {
+            return sanitizeText(trimmed, maxLength: 512)
+        }
+        let sanitized = sanitizeJSONValue(parsed, key: nil)
+        guard sanitized.changed else { return trimmed }
+        if JSONSerialization.isValidJSONObject(sanitized.value),
+           let compact = try? JSONSerialization.data(withJSONObject: sanitized.value, options: [.sortedKeys, .withoutEscapingSlashes]),
+           let encoded = String(data: compact, encoding: .utf8)
+        {
+            return encoded
+        }
+        return sanitizeText(trimmed, maxLength: 512)
     }
 }
 
@@ -285,7 +381,7 @@ public enum ObsCompactJSON {
         let t = DataDomainUtil.trimWS(raw)
         guard !t.isEmpty, t != "{}" else { return nil }
         if t.first == "{", t.last == "}", DataDomainUtil.trimWS(String(t.dropFirst().dropLast())).isEmpty { return nil }
-        return t
+        return ObsSanitizer.sanitizeJSONString(t)
     }
 
     public static func redundantUIEventMetaKeys(for eventType: String) -> Set<String> {
@@ -968,9 +1064,10 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let errorCode: String?
     public var errorDetail: String?
     public let rawCaptureId: Int64?
-    public let qualityJSON, anomaliesJSON: String?
+    public let qualityJSON: String?
+    public var anomaliesJSON: String?
     public let richnessBefore, richnessAfter: Int?
-    public let metaJSON: String?
+    public var metaJSON: String?
     public let savedLogID: Int64?
     public let targetTable, attemptGroupID, parseSource: String?
 
@@ -998,7 +1095,7 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let sampleKind, metricName: String
     public let value: Double
     public let unit: String
-    public let metaJSON: String?
+    public var metaJSON: String?
 
     public init(
         sessionId: String = "", ts: String = "", sampleKind: ObsPerfSampleKind,

@@ -418,11 +418,12 @@ extension DatabaseManager {
                 ) { stmt, r in
                     let cleanURL = ObsSanitizer.sanitizeURL(r.sourceUrl)
                     let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                    let cleanAnomalies = ObsSanitizer.sanitizeJSONString(r.anomaliesJSON)
                     bindParams(
                         stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
                         r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
                         r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
-                        r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
+                        r.rawCaptureId, r.qualityJSON, cleanAnomalies, r.richnessBefore, r.richnessAfter,
                         ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
                         r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
                     )

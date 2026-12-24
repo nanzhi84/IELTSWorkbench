@@ -2554,12 +2554,13 @@ public final class KoolearnWebController: ObservableObject {
         var meta: [String: String] = ["failure_reason": event.reason]
         if let routeMs = event.routeToDispatchMs { meta["route_to_dispatch_ms"] = String(format: "%.2f", routeMs) }
         if !event.triggerSource.isEmpty { meta["trigger_source"] = event.triggerSource }
-        if !event.detail.isEmpty { meta["error_detail"] = ObsSanitizer.sanitizeText(event.detail, maxLength: 160) }
+        let sanitizedDetail = event.detail.isEmpty ? "" : ObsSanitizer.sanitizeText(event.detail, maxLength: 160)
+        if !sanitizedDetail.isEmpty { meta["error_detail"] = sanitizedDetail }
         if !event.recentErrors.isEmpty, let encoded = ObsCompactJSON.encode(event.recentErrors) { meta["recent_bridge_errors"] = encoded }
         for (k, v) in event.bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
         let anomaly = CaptureQualityAnomaly(
             code: event.reason, severity: "error",
-            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(event.detail.isEmpty ? "" : ": \(event.detail)")."
+            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(sanitizedDetail.isEmpty ? "" : ": \(sanitizedDetail)")."
         )
         let pageKind = event.pageKind.isEmpty ? "unknown" : event.pageKind
         recordFailureRun(

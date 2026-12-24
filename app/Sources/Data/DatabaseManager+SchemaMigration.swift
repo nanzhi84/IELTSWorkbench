@@ -113,7 +113,7 @@ extension DatabaseManager {
                 keepCount: 7
             )
             ObsLog.database.info(
-                "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(snap.backup_path, privacy: .public)"
+                "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(ObsSanitizer.sanitizePath(snap.backup_path), privacy: .public)"
             )
         }
 

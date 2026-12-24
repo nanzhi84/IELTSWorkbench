@@ -1201,7 +1201,7 @@ public final class WorkbenchController: ObservableObject {
                 } catch {
                     let msg = error.localizedDescription
                     let sanitized = ObsSanitizer.sanitizeText(msg, maxLength: 256)
-                    ObsLog.database.error("Initial database open failed (path=\(path, privacy: .public)): \(sanitized, privacy: .public)")
+                    ObsLog.database.error("Initial database open failed (path=\(ObsSanitizer.sanitizePath(path), privacy: .public)): \(sanitized, privacy: .public)")
                     await MainActor.run { [weak self] in
                         if let self, !Task.isCancelled {
                             self.recordFallbackError(source: "database_init", code: "db_open_failed", message: sanitized, ts: ObsTimestamp.nowISO8601())

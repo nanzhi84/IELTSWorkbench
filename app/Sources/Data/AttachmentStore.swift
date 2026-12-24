@@ -231,7 +231,7 @@ public struct AttachmentStore: Sendable {
         do {
             try fm.createDirectory(at: tempDirectoryURL, withIntermediateDirectories: true)
         } catch {
-            ObsLog.attachments.error("Failed creating attachments temp directory \(tempDirectoryURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed creating attachments temp directory \(ObsSanitizer.sanitizePath(tempDirectoryURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw AttachmentStoreError.writeFailed(path: tempDirectoryURL.path, underlying: error.localizedDescription)
         }
         let cleaned = prefix.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
@@ -291,7 +291,7 @@ public struct AttachmentStore: Sendable {
         do { try fm.createDirectory(at: targetDir, withIntermediateDirectories: true) }
         catch {
             try? fm.removeItem(at: tempFileURL)
-            ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed creating attachment directory \(ObsSanitizer.sanitizePath(targetDir.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
         }
 
@@ -300,7 +300,7 @@ public struct AttachmentStore: Sendable {
                 do {
                     try fm.setAttributes([.modificationDate: now], ofItemAtPath: targetURL.path)
                 } catch {
-                    ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.warning("Failed refreshing mtime for \(ObsSanitizer.sanitizePath(targetURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 }
             }
             if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath, now: now) }
@@ -319,7 +319,7 @@ public struct AttachmentStore: Sendable {
             return relPath
         } catch {
             try? fm.removeItem(at: tempFileURL)
-            ObsLog.attachments.error("Failed committing streamed attachment \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed committing streamed attachment \(ObsSanitizer.sanitizePath(targetURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw (error as? AttachmentStoreError)
                 ?? AttachmentStoreError.writeFailed(path: targetURL.path, underlying: error.localizedDescription)
         }
@@ -346,7 +346,7 @@ public struct AttachmentStore: Sendable {
                     try fm.removeItem(at: fileURL)
                     removed += 1
                 } catch {
-                    ObsLog.attachments.warning("Failed removing stale temp file \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.warning("Failed removing stale temp file \(ObsSanitizer.sanitizePath(fileURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 }
             }
         }
@@ -378,7 +378,7 @@ public struct AttachmentStore: Sendable {
                 totalBytes += Int64(chunk.count)
             }
         } catch {
-            ObsLog.attachments.error("Failed reading source attachment \(sourceURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed reading source attachment \(ObsSanitizer.sanitizePath(sourceURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw AttachmentStoreError.writeFailed(path: sourceURL.path, underlying: error.localizedDescription)
         }
         guard totalBytes > 0 else { throw AttachmentStoreError.emptyPayload }
@@ -399,7 +399,7 @@ public struct AttachmentStore: Sendable {
         let fm = FileManager.default
         do { try fm.createDirectory(at: targetDir, withIntermediateDirectories: true) }
         catch {
-            ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed creating attachment directory \(ObsSanitizer.sanitizePath(targetDir.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
         }
 
@@ -408,7 +408,7 @@ public struct AttachmentStore: Sendable {
                 do {
                     try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: targetURL.path)
                 } catch {
-                    ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.warning("Failed refreshing mtime for \(ObsSanitizer.sanitizePath(targetURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 }
             }
             if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath) }
@@ -437,7 +437,7 @@ public struct AttachmentStore: Sendable {
             return relPath
         } catch {
             try? fm.removeItem(at: tempURL)
-            ObsLog.attachments.error("Failed persisting attachment \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed persisting attachment \(ObsSanitizer.sanitizePath(targetURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw (error as? AttachmentStoreError)
                 ?? AttachmentStoreError.writeFailed(path: targetURL.path, underlying: error.localizedDescription)
         }
@@ -449,7 +449,7 @@ public struct AttachmentStore: Sendable {
                 do {
                     try FileManager.default.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
                 } catch {
-                    ObsLog.attachments.error("Failed creating attachments dir for lock \(attachmentsDirectoryURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.error("Failed creating attachments dir for lock \(ObsSanitizer.sanitizePath(attachmentsDirectoryURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                     throw AttachmentStoreError.writeFailed(path: attachmentsDirectoryURL.path, underlying: error.localizedDescription)
                 }
             }
@@ -460,7 +460,7 @@ public struct AttachmentStore: Sendable {
                 openErrno = fd < 0 ? errno : 0
             }
             guard fd >= 0 else {
-                ObsLog.attachments.error("Failed opening media index lock \(mediaIndexLockURL.path, privacy: .public): errno=\(openErrno)")
+                ObsLog.attachments.error("Failed opening media index lock \(ObsSanitizer.sanitizePath(mediaIndexLockURL.path), privacy: .public): errno=\(openErrno)")
                 throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: openErrno)
             }
             defer {
@@ -472,7 +472,7 @@ public struct AttachmentStore: Sendable {
                 if bsdFlock(fd, lockOp) == 0 { break }
                 let flockErr = errno
                 if flockErr == EINTR { continue }
-                ObsLog.attachments.error("Failed acquiring flock(\(shared ? "SH" : "EX", privacy: .public)) on \(mediaIndexLockURL.path, privacy: .public): errno=\(flockErr)")
+                ObsLog.attachments.error("Failed acquiring flock(\(shared ? "SH" : "EX", privacy: .public)) on \(ObsSanitizer.sanitizePath(mediaIndexLockURL.path), privacy: .public): errno=\(flockErr)")
                 throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: flockErr)
             }
             return try body()
@@ -589,7 +589,7 @@ public struct AttachmentStore: Sendable {
                 }
             }
         } catch {
-            ObsLog.attachments.error("cachedRelativePath shared lock failed: \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("cachedRelativePath shared lock failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             return nil
         }
         guard fast.mutated else { return fast.found }
@@ -601,7 +601,7 @@ public struct AttachmentStore: Sendable {
                     if res.mutated {
                         do { try saveMediaIndexUnlocked(index) }
                         catch {
-                            ObsLog.attachments.error("Failed saving updated media index: \(error.localizedDescription, privacy: .public)")
+                            ObsLog.attachments.error("Failed saving updated media index: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                         }
                     }
                     return res.found
@@ -610,7 +610,7 @@ public struct AttachmentStore: Sendable {
                 }
             }
         } catch {
-            ObsLog.attachments.error("cachedRelativePath exclusive lock failed: \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("cachedRelativePath exclusive lock failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             return fast.found
         }
     }
@@ -649,7 +649,7 @@ public struct AttachmentStore: Sendable {
         do {
             return try withMediaIndexLock(shared: true) { protectedRelativePathsUnlocked().paths }
         } catch {
-            ObsLog.attachments.error("protectedRelativePaths lock failed: \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("protectedRelativePaths lock failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             return []
         }
     }
@@ -727,7 +727,7 @@ public struct AttachmentStore: Sendable {
                 do {
                     try FileManager.default.removeItem(at: mediaIndexURL)
                 } catch {
-                    ObsLog.attachments.warning("Failed removing already-backed-up corrupt index \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.warning("Failed removing already-backed-up corrupt index \(ObsSanitizer.sanitizePath(path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 }
             }
             return existing.backupPath
@@ -747,10 +747,10 @@ public struct AttachmentStore: Sendable {
             }
             if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
             Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
-            ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
+            ObsLog.attachments.error("Corrupted media_url_index.json at \(ObsSanitizer.sanitizePath(path), privacy: .public) (\(ObsSanitizer.sanitizeText(reason, maxLength: 256), privacy: .public)); backed up to \(ObsSanitizer.sanitizePath(backupURL.path), privacy: .public)")
             return backupURL.path
         } catch {
-            ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)) AND backup failed: \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Corrupted media_url_index.json at \(ObsSanitizer.sanitizePath(path), privacy: .public) (\(ObsSanitizer.sanitizeText(reason, maxLength: 256), privacy: .public)) AND backup failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             return nil
         }
     }
@@ -763,7 +763,7 @@ public struct AttachmentStore: Sendable {
             Self.mediaIndexCache.removeValue(forKey: path)
             if err == ENOENT { return .missing }
             let reason = "stat failed with errno=\(err) (\(String(cString: strerror(err))))"
-            ObsLog.attachments.error("Failed stat on media_url_index.json at \(path, privacy: .public): \(reason, privacy: .public)")
+            ObsLog.attachments.error("Failed stat on media_url_index.json at \(ObsSanitizer.sanitizePath(path), privacy: .public): \(ObsSanitizer.sanitizeText(reason, maxLength: 256), privacy: .public)")
             return .corrupted(reason: reason, backupPath: nil)
         }
         let stamp = MediaIndexStatStamp(
@@ -812,7 +812,7 @@ public struct AttachmentStore: Sendable {
             else { Self.mediaIndexCache.removeValue(forKey: path) }
         } catch {
             try? fm.removeItem(at: tempURL)
-            ObsLog.attachments.error("Failed saving media_url_index.json at \(mediaIndexURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed saving media_url_index.json at \(ObsSanitizer.sanitizePath(mediaIndexURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
             throw AttachmentStoreError.writeFailed(path: mediaIndexURL.path, underlying: error.localizedDescription)
         }
     }
@@ -992,7 +992,7 @@ public struct AttachmentStore: Sendable {
                                 do {
                                     try saveMediaIndexUnlocked(index)
                                 } catch {
-                                    ObsLog.attachments.error("Aborting orphan prune: failed persisting evicted media index: \(error.localizedDescription, privacy: .public)")
+                                    ObsLog.attachments.error("Aborting orphan prune: failed persisting evicted media index: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                                     return ([], true)
                                 }
                             }
@@ -1009,7 +1009,7 @@ public struct AttachmentStore: Sendable {
                     if result.aborted { return 0 }
                     canonicalReferenced = result.paths
                 } catch {
-                    ObsLog.attachments.error("Aborting orphan attachment prune due to lock failure: \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.error("Aborting orphan attachment prune due to lock failure: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                     return 0
                 }
             } else {
@@ -1021,7 +1021,7 @@ public struct AttachmentStore: Sendable {
                     }
                     canonicalReferenced = protected.paths
                 } catch {
-                    ObsLog.attachments.error("Aborting orphan attachment prune due to lock failure: \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.error("Aborting orphan attachment prune due to lock failure: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                     return 0
                 }
             }
@@ -1045,7 +1045,7 @@ public struct AttachmentStore: Sendable {
             } catch let nsError as NSError where nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoSuchFile.rawValue {
                 continue
             } catch {
-                ObsLog.attachments.warning("Failed listing attachment directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                ObsLog.attachments.warning("Failed listing attachment directory \(ObsSanitizer.sanitizePath(dir.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                 continue
             }
             for fileURL in files {
@@ -1073,12 +1073,12 @@ public struct AttachmentStore: Sendable {
                             try fm.removeItem(at: fileURL)
                             return true
                         } catch {
-                            ObsLog.attachments.warning("Failed deleting orphan attachment \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                            ObsLog.attachments.warning("Failed deleting orphan attachment \(ObsSanitizer.sanitizePath(fileURL.path), privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                             return false
                         }
                     }
                 } catch {
-                    ObsLog.attachments.error("Skipped deleting orphan \(fileURL.path, privacy: .public) due to lock failure: \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.error("Skipped deleting orphan \(ObsSanitizer.sanitizePath(fileURL.path), privacy: .public) due to lock failure: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)")
                     didDelete = false
                 }
                 if didDelete {
@@ -1237,7 +1237,7 @@ public struct AttachmentStore: Sendable {
         #endif
         guard let fallback = NSImage(contentsOf: fileURL),
               let cgImage = fallback.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            ObsLog.attachments.warning("Failed to decode attachment image at \(path, privacy: .public)")
+            ObsLog.attachments.warning("Failed to decode attachment image at \(ObsSanitizer.sanitizePath(path), privacy: .public)")
             return nil
         }
         let logical = (positive(fallback.size.width) != nil && positive(fallback.size.height) != nil) ? fallback.size : nil

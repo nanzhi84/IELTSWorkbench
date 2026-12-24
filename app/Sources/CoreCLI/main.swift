@@ -912,7 +912,7 @@ private func persistCLIObsEvent(
         durationMs: max(0, durationMs), metaJSON: metaJSON
     )
     do { _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event])) }
-    catch { ObsLog.drills.warning("Failed to persist \(warningLabel, privacy: .public) telemetry event: \(error.localizedDescription, privacy: .public)") }
+    catch { ObsLog.drills.warning("Failed to persist \(warningLabel, privacy: .public) telemetry event: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256), privacy: .public)") }
 }
 
 private func recordDrillSyncTelemetry(

@@ -302,6 +302,8 @@ public actor ObservabilityRecorder {
         var sanitized = draft
         sanitized.sourceUrl = ObsSanitizer.sanitizeURL(draft.sourceUrl)
         sanitized.errorDetail = ObsSanitizer.sanitizeOptionalText(draft.errorDetail, maxLength: 512)
+        sanitized.anomaliesJSON = ObsSanitizer.sanitizeJSONString(draft.anomaliesJSON)
+        sanitized.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         let isFailure = (ObsCaptureOutcome(rawValue: sanitized.outcome)?.isFailure ?? false)
             || DataDomainUtil.nonEmpty(sanitized.errorCode) != nil
         if isFailure {
@@ -331,7 +333,8 @@ public actor ObservabilityRecorder {
 
     public nonisolated func recordPerfSample(_ draft: ObsPerfSampleDraft) {
         guard draft.value.isFinite else { return }
-        enqueueStamped(draft) { $0.batch.perfSamples.append($1) }
+        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.perfSamples.append($1) }
     }
 
     public nonisolated func recordPerfSamples(_ drafts: [ObsPerfSampleDraft]) {
@@ -341,6 +344,7 @@ public actor ObservabilityRecorder {
         enqueue {
             $0.batch.perfSamples.append(contentsOf: valid.map { draft in
                 var item = draft
+                item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(item.metaJSON)
                 self.stampSessionAndTS(&item, now: now)
                 return item
             })

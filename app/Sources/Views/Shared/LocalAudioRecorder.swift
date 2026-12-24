@@ -987,7 +987,7 @@ public final class LocalAudioRecorder: ObservableObject {
         _ = cleanupBox.stopAndCloseWriterOnMain(deleteTempFile: true)
         state = .error(ObsSanitizer.sanitizeText(userMessage, maxLength: 256))
         ObsLog.audioRecorder.error(
-            "Local audio recorder error (run=\(metrics.runId, privacy: .public), domain=\(metrics.errorDomain ?? "", privacy: .public), code=\(metrics.errorCode ?? 0, privacy: .public)): \(metrics.errorMessage ?? "", privacy: .public)"
+            "Local audio recorder error (run=\(metrics.runId, privacy: .public), domain=\(ObsSanitizer.sanitizeText(metrics.errorDomain ?? "", maxLength: 64), privacy: .public), code=\(metrics.errorCode ?? 0, privacy: .public)): \(ObsSanitizer.sanitizeText(metrics.errorMessage ?? "", maxLength: 256), privacy: .public)"
         )
         emitTelemetry(LocalAudioRecordingTelemetryEvent(stage: .error, metrics: metrics))
     }
