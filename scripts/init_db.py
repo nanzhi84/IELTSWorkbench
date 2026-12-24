@@ -396,6 +396,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", False),
     ("idx_review_drills_qitem", "review_drills(question_item_id) WHERE question_item_id IS NOT NULL", False),
     ("idx_review_drills_sturn", "review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL", False),
+    ("idx_review_drills_counts_cover", "review_drills(skill, log_id, writing_submission_id, speaking_session_id, review_status)", False),
 )
 
 DEFAULT_SETTINGS: tuple[tuple[str, str], ...] = (
