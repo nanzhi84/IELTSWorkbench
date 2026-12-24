@@ -21,8 +21,6 @@ jobs:
     name: Build & Test (SwiftPM + pytest)
     runs-on: macos-15
     timeout-minutes: 30
-    env:
-      UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,8 +37,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/conftest.py') }}
+          key: uv-${{ runner.os }}-${{ runner.arch }}-pytest-9.2.0-${{ hashFiles('tests/conftest.py') }}
           restore-keys: |
+            uv-${{ runner.os }}-${{ runner.arch }}-pytest-9.2.0-
             uv-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache SwiftPM build and pytest Swift probe cache
@@ -65,7 +64,9 @@ jobs:
         run: swift test --package-path app
 
       - name: Run pytest suite
-        run: uv run --with pytest python -m pytest tests/ -v
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+        run: uv run --with "pytest==9.2.0" python -m pytest tests/ -v
 
   package-app:
     name: Package & Verify macOS App
