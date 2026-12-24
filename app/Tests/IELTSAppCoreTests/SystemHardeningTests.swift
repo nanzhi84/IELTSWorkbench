@@ -1112,8 +1112,10 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertNotNil(store.existingFileURL(forRelativePath: rel), "Orphan must survive when media index is corrupted")
         }
 
-        // Mid-chunk cancellation via shouldContinue().
-        let cancelDB = tempDir.appendingPathComponent("batched_cancel_test.db")
+        // Mid-chunk cancellation via shouldContinue() (isolated directory so corrupt media_url_index.json above does not shadow it).
+        let cancelDir = tempDir.appendingPathComponent("batched_cancel", isDirectory: true)
+        try fm.createDirectory(at: cancelDir, withIntermediateDirectories: true)
+        let cancelDB = cancelDir.appendingPathComponent("batched_cancel_test.db")
         let cancelStore = AttachmentStore(databasePath: cancelDB.path)
         var cancelOrphans: [String] = []
         for idx in 0..<20 {
