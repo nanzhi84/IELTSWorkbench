@@ -1,0 +1,407 @@
+import Foundation
+import SQLite3
+import XCTest
+import IELTSData
+
+final class StudyClipConsolidationSummaryTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ielts-clip-consolidation-summary-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempDir = dir
+    }
+
+    override func tearDownWithError() throws {
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        tempDir = nil
+        try super.tearDownWithError()
+    }
+
+    private func executeRawSQL(at dbPath: String, sql: String) throws {
+        var handle: OpaquePointer?
+        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
+        guard openRC == SQLITE_OK, let db = handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let handle { sqlite3_close_v2(handle) }
+            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
+            return
+        }
+        defer { sqlite3_close_v2(db) }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if execRC != SQLITE_OK {
+            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
+            sqlite3_free(errMsg)
+            XCTFail("SQLite exec failed: \(desc)")
+        }
+    }
+
+    private func makeLocalDate(year: Int, month: Int, day: Int, hour: Int = 12, calendar: Calendar = .current) -> Date {
+        let comps = DateComponents(calendar: calendar, timeZone: calendar.timeZone, year: year, month: month, day: day, hour: hour)
+        return calendar.date(from: comps) ?? Date()
+    }
+
+    private func assertSummaryParity(
+        db: DatabaseManager,
+        filter: ClipNavigationFilter,
+        now: Date,
+        calendar: Calendar,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let clips = try db.fetchClipsForConsolidation(filter: filter)
+        let queue = StudyClipConsolidationEngine.buildSprintQueue(
+            clips: clips, maxCount: max(1, clips.count), now: now, includeEarlyCooldown: false, calendar: calendar
+        )
+        let fromClips = StudyClipConsolidationEngine.computeConsolidationSummary(from: clips, now: now, calendar: calendar)
+        let projections = clips.map {
+            StudyClipLoopProjection(
+                isMastered: $0.isMastered, recallStreak: $0.recallStreak,
+                lastRecalledAt: $0.lastRecalledAt, masteredAt: $0.masteredAt, updatedAt: $0.updatedAt
+            )
+        }
+        let fromProjections = StudyClipConsolidationEngine.computeConsolidationSummary(from: projections, now: now, calendar: calendar)
+        let fromDB = try db.fetchConsolidationSummary(filter: filter, now: now, calendar: calendar)
+
+        let expectedReadyDue = queue.readyUnmasteredCount + queue.eligibleSpotCheckCount
+        let expected = StudyClipConsolidationSummary(
+            totalCount: clips.count,
+            readyDueCount: expectedReadyDue,
+            coolingDownCount: queue.coolingDownCount,
+            earliestNextReadyDays: queue.earliestNextReadyDays
+        )
+
+        XCTAssertEqual(fromClips, expected, "\(label): computeConsolidationSummary([StudyClip]) mismatch", file: file, line: line)
+        XCTAssertEqual(fromProjections, expected, "\(label): computeConsolidationSummary([StudyClipLoopProjection]) mismatch", file: file, line: line)
+        XCTAssertEqual(fromDB, expected, "\(label): fetchConsolidationSummary mismatch", file: file, line: line)
+        XCTAssertEqual(
+            fromDB.hasConsolidatable,
+            expectedReadyDue > 0 || queue.coolingDownCount > 0,
+            "\(label): hasConsolidatable mismatch",
+            file: file,
+            line: line
+        )
+    }
+
+    func testConsolidationSummaryParityAcrossStatesAndFilters() throws {
+        let dbURL = tempDir.appendingPathComponent("parity.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        let cal = Calendar.current
+        let now = makeLocalDate(year: 2026, month: 4, day: 20, hour: 12, calendar: cal)
+
+        let rows: [(String, String, Int, String?, Int, String?, String)] = [
+            // (skill, source_test, is_mastered, mastered_at, recall_streak, last_recalled_at, updated_at)
+            // Unmastered streak 0 -> ready
+            ("reading", "剑18 Test 1 Passage 1", 0, nil, 0, nil, "2026-04-20 08:00:00"),
+            // Unmastered streak 1: 0d ago -> cooling (rem 2), 1d ago -> cooling (rem 1), 2d ago -> ready
+            ("reading", "剑18 Test 1 Passage 1", 0, nil, 1, "2026-04-20 09:00:00", "2026-04-20 09:00:00"),
+            ("reading", "剑18 Test 1 Passage 1", 0, nil, 1, "2026-04-19 10:00:00", "2026-04-19 10:00:00"),
+            ("reading", "剑18 Test 1 Passage 1", 0, nil, 1, "2026-04-18 10:00:00", "2026-04-18 10:00:00"),
+            // Unmastered streak 1 with NULL last_recalled_at falling back to updated_at
+            ("reading", "", 0, nil, 1, nil, "2026-04-19 11:00:00"),
+            ("reading", "", 0, nil, 1, nil, "2026-04-17 11:00:00"),
+            // Unmastered streak 1 with empty last_recalled_at (unparseable -> ready)
+            ("reading", "", 0, nil, 1, "", "2026-04-20 11:00:00"),
+            // Unmastered streak 2: 0d -> cooling (rem 7), 4d -> cooling (rem 3), 7d -> ready, NULL -> updated_at 2d (rem 5)
+            ("listening", "剑18 Test 2 Part 1", 0, nil, 2, "2026-04-20 08:00:00", "2026-04-20 08:00:00"),
+            ("listening", "剑18 Test 2 Part 1", 0, nil, 2, "2026-04-16 08:00:00", "2026-04-16 08:00:00"),
+            ("listening", "剑18 Test 2 Part 1", 0, nil, 2, "2026-04-13 08:00:00", "2026-04-13 08:00:00"),
+            ("listening", "", 0, nil, 2, nil, "2026-04-18 08:00:00"),
+            // Mastered: 5d (not due), 20d (boundary not due), 21d (boundary due)
+            ("writing", "剑18 Test 1 Task 2", 1, "2026-04-15 09:00:00", 3, "2026-04-15 09:00:00", "2026-04-15 09:00:00"),
+            ("writing", "剑18 Test 1 Task 2", 1, "2026-03-31 09:00:00", 3, "2026-03-31 09:00:00", "2026-03-31 09:00:00"),
+            ("writing", "剑18 Test 1 Task 2", 1, "2026-03-30 09:00:00", 3, "2026-03-30 09:00:00", "2026-03-30 09:00:00"),
+            // Mastered fallback chain: mastered_at when last_recalled_at is NULL, updated_at when both are NULL
+            ("speaking", "Part 2 Topic", 1, "2026-03-20 09:00:00", 3, nil, "2026-04-19 09:00:00"),
+            ("speaking", "Part 2 Topic", 1, nil, 3, nil, "2026-03-25 09:00:00"),
+            // Mastered with ISO-8601 UTC and fractional timestamps
+            ("speaking", "Part 2 Topic", 1, "2026-03-01T12:00:00.123Z", 3, "2026-03-01T12:00:00.123Z", "2026-04-19 09:00:00"),
+            ("speaking", "Part 2 Topic", 1, "2026-04-18T12:00:00Z", 3, "2026-04-18T12:00:00Z", "2026-04-18 12:00:00"),
+            // Scope with only non-due mastered clips (hasConsolidatable == false, totalCount == 1)
+            ("writing", "Mastered Only Scope", 1, "2026-04-19 09:00:00", 3, "2026-04-19 09:00:00", "2026-04-19 09:00:00"),
+            // Scope with only cooling-down clips (readyDue == 0, coolingDown == 1, hasConsolidatable == true)
+            ("speaking", "Cooling Only Scope", 0, nil, 2, "2026-04-17 09:00:00", "2026-04-17 09:00:00"),
+        ]
+
+        var sqlParts: [String] = ["BEGIN IMMEDIATE;"]
+        for (idx, row) in rows.enumerated() {
+            let masteredAtSQL = row.3.map { "'\($0)'" } ?? "NULL"
+            let lastRecalledSQL = row.5.map { "'\($0)'" } ?? "NULL"
+            sqlParts.append("""
+            INSERT INTO study_clips (
+                selected_text, context_sentence, highlight_start, highlight_end, note, meaning,
+                priority, skill, source_test, source_url, is_mastered, mastered_at,
+                recall_streak, last_recalled_at, created_at, updated_at
+            ) VALUES (
+                'term_\(idx)', 'Context sentence for term_\(idx) in IELTS.', 21, 27, '', '',
+                1, '\(row.0)', '\(row.1)', '', \(row.2), \(masteredAtSQL),
+                \(row.4), \(lastRecalledSQL), '2026-03-01 08:00:00', '\(row.6)'
+            );
+            """)
+        }
+        sqlParts.append("COMMIT;")
+        try executeRawSQL(at: dbURL.path, sql: sqlParts.joined(separator: "\n"))
+
+        let filters: [(String, ClipNavigationFilter)] = [
+            ("all", .all),
+            ("skill.reading", .skill(.reading)),
+            ("skill.listening", .skill(.listening)),
+            ("skill.writing", .skill(.writing)),
+            ("skill.speaking", .skill(.speaking)),
+            ("source.reading", .source(skill: .reading, sourceTest: "剑18 Test 1 Passage 1")),
+            ("source.reading.trimmed", .source(skill: .reading, sourceTest: "  剑18 Test 1 Passage 1  ")),
+            ("source.reading.empty", .source(skill: .reading, sourceTest: "")),
+            ("source.listening", .source(skill: .listening, sourceTest: "剑18 Test 2 Part 1")),
+            ("source.writing", .source(skill: .writing, sourceTest: "剑18 Test 1 Task 2")),
+            ("source.writing.masteredOnly", .source(skill: .writing, sourceTest: "Mastered Only Scope")),
+            ("source.speaking.coolingOnly", .source(skill: .speaking, sourceTest: "Cooling Only Scope")),
+            ("source.emptyScope", .source(skill: .writing, sourceTest: "Nonexistent Source")),
+            ("unclassified.reading", .unclassified(skill: .reading)),
+            ("unclassified.listening", .unclassified(skill: .listening)),
+            ("unclassified.writing", .unclassified(skill: .writing)),
+        ]
+
+        for (label, filter) in filters {
+            try assertSummaryParity(db: db, filter: filter, now: now, calendar: cal, label: label)
+        }
+
+        // Verify explicit edge-case expectations
+        let masteredOnly = try db.fetchConsolidationSummary(
+            filter: .source(skill: .writing, sourceTest: "Mastered Only Scope"), now: now, calendar: cal
+        )
+        XCTAssertEqual(masteredOnly, StudyClipConsolidationSummary(totalCount: 1, readyDueCount: 0, coolingDownCount: 0, earliestNextReadyDays: nil))
+        XCTAssertFalse(masteredOnly.hasConsolidatable)
+
+        let coolingOnly = try db.fetchConsolidationSummary(
+            filter: .source(skill: .speaking, sourceTest: "Cooling Only Scope"), now: now, calendar: cal
+        )
+        XCTAssertEqual(coolingOnly, StudyClipConsolidationSummary(totalCount: 1, readyDueCount: 0, coolingDownCount: 1, earliestNextReadyDays: 4))
+        XCTAssertTrue(coolingOnly.hasConsolidatable)
+
+        let emptyScope = try db.fetchConsolidationSummary(
+            filter: .source(skill: .writing, sourceTest: "Nonexistent Source"), now: now, calendar: cal
+        )
+        XCTAssertEqual(emptyScope, .empty)
+        XCTAssertFalse(emptyScope.hasConsolidatable)
+    }
+
+    func testConsolidationSummaryNonGregorianCalendarAndDayBoundary() throws {
+        let dbURL = tempDir.appendingPathComponent("calendar_fallback.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        try executeRawSQL(at: dbURL.path, sql: """
+        BEGIN IMMEDIATE;
+        INSERT INTO study_clips (
+            selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,
+            is_mastered, mastered_at, recall_streak, last_recalled_at, created_at, updated_at
+        ) VALUES
+            ('streak1_cooling', 'Sentence A', 0, 8, 'reading', 'Test 1', 0, NULL, 1, '2026-04-19 10:00:00', '2026-04-01 08:00:00', '2026-04-19 10:00:00'),
+            ('streak2_cooling', 'Sentence B', 0, 8, 'reading', 'Test 1', 0, NULL, 2, '2026-04-14 10:00:00', '2026-04-01 08:00:00', '2026-04-14 10:00:00'),
+            ('mastered_20d', 'Sentence C', 0, 8, 'reading', 'Test 1', 1, '2026-03-31 10:00:00', 3, '2026-03-31 10:00:00', '2026-03-01 08:00:00', '2026-03-31 10:00:00'),
+            ('iso_mastered', 'Sentence D', 0, 8, 'reading', 'Test 1', 1, '2026-03-20T12:00:00Z', 3, '2026-03-20T12:00:00Z', '2026-03-01 08:00:00', '2026-03-20 12:00:00');
+        COMMIT;
+        """)
+
+        let localCal = Calendar.current
+        let day1 = makeLocalDate(year: 2026, month: 4, day: 20, hour: 12, calendar: localCal)
+        let day2 = makeLocalDate(year: 2026, month: 4, day: 21, hour: 12, calendar: localCal)
+
+        // Day boundary check without any DB writes: on day1, streak1_cooling (rem=1), streak2_cooling (rem=1), mastered_20d (20d < 21d)
+        let summaryDay1 = try db.fetchConsolidationSummary(filter: .all, now: day1, calendar: localCal)
+        XCTAssertEqual(summaryDay1.totalCount, 4)
+        XCTAssertEqual(summaryDay1.readyDueCount, 1) // iso_mastered only
+        XCTAssertEqual(summaryDay1.coolingDownCount, 2)
+        XCTAssertEqual(summaryDay1.earliestNextReadyDays, 1)
+
+        // On day2, all 3 remaining clips cross their thresholds and become ready
+        let summaryDay2 = try db.fetchConsolidationSummary(filter: .all, now: day2, calendar: localCal)
+        XCTAssertEqual(summaryDay2.totalCount, 4)
+        XCTAssertEqual(summaryDay2.readyDueCount, 4)
+        XCTAssertEqual(summaryDay2.coolingDownCount, 0)
+        XCTAssertNil(summaryDay2.earliestNextReadyDays)
+
+        // Non-Gregorian calendars and non-local timezones must fall back to StudyClipLoopProjection + DayClock
+        var japaneseCal = Calendar(identifier: .japanese)
+        japaneseCal.timeZone = TimeZone(secondsFromGMT: 9 * 3600) ?? .current
+        try assertSummaryParity(db: db, filter: .all, now: day1, calendar: japaneseCal, label: "japanese-cal")
+
+        var buddhistCal = Calendar(identifier: .buddhist)
+        buddhistCal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        try assertSummaryParity(db: db, filter: .all, now: day1, calendar: buddhistCal, label: "buddhist-cal")
+
+        var utcGregorian = Calendar(identifier: .gregorian)
+        utcGregorian.timeZone = TimeZone(secondsFromGMT: -7 * 3600) ?? .current
+        try assertSummaryParity(db: db, filter: .all, now: day1, calendar: utcGregorian, label: "non-local-tz-gregorian")
+    }
+
+    func testConsolidationSummary5000ClipBenchmarkComparison() throws {
+        let dbURL = tempDir.appendingPathComponent("benchmark_5000.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        let totalSeeded = 5_000
+        let skills = ["reading", "listening", "writing", "speaking"]
+        let sources = ["剑18 Test 1 Passage 1", "剑18 Test 2 Part 1", "剑19 Test 1 Task 2", ""]
+        let now = makeLocalDate(year: 2026, month: 4, day: 20, hour: 12, calendar: .current)
+
+        var sqlLines: [String] = ["BEGIN IMMEDIATE;"]
+        sqlLines.reserveCapacity(totalSeeded + 2)
+        for i in 0..<totalSeeded {
+            let skill = skills[i % skills.count]
+            let source = sources[i % sources.count]
+            let bucket = i % 5
+            let isMastered: Int
+            let masteredAtSQL: String
+            let streak: Int
+            let lastRecalledSQL: String
+            let updatedAt: String
+            switch bucket {
+            case 0: // unmastered ready (streak 0)
+                (isMastered, masteredAtSQL, streak, lastRecalledSQL, updatedAt) = (0, "NULL", 0, "NULL", "2026-04-20 09:00:00")
+            case 1: // unmastered streak 1 cooling (1d ago, rem 1)
+                (isMastered, masteredAtSQL, streak, lastRecalledSQL, updatedAt) = (0, "NULL", 1, "'2026-04-19 09:00:00'", "2026-04-19 09:00:00")
+            case 2: // unmastered streak 2 cooling (3d ago, rem 4)
+                (isMastered, masteredAtSQL, streak, lastRecalledSQL, updatedAt) = (0, "NULL", 2, "'2026-04-17 09:00:00'", "2026-04-17 09:00:00")
+            case 3: // mastered recent (5d ago, not spot-check due)
+                (isMastered, masteredAtSQL, streak, lastRecalledSQL, updatedAt) = (1, "'2026-04-15 09:00:00'", 3, "'2026-04-15 09:00:00'", "2026-04-15 09:00:00")
+            default: // mastered spot-check due (25d ago)
+                (isMastered, masteredAtSQL, streak, lastRecalledSQL, updatedAt) = (1, "'2026-03-26 09:00:00'", 3, "'2026-03-26 09:00:00'", "2026-03-26 09:00:00")
+            }
+            sqlLines.append("""
+            INSERT INTO study_clips (
+                selected_text, context_sentence, highlight_start, highlight_end, note, meaning,
+                priority, skill, source_test, source_url, is_mastered, mastered_at,
+                recall_streak, last_recalled_at, created_at, updated_at
+            ) VALUES (
+                'clip_word_\(i)', 'This is a benchmark context sentence containing clip_word_\(i) for IELTS consolidation.', 48, 60,
+                'Sample note \(i)', 'Sample meaning \(i)', \(i % 4), '\(skill)', '\(source)', 'https://example.com/\(i)',
+                \(isMastered), \(masteredAtSQL), \(streak), \(lastRecalledSQL), '2026-03-01 08:00:00', '\(updatedAt)'
+            );
+            """)
+        }
+        sqlLines.append("COMMIT;")
+        try executeRawSQL(at: dbURL.path, sql: sqlLines.joined(separator: "\n"))
+
+        struct PathMetrics {
+            let elapsedMs: Double
+            let sqlQueries: Int64
+            let hydratedRows: Int
+        }
+
+        func measurePath<T>(_ body: () throws -> (result: T, hydratedRows: Int)) throws -> (result: T, metrics: PathMetrics) {
+            let queriesBefore = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+            let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            let (result, hydrated) = try body()
+            let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            let queriesAfter = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+            let elapsedMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
+            return (result, PathMetrics(elapsedMs: elapsedMs, sqlQueries: queriesAfter - queriesBefore, hydratedRows: hydrated))
+        }
+
+        // 1. Reload path (uncached full scope)
+        let reloadBefore = try measurePath { () -> (StudyClipConsolidationSummary, Int) in
+            let clips = try db.fetchClipsForConsolidation(filter: .all)
+            let queue = StudyClipConsolidationEngine.buildSprintQueue(
+                clips: clips, maxCount: max(1, clips.count), now: now, includeEarlyCooldown: false
+            )
+            let summary = StudyClipConsolidationSummary(
+                totalCount: clips.count,
+                readyDueCount: queue.readyUnmasteredCount + queue.eligibleSpotCheckCount,
+                coolingDownCount: queue.coolingDownCount,
+                earliestNextReadyDays: queue.earliestNextReadyDays
+            )
+            return (summary, clips.count)
+        }
+        let reloadAfter = try measurePath { () -> (StudyClipConsolidationSummary, Int) in
+            let summary = try db.fetchConsolidationSummary(filter: .all, now: now)
+            return (summary, 0)
+        }
+        XCTAssertEqual(reloadAfter.result, reloadBefore.result)
+        XCTAssertEqual(reloadBefore.metrics.hydratedRows, totalSeeded)
+        XCTAssertEqual(reloadAfter.metrics.hydratedRows, 0)
+        XCTAssertGreaterThanOrEqual(reloadAfter.metrics.sqlQueries, 1)
+
+        // 2. Empty-scope library count path (after cache invalidation via a no-op write or fresh DB)
+        let freshDB = try DatabaseManager(path: dbURL.path)
+        let emptyCountBefore = try measurePath { () -> (Int, Int) in
+            let clips = try freshDB.fetchClipsForConsolidation(filter: .all)
+            return (clips.count, clips.count)
+        }
+        let freshDB2 = try DatabaseManager(path: dbURL.path)
+        let emptyCountAfter = try measurePath { () -> (Int, Int) in
+            let count = try freshDB2.countClipsForConsolidation(filter: .all)
+            return (count, 0)
+        }
+        XCTAssertEqual(emptyCountAfter.result, emptyCountBefore.result)
+        XCTAssertEqual(emptyCountAfter.result, totalSeeded)
+        XCTAssertEqual(emptyCountBefore.metrics.hydratedRows, totalSeeded)
+        XCTAssertEqual(emptyCountAfter.metrics.hydratedRows, 0)
+
+        // 3. Mastery toggle path (write invalidates .studyClips cache before summary refresh)
+        let masteryBefore = try measurePath { () -> (StudyClipConsolidationSummary, Int) in
+            _ = try db.toggleStudyClipMastered(id: 1, isMastered: true)
+            let clips = try db.fetchClipsForConsolidation(filter: .all)
+            let queue = StudyClipConsolidationEngine.buildSprintQueue(
+                clips: clips, maxCount: max(1, clips.count), now: now, includeEarlyCooldown: false
+            )
+            let summary = StudyClipConsolidationSummary(
+                totalCount: clips.count,
+                readyDueCount: queue.readyUnmasteredCount + queue.eligibleSpotCheckCount,
+                coolingDownCount: queue.coolingDownCount,
+                earliestNextReadyDays: queue.earliestNextReadyDays
+            )
+            return (summary, clips.count)
+        }
+        let masteryAfter = try measurePath { () -> (StudyClipConsolidationSummary, Int) in
+            _ = try db.toggleStudyClipMastered(id: 1, isMastered: true)
+            let summary = try db.fetchConsolidationSummary(filter: .all, now: now)
+            return (summary, 0)
+        }
+        XCTAssertEqual(masteryAfter.result, masteryBefore.result)
+        XCTAssertEqual(masteryBefore.metrics.hydratedRows, totalSeeded)
+        XCTAssertEqual(masteryAfter.metrics.hydratedRows, 0)
+        XCTAssertLessThanOrEqual(masteryAfter.metrics.sqlQueries, masteryBefore.metrics.sqlQueries)
+
+        // 4. Delete path (write invalidates .studyClips cache before summary refresh)
+        let deleteBefore = try measurePath { () -> (StudyClipConsolidationSummary, Int) in
+            _ = try db.deleteStudyClip(id: 2)
+            let clips = try db.fetchClipsForConsolidation(filter: .all)
+            let queue = StudyClipConsolidationEngine.buildSprintQueue(
+                clips: clips, maxCount: max(1, clips.count), now: now, includeEarlyCooldown: false
+            )
+            let summary = StudyClipConsolidationSummary(
+                totalCount: clips.count,
+                readyDueCount: queue.readyUnmasteredCount + queue.eligibleSpotCheckCount,
+                coolingDownCount: queue.coolingDownCount,
+                earliestNextReadyDays: queue.earliestNextReadyDays
+            )
+            return (summary, clips.count)
+        }
+        let deleteAfter = try measurePath { () -> (StudyClipConsolidationSummary, Int) in
+            _ = try db.deleteStudyClip(id: 3)
+            let summary = try db.fetchConsolidationSummary(filter: .all, now: now)
+            return (summary, 0)
+        }
+        XCTAssertEqual(deleteBefore.result.totalCount, totalSeeded - 1)
+        XCTAssertEqual(deleteAfter.result.totalCount, totalSeeded - 2)
+        XCTAssertEqual(deleteBefore.metrics.hydratedRows, totalSeeded - 1)
+        XCTAssertEqual(deleteAfter.metrics.hydratedRows, 0)
+        XCTAssertLessThanOrEqual(deleteAfter.metrics.sqlQueries, deleteBefore.metrics.sqlQueries)
+
+        print(
+            """
+            [ConsolidationSummary 5000-clip Benchmark]
+              reload:       before=\(String(format: "%.2f", reloadBefore.metrics.elapsedMs))ms (\(reloadBefore.metrics.sqlQueries) sql, \(reloadBefore.metrics.hydratedRows) rows) -> after=\(String(format: "%.2f", reloadAfter.metrics.elapsedMs))ms (\(reloadAfter.metrics.sqlQueries) sql, \(reloadAfter.metrics.hydratedRows) rows)
+              empty-count:  before=\(String(format: "%.2f", emptyCountBefore.metrics.elapsedMs))ms (\(emptyCountBefore.metrics.sqlQueries) sql, \(emptyCountBefore.metrics.hydratedRows) rows) -> after=\(String(format: "%.2f", emptyCountAfter.metrics.elapsedMs))ms (\(emptyCountAfter.metrics.sqlQueries) sql, \(emptyCountAfter.metrics.hydratedRows) rows)
+              mastery:      before=\(String(format: "%.2f", masteryBefore.metrics.elapsedMs))ms (\(masteryBefore.metrics.sqlQueries) sql, \(masteryBefore.metrics.hydratedRows) rows) -> after=\(String(format: "%.2f", masteryAfter.metrics.elapsedMs))ms (\(masteryAfter.metrics.sqlQueries) sql, \(masteryAfter.metrics.hydratedRows) rows)
+              delete:       before=\(String(format: "%.2f", deleteBefore.metrics.elapsedMs))ms (\(deleteBefore.metrics.sqlQueries) sql, \(deleteBefore.metrics.hydratedRows) rows) -> after=\(String(format: "%.2f", deleteAfter.metrics.elapsedMs))ms (\(deleteAfter.metrics.sqlQueries) sql, \(deleteAfter.metrics.hydratedRows) rows)
+            """
+        )
+    }
+}

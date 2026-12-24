@@ -61,7 +61,21 @@ extension DatabaseManager {
         if studyClipDedupCache != nil && resetEpoch == studyClipDedupBuiltResetEpoch && fileStampUnchanged {
             return true
         }
-        let writerDV: Int64? = isInMemoryDatabase ? nil : (try? conn.queryDataVersion())
+        let writerDV: Int64?
+        if isInMemoryDatabase {
+            writerDV = nil
+        } else {
+            do {
+                writerDV = try conn.queryDataVersion()
+            } catch {
+                writerDV = nil
+                recordNonFatalDatabaseError(
+                    code: "clips_data_version_probe_failed",
+                    context: "Study clip dedup cache PRAGMA data_version probe failed",
+                    error: error
+                )
+            }
+        }
         if studyClipDedupCache != nil {
             if resetEpoch == studyClipDedupBuiltResetEpoch
                 && (isInMemoryDatabase || (writerDV != nil && writerDV == studyClipDedupBuiltWriterDV)) { return true }
@@ -244,6 +258,71 @@ extension DatabaseManager {
                 ? (["skill = ?", "source_test = ''"], [skill.rawValue])
                 : (["skill = ?", "source_test = ?"], [skill.rawValue, trimmed])
         case .unclassified(let skill): return (["skill = ?", "source_test = ''"], [skill.rawValue])
+        }
+    }
+
+    private static let consolidationSummaryAllSQL = """
+    SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at FROM study_clips;
+    """
+
+    public func fetchConsolidationSummary(
+        filter: ClipNavigationFilter = .all, now: Date = Date(), calendar: Calendar = .current
+    ) throws -> StudyClipConsolidationSummary {
+        let (clauses, params) = Self.clipFilterClauses(for: filter)
+        let sql = clauses.isEmpty
+            ? Self.consolidationSummaryAllSQL
+            : "SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at FROM study_clips WHERE \(clauses.joined(separator: " AND "));"
+        return try performRead { conn in
+            guard calendar.identifier == .gregorian,
+                  calendar.timeZone == TimeZone.current,
+                  let nowDay = StudyClipConsolidationEngine.currentLocalGregorianCivilDay(for: now)
+            else {
+                let projs = try conn.queryRows(sql, params) { r in
+                    StudyClipLoopProjection(
+                        isMastered: r.bool(0), recallStreak: r.i(1),
+                        lastRecalledAt: r.optStr(2), masteredAt: r.optStr(3), updatedAt: r.str(4)
+                    )
+                }
+                return StudyClipConsolidationEngine.computeConsolidationSummary(from: projs, now: now, calendar: calendar)
+            }
+            var total = 0
+            var readyDue = 0
+            var coolingDown = 0
+            var earliest: Int?
+            @inline(__always) func elapsedFromCol(_ stmt: OpaquePointer, _ col: Int32) -> Int? {
+                guard let ptr = sqlite3_column_text(stmt, col) else { return nil }
+                let len = Int(sqlite3_column_bytes(stmt, col))
+                return StudyClipConsolidationEngine.parseLocalGregorianCivilDay(utf8: ptr, count: len)
+                    .map { max(0, nowDay - $0) }
+            }
+            try conn.forEachRow(sql, params) { r in
+                total += 1
+                if r.bool(0) {
+                    let el = elapsedFromCol(r.stmt, 2) ?? elapsedFromCol(r.stmt, 3) ?? elapsedFromCol(r.stmt, 4)
+                    if let el, el >= StudyClipConsolidationEngine.longTermSpotCheckDays {
+                        readyDue += 1
+                    }
+                } else {
+                    let streak = r.i(1)
+                    if streak <= 0 {
+                        readyDue += 1
+                    } else {
+                        let required = (streak == 1 ? 2 : 7)
+                        let col: Int32 = sqlite3_column_type(r.stmt, 2) != SQLITE_NULL ? 2 : 4
+                        if let el = elapsedFromCol(r.stmt, col), el < required {
+                            let rem = required - el
+                            coolingDown += 1
+                            earliest = earliest.map { min($0, rem) } ?? rem
+                        } else {
+                            readyDue += 1
+                        }
+                    }
+                }
+            }
+            return StudyClipConsolidationSummary(
+                totalCount: total, readyDueCount: readyDue,
+                coolingDownCount: coolingDown, earliestNextReadyDays: earliest
+            )
         }
     }
 

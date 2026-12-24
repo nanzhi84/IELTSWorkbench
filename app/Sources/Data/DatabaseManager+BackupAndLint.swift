@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import SQLite3
 
 public struct AttachmentManifestEntry: Codable, Equatable, Hashable, Sendable {
@@ -83,20 +84,15 @@ extension DatabaseManager {
         userVersion >= 1400 ? canonicalTableNames : canonicalBaseTableNames
     }
 
-    private struct AttachmentHashCacheKey: Hashable {
+    private struct AttachmentHashCacheKey: Hashable, Sendable {
         let path: String
         let mtimeSec: Int
         let mtimeNsec: Int
         let sizeBytes: Int64
     }
 
-    private final class AttachmentHashCacheBox: @unchecked Sendable {
-        let lock = UnfairLock()
-        var entries: [AttachmentHashCacheKey: String] = [:]
-        static let maxEntries = 4096
-    }
-
-    private static let attachmentHashCache = AttachmentHashCacheBox()
+    private static let attachmentHashCacheMaxEntries = 4096
+    private static let attachmentHashCache = OSAllocatedUnfairLock<[AttachmentHashCacheKey: String]>(initialState: [:])
 
     public static func attachmentsManifestPath(forBackup backupPath: String) -> String {
         backupPath + ".attachments_manifest.json"
@@ -182,7 +178,9 @@ extension DatabaseManager {
 
         var backupStat = Darwin.stat()
         let backupBytes: Int64 = stat(finalURL.path, &backupStat) == 0 ? Int64(backupStat.st_size) : 0
-        let pruned = Self.pruneOldBackups(in: backupDirURL, prefix: cleanPrefix, keepCount: keepCount)
+        let pruned = Self.pruneOldBackups(in: backupDirURL, prefix: cleanPrefix, keepCount: keepCount) { code, message in
+            self.notifyDatabaseErrorCallback(code: code, message: message)
+        }
 
         return DatabaseBackupSnapshotResult(
             source_database_path: databasePath,
@@ -253,24 +251,55 @@ extension DatabaseManager {
             errors.append("PRAGMA foreign_key_check error: \(error.localizedDescription)")
         }
 
-        let userVersion = (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+        let userVersion: Int64
+        do {
+            if let queriedVersion = try conn.queryInt64("PRAGMA user_version;", cacheable: false) {
+                userVersion = queriedVersion
+            } else {
+                userVersion = 0
+                errors.append("PRAGMA user_version returned no rows.")
+            }
+        } catch {
+            userVersion = 0
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.database.error("Backup verification PRAGMA user_version error: \(detail, privacy: .public)")
+            errors.append("PRAGMA user_version error: \(detail)")
+        }
         if userVersion < minimumSupportedUserVersion || userVersion > currentUserVersion {
             errors.append("Unexpected user_version=\(userVersion) (supported range: \(minimumSupportedUserVersion)...\(currentUserVersion)).")
         }
 
-        let tableNames: Set<String> = (try? Set(conn.queryRows(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
-            cacheable: false
-        ) { $0.str(0) })) ?? []
+        let tableNames: Set<String>
+        do {
+            tableNames = Set(try conn.queryRows(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
+                cacheable: false
+            ) { $0.str(0) })
+        } catch {
+            tableNames = []
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.database.error("Backup verification sqlite_master table query error: \(detail, privacy: .public)")
+            errors.append("Table listing query error: \(detail)")
+        }
         let expectedTables = requiredTableNames(forUserVersion: userVersion)
         let missingTables = expectedTables.filter { !tableNames.contains($0) }
         if !missingTables.isEmpty {
             errors.append("Missing canonical tables: \(missingTables.joined(separator: ", ")).")
         }
 
-        let schemaVersion: String? = tableNames.contains("settings")
-            ? (try? conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) })
-            : nil
+        let schemaVersion: String?
+        if tableNames.contains("settings") {
+            do {
+                schemaVersion = try conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) }
+            } catch {
+                schemaVersion = nil
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.database.error("Backup verification schema_version query error: \(detail, privacy: .public)")
+                errors.append("schema_version query error: \(detail)")
+            }
+        } else {
+            schemaVersion = nil
+        }
 
         let manifestPath = attachmentsManifestPath(forBackup: stdPath)
         let manifestPresent = FileManager.default.fileExists(atPath: manifestPath)
@@ -402,16 +431,16 @@ extension DatabaseManager {
                 sizeBytes: sizeBytes
             )
             : nil
-        if let key, let cached = attachmentHashCache.lock.withLock({ attachmentHashCache.entries[key] }) {
+        if let key, let cached = attachmentHashCache.withLock({ $0[key] }) {
             return cached
         }
         let computed = sha256Hex(ofFileAt: url)
         if let key, !computed.isEmpty {
-            attachmentHashCache.lock.withLock {
-                if attachmentHashCache.entries.count >= AttachmentHashCacheBox.maxEntries {
-                    attachmentHashCache.entries.removeAll(keepingCapacity: true)
+            attachmentHashCache.withLock { entries in
+                if entries.count >= attachmentHashCacheMaxEntries {
+                    entries.removeAll(keepingCapacity: true)
                 }
-                attachmentHashCache.entries[key] = computed
+                entries[key] = computed
             }
         }
         return computed
@@ -468,20 +497,41 @@ extension DatabaseManager {
         )
     }
 
-    private static func pruneOldBackups(in dirURL: URL, prefix: String, keepCount: Int) -> [String] {
+    public static func pruneOldBackups(
+        in dirURL: URL,
+        prefix: String,
+        keepCount: Int,
+        onError: ((_ code: String, _ message: String) -> Void)? = nil
+    ) -> [String] {
         guard keepCount > 0 else { return [] }
         let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(
-            at: dirURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+        let items: [URL]
+        do {
+            items = try fm.contentsOfDirectory(
+                at: dirURL,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.database.error("Failed listing backup directory during prune: \(detail, privacy: .public)")
+            onError?("backup_prune_list_failed", "Failed listing backup directory during prune: \(detail)")
+            return []
+        }
 
         let matchingPrefix = prefix + "-"
         let snapshots: [(url: URL, modDate: Date)] = items.compactMap { url in
             let name = url.lastPathComponent
             guard name.hasPrefix(matchingPrefix), name.hasSuffix(".db"), !name.hasPrefix(".") else { return nil }
-            let rv = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+            let rv: URLResourceValues?
+            do {
+                rv = try url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+            } catch {
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.database.warning("Failed reading backup file metadata during prune: \(detail, privacy: .public)")
+                onError?("backup_prune_stat_failed", "Failed reading backup file metadata during prune: \(detail)")
+                rv = nil
+            }
             guard rv?.isRegularFile != false else { return nil }
             return (url, rv?.contentModificationDate ?? .distantPast)
         }.sorted { a, b in
@@ -494,9 +544,25 @@ extension DatabaseManager {
         guard snapshots.count > keepCount else { return [] }
         var pruned: [String] = []
         for old in snapshots.dropFirst(keepCount) {
-            try? fm.removeItem(at: old.url)
-            try? fm.removeItem(atPath: attachmentsManifestPath(forBackup: old.url.path))
-            pruned.append(old.url.path)
+            do {
+                try fm.removeItem(at: old.url)
+                pruned.append(old.url.path)
+            } catch {
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.database.error("Failed removing old backup snapshot: \(detail, privacy: .public)")
+                onError?("backup_prune_remove_failed", "Failed removing old backup snapshot: \(detail)")
+                continue
+            }
+            let manifestPath = attachmentsManifestPath(forBackup: old.url.path)
+            if fm.fileExists(atPath: manifestPath) {
+                do {
+                    try fm.removeItem(atPath: manifestPath)
+                } catch {
+                    let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                    ObsLog.database.warning("Failed removing old backup manifest: \(detail, privacy: .public)")
+                    onError?("backup_prune_manifest_remove_failed", "Failed removing old backup manifest: \(detail)")
+                }
+            }
         }
         return pruned
     }
@@ -555,7 +621,9 @@ extension DatabaseManager {
             }
 
             // Pre-check schema version before running v13+ column queries
-            let userVersion = (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+            guard let userVersion = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
+                throw DatabaseError.invalidData("PRAGMA user_version returned no rows during agy-lint.")
+            }
             if userVersion < Self.currentUserVersion {
                 addError(
                     "schema",

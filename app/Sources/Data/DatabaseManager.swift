@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import SQLite3
 
 public enum DatabaseError: Error, LocalizedError, Sendable {
@@ -321,7 +322,7 @@ public final class DatabaseManager: @unchecked Sendable {
         private var statementCache: [String: CachedStatement] = [:]
         private var useTick: UInt64 = 0
         private var controlStmts: [OpaquePointer?] = Array(repeating: nil, count: 5)
-        private var isClosed = false
+        private(set) var isClosed = false
 
         init(handle: OpaquePointer, isReadOnly: Bool, databasePath: String, owner: DatabaseManager? = nil) {
             self.handle = handle
@@ -584,7 +585,7 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    internal struct DomainSlots<T> {
+    internal struct DomainSlots<T: Sendable>: Sendable {
         var storage: (T, T, T, T, T, T, T, T, T, T)
 
         init(repeating v: T) { storage = (v, v, v, v, v, v, v, v, v, v) }
@@ -620,7 +621,7 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    internal struct DomainEpochs: Equatable {
+    internal struct DomainEpochs: Equatable, Sendable {
         private var slots = DomainSlots<UInt64>(repeating: 1)
         @inline(__always) static func == (lhs: Self, rhs: Self) -> Bool { lhs.slots.elementsEqual(rhs.slots, for: .all) }
         @inline(__always) mutating func bump(_ domains: CacheDomain) { slots.mutate(domains) { $0 &+= 1 } }
@@ -654,6 +655,7 @@ public final class DatabaseManager: @unchecked Sendable {
         static let maxKeyedEntries = 64, maxHeavyClipEntries = 12, maxReviewLogEntries = 24, maxDashboardEntries = 4
         var settings: [String: String]?, dashboardDiagnostics: DashboardDiagnostics?, officialBandRecords: [OfficialBandRecord]?
         var dashboardSnapshots: [Int: DashboardSnapshot] = [:], dashboardCoreSnapshots: [Int: DashboardSnapshot] = [:]
+        var dashboardClipLoopSummaries: [Int: DashboardClipLoopSummary] = [:]
         var practiceLogs: [String: [PracticeLog]] = [:]
         var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:]
         var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:], clipCounts: [ClipNavigationFilter: Int] = [:]
@@ -681,6 +683,7 @@ public final class DatabaseManager: @unchecked Sendable {
             if domains.contains(.materials) { practiceMaterials = [:] }
             if !domains.isDisjoint(with: .materialBackfillReadDomains) { materialBackfillSummary = nil }
             if domains.contains(.studyClips) {
+                dashboardClipLoopSummaries = [:]
                 studyClipsNav = [:]; clipsForConsolidation = [:]; clipCounts = [:]
                 studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
             }
@@ -807,8 +810,11 @@ public final class DatabaseManager: @unchecked Sendable {
 
     internal static let readPoolCapacity = 4
     internal let readSemaphore = DispatchSemaphore(value: DatabaseManager.readPoolCapacity)
-    internal let readPoolLock = UnfairLock()
+    internal let readPoolLock = OSAllocatedUnfairLock<Void>()
     internal var idleReadConnections: [SQLiteConnection] = []
+    internal var isReadPoolClosed: Bool = false
+    private let closedStateLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    internal var isDatabaseClosed: Bool { closedStateLock.withLock { $0 } }
 
     internal struct ExternalFileStamp: Equatable {
         let walIno: ino_t
@@ -824,7 +830,7 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var cachedFileStamp: ExternalFileStamp?
     internal var lastObservedDataVersion: Int64? = nil
 
-    internal let cacheLock = UnfairLock()
+    internal let cacheLock = OSAllocatedUnfairLock<Void>()
     internal var externalChangeEpoch: Int64 = 0
     internal var readCache = ReadCache()
     internal var mutationEpoch: UInt64 = 1
@@ -835,21 +841,30 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var inFlightObservabilityWrites: Int = 0
     internal var lastAllStudyClipCountHint: Int = 256
 
-    private let runtimeMetricsLock = UnfairLock()
-    private var busyRetryCountValue: Int64 = 0
-    private var slowQueryCountValue: Int64 = 0
-    private var maxQueryMsValue: Double = 0
-    private var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
-    private var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+    private struct RuntimeMetricsState {
+        var busyRetryCountValue: Int64 = 0
+        var slowQueryCountValue: Int64 = 0
+        var maxQueryMsValue: Double = 0
+        var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
+        var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+        var databaseErrorCallback: (@Sendable (_ code: String, _ message: String) -> Void)?
+    }
+
+    private let runtimeMetricsLock = OSAllocatedUnfairLock<RuntimeMetricsState>(initialState: RuntimeMetricsState())
 
     public var onSlowQuery: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)? {
-        get { runtimeMetricsLock.withLock { slowQueryCallback } }
-        set { runtimeMetricsLock.withLock { slowQueryCallback = newValue } }
+        get { runtimeMetricsLock.withLock { $0.slowQueryCallback } }
+        set { runtimeMetricsLock.withLock { $0.slowQueryCallback = newValue } }
     }
 
     public var onBusyRetry: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)? {
-        get { runtimeMetricsLock.withLock { busyRetryCallback } }
-        set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
+        get { runtimeMetricsLock.withLock { $0.busyRetryCallback } }
+        set { runtimeMetricsLock.withLock { $0.busyRetryCallback = newValue } }
+    }
+
+    public var onDatabaseError: (@Sendable (_ code: String, _ message: String) -> Void)? {
+        get { runtimeMetricsLock.withLock { $0.databaseErrorCallback } }
+        set { runtimeMetricsLock.withLock { $0.databaseErrorCallback = newValue } }
     }
 
     internal static let currentSchemaVersionString = "14.0"
@@ -876,11 +891,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public var currentMutationEpoch: UInt64 { cacheLock.withLock { mutationEpoch } }
 
     public func runtimeMetrics() -> DatabaseRuntimeMetrics {
-        runtimeMetricsLock.withLock {
+        runtimeMetricsLock.withLock { state in
             DatabaseRuntimeMetrics(
-                busy_retry_count: busyRetryCountValue,
-                slow_query_count: slowQueryCountValue,
-                max_query_ms: (maxQueryMsValue * 1000.0).rounded() / 1000.0
+                busy_retry_count: state.busyRetryCountValue,
+                slow_query_count: state.slowQueryCountValue,
+                max_query_ms: (state.maxQueryMsValue * 1000.0).rounded() / 1000.0
             )
         }
     }
@@ -889,6 +904,7 @@ public final class DatabaseManager: @unchecked Sendable {
         guard let recorder else {
             onSlowQuery = nil
             onBusyRetry = nil
+            onDatabaseError = nil
             return
         }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
@@ -897,12 +913,36 @@ public final class DatabaseManager: @unchecked Sendable {
         onBusyRetry = { [weak recorder] rc, attempt, context in
             recorder?.recordBusyRetrySample(rc: rc, attempt: attempt, operation: Self.abbreviatedSQL(context))
         }
+        onDatabaseError = { [weak recorder] code, message in
+            recorder?.recordRecentError(source: "database", code: code, message: message)
+        }
+    }
+
+    internal func notifyDatabaseErrorCallback(code: String, message: String) {
+        let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
+        let cb = runtimeMetricsLock.withLock { $0.databaseErrorCallback }
+        cb?(code, sanitized)
+    }
+
+    internal func recordNonFatalDatabaseError(code: String, message: String) {
+        let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
+        ObsLog.database.error("\(sanitized, privacy: .public)")
+        let cb = runtimeMetricsLock.withLock { $0.databaseErrorCallback }
+        cb?(code, sanitized)
+    }
+
+    internal func recordNonFatalDatabaseError(code: String, context: String, error: Error) {
+        let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+        let message = ObsSanitizer.sanitizeText("\(context): \(detail)", maxLength: 256)
+        ObsLog.database.error("\(context, privacy: .public): \(detail, privacy: .public)")
+        let cb = runtimeMetricsLock.withLock { $0.databaseErrorCallback }
+        cb?(code, message)
     }
 
     internal func recordBusyRetry(rc: Int32, attempt: Int, context: String) {
-        let cb: (@Sendable (Int32, Int, String) -> Void)? = runtimeMetricsLock.withLock {
-            busyRetryCountValue += 1
-            return busyRetryCallback
+        let cb: (@Sendable (Int32, Int, String) -> Void)? = runtimeMetricsLock.withLock { state in
+            state.busyRetryCountValue += 1
+            return state.busyRetryCallback
         }
         ObsLog.database.warning(
             "SQLite busy/locked retry #\(attempt) (rc=\(rc)) on \(Self.abbreviatedSQL(context), privacy: .public)"
@@ -911,10 +951,10 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     internal func recordSlowQuery(elapsedMs: Double, sql: String) {
-        let cb: (@Sendable (Double, String) -> Void)? = runtimeMetricsLock.withLock {
-            slowQueryCountValue += 1
-            if elapsedMs > maxQueryMsValue { maxQueryMsValue = elapsedMs }
-            return slowQueryCallback
+        let cb: (@Sendable (Double, String) -> Void)? = runtimeMetricsLock.withLock { state in
+            state.slowQueryCountValue += 1
+            if elapsedMs > state.maxQueryMsValue { state.maxQueryMsValue = elapsedMs }
+            return state.slowQueryCallback
         }
         ObsLog.database.warning(
             "Slow SQLite query (\(String(format: "%.1f", elapsedMs), privacy: .public)ms): \(Self.abbreviatedSQL(sql), privacy: .public)"
@@ -1055,8 +1095,16 @@ public final class DatabaseManager: @unchecked Sendable {
         self.isReadyForQueryTelemetry = true
     }
 
-    deinit {
+    public func close() {
+        writeQueue.sync {
+            closeUnlocked()
+        }
+    }
+
+    private func closeUnlocked() {
+        closedStateLock.withLock { $0 = true }
         readPoolLock.withLock {
+            isReadPoolClosed = true
             for conn in idleReadConnections { conn.close() }
             idleReadConnections.removeAll(keepingCapacity: false)
         }
@@ -1064,7 +1112,7 @@ public final class DatabaseManager: @unchecked Sendable {
             versionCheckConn?.close()
             versionCheckConn = nil
             if walStatFd >= 0 {
-                close(walStatFd)
+                Darwin.close(walStatFd)
                 walStatFd = -1
             }
             cachedFileStamp = nil
@@ -1074,6 +1122,10 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         writeConn?.close()
         writeConn = nil
+    }
+
+    deinit {
+        closeUnlocked()
     }
 
     internal static func logWarning(_ message: String) {
@@ -1286,6 +1338,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_date ON study_clips(is_mastered, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_priority_date ON study_clips(is_mastered, priority DESC, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_skill_source ON study_clips(skill, source_test);
+    CREATE INDEX IF NOT EXISTS idx_clips_loop_summary_cover ON study_clips(is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at);
     CREATE INDEX IF NOT EXISTS idx_raw_captures_status_created ON raw_captures(status, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_sessions_started ON obs_sessions(started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
@@ -1402,12 +1455,6 @@ internal struct SQLiteRow {
         guard let ptr = sqlite3_column_text(stmt, i) else { return nil }
         let n = Int(sqlite3_column_bytes(stmt, i))
         return n > 0 ? String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self) : ""
-    }
-    @inline(__always) func jsonObj(_ i: Int32) -> String {
-        guard let ptr = sqlite3_column_text(stmt, i) else { return "{}" }
-        let n = Int(sqlite3_column_bytes(stmt, i))
-        if n == 0 || (n == 2 && ptr[0] == 0x7B && ptr[1] == 0x7D) { return "{}" }
-        return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
     }
     @inline(__always) func skill(_ i: Int32) -> Skill? {
         guard let ptr = sqlite3_column_text(stmt, i) else { return nil }

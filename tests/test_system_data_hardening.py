@@ -450,7 +450,7 @@ print("OK")
             assert len(takes) == 1 and takes[0]["audio_local_path"] == "attachments/audio/user_home.mp3"
             assert takes[0]["source_kind"] == "koolearn_capture"
             idxs = db_indexes(conn)
-            assert len(idxs) == 56 and "idx_obs_sessions_started" in idxs and "idx_sturns_session_qkey" not in idxs
+            assert len(idxs) == 57 and "idx_clips_loop_summary_cover" in idxs and "idx_obs_sessions_started" in idxs and "idx_sturns_session_qkey" not in idxs
 
         # Fresh Python & Swift DBs both enable PRAGMA auto_vacuum = 2 (INCREMENTAL)
         fresh_py = tmp_path / "fresh_av_py.db"
