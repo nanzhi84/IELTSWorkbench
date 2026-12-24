@@ -774,6 +774,110 @@ final class SystemHardeningTests: XCTestCase {
         assertRedactedMetaJSON(perfMetas.first, label: "obs_perf_samples")
     }
 
+    func testObsSanitizerPreservesMetricKitCallStackTreeUpTo8KBWhileRedactingSecretsAndFastPathParity() async throws {
+        // 1. MetricKit ~6KB call_stack_tree must NOT be truncated to 512 chars, while embedded secrets are still redacted.
+        let frameBlock = String(repeating: "frame#IELTSWorkbench+0x1a2b ", count: 200) // ~5600 chars
+        let stackWithSecret = "\(frameBlock)url=https://example.invalid/crash?token=DUMMY_STACK_TOK&id=7 contact=dev@example.invalid"
+        XCTAssertGreaterThan(stackWithSecret.count, 5000)
+        XCTAssertLessThan(stackWithSecret.count, 8192)
+
+        let sanitizedDict = ObsSanitizer.sanitizeMetaDictionary([
+            "source": "metrickit",
+            "diagnostic_kind": "crash",
+            "call_stack_tree": stackWithSecret,
+        ]) ?? [:]
+        let cleanStackFromDict = try XCTUnwrap(sanitizedDict["call_stack_tree"])
+        XCTAssertGreaterThan(cleanStackFromDict.count, 5000, "call_stack_tree must not be truncated to 512 chars in sanitizeMetaDictionary")
+        XCTAssertFalse(cleanStackFromDict.contains("DUMMY_STACK_TOK"))
+        XCTAssertFalse(cleanStackFromDict.contains("dev@example.invalid"))
+        XCTAssertTrue(cleanStackFromDict.contains("token=REDACTED"))
+        XCTAssertTrue(cleanStackFromDict.contains("[REDACTED_EMAIL]"))
+
+        let encodedMetaJSON = try XCTUnwrap(ObsCompactJSON.encodeDictionary([
+            "source": "metrickit",
+            "diagnostic_kind": "hang",
+            "call_stack_tree": stackWithSecret,
+        ]))
+        let sanitizedMetaJSON = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(encodedMetaJSON))
+        let parsedSanitized = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(sanitizedMetaJSON.utf8)) as? [String: Any]
+        )
+        let cleanStackFromJSON = try XCTUnwrap(parsedSanitized["call_stack_tree"] as? String)
+        XCTAssertGreaterThan(cleanStackFromJSON.count, 5000, "call_stack_tree must not be truncated to 512 chars in sanitizeMetaJSON")
+        XCTAssertFalse(cleanStackFromJSON.contains("DUMMY_STACK_TOK"))
+        XCTAssertFalse(cleanStackFromJSON.contains("dev@example.invalid"))
+        XCTAssertTrue(cleanStackFromJSON.contains("token=REDACTED"))
+        XCTAssertTrue(cleanStackFromJSON.contains("[REDACTED_EMAIL]"))
+
+        // 2. Oversized call_stack_tree (>8192 chars) is bounded at 8192 chars.
+        let oversizedStack = String(repeating: "x", count: 9500)
+        let boundedDict = ObsSanitizer.sanitizeMetaDictionary(["call_stack_tree": oversizedStack]) ?? [:]
+        XCTAssertEqual(boundedDict["call_stack_tree"]?.count, 8192)
+
+        // 3. Clean compact JSON fast-path preserves exact JSON, while Unicode-escaped secrets still trigger slow-path redaction.
+        let cleanCompact = #"{"from":"dashboard","passage_key":"read:4220","to":"review","trace_id":"tr_fast_1"}"#
+        XCTAssertEqual(ObsSanitizer.sanitizeMetaJSON(cleanCompact), cleanCompact)
+        let escapedEmailJSON = #"{"label":"user\u0040example.invalid","ok":"yes"}"#
+        let redactedEscaped = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(escapedEmailJSON))
+        XCTAssertFalse(redactedEscaped.contains("example.invalid"))
+        XCTAssertTrue(redactedEscaped.contains("[REDACTED_EMAIL]"))
+
+        // 4. End-to-end: MetricKit recordPerfSamples + direct insertObservabilityBatch(alreadyNormalized: false) preserve call_stack_tree & redact secrets.
+        let dbURL = tempDir.appendingPathComponent("obs_call_stack_and_batch.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-metrickit-stack", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        recorder.recordPerfSamples([
+            ObsPerfSampleDraft(
+                sessionId: "sess-metrickit-stack",
+                sampleKind: .stability,
+                metricName: "metrickit_crash_diagnostic",
+                value: 1,
+                unit: "count",
+                metaJSON: encodedMetaJSON
+            ),
+        ])
+        _ = await recorder.flushNow()
+
+        let directWritten = try db.insertObservabilityBatch(ObsBatch(
+            perfSamples: [
+                ObsPerfSampleDraft(
+                    sessionId: "sess-metrickit-direct",
+                    ts: "2026-12-24T00:00:00.000Z",
+                    sampleKind: .fluidity,
+                    metricName: ObsPerfMetricName.hangMs,
+                    value: 420.0,
+                    unit: "ms",
+                    metaJSON: encodedMetaJSON
+                ),
+            ]
+        ))
+        XCTAssertEqual(directWritten, 1)
+
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let sql = "SELECT session_id, meta_json FROM obs_perf_samples ORDER BY session_id ASC;"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        var rows: [(String, String)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let sPtr = sqlite3_column_text(stmt, 0), let mPtr = sqlite3_column_text(stmt, 1) {
+                rows.append((String(cString: sPtr), String(cString: mPtr)))
+            }
+        }
+        XCTAssertEqual(rows.count, 2)
+        for (sid, meta) in rows {
+            XCTAssertGreaterThan(meta.count, 5000, "Persisted call_stack_tree for \(sid) must not be truncated to 512 chars")
+            XCTAssertFalse(meta.contains("DUMMY_STACK_TOK"), "Persisted \(sid) leaked stack token")
+            XCTAssertFalse(meta.contains("dev@example.invalid"), "Persisted \(sid) leaked stack email")
+            XCTAssertTrue(meta.contains("token=REDACTED"), "Persisted \(sid) missing REDACTED token")
+            XCTAssertTrue(meta.contains("[REDACTED_EMAIL]"), "Persisted \(sid) missing REDACTED_EMAIL")
+        }
+    }
+
     func testObservabilityRecorderPerfFirstEvictionAndEagerInputFlush() async throws {
         let dbURL = tempDir.appendingPathComponent("obs_eviction_eager.db")
         let db = try DatabaseManager(path: dbURL.path)

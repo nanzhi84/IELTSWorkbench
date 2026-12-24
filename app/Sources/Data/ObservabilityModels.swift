@@ -211,6 +211,43 @@ public enum ObsSanitizer {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    private static let callStackMaxLength = 8192
+
+    private static let fastPathSensitiveMarkers: [String] = [
+        "pass", "pwd", "token", "ticket", "cookie", "auth", "secret",
+        "sms_code", "verify_code", "captcha", "credit_card", "cvv",
+        "api_key", "api-key", "apikey",
+        "access_key", "access-key", "accesskey",
+        "private_key", "private-key", "privatekey",
+        "sid", "jsessionid", "bearer",
+    ]
+
+    private static func maxTextLength(forMetaKeyLower lowerKey: String) -> Int {
+        lowerKey == "call_stack_tree" ? callStackMaxLength : 512
+    }
+
+    private static func canUseCleanMetaJSONFastPath(_ trimmed: String) -> Bool {
+        let utf8 = trimmed.utf8
+        guard utf8.count <= 512, utf8.first == 0x7B, utf8.last == 0x7D else { return false }
+        var consecutiveDigits = 0
+        for b in utf8 {
+            if b == 0x40 || b == 0x3F || b == 0x23 || b == 0x5C || b == 0x0A || b == 0x0D {
+                return false
+            }
+            if b >= 0x30 && b <= 0x39 {
+                consecutiveDigits += 1
+                if consecutiveDigits >= 11 { return false }
+            } else {
+                consecutiveDigits = 0
+            }
+        }
+        let lower = trimmed.lowercased()
+        for marker in fastPathSensitiveMarkers where lower.contains(marker) {
+            return false
+        }
+        return true
+    }
+
     public static func sanitizeMetaDictionary(_ meta: [String: String]?) -> [String: String]? {
         guard let meta, !meta.isEmpty else { return meta }
         var out: [String: String]?
@@ -219,7 +256,7 @@ public enum ObsSanitizer {
             let replacement: String
             if isURLMetaKey(lower) { replacement = sanitizeURL(v) }
             else if isSensitiveParameterName(k) { replacement = redactedPlaceholder }
-            else { replacement = sanitizeText(v, maxLength: 512) }
+            else { replacement = sanitizeText(v, maxLength: maxTextLength(forMetaKeyLower: lower)) }
             if replacement != v {
                 if out == nil { out = meta }
                 out?[k] = replacement
@@ -246,7 +283,7 @@ public enum ObsSanitizer {
                     out[k] = redactedPlaceholder
                 }
             } else if let str = v as? String {
-                let replacement = sanitizeText(str, maxLength: 512)
+                let replacement = sanitizeText(str, maxLength: maxTextLength(forMetaKeyLower: lower))
                 if replacement != str {
                     out[k] = replacement
                 }
@@ -281,6 +318,9 @@ public enum ObsSanitizer {
            DataDomainUtil.trimWS(String(trimmed.dropFirst().dropLast())).isEmpty
         {
             return nil
+        }
+        if canUseCleanMetaJSONFastPath(trimmed) {
+            return trimmed
         }
         if let data = trimmed.data(using: .utf8),
            let parsed = try? JSONSerialization.jsonObject(with: data)
