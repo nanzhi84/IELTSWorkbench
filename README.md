@@ -28,7 +28,7 @@
 
 - macOS 14.0+（Sonoma 及以上）
 - Swift 5.9+ 与 Xcode Command Line Tools
-- Python 3 与 [uv](https://docs.astral.sh/uv/)（用于数据库初始化与黑盒测试）
+- Python 3.11+ 与 [uv](https://docs.astral.sh/uv/)（用于数据库初始化与黑盒测试）
 - Node.js（用于运行 `KoolearnCaptureBridge.js` 采集桥黑盒测试）
 
 ### 1. 克隆仓库并初始化本地数据库
@@ -66,7 +66,7 @@ open dist/IELTSWorkbench.app
 
 ```bash
 swift build --package-path app -Xswiftc -warnings-as-errors
-uv run --with pytest python -m pytest tests/ -v
+uv run --frozen pytest tests/ -v
 ```
 
 如果本机安装了 Universal Harness CLI，还可选运行仓库结构、文档链接与架构分层自检：

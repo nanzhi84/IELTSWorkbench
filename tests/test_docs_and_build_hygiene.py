@@ -8,6 +8,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from conftest import (
@@ -33,6 +34,10 @@ CAPTURE_SCRIPT = REPO_ROOT / "scripts" / "capture_ui_screenshots.py"
 BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 
 BUILD_AND_VERIFY_DOC = REPO_ROOT / "docs" / "runbooks" / "build-and-verify.md"
+AGENTS_DOC = REPO_ROOT / "AGENTS.md"
+README_DOC = REPO_ROOT / "README.md"
+PYPROJECT_TOML = REPO_ROOT / "pyproject.toml"
+UV_LOCK = REPO_ROOT / "uv.lock"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
 ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-koolearn-domain-purifier-and-capture-bridge.md"
 ADR_0003_DOC = REPO_ROOT / "docs" / "adr" / "0003-black-box-core-cli-verification.md"
@@ -142,6 +147,30 @@ class TestSchemaAndDocsAlignment:
         if ADR_0002_DOC.is_file():
             adr2_text = ADR_0002_DOC.read_text(encoding="utf-8")
             assert "Amendment" not in adr2_text and "演进修订" not in adr2_text
+
+    def test_python_toolchain_pinned_and_active_docs_use_frozen_uv_pytest(self) -> None:
+        assert PYPROJECT_TOML.is_file(), "Missing root pyproject.toml"
+        assert UV_LOCK.is_file(), "Missing root uv.lock"
+
+        pyproject = tomllib.loads(PYPROJECT_TOML.read_text(encoding="utf-8"))
+        project = pyproject.get("project") or {}
+        assert project.get("requires-python") == ">=3.11"
+
+        dev_deps = (pyproject.get("dependency-groups") or {}).get("dev") or []
+        assert any(dep.startswith("pytest") for dep in dev_deps), "pyproject.toml must pin pytest in [dependency-groups].dev"
+
+        uv_cfg = (pyproject.get("tool") or {}).get("uv") or {}
+        assert uv_cfg.get("package") is False, "pyproject.toml must set [tool.uv] package = false"
+
+        pytest_cfg = ((pyproject.get("tool") or {}).get("pytest") or {}).get("ini_options") or {}
+        assert pytest_cfg.get("testpaths") == ["tests"]
+        assert pytest_cfg.get("pythonpath") == ["tests"]
+
+        for doc_path in (AGENTS_DOC, README_DOC, BUILD_AND_VERIFY_DOC):
+            text = doc_path.read_text(encoding="utf-8")
+            rel = doc_path.relative_to(REPO_ROOT)
+            assert "uv run --frozen pytest" in text, f"Missing 'uv run --frozen pytest' in {rel}"
+            assert "--with pytest" not in text, f"Unpinned '--with pytest' must not appear in active doc {rel}"
 
 
 class TestBuildAndCodesignHygiene:

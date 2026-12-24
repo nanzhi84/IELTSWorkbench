@@ -7,7 +7,7 @@
 ```bash
 harness watch --timeout 30s -- harness doctor
 harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-as-errors
-harness run verify-tests --timeout 2m -- uv run --with pytest python -m pytest tests/ -v
+harness run verify-tests --timeout 2m -- uv run --frozen pytest tests/ -v
 ```
 
 ## 领域红线
