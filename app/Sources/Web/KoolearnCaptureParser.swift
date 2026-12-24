@@ -2632,7 +2632,7 @@ public enum KoolearnCaptureParser {
                     instruction: dict.str("instruction") ?? "", sharedStem: dict.firstStr(["shared_stem", "sharedStem"]) ?? "",
                     options: options, allowReuse: WebSharedJSON.boolValue(dict.firstVal(["allow_reuse", "allowReuse"])) ?? false,
                     imageUrls: optStrArr(dict.firstVal(["image_urls", "imageUrls"])),
-                    imageLocalPaths: optStrArr(dict.firstVal(["image_local_paths", "imageLocalPaths"]))
+                    imageLocalPaths: nil
                 ))
             }
             return out
@@ -2648,7 +2648,13 @@ public enum KoolearnCaptureParser {
         guard JSONSerialization.isValidJSONObject(rawGroups) else {
             return warnDecode("Explicit question_groups payload is not a valid JSON object.")
         }
-        do { return try WebSharedJSON.decoder.decode([QuestionGroup].self, from: JSONSerialization.data(withJSONObject: rawGroups)) }
+        do {
+            return try WebSharedJSON.decoder.decode([QuestionGroup].self, from: JSONSerialization.data(withJSONObject: rawGroups)).map {
+                var group = $0
+                group.imageLocalPaths = nil
+                return group
+            }
+        }
         catch { return warnDecode("Failed to decode explicit question_groups: \(error.localizedDescription)") }
     }
 

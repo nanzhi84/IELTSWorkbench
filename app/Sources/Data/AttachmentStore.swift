@@ -885,10 +885,11 @@ public struct AttachmentStore: Sendable {
         guard let trimmed = DataDomainUtil.nonEmpty(relativePath) else { return nil }
         if DataDomainUtil.isRemoteURL(trimmed) || trimmed.lowercased().hasPrefix("file://") { return nil }
         let normalized = trimmed.utf8.contains(0x5C) ? trimmed.replacingOccurrences(of: "\\", with: "/") : trimmed
+        if normalized.hasPrefix("~") { return nil }
         if normalized.contains("..") && normalized.split(separator: "/").contains("..") { return nil }
         let candidate: URL
         if normalized.hasPrefix("/") {
-            candidate = URL(fileURLWithPath: (normalized as NSString).expandingTildeInPath).standardizedFileURL
+            candidate = URL(fileURLWithPath: normalized).standardizedFileURL
         } else {
             let stripped = Self.stripDataPrefix(normalized)
             if stripped == "attachments" {
@@ -903,12 +904,11 @@ public struct AttachmentStore: Sendable {
         }
         let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
         let candidatePath = Self.canonicalResolvedPath(candidate)
-        if candidatePath == rootPrefix { return (candidatePath, nil) }
-        if candidatePath.hasPrefix(rootPrefix + "/") {
-            let suffix = candidatePath.dropFirst(rootPrefix.count + 1)
-            return (candidatePath, suffix.isEmpty ? nil : "attachments/\(suffix)")
-        }
-        return normalized.hasPrefix("/") ? (candidatePath, nil) : nil
+        let requiredPrefix = rootPrefix == "/" ? "/" : (rootPrefix + "/")
+        guard candidatePath.hasPrefix(requiredPrefix) else { return nil }
+        let suffix = candidatePath.dropFirst(requiredPrefix.count)
+        guard !suffix.isEmpty else { return nil }
+        return (candidatePath, "attachments/\(suffix)")
     }
 
     public func resolveAbsoluteURL(forRelativePath relativePath: String) -> URL? {
@@ -1166,20 +1166,11 @@ public struct AttachmentStore: Sendable {
                 .flatMap { Self.imageCache.object(forKey: "\($0)|\(suffix)" as NSString) }
         }
         if let hit = lookupRel(relativePath) { return hit }
-        guard let trimmed = DataDomainUtil.nonEmpty(relativePath) else { return nil }
-        if trimmed != relativePath, let hit = lookupRel(trimmed) { return hit }
-        let expanded: String
-        if trimmed.hasPrefix("/") {
-            expanded = trimmed
-        } else {
-            let stripped = Self.stripDataPrefix(trimmed)
-            if stripped.hasPrefix("attachments/") {
-                expanded = "\(attachmentsDirectoryURL.path)/\(stripped.dropFirst("attachments/".count))"
-            } else {
-                expanded = "\(baseDirectoryURL.path)/\(stripped)"
-            }
+        guard let resolved = resolveCanonical(for: relativePath) else { return nil }
+        if let canonical = resolved.canonicalRelative, canonical != relativePath, let hit = lookupRel(canonical) {
+            return hit
         }
-        return Self.cachedImage(atPath: expanded, maxPixelSize: maxPixelSize)
+        return Self.cachedImage(atPath: resolved.absPath, maxPixelSize: maxPixelSize)
     }
 
     public func cachedImage(at fileURL: URL, maxPixelSize: CGFloat? = nil) -> NSImage? {

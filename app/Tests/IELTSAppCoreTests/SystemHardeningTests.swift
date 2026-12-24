@@ -526,4 +526,206 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
     }
+
+    func testAttachmentStoreStrictRootConfinementAndSymlinkEscapeProtection() throws {
+        defer { AttachmentStore.purgeAllMemoryCaches() }
+        let dbURL = tempDir.appendingPathComponent("confinement_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let fm = FileManager.default
+
+        let pngData = try XCTUnwrap(
+            Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8L8AAAAASUVORK5CYII=")
+        )
+        let validRel = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        let validAbsURL = try XCTUnwrap(store.existingFileURL(forRelativePath: validRel))
+        XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: validRel))
+        XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: "data/\(validRel)"))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: "data/\(validRel)"))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path))
+        XCTAssertEqual(store.fileSizeBytes(forRelativePath: validRel), Int64(pngData.count))
+        #if canImport(AppKit)
+        XCTAssertNotNil(store.loadImage(forRelativePath: validRel))
+        XCTAssertNotNil(store.cachedImage(forRelativePath: validRel))
+        #endif
+
+        // Outside files & sibling-prefix directory
+        let outsideFile = tempDir.appendingPathComponent("outside_secret.png")
+        try pngData.write(to: outsideFile)
+        let siblingDir = tempDir.appendingPathComponent("attachments_evil", isDirectory: true)
+        try fm.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        let siblingFile = siblingDir.appendingPathComponent("leak.png")
+        try pngData.write(to: siblingFile)
+
+        // Escaping symlinks inside attachmentsDirectoryURL
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let symlinkToEtcHosts = imagesDir.appendingPathComponent("escape_etc_hosts.png")
+        try fm.createSymbolicLink(atPath: symlinkToEtcHosts.path, withDestinationPath: "/etc/hosts")
+        let symlinkToParent = imagesDir.appendingPathComponent("escape_parent.png")
+        try fm.createSymbolicLink(atPath: symlinkToParent.path, withDestinationPath: outsideFile.path)
+
+        #if canImport(AppKit)
+        // Prime the static path cache with an unconfined file to verify cachedImage(forRelativePath:) still refuses it.
+        _ = AttachmentStore.loadImage(atPath: outsideFile.path)
+        #endif
+
+        let blockedPaths: [String] = [
+            "/etc/hosts",
+            outsideFile.path,
+            siblingFile.path,
+            store.attachmentsDirectoryURL.path,
+            "attachments",
+            "data/attachments",
+            "~",
+            "~/secret.png",
+            "../outside_secret.png",
+            "attachments/../../etc/hosts",
+            "data/attachments/../../etc/hosts",
+            "attachments/images/escape_etc_hosts.png",
+            "attachments/images/escape_parent.png",
+            symlinkToEtcHosts.path,
+            symlinkToParent.path,
+        ]
+
+        for blocked in blockedPaths {
+            XCTAssertNil(store.resolveAbsoluteURL(forRelativePath: blocked), "resolveAbsoluteURL must reject: \(blocked)")
+            XCTAssertNil(store.existingFileURL(forRelativePath: blocked), "existingFileURL must reject: \(blocked)")
+            XCTAssertNil(store.fileSizeBytes(forRelativePath: blocked), "fileSizeBytes must reject: \(blocked)")
+            #if canImport(AppKit)
+            XCTAssertNil(store.loadImage(forRelativePath: blocked), "loadImage must reject: \(blocked)")
+            XCTAssertNil(store.cachedImage(forRelativePath: blocked), "cachedImage must reject: \(blocked)")
+            #endif
+        }
+    }
+
+    func testWebCaptureStripsInjectedImageLocalPathsAndMediaDownloaderRejectsUnconfinedPaths() async throws {
+        let dbURL = tempDir.appendingPathComponent("web_confinement_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+
+        let payloadJSON = """
+        {
+          "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=9901",
+          "page_title": "Reading Confinement Test",
+          "skill_hint": "reading",
+          "dom": {
+            "title": "Reading Confinement Test",
+            "headings": ["Reading Confinement Test"],
+            "breadcrumbs": [],
+            "score_summary": "",
+            "text_excerpt": "",
+            "question_rows": [],
+            "transcripts": [],
+            "observed_audio_urls": []
+          },
+          "pinned_cache": [],
+          "network_cache": [
+            {
+              "url": "https://liuxue.koolearn.com/chuguoapi/ielts/direct/result",
+              "method": "GET",
+              "status": 200,
+              "timestamp": "2026-12-24T00:00:00Z",
+              "body": {
+                "paperName": "剑18 Test 1 Passage 1",
+                "questions": [
+                  {
+                    "q_num": 1,
+                    "part": 1,
+                    "question_type": "mcq",
+                    "question_text": "Which option is correct?",
+                    "user_answer": "A",
+                    "correct_answer": "A"
+                  }
+                ]
+              }
+            },
+            {
+              "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getQuestionData?id=9901",
+              "method": "GET",
+              "status": 200,
+              "timestamp": "2026-12-24T00:00:01Z",
+              "body": {
+                "code": 0,
+                "data": [
+                  {
+                    "part": 1,
+                    "title": "Passage 1",
+                    "content_blocks": [
+                      {"id": "p1", "label": "A", "text": "Sample reading passage paragraph."}
+                    ],
+                    "question_groups": [
+                      {
+                        "group_index": 1,
+                        "q_start": 1,
+                        "q_end": 1,
+                        "question_type": "mcq",
+                        "image_urls": ["https://example.com/x.png"],
+                        "image_local_paths": ["/etc/hosts"]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let payloadData = Data(payloadJSON.utf8)
+        let parsedDraft = try KoolearnCaptureParser.parse(payloadData: payloadData)
+
+        guard case .objectiveTest(let parsedObjective) = parsedDraft else {
+            XCTFail("Expected parsed objectiveTest draft, got: \(parsedDraft)")
+            return
+        }
+        let parsedGroups = parsedObjective.materials.flatMap(\.questionGroups)
+        XCTAssertFalse(parsedGroups.isEmpty, "Expected explicit question group to be parsed")
+        for group in parsedGroups {
+            XCTAssertNil(group.imageLocalPaths, "Untrusted web capture must strip image_local_paths")
+        }
+
+        let cachedOutcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(for: parsedDraft, attachmentStore: store)
+        if case .objectiveTest(let cachedObjective) = cachedOutcome.draft {
+            for group in cachedObjective.materials.flatMap(\.questionGroups) {
+                XCTAssertNil(group.imageLocalPaths, "cacheMediaIfNeeded must not persist /etc/hosts from parsed draft")
+            }
+        } else {
+            XCTFail("Expected objectiveTest draft from cacheMediaIfNeeded")
+        }
+
+        // Also verify KoolearnMediaDownloader directly drops unconfined imageLocalPaths even if constructed in-memory.
+        let tamperedDraft = CaptureDraft.objectiveTest(CapturedObjectiveTestDraft(
+            skill: .reading,
+            testName: "Tampered Test",
+            rawScore: 1,
+            bandScore: nil,
+            partBreakdown: ["1": 1],
+            items: [
+                CapturedQuestionDraft(
+                    qNum: 1, part: 1, questionType: "mcq", questionText: "Q1",
+                    userAnswer: "A", correctAnswer: "A", isCorrect: true, groupIndex: 1
+                ),
+            ],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/read/result/?id=9902",
+            materials: [
+                PracticeMaterialDraft(
+                    part: 1,
+                    title: "Passage 1",
+                    questionGroups: [
+                        QuestionGroup(
+                            groupIndex: 1, qStart: 1, qEnd: 1, questionType: "mcq",
+                            imageUrls: ["https://example.com/x.png"],
+                            imageLocalPaths: ["/etc/hosts"]
+                        ),
+                    ]
+                ),
+            ]
+        ))
+        let tamperedOutcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(for: tamperedDraft, attachmentStore: store)
+        if case .objectiveTest(let sanitizedObjective) = tamperedOutcome.draft {
+            for group in sanitizedObjective.materials.flatMap(\.questionGroups) {
+                XCTAssertNil(group.imageLocalPaths, "cacheMediaIfNeeded must drop unconfined /etc/hosts local path")
+            }
+        } else {
+            XCTFail("Expected objectiveTest draft from tampered cacheMediaIfNeeded")
+        }
+    }
 }
