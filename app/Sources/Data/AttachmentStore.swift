@@ -172,10 +172,6 @@ public struct AttachmentStore: Sendable {
         attachmentsDirectoryURL.appendingPathComponent(kind.subdirectoryName, isDirectory: true)
     }
 
-    public static func sha256Prefix16(from digest: SHA256.Digest) -> String {
-        formatDigestPrefix16(digest)
-    }
-
     private static func formatDigestPrefix16(_ digest: SHA256.Digest) -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
         for (i, byte) in digest.prefix(8).enumerated() {

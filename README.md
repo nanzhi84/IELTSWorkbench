@@ -62,10 +62,11 @@ BUNDLE_ID=com.example.IELTSWorkbench bash app/scripts/build_app.sh
 open dist/IELTSWorkbench.app
 ```
 
-### 3. 编译核心引擎并运行黑盒测试
+### 3. 编译核心引擎并运行 Swift 单元测试与黑盒测试
 
 ```bash
 swift build --package-path app -Xswiftc -warnings-as-errors
+swift test --package-path app
 uv run --frozen pytest tests/ -v
 ```
 

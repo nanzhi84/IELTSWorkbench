@@ -7,6 +7,7 @@
 ```bash
 harness watch --timeout 30s -- harness doctor
 harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-as-errors
+harness watch --timeout 3m -- swift test --package-path app
 harness run verify-tests --timeout 2m -- uv run --frozen pytest tests/ -v
 ```
 
