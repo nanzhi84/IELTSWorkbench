@@ -220,10 +220,11 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             part_no = (s_idx % 4) + 1 if skill == "listening" else (s_idx % 3) + 1
             test_name = f"剑{15 + (s_idx % 5)} Test {(s_idx % 4) + 1} {'Part' if skill == 'listening' else 'Passage'} {part_no}"
             practiced_date = f"2026-{11 if idx <= 30 else 12:02d}-{idx if idx <= 30 else idx - 30:02d}"
+            parts_mask = 15 if skill == "listening" else 7
             log_id = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
-                "band_score, capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
-                (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
+                "band_score, total_questions, covered_parts_mask, capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+                (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, 50, parts_mask, f"stress-{skill}-{idx}"),
             ).lastrowid)
             if idx <= 20:
                 m_rows.append((log_id, part_no, f"Material Title for {test_name}", sample_blocks, sample_groups))

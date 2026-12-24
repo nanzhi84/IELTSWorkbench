@@ -37,14 +37,15 @@ def _insert_practice_log(
     band_score: float | None = None,
     capture_fingerprint: str = "",
 ) -> int:
+    covered_mask = 1 if total_questions > 0 else 0
     cur = conn.execute(
         """
         INSERT INTO practice_logs (
             practiced_date, skill, test_name, raw_score,
-            band_score, capture_fingerprint
-        ) VALUES (?, ?, ?, ?, ?, ?);
+            band_score, total_questions, covered_parts_mask, capture_fingerprint
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
         """,
-        (practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint),
+        (practiced_date, skill, test_name, raw_score, band_score, max(0, total_questions), covered_mask, capture_fingerprint),
     )
     assert cur.lastrowid is not None
     log_id = int(cur.lastrowid)

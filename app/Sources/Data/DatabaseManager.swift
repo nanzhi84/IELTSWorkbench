@@ -875,8 +875,8 @@ public final class DatabaseManager: @unchecked Sendable {
         set { runtimeMetricsLock.withLock { $0.databaseErrorCallback = newValue } }
     }
 
-    internal static let currentSchemaVersionString = "14.0"
-    internal static let currentUserVersion: Int64 = 1400
+    internal static let currentSchemaVersionString = "15.0"
+    internal static let currentUserVersion: Int64 = 1500
     internal static let minimumSupportedUserVersion: Int64 = 1200
     internal static let maxBusyRetries = 6
     internal static let busyRetryBaseMicros: UInt32 = 2_000
@@ -1173,6 +1173,7 @@ public final class DatabaseManager: @unchecked Sendable {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         practiced_date TEXT NOT NULL, skill TEXT NOT NULL CHECK (skill IN ('listening','reading')),
         test_name TEXT NOT NULL, raw_score INTEGER, band_score REAL,
+        total_questions INTEGER NOT NULL DEFAULT 0, covered_parts_mask INTEGER NOT NULL DEFAULT 0,
         capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
         canonical_test_key TEXT NOT NULL DEFAULT '', canonical_unit_key TEXT NOT NULL DEFAULT '',
         source_entity_id TEXT NOT NULL DEFAULT '',

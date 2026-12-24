@@ -638,15 +638,17 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
         do {
             let skills = ["listening", "reading", "writing", "speaking"]
             let errCodes = ["spelling_form", "distractor_trap", "missed_blank", "needs_review", "tfng_logic", "synonym_miss"]
-            let logCols = "practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint"
+            let logCols = "practiced_date, skill, test_name, raw_score, band_score, total_questions, covered_parts_mask, capture_fingerprint"
             try insertBatched("INSERT INTO practice_logs (\(logCols))", (1...logCount).map { i in
                 let isL = (i % 2 == 0), totalQ = (i % 3 == 0) ? 40 : (isL ? 10 : 13)
                 let rawScore = max(1, min(totalQ, (totalQ * (60 + (i % 30))) / 100))
                 let bandSQL = (i % 3 == 0) ? String(format: "%.1f", 5.5 + Double(i % 5) * 0.5) : "NULL"
+                let maxPart = isL ? 4 : 3
+                let coveredMask = attemptsPerLog > 0 ? ((1 << min(attemptsPerLog, maxPart)) - 1) : 0
                 let day = String(format: "2026-%02d-%02d", 1 + (i % 11), 1 + (i % 27))
                 let base = "剑\(14 + i % 6) Test \(1 + (i / 4) % 4)"
                 let name = (i % 3 == 0) ? base : "\(base) \(isL ? "Part" : "Passage") \(1 + i % (isL ? 4 : 3))"
-                return "('\(day)','\(isL ? "listening" : "reading")','\(name)',\(rawScore),\(bandSQL),'bench-fp-\(i)')"
+                return "('\(day)','\(isL ? "listening" : "reading")','\(name)',\(rawScore),\(bandSQL),\(attemptsPerLog),\(coveredMask),'bench-fp-\(i)')"
             })
             let qCols = "log_id, q_num, part, question_type, user_answer, correct_answer, is_correct, is_guessed, auto_error_type"
             try insertBatched("INSERT INTO question_items (\(qCols))", (1...logCount).flatMap { logIdx in

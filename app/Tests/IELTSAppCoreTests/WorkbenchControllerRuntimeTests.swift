@@ -111,7 +111,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
                 return XCTFail("Expected unsupportedFutureSchema, got \(error)")
             }
             XCTAssertEqual(found, 9999)
-            XCTAssertEqual(supported, 1400)
+            XCTAssertEqual(supported, 1500)
         }
         XCTAssertEqual(try Data(contentsOf: dbURL), beforeBytes, "Future-schema DB bytes must never be mutated")
 

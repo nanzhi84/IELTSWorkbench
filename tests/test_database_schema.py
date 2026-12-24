@@ -28,6 +28,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
     "settings": {"key", "value"},
     "practice_logs": {
         "id", "practiced_date", "skill", "test_name", "raw_score", "band_score",
+        "total_questions", "covered_parts_mask",
         "capture_fingerprint", "source_url",
         "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
     },
@@ -141,7 +142,7 @@ EXPECTED_INDEXES: set[str] = {
 
 DROPPED_LEGACY_COLUMNS: dict[str, set[str]] = {
     "settings": {"updated_at"},
-    "practice_logs": {"total_questions", "part_breakdown_json", "notes", "writing_submission_id", "speaking_session_id", "created_at"},
+    "practice_logs": {"part_breakdown_json", "notes", "writing_submission_id", "speaking_session_id", "created_at"},
     "question_items": {"created_at", "transcript_excerpt"},
     "practice_materials": {"created_at", "updated_at"},
     "raw_captures": {"linked_log_id"},
@@ -192,8 +193,8 @@ class TestDatabaseInitialization:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             plan = " | ".join(
                 r[3]
                 for r in conn.execute(
@@ -246,7 +247,7 @@ class TestDatabaseInitialization:
         snap_py = schema_snapshot(fresh_py)
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
-        assert snap_py[2] == 1400 and snap_py[3] == "14.0"
+        assert snap_py[2] == 1500 and snap_py[3] == "15.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -284,7 +285,7 @@ class TestDatabaseInitialization:
         assert nested_db.exists()
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "14.0"
+            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "15.0"
 
     def test_init_db_cli_help_db_flag_and_unknown_flag_safety(self, tmp_path: Path) -> None:
         sentinel_env_db = tmp_path / "env_sentinel" / "should_not_exist.db"
@@ -328,8 +329,105 @@ class TestDatabaseInitialization:
         assert cli_target_db.is_file()
         assert not sentinel_env_db.exists()
         with _open(cli_target_db) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+
+    def test_v14_to_v15_migration_backfills_counts_and_masks_and_avoids_correlated_subqueries(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v14_upgrade.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # Downgrade practice_logs back to v14 shape (without total_questions / covered_parts_mask)
+            conn.executescript(
+                """
+                PRAGMA foreign_keys = OFF;
+                CREATE TABLE practice_logs_v14 (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    practiced_date      TEXT NOT NULL,
+                    skill               TEXT NOT NULL CHECK (skill IN ('listening','reading')),
+                    test_name           TEXT NOT NULL,
+                    raw_score           INTEGER,
+                    band_score          REAL,
+                    capture_fingerprint TEXT NOT NULL DEFAULT '',
+                    source_url          TEXT NOT NULL DEFAULT '',
+                    canonical_test_key  TEXT NOT NULL DEFAULT '',
+                    canonical_unit_key  TEXT NOT NULL DEFAULT '',
+                    source_entity_id    TEXT NOT NULL DEFAULT '',
+                    attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+                );
+                DROP TABLE practice_logs;
+                ALTER TABLE practice_logs_v14 RENAME TO practice_logs;
+                UPDATE settings SET value = '14.0' WHERE key = 'schema_version';
+                PRAGMA user_version = 1400;
+                PRAGMA foreign_keys = ON;
+                """
+            )
+            # 1) Multi-part active reading log (parts 1 and 3 -> mask 1 + 4 = 5)
+            log_multi = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, canonical_test_key, canonical_unit_key) "
+                "VALUES ('2026-12-01', 'reading', '剑18 Test 1', 18, 'cambridge:18:test:1', 'full');"
+            ).lastrowid)
+            conn.executemany(
+                "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, ?, ?, 'A', 1);",
+                [(log_multi, q, 1) for q in range(1, 14)] + [(log_multi, q, 3) for q in range(27, 41)],
+            )
+            # 2) Zero-item log -> total_questions = 0, covered_parts_mask = 0
+            log_empty = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-02', 'listening', 'Empty Log', 0);"
+            ).lastrowid)
+            # 3) Out-of-range parts (0 and 5) plus valid part 2 -> mask = 2
+            log_odd = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-03', 'listening', 'Odd Parts Log', 2);"
+            ).lastrowid)
+            conn.executemany(
+                "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, ?, ?, 'A', 1);",
+                [(log_odd, 1, 0), (log_odd, 2, 2), (log_odd, 3, 5)],
+            )
+            # 4) Archived log with part 4 -> mask = 8
+            log_arch = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, attempt_status) "
+                "VALUES ('2026-12-04', 'listening', 'Archived Part 4', 8, 'archived');"
+            ).lastrowid)
+            conn.executemany(
+                "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, ?, ?, 'A', 1);",
+                [(log_arch, q, 4) for q in range(31, 41)],
+            )
+            conn.commit()
+
+        # Run v15 migration via init_db (and verify idempotency on second run)
+        init_db(db_path)
+        pre_snaps = sorted((db_path.parent / "backups").glob("pre-v1500-*.db"))
+        assert len(pre_snaps) == 1
+        init_db(db_path)
+        assert len(sorted((db_path.parent / "backups").glob("pre-v1500-*.db"))) == 1
+
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            rows = {
+                int(r[0]): (int(r[1]), int(r[2]))
+                for r in conn.execute("SELECT id, total_questions, covered_parts_mask FROM practice_logs;").fetchall()
+            }
+            assert rows[log_multi] == (27, 5)
+            assert rows[log_empty] == (0, 0)
+            assert rows[log_odd] == (3, 2)
+            assert rows[log_arch] == (10, 8)
+
+            plan = " | ".join(
+                str(r[3])
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT pl.id, pl.practiced_date, pl.skill, pl.test_name, pl.raw_score, pl.band_score, "
+                    "pl.total_questions, pl.capture_fingerprint, pl.source_url, "
+                    "pl.canonical_test_key, pl.canonical_unit_key, pl.source_entity_id, pl.attempt_status, "
+                    "pl.covered_parts_mask "
+                    "FROM practice_logs pl WHERE pl.attempt_status = 'active' AND pl.skill = 'reading' "
+                    "ORDER BY pl.practiced_date DESC, pl.id DESC;"
+                ).fetchall()
+            )
+            assert "CORRELATED SCALAR SUBQUERY" not in plan.upper(), f"Unexpected correlated subquery: {plan}"
+            assert "question_items" not in plan.lower(), f"Unexpected question_items scan: {plan}"
 
 
 class TestDatabaseIntegrityConstraints:

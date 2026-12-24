@@ -1042,15 +1042,19 @@ extension DatabaseManager {
                 try conn.exec("UPDATE practice_logs SET attempt_status = 'archived' WHERE id = ?;", conflictId)
             }
             let effectiveRaw = !preparedItems.isEmpty ? preparedItems.filter(\.isCorrect).count : draft.rawScore
+            let initialTotalQuestions = preparedItems.count
+            let initialPartsMask = Self.encodePartsMask(preparedItems.lazy.map(\.part))
             let logSQL = """
             INSERT INTO practice_logs (
-                practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint, source_url,
+                practiced_date, skill, test_name, raw_score, band_score,
+                total_questions, covered_parts_mask,
+                capture_fingerprint, source_url,
                 canonical_test_key, canonical_unit_key, source_entity_id, attempt_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active');
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active');
             """
             try conn.exec(
                 logSQL, practicedDate, draft.skill.rawValue, draft.testName,
-                effectiveRaw, persistedBand, fp, draft.sourceUrl.trimmed,
+                effectiveRaw, persistedBand, initialTotalQuestions, initialPartsMask, fp, draft.sourceUrl.trimmed,
                 resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId
             )
             let logId = sqlite3_last_insert_rowid(conn.handle)
@@ -1198,12 +1202,16 @@ extension DatabaseManager {
         }
 
         let updateLogSQL = """
-        UPDATE practice_logs SET test_name = ?, raw_score = ?, band_score = ?, source_url = ?, capture_fingerprint = ?,
+        UPDATE practice_logs SET test_name = ?, raw_score = ?, band_score = ?,
+            total_questions = ?, covered_parts_mask = ?,
+            source_url = ?, capture_fingerprint = ?,
             canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?
         WHERE id = ?;
         """
         try conn.exec(
-            updateLogSQL, resolvedTitle, resolvedRawScore, resolvedBand, resolvedUrl, resolvedFp,
+            updateLogSQL, resolvedTitle, resolvedRawScore, resolvedBand,
+            mergedStats.total, mergedStats.partsMask,
+            resolvedUrl, resolvedFp,
             finalTestKey, finalUnitKey, finalEntityId, logId
         )
         try upsertPracticeMaterialsUnlocked(logId: logId, materials: draft.materials, on: conn)

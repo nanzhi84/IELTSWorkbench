@@ -13,8 +13,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "14.0"
-USER_VERSION = 1400
+SCHEMA_VERSION = "15.0"
+USER_VERSION = 1500
 MINIMUM_SUPPORTED_USER_VERSION = 1200
 
 TABLE_SCHEMAS: dict[str, str] = {
@@ -72,6 +72,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         test_name           TEXT NOT NULL,
         raw_score           INTEGER,
         band_score          REAL,
+        total_questions     INTEGER NOT NULL DEFAULT 0,
+        covered_parts_mask  INTEGER NOT NULL DEFAULT 0,
         capture_fingerprint TEXT NOT NULL DEFAULT '',
         source_url          TEXT NOT NULL DEFAULT '',
         canonical_test_key  TEXT NOT NULL DEFAULT '',
@@ -440,6 +442,11 @@ V14_UI_EVENT_COLUMNS: tuple[tuple[str, str], ...] = (
     ("trace_id", "TEXT"),
 )
 
+V15_PRACTICE_LOG_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("total_questions", "INTEGER NOT NULL DEFAULT 0"),
+    ("covered_parts_mask", "INTEGER NOT NULL DEFAULT 0"),
+)
+
 V14_AUDIO_SPAN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("skill", "TEXT NOT NULL DEFAULT 'listening'"),
     ("entity_type", "TEXT NOT NULL DEFAULT 'practice_log'"),
@@ -575,7 +582,7 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
                 added_any = True
 
-    if tx_uv >= USER_VERSION and not added_any:
+    if tx_uv >= 1400 and not added_any:
         return
 
     conn.execute(
@@ -663,6 +670,37 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
     )
 
 
+def _apply_v15_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> None:
+    added_any = False
+    existing_cols = {row[1].lower() for row in conn.execute("PRAGMA table_info(practice_logs);").fetchall()}
+    if existing_cols:
+        for col_name, col_def in V15_PRACTICE_LOG_COLUMNS:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE practice_logs ADD COLUMN {col_name} {col_def};")
+                added_any = True
+
+    if tx_uv >= 1500 and not added_any:
+        return
+
+    conn.execute(
+        """
+        UPDATE practice_logs
+        SET total_questions = COALESCE(
+                (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = practice_logs.id),
+                0
+            ),
+            covered_parts_mask = COALESCE(
+                (SELECT MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)
+                      + MAX(CASE WHEN qi.part = 2 THEN 2 ELSE 0 END)
+                      + MAX(CASE WHEN qi.part = 3 THEN 4 ELSE 0 END)
+                      + MAX(CASE WHEN qi.part = 4 THEN 8 ELSE 0 END)
+                 FROM question_items qi WHERE qi.log_id = practice_logs.id),
+                0
+            );
+        """
+    )
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -717,6 +755,7 @@ def init_db(db_path: Path | None = None) -> Path:
                 _merge_duplicate_speaking_turns(conn)
                 conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
             _apply_v14_upgrades_and_backfills(conn, tx_uv)
+            _apply_v15_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")

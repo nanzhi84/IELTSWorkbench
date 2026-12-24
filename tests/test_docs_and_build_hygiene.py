@@ -117,7 +117,7 @@ class TestSchemaAndDocsAlignment:
 
         assert SCHEMA_V14_DOC.is_file()
         v14_text = SCHEMA_V14_DOC.read_text(encoding="utf-8")
-        assert f"user_version = {user_ver}" in v14_text
+        assert "user_version = 1400" in v14_text
         assert f"{table_count} 张表" in v14_text
         assert f"{index_count} 条" in v14_text
         for required_token in (

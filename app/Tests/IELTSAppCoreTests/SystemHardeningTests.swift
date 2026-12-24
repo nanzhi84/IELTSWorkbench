@@ -70,29 +70,29 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertTrue(verification.manifest_valid)
         }
 
-        // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1400 auto-backup.
+        // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1500 auto-backup.
         try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
         let migrated = try DatabaseManager(path: dbURL.path)
 
         let health = try migrated.fetchDatabaseHealth()
-        XCTAssertEqual(health.user_version, 1400)
+        XCTAssertEqual(health.user_version, 1500)
 
         let backupsDir = tempDir.appendingPathComponent("backups", isDirectory: true)
         let backupFiles = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
-        let preV14Backups = backupFiles.filter {
-            $0.lastPathComponent.hasPrefix("pre-v1400-") && $0.pathExtension == "db"
+        let preV15Backups = backupFiles.filter {
+            $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db"
         }
-        XCTAssertEqual(preV14Backups.count, 1, "Expected 1 automatic pre-v1400 backup before migration")
+        XCTAssertEqual(preV15Backups.count, 1, "Expected 1 automatic pre-v1500 backup before migration")
 
-        let preV14BackupPath = preV14Backups[0].path
-        let preV14ManifestPath = DatabaseManager.attachmentsManifestPath(forBackup: preV14BackupPath)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: preV14ManifestPath))
+        let preV15BackupPath = preV15Backups[0].path
+        let preV15ManifestPath = DatabaseManager.attachmentsManifestPath(forBackup: preV15BackupPath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preV15ManifestPath))
 
-        let preV14Verification = try DatabaseManager.verifyBackupSnapshot(at: preV14BackupPath)
-        XCTAssertTrue(preV14Verification.ok, "Pre-v1400 auto-backup failed verification: \(preV14Verification.errors)")
-        XCTAssertEqual(preV14Verification.user_version, 1200)
-        XCTAssertTrue(preV14Verification.manifest_present)
-        XCTAssertTrue(preV14Verification.manifest_valid)
+        let preV15Verification = try DatabaseManager.verifyBackupSnapshot(at: preV15BackupPath)
+        XCTAssertTrue(preV15Verification.ok, "Pre-v1500 auto-backup failed verification: \(preV15Verification.errors)")
+        XCTAssertEqual(preV15Verification.user_version, 1200)
+        XCTAssertTrue(preV15Verification.manifest_present)
+        XCTAssertTrue(preV15Verification.manifest_valid)
     }
 
     func testAgyLintValidVsInvalidJSONAndScoreBounds() throws {

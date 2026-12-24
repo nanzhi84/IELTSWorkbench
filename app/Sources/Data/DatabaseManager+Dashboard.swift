@@ -1471,14 +1471,10 @@ extension DatabaseManager {
     private static let practiceLogFullSelectSQL = """
     SELECT pl.id, pl.practiced_date, pl.skill, pl.test_name,
            pl.raw_score, pl.band_score,
-           (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id) AS total_questions,
+           pl.total_questions,
            pl.capture_fingerprint, pl.source_url,
            pl.canonical_test_key, pl.canonical_unit_key, pl.source_entity_id, pl.attempt_status,
-           COALESCE((SELECT MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)
-                          + MAX(CASE WHEN qi.part = 2 THEN 2 ELSE 0 END)
-                          + MAX(CASE WHEN qi.part = 3 THEN 4 ELSE 0 END)
-                          + MAX(CASE WHEN qi.part = 4 THEN 8 ELSE 0 END)
-                     FROM question_items qi WHERE qi.log_id = pl.id), 0) AS covered_parts_mask
+           pl.covered_parts_mask
     FROM practice_logs pl
     """
 

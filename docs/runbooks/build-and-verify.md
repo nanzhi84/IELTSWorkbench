@@ -43,7 +43,7 @@ IELTS_DB_PATH=/tmp/ielts-verify.db python3 scripts/init_db.py
 
 **核对点**：
 - 重复执行 `scripts/init_db.py` 保持无害幂等，不清空或覆盖已有行。
-- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift)、[CanonicalTestIdentity.swift](../../app/Sources/Data/CanonicalTestIdentity.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 **Schema v14.0**，`PRAGMA user_version = 1400`，共 **18 张表** = 11 张业务与轨迹表 + 7 张 `obs_*` 表、**57 条显式索引**；三张作答主表包含 `canonical_test_key` / `canonical_unit_key` / `source_entity_id` / `attempt_status` 规范身份与归档留档列，`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 保持 15 列，新增 `obs_input_events` / `obs_audio_events` / `speaking_audio_takes` 全量轨迹与无 TTL 长期留存；详见 [schema-v13-canonical-identity-supplement.md](../reference/schema-v13-canonical-identity-supplement.md) 与 [schema-v14-observability-supplement.md](../reference/schema-v14-observability-supplement.md)）。
+- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift)、[CanonicalTestIdentity.swift](../../app/Sources/Data/CanonicalTestIdentity.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 **Schema v15.0**，`PRAGMA user_version = 1500`，共 **18 张表** = 11 张业务与轨迹表 + 7 张 `obs_*` 表、**57 条显式索引**；三张作答主表包含 `canonical_test_key` / `canonical_unit_key` / `source_entity_id` / `attempt_status` 规范身份与归档留档列，`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 保持 15 列，新增 `obs_input_events` / `obs_audio_events` / `speaking_audio_takes` 全量轨迹与无 TTL 长期留存；详见 [schema-v13-canonical-identity-supplement.md](../reference/schema-v13-canonical-identity-supplement.md) 与 [schema-v14-observability-supplement.md](../reference/schema-v14-observability-supplement.md)）。
 
 ---
 
@@ -88,11 +88,11 @@ swift test --package-path app
 ```
 
 `tests/` 目录按领域组织，核心入口包括：
-- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v14.0 全表结构（18 张表 = 11 张业务与轨迹表 + 7 张 `obs_*` 表、57 条显式索引，含三张作答主表规范身份与 `attempt_status` 列及部分唯一索引、15 列 `review_drills` 与 5 条局部索引、`obs_input_events` / `obs_audio_events` / `speaking_audio_takes` 与扩展列，Python/Swift 建库 100% 一致）、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
+- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v15.0 全表结构（18 张表 = 11 张业务与轨迹表 + 7 张 `obs_*` 表、57 条显式索引，含三张作答主表规范身份与 `attempt_status` 列及部分唯一索引、15 列 `review_drills` 与 5 条局部索引、`obs_input_events` / `obs_audio_events` / `speaking_audio_takes` 与扩展列，Python/Swift 建库 100% 一致）、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
 - [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位、总览同套完整四科配对（近 3 套折算均分）与四科最近 3 次统一 0.5 档进位计算。
 - [test_error_classifier.py](../../tests/test_error_classifier.py)：听力自动错因初筛全规则（`lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review`）。
 - [test_koolearn_capture.py](../../tests/test_koolearn_capture.py)：[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js) 同域被动缓存环形队列与 `ielts-cli parse-capture` 结构化解析及快照兜底。
-- [test_docs_and_build_hygiene.py](../../tests/test_docs_and_build_hygiene.py)：文档与 Schema v14.0 版本/表数/索引数漂移断言、`build_app.sh` 严格编译与本地代码签名接线校验、共享脚本环境变量与工作区清理安全性断言。
+- [test_docs_and_build_hygiene.py](../../tests/test_docs_and_build_hygiene.py)：文档与 Schema v15.0 版本/表数/索引数漂移断言、`build_app.sh` 严格编译与本地代码签名接线校验、共享脚本环境变量与工作区清理安全性断言。
 - 其余专项套件覆盖规范身份去重与归档（`test_capture_canonical_dedup.py`）、事件驱动自动抓取与加固、作文与口语结构化复盘、四科复盘验收与本地录音/AGY 批改闭环（含 `test_review_verification.py`）、同源 `study_clips` 巩固状态机、本地可观测性、性能基准及设计系统静态 Lint。
 
 ---

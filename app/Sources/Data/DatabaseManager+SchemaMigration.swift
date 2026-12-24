@@ -187,6 +187,7 @@ extension DatabaseManager {
             try executeRaw(Self.schemaSQL, on: conn)
             try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+            try ensureV15SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
@@ -212,6 +213,20 @@ extension DatabaseManager {
         if (mask & 4) != 0 { parts.append(3) }
         if (mask & 8) != 0 { parts.append(4) }
         return parts
+    }
+
+    internal static func encodePartsMask<S: Sequence>(_ parts: S) -> Int where S.Element == Int {
+        var mask = 0
+        for part in parts {
+            switch part {
+            case 1: mask |= 1
+            case 2: mask |= 2
+            case 3: mask |= 4
+            case 4: mask |= 8
+            default: break
+            }
+        }
+        return mask
     }
 
     private func ensureV13SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
@@ -628,6 +643,40 @@ extension DatabaseManager {
                     AND sat.source_kind = 'drill_submitted'
                     AND sat.audio_local_path = TRIM(rd.user_audio_local_path)
               );
+            """,
+            on: conn
+        )
+    }
+
+    private func ensureV15SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+        var addedAnyColumn = false
+        let practiceLogV15Columns: [(name: String, def: String)] = [
+            ("total_questions", "INTEGER NOT NULL DEFAULT 0"),
+            ("covered_parts_mask", "INTEGER NOT NULL DEFAULT 0"),
+        ]
+        let existingCols = try tableColumnNamesUnlocked(table: "practice_logs", on: conn)
+        for col in practiceLogV15Columns where !existingCols.contains(col.name) {
+            try executeRaw("ALTER TABLE practice_logs ADD COLUMN \(col.name) \(col.def);", on: conn)
+            addedAnyColumn = true
+        }
+
+        guard uv < 1500 || addedAnyColumn else { return }
+
+        try executeRaw(
+            """
+            UPDATE practice_logs
+            SET total_questions = COALESCE(
+                    (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = practice_logs.id),
+                    0
+                ),
+                covered_parts_mask = COALESCE(
+                    (SELECT MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)
+                          + MAX(CASE WHEN qi.part = 2 THEN 2 ELSE 0 END)
+                          + MAX(CASE WHEN qi.part = 3 THEN 4 ELSE 0 END)
+                          + MAX(CASE WHEN qi.part = 4 THEN 8 ELSE 0 END)
+                     FROM question_items qi WHERE qi.log_id = practice_logs.id),
+                    0
+                );
             """,
             on: conn
         )

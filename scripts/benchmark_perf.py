@@ -510,15 +510,17 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
         objective_count, question_rows, material_rows = 40 * scale, [], []
         half = objective_count // 2
         obj_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint) "
-            "VALUES (?, ?, ?, ?, ?, ?);"
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
+            "total_questions, covered_parts_mask, capture_fingerprint) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
         )
         for idx in range(1, objective_count + 1):
             is_l = idx <= half
             skill, skill_idx, n_parts = ("listening", idx, 4) if is_l else ("reading", idx - half, 3)
             book, test_no, part_no = 15 + (skill_idx % 5), (skill_idx % 4) + 1, (skill_idx % n_parts) + 1
             test_name = f"剑{book} Test {test_no} {'Part' if is_l else 'Passage'} {part_no}"
-            log_id = int(conn.execute(obj_log_sql, (_date(idx), skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"bench-{skill}-{idx}")).lastrowid)
+            parts_mask = (1 << n_parts) - 1
+            log_id = int(conn.execute(obj_log_sql, (_date(idx), skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, 50, parts_mask, f"bench-{skill}-{idx}")).lastrowid)
             if skill_idx <= 20 * scale and idx % 2 == 1:
                 material_rows.append((log_id, part_no, f"Material Title for {test_name}", sample_blocks, sample_groups))
             for q in range(1, 51):
@@ -1026,8 +1028,9 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
             conn.execute("BEGIN IMMEDIATE;")
             log_id = int(
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint) "
-                    "VALUES ('2026-12-01', 'listening', ?, 32, 7.5, ?);",
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
+                    "total_questions, covered_parts_mask, capture_fingerprint) "
+                    "VALUES ('2026-12-01', 'listening', ?, 32, 7.5, 40, 15, ?);",
                     (f"剑19 Test {(b % 4) + 1}", f"wal-batch-{b}"),
                 ).lastrowid
             )

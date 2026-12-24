@@ -28,9 +28,16 @@ def _insert_obj(
     error_type: str = "tfng_logic",
 ) -> int:
     raw_score = sum(c for _, c, _ in part_specs)
+    total_questions = sum(t for _, _, t in part_specs) if create_items else 0
+    parts_mask = 0
+    if create_items:
+        for part, _, total_cnt in part_specs:
+            if total_cnt > 0 and 1 <= part <= 4:
+                parts_mask |= 1 << (part - 1)
     log_id = int(conn.execute(
-        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES (?, ?, ?, ?, ?);",
-        (practiced_date, skill, test_name, raw_score, band_score),
+        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions, covered_parts_mask) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?);",
+        (practiced_date, skill, test_name, raw_score, band_score, total_questions, parts_mask),
     ).lastrowid)
 
     if create_items:
