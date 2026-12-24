@@ -639,10 +639,12 @@ public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
     public var decodedReview: WritingReviewPayload? { WritingReviewPayload.decode(from: reviewJSON) }
     public var summary: WritingSubmissionSummary {
         let trimmedReview = reviewJSON.trimmed
-        let needsPromptSnippet = canonicalTestKey.isEmpty || canonicalTestKey.hasPrefix("entity:")
-        let snippet = needsPromptSnippet
-            ? String(promptText.drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }).prefix(48))
-            : ""
+        let leadingWindow = String(
+            promptText
+                .drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+                .prefix(WritingSubmissionSummary.promptSnippetScanWindow)
+        )
+        let snippet = WritingSubmissionSummary.makePromptSnippet(from: leadingWindow)
         return WritingSubmissionSummary(
             id: id, practicedDate: practicedDate, taskType: taskType, testName: testName,
             promptSnippet: snippet, wordCount: wordCount, status: status,
@@ -696,6 +698,17 @@ public struct WritingSubmissionSummary: Codable, Identifiable, Hashable, Sendabl
         self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
         self.canonicalTestKey = canonicalTestKey; self.canonicalUnitKey = canonicalUnitKey
         self.sourceEntityId = sourceEntityId; self.attemptStatus = attemptStatus
+    }
+
+    public static let maxPromptSnippetLength = 48
+    public static let promptSnippetScanWindow = 160
+
+    public static func makePromptSnippet(from rawPrompt: String) -> String {
+        let collapsed = DataDomainUtil.collapseWhitespace(rawPrompt)
+        guard !collapsed.isEmpty else { return "" }
+        return collapsed.count <= maxPromptSnippetLength
+            ? collapsed
+            : String(collapsed.prefix(maxPromptSnippetLength))
     }
 
     public var isMock: Bool {

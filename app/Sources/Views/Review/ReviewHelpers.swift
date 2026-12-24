@@ -90,6 +90,7 @@ final class ReviewTaskGate: ObservableObject {
     deinit { task?.cancel() }
 
     func cancel() {
+        generation &+= 1
         task?.cancel()
         task = nil
     }
@@ -141,6 +142,61 @@ final class ReviewTaskGate: ObservableObject {
             self.task = nil
             onComplete(result)
         }
+    }
+}
+
+public struct ReviewDetailCache<Record: Identifiable & Sendable>: Sendable where Record.ID == Int64 {
+    public let capacity: Int
+    private var storage: [Int64: Record] = [:]
+    private var lruOrder: [Int64] = []
+
+    public init(capacity: Int = 12) {
+        self.capacity = max(1, capacity)
+    }
+
+    public var count: Int { storage.count }
+    public var isEmpty: Bool { storage.isEmpty }
+
+    public subscript(id: Int64) -> Record? {
+        storage[id]
+    }
+
+    public mutating func getAndPromote(_ id: Int64) -> Record? {
+        guard let record = storage[id] else { return nil }
+        promote(id)
+        return record
+    }
+
+    public mutating func insert(_ record: Record) {
+        let id = record.id
+        storage[id] = record
+        promote(id)
+        while lruOrder.count > capacity {
+            let evicted = lruOrder.removeFirst()
+            storage.removeValue(forKey: evicted)
+        }
+    }
+
+    public mutating func remove(id: Int64) {
+        storage.removeValue(forKey: id)
+        lruOrder.removeAll { $0 == id }
+    }
+
+    public mutating func prune(keeping validIds: Set<Int64>) {
+        storage = storage.filter { validIds.contains($0.key) }
+        lruOrder.removeAll { !validIds.contains($0) }
+    }
+
+    public mutating func removeAll() {
+        storage.removeAll(keepingCapacity: false)
+        lruOrder.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func promote(_ id: Int64) {
+        if let idx = lruOrder.firstIndex(of: id) {
+            lruOrder.remove(at: idx)
+        }
+        lruOrder.append(id)
     }
 }
 

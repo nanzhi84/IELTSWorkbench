@@ -24,9 +24,13 @@ extension DatabaseManager {
 
     internal static let writingSubmissionSummarySelectColumnsSQL = """
     id, practiced_date, task_type, test_name,
-    CASE WHEN canonical_test_key = '' OR canonical_test_key LIKE 'entity:%'
-         THEN SUBSTR(LTRIM(prompt_text, ' ' || char(9, 10, 13)), 1, 48)
-         ELSE '' END AS prompt_snippet,
+    SUBSTR(
+        REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+            SUBSTR(LTRIM(prompt_text, ' ' || char(9, 10, 13)), 1, 160),
+            char(13), ' '), char(10), ' '), char(9), ' '),
+            '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '),
+        1, 48
+    ) AS prompt_snippet,
     word_count, status, band_overall, tr_score, cc_score, lr_score, gra_score,
     CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review,
     capture_fingerprint, source_url,
@@ -194,7 +198,7 @@ extension DatabaseManager {
     internal func readWritingSubmissionSummaryRow(_ r: SQLiteRow) -> WritingSubmissionSummary {
         WritingSubmissionSummary(
             id: r.i64(0), practicedDate: r.str(1), taskType: WritingTaskType(rawValue: r.str(2)) ?? .task2,
-            testName: r.str(3), promptSnippet: r.str(4), wordCount: r.i(5),
+            testName: r.str(3), promptSnippet: WritingSubmissionSummary.makePromptSnippet(from: r.str(4)), wordCount: r.i(5),
             status: WritingStatus(rawValue: r.str(6)) ?? .submitted,
             bandOverall: r.optDbl(7), trScore: r.optDbl(8), ccScore: r.optDbl(9), lrScore: r.optDbl(10), graScore: r.optDbl(11),
             hasReview: r.bool(12), captureFingerprint: r.str(13), sourceUrl: r.str(14),

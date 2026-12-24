@@ -116,6 +116,12 @@ class TestReviewSummaryStaticRegressions:
         assert "buildWritingMenu(" not in menu_body
         assert "buildSpeakingMenu(" not in menu_body
 
+        assert "writingDetailCache" in code
+        assert "speakingDetailCache" in code
+        assert "full.id == selectedSummary.id" not in code, (
+            "ReviewView must keep WritingReviewView/SpeakingReviewView mounted across record switches instead of unmounting on id mismatch"
+        )
+
         writing_detail_body = extract_method_body(code, r"\bprivate\s+func\s+loadWritingDetailAsync\b[^{]*\{")
         assert "fetchWritingSubmission(id:" in writing_detail_body
         assert "gate(" in writing_detail_body
@@ -285,8 +291,7 @@ class TestReviewSummarySQLiteParityAndPayloadReduction:
                 assert sum_r[3] == full_r[3]  # test_name
                 collapsed_full = " ".join(str(full_r[4]).split())
                 collapsed_snip = " ".join(str(sum_r[4]).split())
-                canon_test_key = str(full_r[18])
-                if canon_test_key == "" or canon_test_key.startswith("entity:"):
+                if collapsed_full:
                     assert collapsed_snip[:20] == collapsed_full[:20]
                     assert len(str(sum_r[4])) <= 48
                 else:
@@ -312,7 +317,7 @@ class TestReviewSummarySQLiteParityAndPayloadReduction:
             s_sum_bytes = _row_transfer_bytes(s_sum_rows)
 
             assert w_full_bytes > 100_000, f"Expected realistic >100KB writing full payload, got {w_full_bytes}"
-            assert w_sum_bytes < 10_000, f"Expected <10KB writing summary payload for 50 essays, got {w_sum_bytes}"
+            assert w_sum_bytes < 12_000, f"Expected <12KB writing summary payload for 50 essays, got {w_sum_bytes}"
             assert (1.0 - w_sum_bytes / w_full_bytes) > 0.90
             assert s_sum_bytes < s_full_bytes * 0.25
 

@@ -2,6 +2,7 @@ import Foundation
 import SQLite3
 import XCTest
 import IELTSData
+import IELTSViews
 
 final class ReviewSummaryLoadingTests: XCTestCase {
     private var tempDir: URL!
@@ -253,5 +254,71 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         let elapsedMs = ((CFAbsoluteTimeGetCurrent() - start) * 1000.0) / Double(iterations)
         XCTAssertGreaterThan(totalNodes, 0)
         XCTAssertLessThan(elapsedMs, 1.0, "Memoized menu open should stay sub-millisecond, got \(elapsedMs) ms")
+    }
+
+    func testPromptSnippetPreservedAndWhitespaceCollapsedForGenericTestNameWithCambridgeCanonicalKey() throws {
+        let dbURL = tempDir.appendingPathComponent("prompt_snippet_cambridge_generic.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        let formattedPrompt = "   \n\t  Topic:\n\n          Some   people    believe\t\tthat cities should prioritize rail transit over highways in modern economies."
+        try executeRawSQL(at: dbURL.path, sql: """
+            INSERT INTO writing_submissions (
+                practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
+                word_count, duration_sec, status, review_json, capture_fingerprint, source_url,
+                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status
+            ) VALUES (
+                '2026-12-21', 'task2', 'Task 2', '\(formattedPrompt)', '[]', 'Essay body.',
+                250, 1800, 'submitted', '{}', 'fp:w-cambridge-generic', 'https://example.test/w-generic',
+                'cambridge:16:test:1', 'task2', 'e-cam-1', 'active'
+            );
+            """)
+
+        let full = try XCTUnwrap(try db.fetchWritingSubmissions().first)
+        let summary = try XCTUnwrap(try db.fetchWritingSubmissionSummaries().first)
+
+        XCTAssertEqual(summary, full.summary)
+        XCTAssertFalse(summary.promptSnippet.isEmpty, "promptSnippet must not be cleared when canonical_test_key is cambridge:*")
+        XCTAssertFalse(summary.promptSnippet.contains("\n"))
+        XCTAssertFalse(summary.promptSnippet.contains("\t"))
+        XCTAssertFalse(summary.promptSnippet.contains("  "))
+        XCTAssertEqual(
+            summary.promptSnippet,
+            "Topic: Some people believe that cities should pr",
+            "Formatted prompt with leading/internal whitespace must collapse before 48-char truncation"
+        )
+
+        let summaryTitle = ReviewRecordHierarchy.writingDisplayTitle(for: summary)
+        let fullTitle = ReviewRecordHierarchy.writingDisplayTitle(for: full)
+        XCTAssertEqual(summaryTitle, fullTitle)
+        XCTAssertFalse(summaryTitle.hasPrefix("未命名"), "Toolbar title must not degrade to 未命名 Task 2: \(summaryTitle)")
+    }
+
+    func testReviewDetailCacheLRUEvictionPromotionAndInvalidation() {
+        var cache = ReviewDetailCache<WritingSubmission>(capacity: 2)
+        func makeSubmission(_ id: Int64, essay: String = "essay") -> WritingSubmission {
+            WritingSubmission(
+                id: id, practicedDate: "2026-12-20", taskType: .task2, testName: "剑16 Test 1",
+                promptText: "Prompt \(id)", essayText: essay, wordCount: 250, durationSec: 1800,
+                status: .submitted, bandOverall: nil, trScore: nil, ccScore: nil, lrScore: nil, graScore: nil
+            )
+        }
+
+        cache.insert(makeSubmission(1, essay: "v1"))
+        cache.insert(makeSubmission(2, essay: "v2"))
+        XCTAssertEqual(cache.count, 2)
+        // Promote id=1 to MRU so inserting id=3 evicts LRU id=2
+        XCTAssertEqual(cache.getAndPromote(1)?.essayText, "v1")
+        cache.insert(makeSubmission(3, essay: "v3"))
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertNotNil(cache[1])
+        XCTAssertNil(cache[2], "LRU entry id=2 should be evicted when capacity is exceeded")
+        XCTAssertNotNil(cache[3])
+
+        // Prune deleted IDs and removeAll on mutation/refresh
+        cache.prune(keeping: [3])
+        XCTAssertNil(cache[1])
+        XCTAssertNotNil(cache[3])
+        cache.removeAll()
+        XCTAssertTrue(cache.isEmpty)
     }
 }
