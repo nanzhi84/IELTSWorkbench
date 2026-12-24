@@ -460,7 +460,9 @@
       for (const spec of Array.from(containerObserverEntries.values())) {
         if (!spec?.elements?.size) continue;
         const matched = records.filter((r) => r && !(r.type === "attributes" && !spec.options.attributes) &&
-          !(r.type === "childList" && !spec.options.childList) && walkAncestors(r.target, 32, (cur) => spec.elements.has(cur)));
+          !(r.type === "childList" && !spec.options.childList) &&
+          !(r.type === "characterData" && !spec.options.characterData) &&
+          walkAncestors(r.target, 64, (cur) => spec.elements.has(cur)));
         if (matched.length) notifyMutationCallbacks([spec.callback], matched);
       }
     }
@@ -4635,12 +4637,15 @@
 
   const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
 
+  const NORMALIZED_TEXT_MAP_OBSERVER_ID = "normalized_text_map";
   let normalizedTextMapCache = null;
 
   function invalidateNormalizedTextMapCache() {
-    const cached = normalizedTextMapCache;
+    const hadCache = Boolean(normalizedTextMapCache);
     normalizedTextMapCache = null;
-    if (cached?.observer) tryRun(() => cached.observer.disconnect());
+    if (hadCache || containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID)) {
+      unsubscribeObserver(containerObserverEntries, NORMALIZED_TEXT_MAP_OBSERVER_ID);
+    }
   }
 
   function buildNormalizedTextMap() {
@@ -4718,40 +4723,39 @@
       if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
       return buildNormalizedTextMap();
     }
+    if (normalizedTextMapCache && sharedMutationObserver && typeof sharedMutationObserver.takeRecords === "function") {
+      const pending = tryRun(() => sharedMutationObserver.takeRecords(), null);
+      if (Array.isArray(pending) && pending.length) dispatchSharedMutations(pending);
+    }
     const cached = normalizedTextMapCache;
     if (cached) {
-      const hasPending = typeof cached.observer?.takeRecords === "function"
-        ? tryRun(() => {
-          const recs = cached.observer.takeRecords();
-          return Array.isArray(recs) && recs.length > 0;
-        }, true)
-        : false;
       const kids = body.childNodes;
       const childCount = kids?.length || 0;
       const firstChild = childCount ? kids[0] : null;
       const lastChild = childCount ? kids[childCount - 1] : null;
-      if (!hasPending && cached.root === root && cached.body === body && cached.childCount === childCount &&
-        cached.firstChild === firstChild && cached.lastChild === lastChild) {
+      if (cached.root === root && cached.body === body && cached.childCount === childCount &&
+        cached.firstChild === firstChild && cached.lastChild === lastChild &&
+        containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID)) {
         return cached.map;
       }
       invalidateNormalizedTextMapCache();
     }
     const map = buildNormalizedTextMap();
-    const obs = tryRun(() => {
-      const o = new MutationObserver(() => { invalidateNormalizedTextMapCache(); });
-      const opts = {
+    const targets = new Set([root]);
+    if (root !== body && (typeof root.contains !== "function" || !root.contains(body))) {
+      targets.add(body);
+    }
+    containerObserverEntries.set(NORMALIZED_TEXT_MAP_OBSERVER_ID, {
+      elements: targets,
+      options: {
         childList: true,
         characterData: true,
         attributes: true,
         subtree: true,
-      };
-      o.observe(root, opts);
-      if (root !== body && (typeof root.contains !== "function" || !root.contains(body))) {
-        o.observe(body, opts);
-      }
-      return o;
-    }, null);
-    if (obs) {
+      },
+      callback: () => { invalidateNormalizedTextMapCache(); },
+    });
+    if (syncSharedMutationObserver()) {
       const kids = body.childNodes;
       const childCount = kids?.length || 0;
       normalizedTextMapCache = {
@@ -4761,8 +4765,9 @@
         childCount,
         firstChild: childCount ? kids[0] : null,
         lastChild: childCount ? kids[childCount - 1] : null,
-        observer: obs,
       };
+    } else {
+      containerObserverEntries.delete(NORMALIZED_TEXT_MAP_OBSERVER_ID);
     }
     return map;
   }
