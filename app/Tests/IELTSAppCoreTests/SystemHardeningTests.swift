@@ -526,4 +526,76 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
     }
+
+    func testPooledReadConnectionRollbackFailureDiscardsAndClosesConnection() throws {
+        let dbURL = tempDir.appendingPathComponent("pool_rollback_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: "sess-pool-rollback",
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+        db.attachObservabilityRecorder(recorder)
+        XCTAssertNotNil(db.onDatabaseError, "attachObservabilityRecorder must wire onDatabaseError")
+
+        let result = try db.verifyPooledReadRollbackDisposal()
+        XCTAssertTrue(result.connectionClosed, "Connection must be closed after rollback failure")
+        XCTAssertEqual(result.idleCountAfter, result.idleCountBefore, "Failed-rollback connection must not be appended to idleReadConnections")
+
+        let errors = recorder.recentErrorEvents(limit: 10)
+        XCTAssertTrue(
+            errors.contains { $0.source == "database" && $0.code == "read_pool_rollback_failed" },
+            "Rollback failure must record a read_pool_rollback_failed recent error"
+        )
+    }
+
+    func testEnsureSchemaUnlockedThrowsOnFailedUserVersionProbe() throws {
+        let dbURL = tempDir.appendingPathComponent("schema_probe_fail.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        XCTAssertThrowsError(try db.verifySchemaProbeErrorPropagation()) { error in
+            XCTAssertTrue(error is DatabaseError, "Expected DatabaseError when PRAGMA user_version fails, got \(error)")
+        }
+
+        let backupsDir = tempDir.appendingPathComponent("backups", isDirectory: true)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: backupsDir.path),
+            "Failed PRAGMA user_version must throw instead of defaulting to 0 and continuing migration"
+        )
+    }
+
+    func testPruneOldBackupsOmitsFailedRemovalsAndReportsError() throws {
+        let backupsDir = tempDir.appendingPathComponent("prune_fail_backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+
+        let names = [
+            "snap-20260101-000001.db",
+            "snap-20260102-000001.db",
+            "snap-20260103-000001.db",
+        ]
+        for name in names {
+            let fileURL = backupsDir.appendingPathComponent(name)
+            try Data("dummy".utf8).write(to: fileURL)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: backupsDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backupsDir.path)
+        }
+
+        var reportedErrors: [(code: String, message: String)] = []
+        let pruned = DatabaseManager.pruneOldBackups(in: backupsDir, prefix: "snap", keepCount: 1) { code, message in
+            reportedErrors.append((code, message))
+        }
+
+        XCTAssertTrue(pruned.isEmpty, "Failed FileManager.removeItem paths must not be included in pruned")
+        XCTAssertTrue(
+            reportedErrors.contains { $0.code == "backup_prune_remove_failed" },
+            "Failed backup snapshot removal must report backup_prune_remove_failed"
+        )
+        for name in names {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: backupsDir.appendingPathComponent(name).path))
+        }
+    }
 }

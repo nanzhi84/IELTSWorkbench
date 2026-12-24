@@ -126,12 +126,40 @@ extension DatabaseManager {
         return slots
     }
 
-    private func withPooledReadConnection<T>(_ conn: SQLiteConnection, _ body: (SQLiteConnection) throws -> T) throws -> T {
+    public func verifyPooledReadRollbackDisposal() throws -> (connectionClosed: Bool, idleCountBefore: Int, idleCountAfter: Int) {
+        let conn = try openReadOnlyConnection(pragmasSQL: Self.readSessionPragmasSQL)
+        let idleBefore = readPoolLock.withLock { idleReadConnections.count }
+        try withPooledReadConnection(conn) { c in
+            c.transactionDepth = 1
+        }
+        let idleAfter = readPoolLock.withLock { idleReadConnections.count }
+        return (conn.isClosed, idleBefore, idleAfter)
+    }
+
+    internal func withPooledReadConnection<T>(_ conn: SQLiteConnection, _ body: (SQLiteConnection) throws -> T) throws -> T {
         var shouldDiscard = false
         defer {
-            if conn.transactionDepth > 0 || sqlite3_get_autocommit(conn.handle) == 0 {
-                try? conn.rollbackTransaction()
+            if conn.transactionDepth > 0 || (!conn.isClosed && sqlite3_get_autocommit(conn.handle) == 0) {
+                do {
+                    try conn.rollbackTransaction()
+                } catch {
+                    shouldDiscard = true
+                    recordNonFatalDatabaseError(
+                        code: "read_pool_rollback_failed",
+                        context: "Pooled read connection rollback failed; discarding connection",
+                        error: error
+                    )
+                }
                 conn.transactionDepth = 0
+                if !shouldDiscard && (conn.isClosed || sqlite3_get_autocommit(conn.handle) == 0) {
+                    shouldDiscard = true
+                    recordNonFatalDatabaseError(
+                        code: "read_pool_autocommit_stuck",
+                        message: "Pooled read connection remained outside autocommit after rollback; discarding connection"
+                    )
+                }
+            } else if conn.isClosed {
+                shouldDiscard = true
             }
             if shouldDiscard { conn.close() } else { readPoolLock.withLock { idleReadConnections.append(conn) } }
         }
@@ -297,7 +325,17 @@ extension DatabaseManager {
                         }
                         return probePresent
                     }
-                    let writerDV = try? conn.queryDataVersion()
+                    let writerDV: Int64?
+                    do {
+                        writerDV = try conn.queryDataVersion()
+                    } catch {
+                        writerDV = nil
+                        recordNonFatalDatabaseError(
+                            code: "data_version_probe_failed",
+                            context: "Post-write writer PRAGMA data_version probe failed",
+                            error: error
+                        )
+                    }
                     if let writerDV {
                         externalChanged = hasWriteConnDataVersion && writerDV != lastWriteConnDataVersion
                         lastWriteConnDataVersion = writerDV
@@ -365,7 +403,7 @@ extension DatabaseManager {
     }
 
     internal func handleVersionProbeErrorLocked(_ error: Error, probeConn: SQLiteConnection, label: String) {
-        ObsLog.database.error("\(label, privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)")
+        recordNonFatalDatabaseError(code: "version_probe_failed", context: label, error: error)
         cachedFileStamp = nil
         if Self.shouldDiscardConnection(for: error) {
             probeConn.close()
@@ -383,7 +421,7 @@ extension DatabaseManager {
         }
         var walSt = Darwin.stat()
         guard fstat(walStatFd, &walSt) == 0, walSt.st_nlink > 0 else {
-            close(walStatFd)
+            Darwin.close(walStatFd)
             walStatFd = -1
             return nil
         }
@@ -396,7 +434,13 @@ extension DatabaseManager {
     internal func queryVersionProbeDataVersion() -> Int64? {
         guard !isInMemoryDatabase else { return nil }
         return versionProbeLock.withLock {
-            ensureVersionProbeLocked().flatMap { try? $0.queryDataVersion() }
+            guard let probeConn = ensureVersionProbeLocked() else { return nil }
+            do {
+                return try probeConn.queryDataVersion()
+            } catch {
+                handleVersionProbeErrorLocked(error, probeConn: probeConn, label: "Version probe PRAGMA data_version failed")
+                return nil
+            }
         }
     }
 
@@ -677,8 +721,29 @@ extension DatabaseManager {
             if depth == 0 { try conn.commitTransaction() } else { try executeRaw("RELEASE SAVEPOINT \(sp);", on: conn) }
             return value
         } catch {
-            if depth == 0 { if sqlite3_get_autocommit(conn.handle) == 0 { try? conn.rollbackTransaction() } }
-            else { try? executeRaw("ROLLBACK TO SAVEPOINT \(sp); RELEASE SAVEPOINT \(sp);", on: conn) }
+            if depth == 0 {
+                if !conn.isClosed && sqlite3_get_autocommit(conn.handle) == 0 {
+                    do {
+                        try conn.rollbackTransaction()
+                    } catch let rollbackError {
+                        recordNonFatalDatabaseError(
+                            code: "tx_rollback_failed",
+                            context: "Write transaction ROLLBACK failed",
+                            error: rollbackError
+                        )
+                    }
+                }
+            } else {
+                do {
+                    try executeRaw("ROLLBACK TO SAVEPOINT \(sp); RELEASE SAVEPOINT \(sp);", on: conn)
+                } catch let rollbackError {
+                    recordNonFatalDatabaseError(
+                        code: "savepoint_rollback_failed",
+                        context: "Savepoint \(sp) rollback failed",
+                        error: rollbackError
+                    )
+                }
+            }
             throw error
         }
     }
@@ -693,7 +758,17 @@ extension DatabaseManager {
             if sqlite3_get_autocommit(conn.handle) == 0 { try conn.commitTransaction() }
             return value
         } catch {
-            if sqlite3_get_autocommit(conn.handle) == 0 { try? conn.rollbackTransaction() }
+            if !conn.isClosed && sqlite3_get_autocommit(conn.handle) == 0 {
+                do {
+                    try conn.rollbackTransaction()
+                } catch let rollbackError {
+                    recordNonFatalDatabaseError(
+                        code: "read_tx_rollback_failed",
+                        context: "Read transaction ROLLBACK failed",
+                        error: rollbackError
+                    )
+                }
+            }
             throw error
         }
     }

@@ -663,9 +663,29 @@ extension DatabaseManager {
             let totalDeleted = counts.ui + counts.perf + counts.audio + counts.cap + counts.inputs + counts.audioEv + counts.sessions
             var didIncrementalVacuum = false
             if incrementalVacuumPages > 0 {
-                let autoVacuum = (try? conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false)) ?? 0
+                let autoVacuum: Int64
+                do {
+                    autoVacuum = try conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false) ?? 0
+                } catch {
+                    autoVacuum = 0
+                    recordNonFatalDatabaseError(
+                        code: "obs_prune_auto_vacuum_probe_failed",
+                        context: "Observability prune PRAGMA auto_vacuum probe failed",
+                        error: error
+                    )
+                }
                 if autoVacuum == 2 {
-                    let freelist = (try? conn.queryInt64("PRAGMA freelist_count;", cacheable: false)) ?? 0
+                    let freelist: Int64
+                    do {
+                        freelist = try conn.queryInt64("PRAGMA freelist_count;", cacheable: false) ?? 0
+                    } catch {
+                        freelist = 0
+                        recordNonFatalDatabaseError(
+                            code: "obs_prune_freelist_probe_failed",
+                            context: "Observability prune PRAGMA freelist_count probe failed",
+                            error: error
+                        )
+                    }
                     if totalDeleted > 0 || freelist > 0 {
                         try executeRaw("PRAGMA incremental_vacuum(\(incrementalVacuumPages));", on: conn)
                         didIncrementalVacuum = true
@@ -687,7 +707,17 @@ extension DatabaseManager {
         if isReadOnly { throw DatabaseError.readOnlyDatabase }
         let clampedPages = max(1, min(pages, 4096))
         return try performObservabilityWrite { conn in
-            let autoVacuum = (try? conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false)) ?? 0
+            let autoVacuum: Int64
+            do {
+                autoVacuum = try conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false) ?? 0
+            } catch {
+                recordNonFatalDatabaseError(
+                    code: "incremental_vacuum_probe_failed",
+                    context: "Incremental vacuum PRAGMA auto_vacuum probe failed",
+                    error: error
+                )
+                return false
+            }
             guard autoVacuum == 2 else { return false }
             try executeRaw("PRAGMA incremental_vacuum(\(clampedPages));", on: conn)
             return true
@@ -850,7 +880,17 @@ extension DatabaseManager {
                 ))
             );
             """
-        let duplicateActiveCanonical = Int((try? conn.queryInt64(dupActiveCanonicalSQL, cacheable: false)) ?? 0)
+        let duplicateActiveCanonical: Int
+        do {
+            duplicateActiveCanonical = Int(try conn.queryInt64(dupActiveCanonicalSQL, cacheable: false) ?? 0)
+        } catch {
+            duplicateActiveCanonical = 0
+            recordNonFatalDatabaseError(
+                code: "obs_audit_canonical_count_failed",
+                context: "Capture audit duplicate active canonical count query failed",
+                error: error
+            )
+        }
         return ObsCaptureAuditReport(
             total_runs_scanned: totalScanned, issue_count: totalIssues,
             parse_error_count: counts[ObsCaptureOutcome.parseError.rawValue, default: 0],
@@ -1061,15 +1101,45 @@ extension DatabaseManager {
                 ? try Self.fetchReviewDrillsSummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, on: conn) : nil
             let uxTelemetry = uxKeys.contains { byEventType[$0.rawValue, default: 0] > 0 }
                 ? try Self.fetchUXTelemetrySummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, topLimit: clampedTop, on: conn) : nil
-            let inputEventsCount = Int((try? conn.queryInt64(
-                "SELECT COUNT(*) FROM obs_input_events \(f.whereClause);", f.values, cacheable: false
-            )) ?? 0)
-            let audioEventsCount = Int((try? conn.queryInt64(
-                "SELECT COUNT(*) FROM obs_audio_events \(f.whereClause);", f.values, cacheable: false
-            )) ?? 0)
-            let speakingTakesCount = Int((try? conn.queryInt64(
-                "SELECT COUNT(*) FROM speaking_audio_takes;", cacheable: false
-            )) ?? 0)
+            let inputEventsCount: Int
+            do {
+                inputEventsCount = Int(try conn.queryInt64(
+                    "SELECT COUNT(*) FROM obs_input_events \(f.whereClause);", f.values, cacheable: false
+                ) ?? 0)
+            } catch {
+                inputEventsCount = 0
+                recordNonFatalDatabaseError(
+                    code: "obs_summary_input_events_count_failed",
+                    context: "Observability summary obs_input_events count query failed",
+                    error: error
+                )
+            }
+            let audioEventsCount: Int
+            do {
+                audioEventsCount = Int(try conn.queryInt64(
+                    "SELECT COUNT(*) FROM obs_audio_events \(f.whereClause);", f.values, cacheable: false
+                ) ?? 0)
+            } catch {
+                audioEventsCount = 0
+                recordNonFatalDatabaseError(
+                    code: "obs_summary_audio_events_count_failed",
+                    context: "Observability summary obs_audio_events count query failed",
+                    error: error
+                )
+            }
+            let speakingTakesCount: Int
+            do {
+                speakingTakesCount = Int(try conn.queryInt64(
+                    "SELECT COUNT(*) FROM speaking_audio_takes;", cacheable: false
+                ) ?? 0)
+            } catch {
+                speakingTakesCount = 0
+                recordNonFatalDatabaseError(
+                    code: "obs_summary_speaking_takes_count_failed",
+                    context: "Observability summary speaking_audio_takes count query failed",
+                    error: error
+                )
+            }
 
             return ObsSummaryReport(
                 ui_events: ObsUIEventsSummary(
@@ -1722,22 +1792,45 @@ extension DatabaseManager {
         let pageSize = try conn.queryInt64("PRAGMA page_size;", cacheable: false) ?? 0
         let pageCount = try conn.queryInt64("PRAGMA page_count;", cacheable: false) ?? 0
         let freelistCount = try conn.queryInt64("PRAGMA freelist_count;", cacheable: false) ?? 0
-        let schemaVersion = try? conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) }
+        let schemaVersion: String?
+        do {
+            schemaVersion = try conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) }
+        } catch {
+            schemaVersion = nil
+            recordNonFatalDatabaseError(
+                code: "db_health_schema_version_failed",
+                context: "Database health schema_version query failed",
+                error: error
+            )
+        }
         let quickCheckMsgs = try conn.queryRows("PRAGMA quick_check;", cacheable: false) { $0.str(0) }
         let quickCheckOK = quickCheckMsgs.count == 1 && quickCheckMsgs[0].lowercased() == "ok"
         var fkViolations = 0
         try conn.forEachRow("PRAGMA foreign_key_check;", cacheable: false) { _ in fkViolations += 1 }
         var approxBytes: [String: Int64] = [:]
-        _ = try? conn.forEachRow(
-            """
-            SELECT m.tbl_name, SUM(d.pgsize)
-            FROM dbstat d
-            JOIN sqlite_master m ON m.name = d.name AND m.type IN ('table', 'index')
-            WHERE m.tbl_name NOT LIKE 'sqlite_%'
-            GROUP BY m.tbl_name;
-            """,
-            cacheable: false
-        ) { approxBytes[$0.str(0)] = $0.i64(1) }
+        do {
+            try conn.forEachRow(
+                """
+                SELECT m.tbl_name, SUM(d.pgsize)
+                FROM dbstat d
+                JOIN sqlite_master m ON m.name = d.name AND m.type IN ('table', 'index')
+                WHERE m.tbl_name NOT LIKE 'sqlite_%'
+                GROUP BY m.tbl_name;
+                """,
+                cacheable: false
+            ) { approxBytes[$0.str(0)] = $0.i64(1) }
+        } catch {
+            let lowerDesc = error.localizedDescription.lowercased()
+            if lowerDesc.contains("no such table: dbstat") || lowerDesc.contains("no such module: dbstat") {
+                ObsLog.database.info("SQLite dbstat virtual table unavailable; skipping per-table byte size breakdown.")
+            } else {
+                recordNonFatalDatabaseError(
+                    code: "db_health_dbstat_failed",
+                    context: "Database health dbstat query failed",
+                    error: error
+                )
+            }
+        }
         let tableNames = try conn.queryRows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC;", cacheable: false) { $0.str(0) }
         let tableStats = try tableNames.map { name -> DatabaseHealthTableStat in
             let escaped = name.replacingOccurrences(of: "\"", with: "\"\"")
