@@ -7,6 +7,7 @@
 ```bash
 harness watch --timeout 30s -- harness doctor
 harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-as-errors
+harness watch --timeout 3m -- swift test --package-path app
 harness run verify-tests --timeout 2m -- uv run --with pytest python -m pytest tests/ -v
 # 本地版本化 Release 打包（与 .github/workflows/release.yml 保持一致，自动执行 plutil -lint、NSMicrophoneUsageDescription 校验与 codesign --verify）：
 APP_VERSION=1.0.0 bash app/scripts/build_app.sh --release

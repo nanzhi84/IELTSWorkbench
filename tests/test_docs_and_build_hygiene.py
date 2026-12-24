@@ -34,6 +34,7 @@ CAPTURE_SCRIPT = REPO_ROOT / "scripts" / "capture_ui_screenshots.py"
 BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 
 AGENTS_DOC = REPO_ROOT / "AGENTS.md"
+README_DOC = REPO_ROOT / "README.md"
 BUILD_AND_VERIFY_DOC = REPO_ROOT / "docs" / "runbooks" / "build-and-verify.md"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
 ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-koolearn-domain-purifier-and-capture-bridge.md"
@@ -154,6 +155,33 @@ class TestSchemaAndDocsAlignment:
         if ADR_0002_DOC.is_file():
             adr2_text = ADR_0002_DOC.read_text(encoding="utf-8")
             assert "Amendment" not in adr2_text and "演进修订" not in adr2_text
+
+    def test_top_level_docs_and_runbook_document_swift_test_command_when_test_target_exists(self) -> None:
+        pkg_text = strip_swift_comments_and_strings((APP_DIR / "Package.swift").read_text(encoding="utf-8"))
+        assert re.search(r"\.testTarget\s*\(", pkg_text) is not None, (
+            "Expected .testTarget declaration in app/Package.swift"
+        )
+
+        swift_test_cmd = "swift test --package-path app"
+        harness_swift_test_cmd = "harness watch --timeout 3m -- swift test --package-path app"
+
+        agents_text = AGENTS_DOC.read_text(encoding="utf-8")
+        assert harness_swift_test_cmd in agents_text, (
+            f"Missing {harness_swift_test_cmd!r} in AGENTS.md"
+        )
+
+        readme_text = README_DOC.read_text(encoding="utf-8")
+        assert swift_test_cmd in readme_text, (
+            f"Missing {swift_test_cmd!r} in README.md"
+        )
+
+        runbook_text = BUILD_AND_VERIFY_DOC.read_text(encoding="utf-8")
+        assert any(line.strip() == swift_test_cmd for line in runbook_text.splitlines()), (
+            f"Missing standalone {swift_test_cmd!r} in docs/runbooks/build-and-verify.md"
+        )
+        assert harness_swift_test_cmd in runbook_text, (
+            f"Missing {harness_swift_test_cmd!r} in docs/runbooks/build-and-verify.md"
+        )
 
 
 class TestBuildAndCodesignHygiene:
@@ -281,6 +309,11 @@ class TestBuildAndCodesignHygiene:
         assert "extendedKeyUsage" in setup_text and "codeSigning" in setup_text
         assert "keyUsage" in setup_text and "digitalSignature" in setup_text
         assert "-T /usr/bin/codesign" in setup_text
+        assert '-passout "pass:' not in setup_text
+        assert '-P "$P12_PASS"' not in setup_text
+        assert '-k "$KC_PASS"' not in setup_text
+        assert '-passout "file:' in setup_text
+        assert "security -i" in setup_text
 
         res = subprocess.run(["bash", "-n", str(SETUP_CODESIGN_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"bash -n setup_local_codesign.sh failed:\n{res.stderr}"

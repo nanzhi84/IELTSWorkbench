@@ -204,16 +204,6 @@ internal enum LenientJSON {
         init?(stringValue: String) { self.init(stringValue) }
         init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
     }
-
-    struct LossyIntDict: Decodable {
-        let values: [String: Int]
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: DynamicKey.self)
-            var out: [String: Int] = [:]
-            for k in c.allKeys { if let v = c.decInt(k) { out[k.stringValue] = v } }
-            self.values = out
-        }
-    }
 }
 
 internal extension KeyedDecodingContainer {

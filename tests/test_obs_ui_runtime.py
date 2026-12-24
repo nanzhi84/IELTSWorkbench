@@ -36,6 +36,7 @@ OWNED_SWIFT_FILES: tuple[Path, ...] = (
     VIEWS_DIR / "Clips" / "VocabClipsView.swift",
     VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift",
     VIEWS_DIR / "Dashboard" / "DashboardView.swift",
+    VIEWS_DIR / "Shared" / "ForegroundDwellTracking.swift",
     VIEWS_DIR / "Shared" / "LocalDictionaryPopover.swift",
 )
 
@@ -63,6 +64,8 @@ class TestObservabilityArchitectureInvariants:
 
     def test_transient_tracking_boxes_are_non_observed_reference_types(self) -> None:
         for path, cls_name in (
+            (VIEWS_DIR / "Shared" / "ForegroundDwellTracking.swift", "ForegroundDwellObserver"),
+            (VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift", "SprintSessionTracker"),
             (VIEWS_DIR / "Review" / "ReviewView.swift", "ReviewDwellTracker"),
             (VIEWS_DIR / "Review" / "ReadingReviewView.swift", "ReadingPartTrackingBox"),
         ):
@@ -172,12 +175,20 @@ class TestUIEventHooks:
         review_raw, review_code = _read(VIEWS_DIR / "Review" / "ReviewView.swift")
         dwell_body = extract_class_body(review_code, "ReviewDwellTracker")
         for token in (
-            ".testOpen", ".testLeave", "ProcessInfo.processInfo.systemUptime",
-            "pauseForAppResign", "resumeForAppActive", "setWindowVisibility",
-            "ObservabilityLifecycleBridge.shared.register",
+            ".testOpen", ".testLeave", "ForegroundDwellObserver", "ActiveUptimeClock",
+            "ProcessInfo.processInfo.systemUptime",
         ):
             assert token in dwell_body
         assert "app_terminate" in review_raw
+        _, helper_code = _read(VIEWS_DIR / "Shared" / "ForegroundDwellTracking.swift")
+        observer_body = extract_class_body(helper_code, "ForegroundDwellObserver")
+        for token in (
+            "ObservabilityLifecycleBridge.shared.register",
+            "ObservabilityLifecycleBridge.shared.unregister",
+            "onResignActive", "onBecomeActive", "onVisibilityChanged", "onTerminate",
+        ):
+            assert token in observer_body
+        assert "ProcessInfo.processInfo.systemUptime" in helper_code
         for token in (
             "syncActiveRecordDwell", "onChange(of: isActive)", "onChange(of: selectedSegment)",
             "onChange(of: activeRecordKey)", "dwellTracker.detach()",
