@@ -33,6 +33,7 @@ EXPECTED_STUDY_CLIPS_COLUMNS = {
 }
 EXPECTED_STUDY_CLIPS_INDEXES = {
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_clips_loop_summary_cover",
 }
 
 def _cmd(subcommand: str, payload: dict[str, Any], db_path: Path) -> dict[str, Any]:

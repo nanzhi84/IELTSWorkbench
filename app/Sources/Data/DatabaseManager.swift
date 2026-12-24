@@ -655,6 +655,7 @@ public final class DatabaseManager: @unchecked Sendable {
         static let maxKeyedEntries = 64, maxHeavyClipEntries = 12, maxReviewLogEntries = 24, maxDashboardEntries = 4
         var settings: [String: String]?, dashboardDiagnostics: DashboardDiagnostics?, officialBandRecords: [OfficialBandRecord]?
         var dashboardSnapshots: [Int: DashboardSnapshot] = [:], dashboardCoreSnapshots: [Int: DashboardSnapshot] = [:]
+        var dashboardClipLoopSummaries: [Int: DashboardClipLoopSummary] = [:]
         var practiceLogs: [String: [PracticeLog]] = [:]
         var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:]
         var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:], clipCounts: [ClipNavigationFilter: Int] = [:]
@@ -682,6 +683,7 @@ public final class DatabaseManager: @unchecked Sendable {
             if domains.contains(.materials) { practiceMaterials = [:] }
             if !domains.isDisjoint(with: .materialBackfillReadDomains) { materialBackfillSummary = nil }
             if domains.contains(.studyClips) {
+                dashboardClipLoopSummaries = [:]
                 studyClipsNav = [:]; clipsForConsolidation = [:]; clipCounts = [:]
                 studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
             }
@@ -1290,6 +1292,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_date ON study_clips(is_mastered, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_priority_date ON study_clips(is_mastered, priority DESC, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_skill_source ON study_clips(skill, source_test);
+    CREATE INDEX IF NOT EXISTS idx_clips_loop_summary_cover ON study_clips(is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at);
     CREATE INDEX IF NOT EXISTS idx_raw_captures_status_created ON raw_captures(status, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_sessions_started ON obs_sessions(started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
