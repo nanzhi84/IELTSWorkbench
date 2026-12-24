@@ -207,7 +207,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         controller?.notifyDidFinishLaunching()
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     func applicationWillResignActive(_ notification: Notification) { controller?.handleAppWillResignActive() }
