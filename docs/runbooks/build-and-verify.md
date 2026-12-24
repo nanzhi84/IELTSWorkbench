@@ -99,7 +99,7 @@ swift test --package-path app
 
 ## 5. 步骤 4：打包独立 macOS 应用 (`dist/IELTSWorkbench.app`)
 
-执行一键 Release 编译与 `.app` Bundle 打包脚本 [build_app.sh](../../app/scripts/build_app.sh)（默认 `--release`，也支持 `--debug`；Bundle Identifier 默认为 `io.github.nanzhi84.IELTSWorkbench`，可通过 `BUNDLE_ID` 与 `CODESIGN_IDENTITY` 环境变量覆盖）：
+执行一键 Release 编译与 `.app` Bundle 打包脚本 [build_app.sh](../../app/scripts/build_app.sh)（默认 `--release`，也支持 `--debug`；应用版本号默认为 `1.0.0`，可通过 `APP_VERSION` 环境变量或 `--version <semver>` 参数注入严格数字语义版本；Bundle Identifier 默认为 `io.github.nanzhi84.IELTSWorkbench`，可通过 `BUNDLE_ID` 与 `CODESIGN_IDENTITY` 环境变量覆盖）：
 
 ```bash
 # （推荐，仅首次在交互式终端执行一次）创建并信任本地自签名代码签名证书 "IELTSWorkbench Local Dev"，
@@ -108,6 +108,10 @@ bash app/scripts/setup_local_codesign.sh
 
 # 打包 Release 应用（自动检测 "IELTSWorkbench Local Dev" 证书，未信任时自动回退至 ad-hoc '-'）
 bash app/scripts/build_app.sh
+# 指定发布版本号打包（与 CI Tag 发布脚本保持一致，写入 CFBundleShortVersionString）：
+# APP_VERSION=1.2.3 bash app/scripts/build_app.sh --release
+# 或通过 CLI 参数传入：
+# bash app/scripts/build_app.sh --release --version 1.2.3
 # 自定义 Bundle ID 或签名身份示例：
 # BUNDLE_ID=com.example.IELTSWorkbench CODESIGN_IDENTITY="-" bash app/scripts/build_app.sh
 # 使用 harness 包裹：
@@ -119,10 +123,10 @@ bash app/scripts/build_app.sh
 - **零警告严格编译**：`build_app.sh` 在 Release 与 Debug 模式下均启用 `-Xswiftc -warnings-as-errors`，与 `swift build` 检查保持一致。
 - **本地自签名证书与 TCC 麦克风权限持久化**：
   - [setup_local_codesign.sh](../../app/scripts/setup_local_codesign.sh) 幂等生成 10 年期本地自签名 Code Signing 证书 `IELTSWorkbench Local Dev` 并导入 `~/Library/Keychains/login.keychain-db`（附带 `-T /usr/bin/codesign`）。当本机登录钥匙串中存在已信任的 `IELTSWorkbench Local Dev` 身份（或显式传入 `CODESIGN_IDENTITY`）时，`build_app.sh` 结合 [IELTSWorkbench.entitlements](../../app/scripts/IELTSWorkbench.entitlements)（声明 `com.apple.security.device.audio-input = true`、保持非沙盒且不开启会阻断本地 `DYLD_INSERT_LIBRARIES`/`sample`/`leaks` 与 `WKWebView` JIT 的 `--options runtime`）执行签名，生成绑定证书叶指纹的稳定 Designated Requirement，从而避免每次重打包丢失 macOS TCC 麦克风授权；若本机尚未信任该证书，`build_app.sh` 会自动回退为 ad-hoc 签名（`-`）并打印一行初始化提示。
-- `Info.plist` 自动写入版本与构建溯源字段：`CFBundleIdentifier`（默认 `io.github.nanzhi84.IELTSWorkbench`）、`CFBundleVersion`（来自 `git rev-list --count HEAD`）、`IELTSGitSHA`（12 位短 SHA，脏工作区附 `-dirty`）、`IELTSBuildConfiguration`（`release` 或 `debug`），最低系统版本 `14.0`。`NSAllowsArbitraryLoadsInWebContent` 明确保留且仅作用于 `WKWebView` 网页内容（以兼容新东方及合作 CDN 的 HTTP 媒体与跳转），原生 `URLSession` 继续受 macOS 默认 ATS 约束。
-- **macOS TCC 权限声明校验（口语本地录音必需）**：`Info.plist` 仅需包含 `NSMicrophoneUsageDescription`（口语复述验收采用纯本地 `.m4a` 录音，不再申请系统语音识别权限），否则首次触发麦克风采集请求会直接触发 macOS TCC `SIGABRT`。打包后建议顺手核对：
+- `Info.plist` 自动写入版本与构建溯源字段：`CFBundleIdentifier`（默认 `io.github.nanzhi84.IELTSWorkbench`）、`CFBundleShortVersionString`（来自 `APP_VERSION` 环境变量或 `--version <semver>`，默认 `1.0.0`，运行时由 `WorkbenchController.appBuildMetadata()` 读取）、`CFBundleVersion`（来自 `git rev-list --count HEAD`）、`IELTSGitSHA`（12 位短 SHA，脏工作区附 `-dirty`）、`IELTSBuildConfiguration`（`release` 或 `debug`），最低系统版本 `14.0`。`NSAllowsArbitraryLoadsInWebContent` 明确保留且仅作用于 `WKWebView` 网页内容（以兼容新东方及合作 CDN 的 HTTP 媒体与跳转），原生 `URLSession` 继续受 macOS 默认 ATS 约束。
+- **自动 `Info.plist` 与 macOS TCC 权限声明校验（口语本地录音必需）**：`Info.plist` 写入完成后，`build_app.sh` 自动执行 `plutil -lint` 校验清单语法，并提取校验 `NSMicrophoneUsageDescription` 非空（口语复述验收采用纯本地 `.m4a` 录音，不再申请系统语音识别权限，避免首次麦克风采集触发 macOS TCC `SIGABRT`）。如需人工抽查打包结果，也可执行：
   ```bash
-  plutil -lint dist/IELTSWorkbench.app/Contents/Info.plist
+  plutil -extract CFBundleShortVersionString raw dist/IELTSWorkbench.app/Contents/Info.plist
   plutil -extract NSMicrophoneUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist
   ```
 - **Release 符号表归档（`--release`，默认）**：编译开启 `-Xswiftc -g`（同时保留 `-warnings-as-errors`、`-Osize`、`-cross-module-optimization`、`-dead_strip`），在执行 `strip -x` 前调用 `dsymutil` 将 DWARF 调试符号归档至 `dist/IELTSWorkbench.app.dSYM`，并自动校验非空 DWARF、`dwarfdump --uuid` 与主二进制 UUID 一致以及非零 compile units。
@@ -158,6 +162,19 @@ Release 主程序经 `strip -x` 去除本地符号后，遇到崩溃时需结合
      -o dist/IELTSWorkbench.app.dSYM/Contents/Resources/DWARF/IELTSWorkbench \
      -l <load_address> <frame_address_1> [<frame_address_2> ...]
    ```
+
+### 5.2 标签触发的 GitHub Release 自动化发布与溯源校验
+
+推送符合语义版本的 Git 标签（`v*.*.*`，如 `v1.2.3`）会自动触发 [.github/workflows/release.yml](../../.github/workflows/release.yml)（亦支持在 GitHub Actions 中通过 `workflow_dispatch` 执行不发布 Release 的 dry-run 打包校验）：
+
+- **最小权限双阶段 Job**：顶层与 `build` Job 仅声明 `contents: read`，在 macOS Runner 上调用 `APP_VERSION=<version> bash app/scripts/build_app.sh --release` 完成编译、`plutil -lint`、`codesign --verify --deep --strict`、使用 `ditto -c -k --keepParent` 打包 `IELTSWorkbench-<version>-macos.app.zip` 与 `IELTSWorkbench-<version>-macos.dSYM.zip` 并生成 `SHA256SUMS.txt`；仅 `publish` Job 在标签推送时获得 `contents: write`、`id-token: write` 与 `attestations: write`，通过 `actions/attest-build-provenance` 为两份归档生成 SLSA 构建溯源证明并发布 GitHub Release。
+- **下载后校验归档完整性与 SLSA 溯源**：
+  ```bash
+  shasum -a 256 -c SHA256SUMS.txt
+  gh attestation verify IELTSWorkbench-<version>-macos.app.zip --repo nanzhi84/IELTSWorkbench
+  gh attestation verify IELTSWorkbench-<version>-macos.dSYM.zip --repo nanzhi84/IELTSWorkbench
+  ```
+- **Gatekeeper 提示说明**：CI 发布的归档采用 ad-hoc 签名（`-`），未包含 Apple Developer ID 证书或公证（Notarization），首次启动会触发 macOS Gatekeeper 隔离提示；校验完 SHA-256 与构建溯源后，可通过右键菜单选择「打开」或执行 `xattr -dr com.apple.quarantine IELTSWorkbench.app` 启动。
 
 ---
 

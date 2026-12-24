@@ -6,17 +6,36 @@ APP_PKG_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$APP_PKG_DIR/.." && pwd)"
 
 CONFIG="release"
+APP_VERSION="${APP_VERSION:-1.0.0}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --debug) CONFIG="debug"; shift ;;
         --release) CONFIG="release"; shift ;;
-        -c|--configuration) CONFIG="${2:-release}"; shift 2 ;;
+        -c|--configuration)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: $1 requires a configuration value (release or debug)" >&2
+                exit 1
+            fi
+            CONFIG="$2"; shift 2 ;;
+        --version)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: --version requires a semantic version value (e.g. 1.2.3)" >&2
+                exit 1
+            fi
+            APP_VERSION="$2"; shift 2 ;;
+        --version=*)
+            APP_VERSION="${1#*=}"; shift ;;
         -h|--help)
-            echo "Usage: $(basename "$0") [--release | --debug | -c <release|debug>] (optional env: BUNDLE_ID=..., CODESIGN_IDENTITY=...)"
+            echo "Usage: $(basename "$0") [--release | --debug | -c <release|debug>] [--version <semver>] (optional env: APP_VERSION=..., BUNDLE_ID=..., CODESIGN_IDENTITY=...)"
             exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
+
+if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$APP_VERSION" == *$'\n'* ]]; then
+    echo "Error: Invalid APP_VERSION '${APP_VERSION}'. Expected strict numeric semantic version (e.g. 1.2.3)." >&2
+    exit 1
+fi
 
 APP_NAME="IELTSWorkbench"
 BUNDLE_ID="${BUNDLE_ID:-io.github.nanzhi84.IELTSWorkbench}"
@@ -49,7 +68,7 @@ resolve_git_metadata() {
 }
 resolve_git_metadata
 
-echo "==> Building ${APP_NAME} (${CONFIG}, build=${BUILD_NUMBER}, git=${GIT_SHA})..."
+echo "==> Building ${APP_NAME} v${APP_VERSION} (${CONFIG}, build=${BUILD_NUMBER}, git=${GIT_SHA})..."
 SWIFT_BUILD_FLAGS=(-Xswiftc -warnings-as-errors)
 if [[ "$CONFIG" == "release" ]]; then
     SWIFT_BUILD_FLAGS+=(-Xswiftc -Osize -Xswiftc -cross-module-optimization -Xswiftc -g -Xlinker -dead_strip)
@@ -210,7 +229,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>${BUILD_NUMBER}</string>
     <key>IELTSGitSHA</key>
@@ -240,6 +259,14 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+echo "==> Validating Info.plist..."
+plutil -lint "$CONTENTS_DIR/Info.plist"
+MIC_USAGE_DESC="$(plutil -extract NSMicrophoneUsageDescription raw "$CONTENTS_DIR/Info.plist" 2>/dev/null || true)"
+[[ -n "$MIC_USAGE_DESC" ]] || {
+    echo "Error: NSMicrophoneUsageDescription missing or empty in $CONTENTS_DIR/Info.plist" >&2
+    exit 1
+}
 
 resolve_codesign_identity() {
     if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
@@ -274,6 +301,7 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Done: ${APP_BUNDLE}"
 echo "    Bundle ID: ${BUNDLE_ID}"
+echo "    Version: ${APP_VERSION}"
 echo "    Codesign Identity: ${RESOLVED_CODESIGN_IDENTITY}"
 echo "    Build: ${BUILD_NUMBER} (${CONFIG}, git=${GIT_SHA})"
 if [[ "$CONFIG" == "release" ]]; then

@@ -27,11 +27,13 @@ from test_design_system_lint import strip_swift_comments_and_strings
 BUILD_APP_SH = APP_DIR / "scripts" / "build_app.sh"
 SETUP_CODESIGN_SH = APP_DIR / "scripts" / "setup_local_codesign.sh"
 ENTITLEMENTS_PLIST = APP_DIR / "scripts" / "IELTSWorkbench.entitlements"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 PRUNE_SCRIPT = REPO_ROOT / "scripts" / "prune_workspace.py"
 COMMON_SCRIPT = REPO_ROOT / "scripts" / "_common.py"
 CAPTURE_SCRIPT = REPO_ROOT / "scripts" / "capture_ui_screenshots.py"
 BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 
+AGENTS_DOC = REPO_ROOT / "AGENTS.md"
 BUILD_AND_VERIFY_DOC = REPO_ROOT / "docs" / "runbooks" / "build-and-verify.md"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
 ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-koolearn-domain-purifier-and-capture-bridge.md"
@@ -84,8 +86,18 @@ class TestSchemaAndDocsAlignment:
             "setup_local_codesign.sh",
             "IELTSWorkbench.entitlements",
             "prune_workspace.py",
+            "APP_VERSION",
+            "--version",
+            "plutil -lint",
+            ".github/workflows/release.yml",
+            "gh attestation verify",
         ):
             assert required_token in text, f"Missing {required_token!r} in build-and-verify.md"
+
+        agents_text = AGENTS_DOC.read_text(encoding="utf-8")
+        assert "APP_VERSION=" in agents_text
+        assert "build_app.sh" in agents_text
+        assert "plutil -lint" in agents_text
 
     def test_agy_workflow_doc_aligned_to_v14_and_documents_agy_lint(self, tmp_path: Path) -> None:
         text = AGY_WORKFLOW_DOC.read_text(encoding="utf-8")
@@ -154,9 +166,107 @@ class TestBuildAndCodesignHygiene:
         assert "setup_local_codesign.sh" in text
         assert "security find-identity -v -p codesigning" in text
         assert "NSAllowsArbitraryLoadsInWebContent" in text
+        assert 'APP_VERSION="${APP_VERSION:-1.0.0}"' in text
+        assert "--version)" in text
+        assert "<key>CFBundleShortVersionString</key>\n    <string>${APP_VERSION}</string>" in text
+        assert "<key>CFBundleShortVersionString</key>\n    <string>1.0.0</string>" not in text
+        assert 'plutil -lint "$CONTENTS_DIR/Info.plist"' in text
+        assert 'plutil -extract NSMicrophoneUsageDescription raw "$CONTENTS_DIR/Info.plist"' in text
 
         res = subprocess.run(["bash", "-n", str(BUILD_APP_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"bash -n build_app.sh failed:\n{res.stderr}"
+
+    def test_build_app_script_validates_app_version_cli_and_env(self) -> None:
+        help_res = subprocess.run(
+            ["bash", str(BUILD_APP_SH), "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert help_res.returncode == 0, help_res.stderr
+        assert "--version" in help_res.stdout
+        assert "APP_VERSION" in help_res.stdout
+
+        base_env = os.environ.copy()
+        for invalid_version in ("v1.2.3", "1.2", "1.2.3-beta.1", "1.2.3;id", "abc"):
+            env = base_env.copy()
+            env["APP_VERSION"] = invalid_version
+            env_res = subprocess.run(
+                ["bash", str(BUILD_APP_SH), "--release"],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert env_res.returncode != 0, f"Expected failure for APP_VERSION={invalid_version!r}"
+            assert "Invalid APP_VERSION" in env_res.stderr
+
+            flag_res = subprocess.run(
+                ["bash", str(BUILD_APP_SH), "--release", "--version", invalid_version],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert flag_res.returncode != 0, f"Expected failure for --version {invalid_version!r}"
+            assert "Invalid APP_VERSION" in flag_res.stderr
+
+        missing_val = subprocess.run(
+            ["bash", str(BUILD_APP_SH), "--version"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert missing_val.returncode != 0
+        assert "--version requires" in missing_val.stderr
+
+    def test_release_workflow_enforces_least_privilege_and_provenance(self) -> None:
+        assert RELEASE_WORKFLOW.is_file(), "Missing .github/workflows/release.yml"
+        wf = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+
+        # Triggers: semantic version tags + optional workflow_dispatch dry-run
+        assert "'v*.*.*'" in wf or '"v*.*.*"' in wf
+        assert "workflow_dispatch:" in wf
+
+        # Top-level least-privilege permissions (contents: read only)
+        top_section = wf.split("\njobs:\n", 1)[0]
+        assert re.search(r"(?m)^permissions:\s*\n\s+contents:\s*read\s*$", top_section)
+        assert ": write" not in top_section
+
+        # Separate build and publish jobs with scoped permissions
+        jobs_section = wf.split("\njobs:\n", 1)[1]
+        assert "\n  publish:\n" in jobs_section
+        build_block, publish_block = jobs_section.split("\n  publish:\n", 1)
+
+        assert re.search(r"permissions:\s*\n\s+contents:\s*read\b", build_block)
+        assert ": write" not in build_block
+        assert "fetch-depth: 0" in build_block
+        assert "bash app/scripts/build_app.sh --release" in build_block
+        assert "ditto -c -k --keepParent dist/IELTSWorkbench.app" in build_block
+        assert "ditto -c -k --keepParent dist/IELTSWorkbench.app.dSYM" in build_block
+        assert "IELTSWorkbench-${APP_VERSION}-macos.app.zip" in build_block
+        assert "IELTSWorkbench-${APP_VERSION}-macos.dSYM.zip" in build_block
+        assert "shasum -a 256" in build_block
+        assert "SHA256SUMS.txt" in build_block
+        assert "macos-app" in build_block and "macos-dsym" in build_block
+
+        assert "needs: build" in publish_block
+        assert "startsWith(github.ref, 'refs/tags/v')" in publish_block
+        assert "contents: write" in publish_block
+        assert "id-token: write" in publish_block
+        assert "attestations: write" in publish_block
+        assert "actions/attest-build-provenance@" in publish_block
+        assert "gh release create" in publish_block
+        assert "Gatekeeper" in publish_block
+
+        # Guardrail: never interpolate github.ref_name or inputs.* directly inside shell run: blocks
+        for run_match in re.finditer(r"(?m)^(\s*)run:\s*\|\n((?:\1[ \t]+.*\n|\n)*)", wf):
+            run_body = run_match.group(2)
+            assert "${{ github.ref_name }}" not in run_body, "Direct github.ref_name interpolation in run: script"
+            assert "${{ inputs." not in run_body, "Direct inputs.* interpolation in run: script"
 
     def test_entitlements_and_setup_local_codesign_script_valid(self) -> None:
         assert ENTITLEMENTS_PLIST.is_file()

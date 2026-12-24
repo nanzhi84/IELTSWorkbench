@@ -1,0 +1,181 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version for dry-run verification (e.g. 1.2.3)'
+        required: false
+        default: '1.0.0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Package macOS Release
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            RAW_VERSION="${INPUT_VERSION:-1.0.0}"
+            VERSION="${RAW_VERSION#v}"
+            TAG_NAME="v${VERSION}"
+          else
+            TAG_NAME="$REF_NAME"
+            VERSION="${TAG_NAME#v}"
+          fi
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$VERSION" == *$'\n'* ]]; then
+            echo "Error: Invalid semantic version '${VERSION}'. Expected strict numeric semver (e.g. 1.2.3)." >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and verify macOS app bundle
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash app/scripts/build_app.sh --release
+
+      - name: Package versioned release archives and SHA-256 checksums
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          APP_ARCHIVE="IELTSWorkbench-${APP_VERSION}-macos.app.zip"
+          DSYM_ARCHIVE="IELTSWorkbench-${APP_VERSION}-macos.dSYM.zip"
+
+          ditto -c -k --keepParent dist/IELTSWorkbench.app "release-assets/${APP_ARCHIVE}"
+          ditto -c -k --keepParent dist/IELTSWorkbench.app.dSYM "release-assets/${DSYM_ARCHIVE}"
+
+          (
+            cd release-assets
+            shasum -a 256 "${APP_ARCHIVE}" "${DSYM_ARCHIVE}" > SHA256SUMS.txt
+            shasum -a 256 -c SHA256SUMS.txt
+          )
+          ls -lh release-assets
+
+      - name: Upload app archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IELTSWorkbench-${{ steps.version.outputs.version }}-macos-app
+          path: release-assets/IELTSWorkbench-*.app.zip
+          if-no-files-found: error
+
+      - name: Upload dSYM archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IELTSWorkbench-${{ steps.version.outputs.version }}-macos-dsym
+          path: release-assets/IELTSWorkbench-*.dSYM.zip
+          if-no-files-found: error
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IELTSWorkbench-${{ steps.version.outputs.version }}-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Attest & Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release archives and SHA-256 checksums
+        env:
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          test -f "IELTSWorkbench-${APP_VERSION}-macos.app.zip"
+          test -f "IELTSWorkbench-${APP_VERSION}-macos.dSYM.zip"
+          test -f "SHA256SUMS.txt"
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Generate SLSA build provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.app.zip
+            release-assets/*.dSYM.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG_NAME: ${{ needs.build.outputs.tag }}
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP_ARCHIVE="IELTSWorkbench-${APP_VERSION}-macos.app.zip"
+          DSYM_ARCHIVE="IELTSWorkbench-${APP_VERSION}-macos.dSYM.zip"
+
+          cat > release-notes.md <<EOF
+          ## IELTS Workbench ${TAG_NAME} (macOS)
+
+          ### Release Assets
+          - \`${APP_ARCHIVE}\` — macOS application bundle (\`IELTSWorkbench.app\`)
+          - \`${DSYM_ARCHIVE}\` — matching DWARF debug symbols (\`IELTSWorkbench.app.dSYM\`) for crash symbolication
+          - \`SHA256SUMS.txt\` — SHA-256 digests for both release archives
+
+          ### Verification
+          1. Verify SHA-256 checksums:
+             \`\`\`bash
+             shasum -a 256 -c SHA256SUMS.txt
+             \`\`\`
+          2. Verify SLSA build provenance with GitHub CLI:
+             \`\`\`bash
+             gh attestation verify "${APP_ARCHIVE}" --repo "${REPO}"
+             gh attestation verify "${DSYM_ARCHIVE}" --repo "${REPO}"
+             \`\`\`
+
+          ### macOS Gatekeeper Notice
+          CI release builds are ad-hoc signed (\`-\`) without an Apple Developer ID certificate or Apple notarization.
+          Because of this, macOS Gatekeeper will show a quarantine prompt on first launch. To open the app after verifying its checksum and provenance attestation, right-click \`IELTSWorkbench.app\` and choose **Open** (or remove the quarantine attribute with \`xattr -dr com.apple.quarantine IELTSWorkbench.app\`).
+          EOF
+
+          gh release create "$TAG_NAME" \
+            "release-assets/${APP_ARCHIVE}" \
+            "release-assets/${DSYM_ARCHIVE}" \
+            "release-assets/SHA256SUMS.txt" \
+            --repo "$REPO" \
+            --verify-tag \
+            --title "IELTS Workbench ${TAG_NAME}" \
+            --notes-file release-notes.md
