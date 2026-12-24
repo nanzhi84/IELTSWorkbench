@@ -350,8 +350,9 @@ extension DatabaseManager {
         question_audio_url, question_audio_local_path, question_audio_duration_sec,
         user_audio_url, user_audio_local_path, user_audio_duration_sec,
         user_transcript, analysis_json,
-        model_answer_text, model_answer_audio_local_path, model_answer_audio_duration_sec
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        model_answer_text, model_answer_audio_local_path, model_answer_audio_duration_sec,
+        user_audio_match_key
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
         source_question_key = excluded.source_question_key, examiner_question = excluded.examiner_question,
         question_audio_url = excluded.question_audio_url,
@@ -362,7 +363,8 @@ extension DatabaseManager {
         user_transcript = excluded.user_transcript,
         analysis_json = excluded.analysis_json, model_answer_text = excluded.model_answer_text,
         model_answer_audio_local_path = excluded.model_answer_audio_local_path,
-        model_answer_audio_duration_sec = excluded.model_answer_audio_duration_sec;
+        model_answer_audio_duration_sec = excluded.model_answer_audio_duration_sec,
+        user_audio_match_key = excluded.user_audio_match_key;
     """
 
     internal static func bindSpeakingTurnUpsert(
@@ -371,9 +373,11 @@ extension DatabaseManager {
         transcript: String, analysisJSON: String,
         modelText: String, modelAudioLocal: String, modelAudioDur: Double?
     ) {
+        let userAudioMatchKey = DatabaseManager.canonicalSpeakingAudioMatchKey(uUrl)
         bindParams(
             stmt, id, sessionId, part, turnOrder, sourceKey, question, qUrl, qLocal, qDur,
-            uUrl, uLocal, uDur, transcript, analysisJSON, modelText, modelAudioLocal, modelAudioDur
+            uUrl, uLocal, uDur, transcript, analysisJSON, modelText, modelAudioLocal, modelAudioDur,
+            userAudioMatchKey
         )
     }
 

@@ -30,6 +30,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "practiced_date", "skill", "test_name", "raw_score", "band_score",
         "capture_fingerprint", "source_url",
         "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
+        "normalized_fingerprint", "authoritative_record_key", "content_digest",
     },
     "question_items": {
         "id", "log_id", "q_num", "part", "question_type", "question_text", "user_answer", "correct_answer",
@@ -42,19 +43,21 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "word_count", "duration_sec", "status", "band_overall", "tr_score", "cc_score", "lr_score", "gra_score",
         "review_json", "capture_fingerprint", "source_url",
         "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
+        "normalized_fingerprint", "authoritative_record_key",
     },
     "speaking_sessions": {
         "id", "practiced_date", "topic_title", "part_scope", "status", "band_overall",
         "fc_score", "lr_score", "gra_score", "p_score", "review_json",
         "capture_fingerprint", "source_url",
         "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
+        "normalized_fingerprint", "authoritative_record_key",
     },
     "speaking_turns": {
         "id", "session_id", "part", "turn_order", "source_question_key", "examiner_question",
         "question_audio_url", "question_audio_local_path", "question_audio_duration_sec",
         "user_audio_url", "user_audio_local_path", "user_audio_duration_sec", "user_transcript",
         "analysis_json", "model_answer_text", "model_answer_audio_local_path",
-        "model_answer_audio_duration_sec",
+        "model_answer_audio_duration_sec", "user_audio_match_key",
     },
     "study_clips": {
         "id", "selected_text", "context_sentence", "highlight_start", "highlight_end", "note", "meaning",
@@ -115,11 +118,15 @@ EXPECTED_TABLES: dict[str, set[str]] = {
 EXPECTED_INDEXES: set[str] = {
     "idx_logs_skill_date", "idx_logs_date_id", "idx_logs_capture_fingerprint",
     "idx_logs_status_skill_date", "idx_logs_active_canonical",
+    "idx_logs_norm_fp", "idx_logs_auth_key", "idx_logs_active_content_digest",
     "idx_writing_capture_fingerprint", "idx_writing_date_id", "idx_writing_status_task",
     "idx_writing_status_active_date", "idx_writing_active_canonical",
+    "idx_writing_norm_fp", "idx_writing_auth_key", "idx_writing_active_dedup",
     "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
     "idx_speaking_status_active_date", "idx_speaking_active_canonical",
+    "idx_speaking_norm_fp", "idx_speaking_auth_key",
     "idx_sturns_session", "idx_sturns_session_qkey_uniq",
+    "idx_sturns_user_audio_match_key", "idx_sturns_user_audio_local_path",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
     "idx_raw_captures_status_created",
@@ -180,7 +187,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 56
+            assert len(EXPECTED_INDEXES) == 66
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -191,8 +198,8 @@ class TestDatabaseInitialization:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             plan = " | ".join(
                 r[3]
                 for r in conn.execute(
@@ -224,7 +231,7 @@ class TestDatabaseInitialization:
         snap_py = schema_snapshot(fresh_py)
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
-        assert snap_py[2] == 1400 and snap_py[3] == "14.0"
+        assert snap_py[2] == 1500 and snap_py[3] == "15.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -262,7 +269,7 @@ class TestDatabaseInitialization:
         assert nested_db.exists()
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "14.0"
+            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "15.0"
 
     def test_init_db_cli_help_db_flag_and_unknown_flag_safety(self, tmp_path: Path) -> None:
         sentinel_env_db = tmp_path / "env_sentinel" / "should_not_exist.db"
@@ -306,8 +313,8 @@ class TestDatabaseInitialization:
         assert cli_target_db.is_file()
         assert not sentinel_env_db.exists()
         with _open(cli_target_db) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
 
 
 class TestDatabaseIntegrityConstraints:
@@ -952,3 +959,254 @@ print("OK")
 """
         out = compile_and_run_swift(tmp_path, "four_layer_idempotency_probe", swift_code, modules=("IELTSData",))
         assert out.strip() == "OK", f"Four-layer capture idempotency probe failed:\n{out}"
+
+
+class TestCaptureDedupV15IndexesAndQueryPlans:
+    def test_v14_to_v15_migration_creates_backup_and_backfills_dedup_keys(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v14_upgrade" / "ielts.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # Simulate a pre-v15 (v1400) database with populated capture rows and empty v15 columns
+            log_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, capture_fingerprint, source_url) "
+                "VALUES ('2026-12-10', 'listening', '剑18 Test 1 Part 1', 8, "
+                "        'Koolearn:Listening:Result:12345.html.json', "
+                "        'https://liuxue.koolearn.com/ielts/listen/result/?test=12345');"
+            ).lastrowid)
+            conn.execute(
+                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) "
+                "VALUES (?, 1, 1, '  Apple  ', 'apple', 1), (?, 2, 1, 'don’t', 'do not', 0);",
+                (log_id, log_id),
+            )
+            w_id = int(conn.execute(
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, capture_fingerprint, source_url) "
+                "VALUES ('2026-12-10', 'task2', '剑18 Test 1 Task 2', 'Prompt', 'Essay body', 250, "
+                "        'koolearn:writing:report:77001.html:task2', "
+                "        'https://ielts.koolearn.com/ielts/write/report/77001');"
+            ).lastrowid)
+            s_id = int(conn.execute(
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, capture_fingerprint, source_url) "
+                "VALUES ('2026-12-10', '剑18 Test 1 Part 1', 'part1', 'recorded', "
+                "        'koolearn:speaking:record:88001.html', "
+                "        'https://ielts.koolearn.com/ielts/speak/record/88001');"
+            ).lastrowid)
+            t_id = int(conn.execute(
+                "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question, user_audio_url) "
+                "VALUES (?, 1, 1, 'q1', 'Do you like music?', "
+                "        'https://cdn.example.test/rec/ieltsrecord_1733800000123.mp3?Expires=999&Signature=abc');",
+                (s_id,),
+            ).lastrowid)
+            conn.execute("UPDATE settings SET value = '14.0' WHERE key = 'schema_version';")
+            conn.execute("PRAGMA user_version = 1400;")
+            conn.commit()
+
+        # Run v14 -> v15 upgrade
+        init_db(db_path)
+        backups = sorted((db_path.parent / "backups").glob("pre-v1500-*.db"))
+        assert len(backups) == 1, f"Expected 1 pre-v1500 backup snapshot, found {backups}"
+
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            log_row = conn.execute(
+                "SELECT normalized_fingerprint, authoritative_record_key, content_digest FROM practice_logs WHERE id = ?;",
+                (log_id,),
+            ).fetchone()
+            assert log_row[0] == "koolearn:listening:result:12345"
+            assert log_row[1] == "listening:rec:12345"
+            assert len(log_row[2]) == 16 and all(c in "0123456789abcdef" for c in log_row[2])
+
+            w_row = conn.execute(
+                "SELECT normalized_fingerprint, authoritative_record_key FROM writing_submissions WHERE id = ?;",
+                (w_id,),
+            ).fetchone()
+            assert w_row == ("koolearn:writing:report:77001:task2", "writing:rec:77001:task2")
+
+            s_row = conn.execute(
+                "SELECT normalized_fingerprint, authoritative_record_key FROM speaking_sessions WHERE id = ?;",
+                (s_id,),
+            ).fetchone()
+            assert s_row == ("koolearn:speaking:record:88001", "speaking:rec:88001")
+
+            t_row = conn.execute(
+                "SELECT user_audio_match_key FROM speaking_turns WHERE id = ?;",
+                (t_id,),
+            ).fetchone()
+            assert t_row == ("ieltsrecord:ieltsrecord_1733800000123",)
+
+    def test_capture_dedup_explain_query_plan_uses_v15_indexes_without_temp_btree_or_correlated_subquery(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "eqp_v15.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # Seed representative scale data so SQLite query planner chooses realistic index plans
+            for i in range(1, 201):
+                skill = "listening" if i % 2 == 0 else "reading"
+                fp = f"koolearn:{skill}:result:{10000 + i}"
+                conn.execute(
+                    "INSERT INTO practice_logs ("
+                    "  practiced_date, skill, test_name, raw_score, capture_fingerprint, source_url, "
+                    "  canonical_test_key, canonical_unit_key, attempt_status, "
+                    "  normalized_fingerprint, authoritative_record_key, content_digest"
+                    ") VALUES ('2026-12-01', ?, ?, 30, ?, ?, ?, 'part1', 'active', ?, ?, ?);",
+                    (
+                        skill, f"剑16 Test {i} Part 1", fp,
+                        f"https://liuxue.koolearn.com/ielts/listen/result/?test={10000 + i}",
+                        f"cambridge:{15 + (i // 40)}:test:{i}",
+                        fp, f"{skill}:rec:{10000 + i}", f"{i:016x}",
+                    ),
+                )
+            for i in range(1, 51):
+                task = "task1" if i % 2 == 0 else "task2"
+                fp = f"koolearn:writing:report:{20000 + i}:{task}"
+                conn.execute(
+                    "INSERT INTO writing_submissions ("
+                    "  practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, "
+                    "  capture_fingerprint, source_url, canonical_test_key, canonical_unit_key, attempt_status, "
+                    "  normalized_fingerprint, authoritative_record_key"
+                    ") VALUES ('2026-12-01', ?, '剑16 Test 1', 'Prompt', 'Essay', 250, 'submitted', "
+                    "          ?, '', ?, ?, 'active', ?, ?);",
+                    (task, fp, f"cambridge:16:test:{i}", task, fp, f"writing:rec:{20000 + i}:{task}"),
+                )
+            for i in range(1, 51):
+                fp = f"koolearn:speaking:record:{30000 + i}"
+                sid = int(conn.execute(
+                    "INSERT INTO speaking_sessions ("
+                    "  practiced_date, topic_title, part_scope, status, capture_fingerprint, source_url, "
+                    "  attempt_status, normalized_fingerprint, authoritative_record_key"
+                    ") VALUES ('2026-12-01', 'Topic', 'part1', 'recorded', ?, '', 'active', ?, ?);",
+                    (fp, fp, f"speaking:rec:{30000 + i}"),
+                ).lastrowid)
+                conn.execute(
+                    "INSERT INTO speaking_turns ("
+                    "  session_id, part, turn_order, source_question_key, examiner_question, "
+                    "  user_audio_url, user_audio_local_path, user_audio_match_key"
+                    ") VALUES (?, 1, 1, 'q1', 'Q?', ?, ?, ?);",
+                    (
+                        sid,
+                        f"https://cdn.example.test/ieltsrecord_17338000{i:05d}.mp3",
+                        f"attachments/audio/spk_{i}.mp3",
+                        f"ieltsrecord:ieltsrecord_17338000{i:05d}",
+                    ),
+                )
+            conn.commit()
+            conn.execute("ANALYZE;")
+
+            def explain(sql: str, params: tuple = ()) -> str:
+                return " | ".join(r[3] for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall())
+
+            # 1. Normalized fingerprint lookups (all 3 tables)
+            p_log_fp = explain(
+                "SELECT id, capture_fingerprint, attempt_status FROM practice_logs "
+                "WHERE skill = ? AND normalized_fingerprint != '' AND normalized_fingerprint = ? "
+                "ORDER BY attempt_status ASC, id DESC LIMIT 1;",
+                ("listening", "koolearn:listening:result:99999"),
+            )
+            assert "USING INDEX idx_logs_norm_fp" in p_log_fp, p_log_fp
+            assert "TEMP B-TREE" not in p_log_fp and "SCAN" not in p_log_fp, p_log_fp
+
+            p_wrt_fp = explain(
+                "SELECT id, capture_fingerprint, attempt_status, canonical_unit_key FROM writing_submissions "
+                "WHERE task_type = ? AND normalized_fingerprint != '' AND normalized_fingerprint = ? "
+                "ORDER BY attempt_status ASC, id DESC;",
+                ("task2", "koolearn:writing:report:99999:task2"),
+            )
+            assert "USING INDEX idx_writing_norm_fp" in p_wrt_fp, p_wrt_fp
+            assert "TEMP B-TREE" not in p_wrt_fp and "SCAN" not in p_wrt_fp, p_wrt_fp
+
+            p_spk_fp = explain(
+                "SELECT id, capture_fingerprint, attempt_status FROM speaking_sessions "
+                "WHERE normalized_fingerprint != '' AND normalized_fingerprint = ? "
+                "ORDER BY attempt_status ASC, id DESC LIMIT 1;",
+                ("koolearn:speaking:record:99999",),
+            )
+            assert "USING INDEX idx_speaking_norm_fp" in p_spk_fp, p_spk_fp
+            assert "TEMP B-TREE" not in p_spk_fp and "SCAN" not in p_spk_fp, p_spk_fp
+
+            # 2. Authoritative alias lookups (all 3 tables)
+            p_log_auth = explain(
+                "SELECT id, capture_fingerprint, attempt_status FROM practice_logs "
+                "WHERE authoritative_record_key != '' AND authoritative_record_key = ? AND skill = ? "
+                "ORDER BY attempt_status ASC, id ASC;",
+                ("listening:rec:99999", "listening"),
+            )
+            assert "USING INDEX idx_logs_auth_key" in p_log_auth, p_log_auth
+            assert "TEMP B-TREE" not in p_log_auth and "CORRELATED SCALAR SUBQUERY" not in p_log_auth, p_log_auth
+
+            p_wrt_auth = explain(
+                "SELECT id, capture_fingerprint, attempt_status FROM writing_submissions "
+                "WHERE authoritative_record_key != '' AND authoritative_record_key = ? AND task_type = ? "
+                "ORDER BY attempt_status ASC, status ASC, id ASC LIMIT 1;",
+                ("writing:rec:99999:task2", "task2"),
+            )
+            assert "USING INDEX idx_writing_auth_key" in p_wrt_auth, p_wrt_auth
+            assert "TEMP B-TREE" not in p_wrt_auth and "CORRELATED SCALAR SUBQUERY" not in p_wrt_auth, p_wrt_auth
+
+            p_spk_auth = explain(
+                "SELECT id, capture_fingerprint, attempt_status FROM speaking_sessions "
+                "WHERE authoritative_record_key != '' AND authoritative_record_key = ? "
+                "ORDER BY attempt_status ASC, status ASC, id ASC LIMIT 1;",
+                ("speaking:rec:99999",),
+            )
+            assert "USING INDEX idx_speaking_auth_key" in p_spk_auth, p_spk_auth
+            assert "TEMP B-TREE" not in p_spk_auth and "CORRELATED SCALAR SUBQUERY" not in p_spk_auth, p_spk_auth
+
+            # 3. Objective exact content_digest lookup
+            p_digest = explain(
+                "SELECT id, test_name, capture_fingerprint FROM practice_logs "
+                "WHERE attempt_status = 'active' AND skill = ? AND content_digest != '' AND content_digest = ?;",
+                ("listening", "deadbeefcafebabe"),
+            )
+            assert "USING INDEX idx_logs_active_content_digest" in p_digest, p_digest
+            assert "TEMP B-TREE" not in p_digest, p_digest
+
+            # 4. Writing fallback pre-filtered lookup
+            p_wrt_dedup = explain(
+                "SELECT id, test_name, prompt_text, essay_text, source_url, capture_fingerprint, "
+                "       source_entity_id, canonical_test_key, canonical_unit_key "
+                "FROM writing_submissions "
+                "WHERE attempt_status = 'active' AND task_type = ? "
+                "  AND (authoritative_record_key = '' OR authoritative_record_key = ?) "
+                "  AND canonical_unit_key NOT LIKE 'mock:%' "
+                "ORDER BY status ASC, id DESC;",
+                ("task2", "writing:rec:99999:task2"),
+            )
+            assert "USING INDEX idx_writing_active_dedup" in p_wrt_dedup, p_wrt_dedup
+            assert "TEMP B-TREE" not in p_wrt_dedup, p_wrt_dedup
+
+            # 5. Speaking turn audio match key & local path lookups
+            p_spk_audio = explain(
+                "SELECT t.id, t.session_id, s.status FROM speaking_turns t "
+                "JOIN speaking_sessions s ON s.id = t.session_id "
+                "WHERE s.attempt_status = 'active' AND t.user_audio_match_key != '' "
+                "  AND t.user_audio_match_key IN (?);",
+                ("ieltsrecord:ieltsrecord_9999999999999",),
+            )
+            assert "USING INDEX idx_sturns_user_audio_match_key" in p_spk_audio, p_spk_audio
+
+            p_spk_local = explain(
+                "SELECT t.id, t.session_id, s.status FROM speaking_turns t "
+                "JOIN speaking_sessions s ON s.id = t.session_id "
+                "WHERE s.attempt_status = 'active' AND t.user_audio_local_path != '' "
+                "  AND t.user_audio_local_path IN (?);",
+                ("attachments/audio/spk_999.mp3",),
+            )
+            assert "USING INDEX idx_sturns_user_audio_local_path" in p_spk_local, p_spk_local
+
+    def test_capture_dedup_swift_source_forbids_non_sargable_predicates_and_correlated_order_by(self) -> None:
+        capture_swift = (REPO_ROOT / "app" / "Sources" / "Data" / "DatabaseManager+Capture.swift").read_text(
+            encoding="utf-8"
+        )
+        forbidden_patterns = (
+            "LOWER(capture_fingerprint)",
+            "INSTR(LOWER(capture_fingerprint)",
+            "REPLACE(REPLACE(LOWER(capture_fingerprint)",
+            "INSTR(LOWER(source_url)",
+            "ORDER BY (SELECT COUNT(*) FROM question_items",
+        )
+        for pattern in forbidden_patterns:
+            assert pattern not in capture_swift, (
+                f"Forbidden non-sargable or correlated pattern {pattern!r} found in DatabaseManager+Capture.swift"
+            )
+

@@ -852,8 +852,8 @@ public final class DatabaseManager: @unchecked Sendable {
         set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
     }
 
-    internal static let currentSchemaVersionString = "14.0"
-    internal static let currentUserVersion: Int64 = 1400
+    internal static let currentSchemaVersionString = "15.0"
+    internal static let currentUserVersion: Int64 = 1500
     internal static let minimumSupportedUserVersion: Int64 = 1200
     internal static let maxBusyRetries = 6
     internal static let busyRetryBaseMicros: UInt32 = 2_000
@@ -1096,7 +1096,9 @@ public final class DatabaseManager: @unchecked Sendable {
         capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
         canonical_test_key TEXT NOT NULL DEFAULT '', canonical_unit_key TEXT NOT NULL DEFAULT '',
         source_entity_id TEXT NOT NULL DEFAULT '',
-        attempt_status TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+        attempt_status TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived')),
+        normalized_fingerprint TEXT NOT NULL DEFAULT '',
+        authoritative_record_key TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS speaking_sessions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1107,7 +1109,9 @@ public final class DatabaseManager: @unchecked Sendable {
         capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
         canonical_test_key TEXT NOT NULL DEFAULT '', canonical_unit_key TEXT NOT NULL DEFAULT '',
         source_entity_id TEXT NOT NULL DEFAULT '',
-        attempt_status TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+        attempt_status TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived')),
+        normalized_fingerprint TEXT NOT NULL DEFAULT '',
+        authoritative_record_key TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS practice_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1116,7 +1120,10 @@ public final class DatabaseManager: @unchecked Sendable {
         capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
         canonical_test_key TEXT NOT NULL DEFAULT '', canonical_unit_key TEXT NOT NULL DEFAULT '',
         source_entity_id TEXT NOT NULL DEFAULT '',
-        attempt_status TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+        attempt_status TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived')),
+        normalized_fingerprint TEXT NOT NULL DEFAULT '',
+        authoritative_record_key TEXT NOT NULL DEFAULT '',
+        content_digest TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS question_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT, log_id INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
@@ -1143,7 +1150,8 @@ public final class DatabaseManager: @unchecked Sendable {
         user_audio_local_path TEXT NOT NULL DEFAULT '', user_audio_duration_sec REAL,
         user_transcript TEXT NOT NULL DEFAULT '', analysis_json TEXT NOT NULL DEFAULT '{}',
         model_answer_text TEXT NOT NULL DEFAULT '', model_answer_audio_local_path TEXT NOT NULL DEFAULT '',
-        model_answer_audio_duration_sec REAL
+        model_answer_audio_duration_sec REAL,
+        user_audio_match_key TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS study_clips (
         id INTEGER PRIMARY KEY AUTOINCREMENT, selected_text TEXT NOT NULL, context_sentence TEXT NOT NULL,
@@ -1268,18 +1276,28 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_logs_capture_fingerprint ON practice_logs(capture_fingerprint);
     CREATE INDEX IF NOT EXISTS idx_logs_status_skill_date ON practice_logs(attempt_status, skill, practiced_date DESC, id DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_logs_active_canonical ON practice_logs(skill, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_logs_norm_fp ON practice_logs(normalized_fingerprint, skill, attempt_status, id DESC) WHERE normalized_fingerprint != '';
+    CREATE INDEX IF NOT EXISTS idx_logs_auth_key ON practice_logs(skill, authoritative_record_key, attempt_status) WHERE authoritative_record_key != '';
+    CREATE INDEX IF NOT EXISTS idx_logs_active_content_digest ON practice_logs(skill, content_digest) WHERE content_digest != '' AND attempt_status = 'active';
     CREATE INDEX IF NOT EXISTS idx_writing_capture_fingerprint ON writing_submissions(capture_fingerprint);
     CREATE INDEX IF NOT EXISTS idx_writing_date_id ON writing_submissions(practiced_date DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_writing_status_task ON writing_submissions(status, task_type, band_overall, tr_score, cc_score, lr_score, gra_score);
     CREATE INDEX IF NOT EXISTS idx_writing_status_active_date ON writing_submissions(attempt_status, practiced_date DESC, id DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_writing_active_canonical ON writing_submissions(task_type, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_writing_norm_fp ON writing_submissions(normalized_fingerprint, task_type, attempt_status, id DESC) WHERE normalized_fingerprint != '';
+    CREATE INDEX IF NOT EXISTS idx_writing_auth_key ON writing_submissions(task_type, authoritative_record_key, attempt_status, status) WHERE authoritative_record_key != '';
+    CREATE INDEX IF NOT EXISTS idx_writing_active_dedup ON writing_submissions(task_type, status, id DESC) WHERE attempt_status = 'active';
     CREATE INDEX IF NOT EXISTS idx_speaking_date_id ON speaking_sessions(practiced_date DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_speaking_capture_fingerprint ON speaking_sessions(capture_fingerprint);
     CREATE INDEX IF NOT EXISTS idx_speaking_status_date_id ON speaking_sessions(status, practiced_date DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_speaking_status_active_date ON speaking_sessions(attempt_status, practiced_date DESC, id DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_speaking_active_canonical ON speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_speaking_norm_fp ON speaking_sessions(normalized_fingerprint, attempt_status, id DESC) WHERE normalized_fingerprint != '';
+    CREATE INDEX IF NOT EXISTS idx_speaking_auth_key ON speaking_sessions(authoritative_record_key, attempt_status, status) WHERE authoritative_record_key != '';
     CREATE INDEX IF NOT EXISTS idx_sturns_session ON speaking_turns(session_id, part, turn_order);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_sturns_session_qkey_uniq ON speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != '';
+    CREATE INDEX IF NOT EXISTS idx_sturns_user_audio_match_key ON speaking_turns(user_audio_match_key) WHERE user_audio_match_key != '';
+    CREATE INDEX IF NOT EXISTS idx_sturns_user_audio_local_path ON speaking_turns(user_audio_local_path) WHERE user_audio_local_path != '';
     CREATE UNIQUE INDEX IF NOT EXISTS idx_question_items_log_qnum ON question_items(log_id, q_num);
     CREATE INDEX IF NOT EXISTS idx_qitems_log_part_qnum ON question_items(log_id, part, q_num, is_correct);
     CREATE INDEX IF NOT EXISTS idx_qitems_wrong_or_guessed_cover ON question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1;

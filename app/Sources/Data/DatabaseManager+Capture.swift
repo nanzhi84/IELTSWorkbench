@@ -15,31 +15,18 @@ extension DatabaseManager {
         }
         ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
         let norm = CaptureCanonicalIdentity.normalizeLookupFingerprint(trimmed)
-        let exactSQL = """
+        let lookupSQL = """
         SELECT EXISTS(
             SELECT 1 FROM practice_logs WHERE capture_fingerprint IN (?1, ?2)
+            UNION ALL SELECT 1 FROM practice_logs WHERE normalized_fingerprint != '' AND normalized_fingerprint = ?2
             UNION ALL SELECT 1 FROM writing_submissions WHERE capture_fingerprint IN (?1, ?2)
+            UNION ALL SELECT 1 FROM writing_submissions WHERE normalized_fingerprint != '' AND normalized_fingerprint = ?2
             UNION ALL SELECT 1 FROM speaking_sessions WHERE capture_fingerprint IN (?1, ?2)
-        );
-        """
-        let fallbackSQL = """
-        SELECT EXISTS(
-            SELECT 1 FROM practice_logs
-            WHERE capture_fingerprint != ''
-              AND REPLACE(REPLACE(LOWER(capture_fingerprint), '.html.json', ''), '.html', '') = ?1
-            UNION ALL SELECT 1 FROM writing_submissions
-            WHERE capture_fingerprint != ''
-              AND REPLACE(REPLACE(LOWER(capture_fingerprint), '.html.json', ''), '.html', '') = ?1
-            UNION ALL SELECT 1 FROM speaking_sessions
-            WHERE capture_fingerprint != ''
-              AND REPLACE(REPLACE(LOWER(capture_fingerprint), '.html.json', ''), '.html', '') = ?1
+            UNION ALL SELECT 1 FROM speaking_sessions WHERE normalized_fingerprint != '' AND normalized_fingerprint = ?2
         );
         """
         return try performRead { conn in
-            if let found = try conn.queryOne(exactSQL, trimmed, norm, map: { $0.bool(0) }), found {
-                return true
-            }
-            return try conn.queryOne(fallbackSQL, norm) { $0.bool(0) } ?? false
+            try conn.queryOne(lookupSQL, trimmed, norm) { $0.bool(0) } ?? false
         }
     }
 
@@ -276,47 +263,59 @@ extension DatabaseManager {
     ) throws -> (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)? {
         let trimmed = fingerprint.trimmed
         guard !trimmed.isEmpty else { return nil }
-        let scopePrefix = scopeColumn.map { "\($0) = ? AND " } ?? ""
-        let orderClause: String
-        if let preferredUnitKey, !preferredUnitKey.isEmpty {
-            orderClause = "CASE WHEN canonical_unit_key = ? THEN 0 ELSE 1 END ASC, CASE WHEN attempt_status = 'active' THEN 0 ELSE 1 END ASC, id DESC"
-        } else {
-            orderClause = "CASE WHEN attempt_status = 'active' THEN 0 ELSE 1 END ASC, id DESC"
-        }
-        let unitBind: String? = (preferredUnitKey?.isEmpty == false) ? preferredUnitKey : nil
-
-        let exactSQL = "SELECT id, capture_fingerprint, attempt_status FROM \(table) WHERE \(scopePrefix)capture_fingerprint = ? ORDER BY \(orderClause) LIMIT 1;"
-        if let hit = try conn.queryOne(exactSQL, optBind(scopeValue), trimmed, optBind(unitBind), map: {
-            (id: $0.i64(0), fingerprint: $0.str(1), attemptStatus: AttemptStatus(rawValue: $0.str(2)) ?? .active)
-        }) { return hit }
-
         let norm = CaptureCanonicalIdentity.normalizeLookupFingerprint(trimmed)
-        guard !norm.isEmpty else { return nil }
-        if norm != trimmed,
-           let hit = try conn.queryOne(exactSQL, optBind(scopeValue), norm, optBind(unitBind), map: {
-               (id: $0.i64(0), fingerprint: $0.str(1), attemptStatus: AttemptStatus(rawValue: $0.str(2)) ?? .active)
-           })
-        {
-            return hit
-        }
+        let scopePrefix = scopeColumn.map { "\($0) = ? AND " } ?? ""
+        let preferredUnit = (preferredUnitKey?.isEmpty == false) ? preferredUnitKey : nil
 
-        // D11: Support mid-string `.html` / `.html.json` normalization in SQLite scan
-        let scanSQL = """
-            SELECT id, capture_fingerprint, attempt_status FROM \(table)
-            WHERE \(scopePrefix)capture_fingerprint != ''
-              AND (INSTR(LOWER(capture_fingerprint), ?) > 0
-                   OR REPLACE(REPLACE(LOWER(capture_fingerprint), '.html.json', ''), '.html', '') = ?)
-            ORDER BY \(orderClause);
-            """
-        var found: (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)?
-        try conn.forEachRow(scanSQL, optBind(scopeValue), norm, norm, optBind(unitBind)) { r in
-            guard found == nil else { return }
-            let rowFp = r.str(1)
-            if CaptureCanonicalIdentity.normalizeLookupFingerprint(rowFp) == norm {
-                found = (r.i64(0), rowFp, AttemptStatus(rawValue: r.str(2)) ?? .active)
+        // Indexed lookup via normalized_fingerprint (idx_*_norm_fp covers (normalized_fingerprint, attempt_status, id DESC))
+        if !norm.isEmpty {
+            if let preferredUnit {
+                let normSQL = """
+                    SELECT id, capture_fingerprint, attempt_status, canonical_unit_key FROM \(table)
+                    WHERE \(scopePrefix)normalized_fingerprint != '' AND normalized_fingerprint = ?
+                    ORDER BY attempt_status ASC, id DESC;
+                    """
+                var bestPreferred: (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)?
+                var bestFallback: (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)?
+                try conn.forEachRow(normSQL, optBind(scopeValue), norm) { r in
+                    let row = (id: r.i64(0), fingerprint: r.str(1), attemptStatus: AttemptStatus(rawValue: r.str(2)) ?? .active)
+                    if bestFallback == nil { bestFallback = row }
+                    if bestPreferred == nil && r.str(3) == preferredUnit { bestPreferred = row }
+                }
+                if let hit = bestPreferred ?? bestFallback { return hit }
+            } else {
+                let normSQL = """
+                    SELECT id, capture_fingerprint, attempt_status FROM \(table)
+                    WHERE \(scopePrefix)normalized_fingerprint != '' AND normalized_fingerprint = ?
+                    ORDER BY attempt_status ASC, id DESC LIMIT 1;
+                    """
+                if let hit = try conn.queryOne(normSQL, optBind(scopeValue), norm, map: {
+                    (id: $0.i64(0), fingerprint: $0.str(1), attemptStatus: AttemptStatus(rawValue: $0.str(2)) ?? .active)
+                }) { return hit }
             }
         }
-        return found
+
+        // Exact fallback on capture_fingerprint index (zero temp B-tree; ranks any small match set in Swift)
+        let exactSQL = """
+            SELECT id, capture_fingerprint, attempt_status, canonical_unit_key FROM \(table)
+            WHERE \(scopePrefix)capture_fingerprint IN (?, ?);
+            """
+        let altBind = norm.isEmpty ? trimmed : norm
+        var best: (id: Int64, fingerprint: String, attemptStatus: AttemptStatus, matchesUnit: Bool)?
+        try conn.forEachRow(exactSQL, optBind(scopeValue), trimmed, altBind) { r in
+            let status = AttemptStatus(rawValue: r.str(2)) ?? .active
+            let matchesUnit = preferredUnit != nil && r.str(3) == preferredUnit
+            let cand = (id: r.i64(0), fingerprint: r.str(1), attemptStatus: status, matchesUnit: matchesUnit)
+            guard let cur = best else { best = cand; return }
+            if cand.matchesUnit != cur.matchesUnit {
+                if cand.matchesUnit { best = cand }
+            } else if (cand.attemptStatus == .active) != (cur.attemptStatus == .active) {
+                if cand.attemptStatus == .active { best = cand }
+            } else if cand.id > cur.id {
+                best = cand
+            }
+        }
+        return best.map { (id: $0.id, fingerprint: $0.fingerprint, attemptStatus: $0.attemptStatus) }
     }
 
     private func findPracticeLogByExactOrNormalizedFingerprintUnlocked(
@@ -347,65 +346,70 @@ extension DatabaseManager {
         return taken ? existing : inc
     }
 
-    private func findAuthoritativeAliasUnlocked(
-        table: String, scopeColumn: String?, scopeValue: String?, orderBy: String,
-        skill: Skill, taskType: WritingTaskType? = nil, fingerprint: String, sourceUrl: String, on conn: SQLiteConnection
-    ) throws -> (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)? {
-        guard let authId = CaptureCanonicalIdentity.authoritativeId(fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill),
-              let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
-                  fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill, taskType: taskType
-              )
-        else { return nil }
-        let matchExpr = "(INSTR(LOWER(capture_fingerprint), ?) > 0 OR INSTR(LOWER(source_url), ?) > 0)"
-        let whereSQL = scopeColumn.map { "\($0) = ? AND \(matchExpr)" } ?? matchExpr
-        let sql = """
-            SELECT id, capture_fingerprint, source_url, attempt_status FROM \(table)
-            WHERE \(whereSQL)
-            ORDER BY CASE WHEN attempt_status = 'active' THEN 0 ELSE 1 END ASC, \(orderBy);
-            """
-        var found: (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)?
-        let handleRow: (SQLiteRow) -> Void = { r in
-            guard found == nil else { return }
-            let rowFp = r.str(1)
-            if CaptureCanonicalIdentity.authoritativeRecordKey(
-                fingerprint: rowFp, sourceUrl: r.str(2), skill: skill, taskType: taskType
-            ) == authKey {
-                found = (r.i64(0), rowFp, AttemptStatus(rawValue: r.str(3)) ?? .active)
-            }
-        }
-        if let scopeValue { try conn.forEachRow(sql, scopeValue, authId, authId) { handleRow($0) } }
-        else { try conn.forEachRow(sql, authId, authId) { handleRow($0) } }
-        return found
-    }
-
     private func findAuthoritativeObjectiveAliasUnlocked(
         skill: Skill, fingerprint: String, sourceUrl: String, on conn: SQLiteConnection
     ) throws -> (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)? {
-        try findAuthoritativeAliasUnlocked(
-            table: "practice_logs", scopeColumn: "skill", scopeValue: skill.rawValue,
-            orderBy: "(SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = practice_logs.id) DESC, id ASC",
-            skill: skill, fingerprint: fingerprint, sourceUrl: sourceUrl, on: conn
-        )
+        guard let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill
+        ), !authKey.isEmpty else { return nil }
+        let sql = """
+            SELECT id, capture_fingerprint, attempt_status FROM practice_logs
+            WHERE authoritative_record_key != '' AND authoritative_record_key = ? AND skill = ?
+            ORDER BY attempt_status ASC, id ASC;
+            """
+        var candidates: [(id: Int64, fingerprint: String, attemptStatus: AttemptStatus)] = []
+        try conn.forEachRow(sql, authKey, skill.rawValue) { r in
+            candidates.append((r.i64(0), r.str(1), AttemptStatus(rawValue: r.str(2)) ?? .active))
+        }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+        let placeholders = Array(repeating: "?", count: candidates.count).joined(separator: ",")
+        var itemCounts: [Int64: Int] = [:]
+        try conn.forEachRow(
+            "SELECT log_id, COUNT(*) FROM question_items WHERE log_id IN (\(placeholders)) GROUP BY log_id;",
+            candidates.map(\.id), cacheable: false
+        ) { r in
+            itemCounts[r.i64(0)] = r.i(1)
+        }
+        return candidates.min { a, b in
+            let aActive = a.attemptStatus == .active, bActive = b.attemptStatus == .active
+            if aActive != bActive { return aActive }
+            let aCnt = itemCounts[a.id] ?? 0, bCnt = itemCounts[b.id] ?? 0
+            if aCnt != bCnt { return aCnt > bCnt }
+            return a.id < b.id
+        }
     }
 
     private func findAuthoritativeWritingAliasUnlocked(
         for draft: CapturedWritingDraft, on conn: SQLiteConnection
     ) throws -> (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)? {
-        try findAuthoritativeAliasUnlocked(
-            table: "writing_submissions", scopeColumn: "task_type", scopeValue: draft.taskType.rawValue,
-            orderBy: "CASE WHEN status = 'graded' THEN 0 ELSE 1 END ASC, id ASC",
-            skill: .writing, taskType: draft.taskType, fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, on: conn
-        )
+        guard let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: .writing, taskType: draft.taskType
+        ), !authKey.isEmpty else { return nil }
+        let sql = """
+            SELECT id, capture_fingerprint, attempt_status FROM writing_submissions
+            WHERE authoritative_record_key != '' AND authoritative_record_key = ? AND task_type = ?
+            ORDER BY attempt_status ASC, status ASC, id ASC LIMIT 1;
+            """
+        return try conn.queryOne(sql, authKey, draft.taskType.rawValue) {
+            (id: $0.i64(0), fingerprint: $0.str(1), attemptStatus: AttemptStatus(rawValue: $0.str(2)) ?? .active)
+        }
     }
 
     private func findAuthoritativeSpeakingAliasUnlocked(
         for draft: CapturedSpeakingDraft, on conn: SQLiteConnection
     ) throws -> (id: Int64, fingerprint: String, attemptStatus: AttemptStatus)? {
-        try findAuthoritativeAliasUnlocked(
-            table: "speaking_sessions", scopeColumn: nil, scopeValue: nil,
-            orderBy: "CASE WHEN status = 'graded' THEN 0 ELSE 1 END ASC, id ASC",
-            skill: .speaking, fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, on: conn
-        )
+        guard let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: .speaking
+        ), !authKey.isEmpty else { return nil }
+        let sql = """
+            SELECT id, capture_fingerprint, attempt_status FROM speaking_sessions
+            WHERE authoritative_record_key != '' AND authoritative_record_key = ?
+            ORDER BY attempt_status ASC, status ASC, id ASC LIMIT 1;
+            """
+        return try conn.queryOne(sql, authKey) {
+            (id: $0.i64(0), fingerprint: $0.str(1), attemptStatus: AttemptStatus(rawValue: $0.str(2)) ?? .active)
+        }
     }
 
     private static func hasConflictingAuthoritativeKey(
@@ -550,23 +554,6 @@ extension DatabaseManager {
         }
         // Step 3b: Content fallback across active rows WITHOUT practiced_date = today lock (D8!)
         guard !draft.items.isEmpty else { return nil }
-        let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
-            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: draft.skill
-        )
-        let candSQL = """
-        SELECT pl.id, pl.test_name, pl.capture_fingerprint, pl.source_url FROM practice_logs pl
-        WHERE pl.attempt_status = 'active' AND pl.skill = ?
-        ORDER BY (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id) DESC, pl.id DESC;
-        """
-        var candidates: [(id: Int64, testName: String, fingerprint: String)] = []
-        try conn.forEachRow(candSQL, draft.skill.rawValue) { r in
-            let rowFp = r.str(2)
-            if !Self.hasConflictingAuthoritativeKey(incomingKey: inAuthKey, rowFingerprint: rowFp, rowUrl: r.str(3), skill: draft.skill) {
-                candidates.append((r.i64(0), r.str(1), rowFp))
-            }
-        }
-        guard !candidates.isEmpty else { return nil }
-
         var incomingMap: [Int: (user: String, correct: String)] = [:]
         incomingMap.reserveCapacity(draft.items.count)
         for item in draft.items where item.qNum > 0 {
@@ -576,7 +563,63 @@ extension DatabaseManager {
             )
         }
         guard !incomingMap.isEmpty else { return nil }
+        var incomingNonEmptyUser = 0, incomingNonEmptyCorrect = 0
+        for val in incomingMap.values {
+            if !val.user.isEmpty { incomingNonEmptyUser += 1 }
+            if !val.correct.isEmpty { incomingNonEmptyCorrect += 1 }
+        }
         let incomingDigest = CaptureCanonicalIdentity.objectiveContentDigest(skill: draft.skill, normalizedItemsByQNum: incomingMap)
+        let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: draft.skill
+        )
+        let authFilterSQL = inAuthKey != nil ? " AND (authoritative_record_key = '' OR authoritative_record_key = ?)" : ""
+
+        // Phase 1: Indexed exact content_digest match (avoids loading question_items entirely)
+        if incomingNonEmptyUser > 0 || (incomingMap.count >= 4 && incomingNonEmptyCorrect * 2 >= incomingMap.count) {
+            let digestSQL = """
+            SELECT id, test_name, capture_fingerprint FROM practice_logs
+            WHERE attempt_status = 'active' AND skill = ? AND content_digest != '' AND content_digest = ?\(authFilterSQL);
+            """
+            var digestMatch: ObjectiveLogMatch?
+            try conn.forEachRow(digestSQL, draft.skill.rawValue, incomingDigest, optBind(inAuthKey)) { r in
+                let rowId = r.i64(0)
+                if let existing = digestMatch, rowId <= existing.logId { return }
+                if CaptureCanonicalIdentity.areObjectiveTitlesCompatible(
+                    incoming: draft.testName, existing: r.str(1),
+                    overlapCount: incomingMap.count, hasNonEmptyUserAnswer: incomingNonEmptyUser > 0,
+                    isGenericName: Self.isGenericTestName, skill: draft.skill
+                ) {
+                    digestMatch = ObjectiveLogMatch(
+                        logId: rowId, matchKind: .objectiveContentFallback, fingerprint: r.str(2), attemptStatus: .active
+                    )
+                }
+            }
+            if let digestMatch { return digestMatch }
+        }
+
+        // Phase 2: Partial-overlap fallback — exclude conflicting authoritative_record_key and canonical_test_key in SQL
+        // and incompatible titles in Swift before loading any question_items
+        let filterTestKey: String? = (!resolved.canonicalTestKey.isEmpty && !Self.isGenericTestName(draft.testName))
+            ? resolved.canonicalTestKey : nil
+        let testKeyFilterSQL = filterTestKey != nil ? " AND (canonical_test_key = '' OR canonical_test_key = ?)" : ""
+        let candSQL = """
+        SELECT id, test_name, capture_fingerprint, source_url FROM practice_logs
+        WHERE attempt_status = 'active' AND skill = ?\(authFilterSQL)\(testKeyFilterSQL)
+        ORDER BY id DESC;
+        """
+        var candidates: [(id: Int64, testName: String, fingerprint: String)] = []
+        try conn.forEachRow(candSQL, draft.skill.rawValue, optBind(inAuthKey), optBind(filterTestKey)) { r in
+            let rowFp = r.str(2), rowName = r.str(1)
+            guard !Self.hasConflictingAuthoritativeKey(incomingKey: inAuthKey, rowFingerprint: rowFp, rowUrl: r.str(3), skill: draft.skill),
+                  CaptureCanonicalIdentity.areObjectiveTitlesCompatible(
+                      incoming: draft.testName, existing: rowName,
+                      overlapCount: incomingMap.count, hasNonEmptyUserAnswer: incomingNonEmptyUser > 0,
+                      isGenericName: Self.isGenericTestName, skill: draft.skill
+                  )
+            else { return }
+            candidates.append((r.i64(0), rowName, rowFp))
+        }
+        guard !candidates.isEmpty else { return nil }
 
         let placeholders = Array(repeating: "?", count: candidates.count).joined(separator: ",")
         var candItemsByLog: [Int64: [Int: (user: String, correct: String)]] = [:]
@@ -591,6 +634,11 @@ extension DatabaseManager {
                 CaptureCanonicalIdentity.normalizeAnswerToken(r.str(2)),
                 CaptureCanonicalIdentity.normalizeAnswerToken(r.str(3))
             )
+        }
+
+        candidates.sort { a, b in
+            let aCnt = candItemsByLog[a.id]?.count ?? 0, bCnt = candItemsByLog[b.id]?.count ?? 0
+            return aCnt != bCnt ? aCnt > bCnt : a.id > b.id
         }
 
         var bestPartial: ObjectiveLogMatch?
@@ -741,15 +789,23 @@ extension DatabaseManager {
         )
         let inQId = resolved.sourceEntityId.isEmpty ? Self.extractKoolearnWritingQuestionId(from: draft.sourceUrl) : resolved.sourceEntityId
         let inPrompt = Self.canonicalWritingPromptKey(draft.promptText)
+        let authFilterSQL = inAuthKey != nil ? " AND (authoritative_record_key = '' OR authoritative_record_key = ?)" : ""
+        let testKeyBind: String? = resolved.canonicalTestKey.isEmpty ? nil : resolved.canonicalTestKey
+        let testKeyFilterSQL = testKeyBind != nil ? " AND (canonical_test_key = '' OR canonical_test_key = ?)" : ""
+        let entityBind: String? = (inQId?.isEmpty == false) ? inQId : nil
+        let entityFilterSQL = entityBind != nil ? " AND (source_entity_id = '' OR source_entity_id = ?)" : ""
+        let mockFilterSQL = resolved.isMock
+            ? " AND (canonical_unit_key LIKE 'mock:%' OR canonical_unit_key = '')"
+            : " AND canonical_unit_key NOT LIKE 'mock:%'"
         let sql = """
         SELECT id, test_name, prompt_text, essay_text, source_url, capture_fingerprint,
                source_entity_id, canonical_test_key, canonical_unit_key
         FROM writing_submissions
-        WHERE attempt_status = 'active' AND task_type = ?
-        ORDER BY CASE WHEN status = 'graded' THEN 0 ELSE 1 END ASC, id DESC;
+        WHERE attempt_status = 'active' AND task_type = ?\(authFilterSQL)\(testKeyFilterSQL)\(entityFilterSQL)\(mockFilterSQL)
+        ORDER BY status ASC, id DESC;
         """
         var foundId: Int64?
-        try conn.forEachRow(sql, draft.taskType.rawValue) { r in
+        try conn.forEachRow(sql, draft.taskType.rawValue, optBind(inAuthKey), optBind(testKeyBind), optBind(entityBind)) { r in
             guard foundId == nil else { return }
             let rowUrl = r.str(4), rowFp = r.str(5)
             guard !Self.hasConflictingAuthoritativeKey(
@@ -792,6 +848,48 @@ extension DatabaseManager {
              audioUrl: q.userAudioUrl.trimmed, audioLocal: q.userAudioLocalPath.trimmed)
         }
         guard !targets.isEmpty else { return nil }
+
+        var audioMatchKeys = Set<String>()
+        var localPaths = Set<String>()
+        for t in targets {
+            let urlKey = Self.canonicalSpeakingAudioMatchKey(t.audioUrl)
+            if !urlKey.isEmpty { audioMatchKeys.insert(urlKey) }
+            if !t.audioLocal.isEmpty {
+                localPaths.insert(t.audioLocal)
+            } else if !t.audioUrl.isEmpty,
+                      let cached = attachmentStore.cachedRelativePath(forRemoteURL: t.audioUrl),
+                      !cached.isEmpty
+            {
+                localPaths.insert(cached)
+            }
+        }
+        guard !audioMatchKeys.isEmpty || !localPaths.isEmpty else { return nil }
+
+        let sortedMatchKeys = audioMatchKeys.sorted()
+        let sortedLocalPaths = localPaths.sorted()
+        let selectCols = """
+            SELECT t.id, t.session_id, s.status, s.capture_fingerprint, s.source_url,
+                   t.part, t.source_question_key, t.user_audio_url, t.user_audio_local_path, s.source_entity_id
+            FROM speaking_turns t JOIN speaking_sessions s ON s.id = t.session_id
+            """
+        var sqlBranches: [String] = []
+        var bindValues: [String] = []
+        if !sortedMatchKeys.isEmpty {
+            let ph = Array(repeating: "?", count: sortedMatchKeys.count).joined(separator: ",")
+            sqlBranches.append(
+                "\(selectCols) WHERE s.attempt_status = 'active' AND t.user_audio_match_key != '' AND t.user_audio_match_key IN (\(ph))"
+            )
+            bindValues.append(contentsOf: sortedMatchKeys)
+        }
+        if !sortedLocalPaths.isEmpty {
+            let ph = Array(repeating: "?", count: sortedLocalPaths.count).joined(separator: ",")
+            sqlBranches.append(
+                "\(selectCols) WHERE s.attempt_status = 'active' AND t.user_audio_local_path != '' AND t.user_audio_local_path IN (\(ph))"
+            )
+            bindValues.append(contentsOf: sortedLocalPaths)
+        }
+        let sql = sqlBranches.joined(separator: " UNION ") + ";"
+
         let incomingEntityId = DataDomainUtil.nonEmpty(draft.sourceEntityId)?.lowercased()
             ?? DataDomainUtil.nonEmpty(CanonicalTestIdentity.extractSourceEntityId(
                 skill: .speaking, explicitEntityId: draft.sourceEntityId,
@@ -802,20 +900,12 @@ extension DatabaseManager {
             var matchedIndices: Set<Int> = [], matchedCachedIndices: Set<Int> = [], totalRecordedTurns = 0
         }
         var bySession: [Int64: SessionAccum] = [:], coveredGlobally = Set<Int>(), cachedGlobally = Set<Int>()
-        let sql = """
-        SELECT t.session_id, s.status, s.capture_fingerprint, s.source_url,
-               t.part, t.source_question_key, t.user_audio_url, t.user_audio_local_path, s.source_entity_id
-        FROM speaking_turns t JOIN speaking_sessions s ON s.id = t.session_id
-        WHERE s.attempt_status = 'active'
-          AND (TRIM(t.user_audio_url) != '' OR TRIM(t.user_audio_local_path) != '');
-        """
-        try conn.forEachRow(sql) { r in
-            let sid = r.i64(0), sessFp = r.str(2).trimmed, sessUrl = r.str(3).trimmed
-            let turnPart = r.i(4), turnKeyLower = r.str(5).trimmed.lowercased()
-            let turnAudioUrl = r.str(6).trimmed, turnAudioLocal = r.str(7).trimmed
-            let rowStoredEnt = DataDomainUtil.nonEmpty(r.str(8))?.lowercased()
-            var acc = bySession[sid] ?? SessionAccum(sessionId: sid, isGraded: r.str(1).trimmed.lowercased() == "graded", fingerprint: sessFp)
-            acc.totalRecordedTurns += 1
+        try conn.forEachRow(sql, bindValues, cacheable: false) { r in
+            let sid = r.i64(1), sessFp = r.str(3).trimmed, sessUrl = r.str(4).trimmed
+            let turnPart = r.i(5), turnKeyLower = r.str(6).trimmed.lowercased()
+            let turnAudioUrl = r.str(7).trimmed, turnAudioLocal = r.str(8).trimmed
+            let rowStoredEnt = DataDomainUtil.nonEmpty(r.str(9))?.lowercased()
+            var acc = bySession[sid] ?? SessionAccum(sessionId: sid, isGraded: r.str(2).trimmed.lowercased() == "graded", fingerprint: sessFp)
             let turnLocalCached = !turnAudioLocal.isEmpty && isLocalAttachmentPresent(turnAudioLocal)
             var sessEntityIdCache: String??
             for (idx, target) in targets.enumerated() {
@@ -842,6 +932,21 @@ extension DatabaseManager {
             bySession[sid] = acc
         }
         guard coveredGlobally.count == targets.count else { return nil }
+        if bySession.count > 1 {
+            let sids = Array(bySession.keys)
+            let ph = Array(repeating: "?", count: sids.count).joined(separator: ",")
+            try conn.forEachRow(
+                """
+                SELECT session_id, COUNT(*) FROM speaking_turns
+                WHERE session_id IN (\(ph))
+                  AND (TRIM(user_audio_url) != '' OR TRIM(user_audio_local_path) != '')
+                GROUP BY session_id;
+                """,
+                sids, cacheable: false
+            ) { r in
+                bySession[r.i64(0)]?.totalRecordedTurns = r.i(1)
+            }
+        }
         func rank(_ a: SessionAccum, _ b: SessionAccum) -> Bool {
             if a.isGraded != b.isGraded { return a.isGraded }
             if a.matchedIndices.count != b.matchedIndices.count { return a.matchedIndices.count > b.matchedIndices.count }
@@ -1042,16 +1147,26 @@ extension DatabaseManager {
                 try conn.exec("UPDATE practice_logs SET attempt_status = 'archived' WHERE id = ?;", conflictId)
             }
             let effectiveRaw = !preparedItems.isEmpty ? preparedItems.filter(\.isCorrect).count : draft.rawScore
+            let trimmedSourceUrl = draft.sourceUrl.trimmed
+            let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(fp)
+            let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                fingerprint: fp, sourceUrl: trimmedSourceUrl, skill: draft.skill
+            ) ?? ""
+            let contentDigest = preparedItems.isEmpty
+                ? ""
+                : CaptureCanonicalIdentity.objectiveContentDigest(skill: draft.skill, items: preparedItems)
             let logSQL = """
             INSERT INTO practice_logs (
                 practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint, source_url,
-                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active');
+                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
+                normalized_fingerprint, authoritative_record_key, content_digest
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?);
             """
             try conn.exec(
                 logSQL, practicedDate, draft.skill.rawValue, draft.testName,
-                effectiveRaw, persistedBand, fp, draft.sourceUrl.trimmed,
-                resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId
+                effectiveRaw, persistedBand, fp, trimmedSourceUrl,
+                resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId,
+                normFp, authKey, contentDigest
             )
             let logId = sqlite3_last_insert_rowid(conn.handle)
             try conn.execBatch(Self.insertQuestionItemSQL, items: preparedItems) { bindQuestionItemInsert($0, logId: logId, item: $1) }
@@ -1197,14 +1312,32 @@ extension DatabaseManager {
             }
         }
 
+        let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(resolvedFp)
+        let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: resolvedFp, sourceUrl: resolvedUrl, skill: draft.skill
+        ) ?? ""
+        var mergedItems: [Int: (user: String, correct: String)] = [:]
+        try conn.forEachRow("SELECT q_num, user_answer, correct_answer FROM question_items WHERE log_id = ?;", logId) { r in
+            let qNum = r.i(0)
+            guard qNum > 0 else { return }
+            mergedItems[qNum] = (
+                CaptureCanonicalIdentity.normalizeAnswerToken(r.str(1)),
+                CaptureCanonicalIdentity.normalizeAnswerToken(r.str(2))
+            )
+        }
+        let contentDigest = mergedItems.isEmpty
+            ? ""
+            : CaptureCanonicalIdentity.objectiveContentDigest(skill: draft.skill, normalizedItemsByQNum: mergedItems)
+
         let updateLogSQL = """
         UPDATE practice_logs SET test_name = ?, raw_score = ?, band_score = ?, source_url = ?, capture_fingerprint = ?,
-            canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?
+            canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?,
+            normalized_fingerprint = ?, authoritative_record_key = ?, content_digest = ?
         WHERE id = ?;
         """
         try conn.exec(
             updateLogSQL, resolvedTitle, resolvedRawScore, resolvedBand, resolvedUrl, resolvedFp,
-            finalTestKey, finalUnitKey, finalEntityId, logId
+            finalTestKey, finalUnitKey, finalEntityId, normFp, authKey, contentDigest, logId
         )
         try upsertPracticeMaterialsUnlocked(logId: logId, materials: draft.materials, on: conn)
     }
@@ -1337,16 +1470,21 @@ extension DatabaseManager {
                                 finalUnitKey = ex.canonicalUnitKey
                             }
                         }
+                        let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(resolvedFp)
+                        let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                            fingerprint: resolvedFp, sourceUrl: sourceUrl, skill: .writing, taskType: draft.taskType
+                        ) ?? ""
                         let updateSQL = """
                         UPDATE writing_submissions SET test_name = ?, prompt_text = ?, image_paths_json = ?,
                             essay_text = ?, word_count = ?, duration_sec = ?, source_url = ?, capture_fingerprint = ?,
-                            canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?
+                            canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?,
+                            normalized_fingerprint = ?, authoritative_record_key = ?
                         WHERE id = ?;
                         """
                         try conn.exec(
                             updateSQL, testName, prompt, WritingSubmission.encodeImagePaths(mergedImages),
                             essay, wordCount, durationSec, sourceUrl, resolvedFp,
-                            finalTestKey, finalUnitKey, finalEntityId, ex.id
+                            finalTestKey, finalUnitKey, finalEntityId, normFp, authKey, ex.id
                         )
                         return ex.id
                     }
@@ -1363,17 +1501,23 @@ extension DatabaseManager {
             {
                 try conn.exec("UPDATE writing_submissions SET attempt_status = 'archived' WHERE id = ?;", conflictId)
             }
+            let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(fp)
+            let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                fingerprint: fp, sourceUrl: trimmedUrl, skill: .writing, taskType: draft.taskType
+            ) ?? ""
             let insertSQL = """
             INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, image_paths_json,
                 essay_text, word_count, duration_sec, status, capture_fingerprint, source_url,
-                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, 'active');
+                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
+                normalized_fingerprint, authoritative_record_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, 'active', ?, ?);
             """
             try conn.exec(
                 insertSQL, practicedDate, draft.taskType.rawValue, draft.testName, draft.promptText,
                 WritingSubmission.encodeImagePaths(incomingImages), draft.essayText,
                 draft.wordCount, draft.durationSec, fp, trimmedUrl,
-                resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId
+                resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId,
+                normFp, authKey
             )
             return sqlite3_last_insert_rowid(conn.handle)
         }
@@ -1651,14 +1795,19 @@ extension DatabaseManager {
                                 finalUnitKey = exSess.canonicalUnitKey
                             }
                         }
+                        let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(resolvedFp)
+                        let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                            fingerprint: resolvedFp, sourceUrl: resolvedUrl, skill: .speaking
+                        ) ?? ""
                         let updateSessSQL = """
                         UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, source_url = ?, capture_fingerprint = ?,
-                            canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?
+                            canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ?,
+                            normalized_fingerprint = ?, authoritative_record_key = ?
                         WHERE id = ?;
                         """
                         try conn.exec(
                             updateSessSQL, resolvedTitle, resolvedScope, resolvedUrl, resolvedFp,
-                            finalTestKey, finalUnitKey, finalEntityId, exSess.id
+                            finalTestKey, finalUnitKey, finalEntityId, normFp, authKey, exSess.id
                         )
                         return exSess.id
                     }
@@ -1675,15 +1824,21 @@ extension DatabaseManager {
             {
                 try conn.exec("UPDATE speaking_sessions SET attempt_status = 'archived' WHERE id = ?;", conflictId)
             }
+            let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(fp)
+            let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                fingerprint: fp, sourceUrl: trimmedUrl, skill: .speaking
+            ) ?? ""
             let insertSessSQL = """
             INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall,
                 fc_score, lr_score, gra_score, p_score, review_json, capture_fingerprint, source_url,
-                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status)
-            VALUES (?, ?, ?, 'recorded', NULL, NULL, NULL, NULL, NULL, '{}', ?, ?, ?, ?, ?, 'active');
+                canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
+                normalized_fingerprint, authoritative_record_key)
+            VALUES (?, ?, ?, 'recorded', NULL, NULL, NULL, NULL, NULL, '{}', ?, ?, ?, ?, ?, 'active', ?, ?);
             """
             try conn.exec(
                 insertSessSQL, practicedDate, topicTitle, partScope, fp, trimmedUrl,
-                resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId
+                resolved.canonicalTestKey, resolved.canonicalUnitKey, resolved.sourceEntityId,
+                normFp, authKey
             )
             let sessionId = sqlite3_last_insert_rowid(conn.handle)
             _ = try upsertSpeakingCaptureTurnsUnlocked(

@@ -7,14 +7,16 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "14.0"
-USER_VERSION = 1400
+SCHEMA_VERSION = "15.0"
+USER_VERSION = 1500
 MINIMUM_SUPPORTED_USER_VERSION = 1200
 
 TABLE_SCHEMAS: dict[str, str] = {
@@ -44,7 +46,9 @@ TABLE_SCHEMAS: dict[str, str] = {
         canonical_test_key  TEXT NOT NULL DEFAULT '',
         canonical_unit_key  TEXT NOT NULL DEFAULT '',
         source_entity_id    TEXT NOT NULL DEFAULT '',
-        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived')),
+        normalized_fingerprint   TEXT NOT NULL DEFAULT '',
+        authoritative_record_key TEXT NOT NULL DEFAULT ''
     )""",
     "speaking_sessions": """(
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -63,7 +67,9 @@ TABLE_SCHEMAS: dict[str, str] = {
         canonical_test_key  TEXT NOT NULL DEFAULT '',
         canonical_unit_key  TEXT NOT NULL DEFAULT '',
         source_entity_id    TEXT NOT NULL DEFAULT '',
-        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived')),
+        normalized_fingerprint   TEXT NOT NULL DEFAULT '',
+        authoritative_record_key TEXT NOT NULL DEFAULT ''
     )""",
     "practice_logs": """(
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,7 +83,10 @@ TABLE_SCHEMAS: dict[str, str] = {
         canonical_test_key  TEXT NOT NULL DEFAULT '',
         canonical_unit_key  TEXT NOT NULL DEFAULT '',
         source_entity_id    TEXT NOT NULL DEFAULT '',
-        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
+        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived')),
+        normalized_fingerprint   TEXT NOT NULL DEFAULT '',
+        authoritative_record_key TEXT NOT NULL DEFAULT '',
+        content_digest           TEXT NOT NULL DEFAULT ''
     )""",
     "question_items": """(
         id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,7 +133,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         analysis_json                   TEXT NOT NULL DEFAULT '{}',
         model_answer_text               TEXT NOT NULL DEFAULT '',
         model_answer_audio_local_path   TEXT NOT NULL DEFAULT '',
-        model_answer_audio_duration_sec REAL
+        model_answer_audio_duration_sec REAL,
+        user_audio_match_key            TEXT NOT NULL DEFAULT ''
     )""",
     "study_clips": """(
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -344,18 +354,28 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_logs_capture_fingerprint", "practice_logs(capture_fingerprint)", False),
     ("idx_logs_status_skill_date", "practice_logs(attempt_status, skill, practiced_date DESC, id DESC)", False),
     ("idx_logs_active_canonical", "practice_logs(skill, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
+    ("idx_logs_norm_fp", "practice_logs(normalized_fingerprint, skill, attempt_status, id DESC) WHERE normalized_fingerprint != ''", False),
+    ("idx_logs_auth_key", "practice_logs(skill, authoritative_record_key, attempt_status) WHERE authoritative_record_key != ''", False),
+    ("idx_logs_active_content_digest", "practice_logs(skill, content_digest) WHERE content_digest != '' AND attempt_status = 'active'", False),
     ("idx_writing_capture_fingerprint", "writing_submissions(capture_fingerprint)", False),
     ("idx_writing_date_id", "writing_submissions(practiced_date DESC, id DESC)", False),
     ("idx_writing_status_task", "writing_submissions(status, task_type, band_overall, tr_score, cc_score, lr_score, gra_score)", False),
     ("idx_writing_status_active_date", "writing_submissions(attempt_status, practiced_date DESC, id DESC)", False),
     ("idx_writing_active_canonical", "writing_submissions(task_type, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
+    ("idx_writing_norm_fp", "writing_submissions(normalized_fingerprint, task_type, attempt_status, id DESC) WHERE normalized_fingerprint != ''", False),
+    ("idx_writing_auth_key", "writing_submissions(task_type, authoritative_record_key, attempt_status, status) WHERE authoritative_record_key != ''", False),
+    ("idx_writing_active_dedup", "writing_submissions(task_type, status, id DESC) WHERE attempt_status = 'active'", False),
     ("idx_speaking_date_id", "speaking_sessions(practiced_date DESC, id DESC)", False),
     ("idx_speaking_capture_fingerprint", "speaking_sessions(capture_fingerprint)", False),
     ("idx_speaking_status_date_id", "speaking_sessions(status, practiced_date DESC, id DESC)", False),
     ("idx_speaking_status_active_date", "speaking_sessions(attempt_status, practiced_date DESC, id DESC)", False),
     ("idx_speaking_active_canonical", "speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
+    ("idx_speaking_norm_fp", "speaking_sessions(normalized_fingerprint, attempt_status, id DESC) WHERE normalized_fingerprint != ''", False),
+    ("idx_speaking_auth_key", "speaking_sessions(authoritative_record_key, attempt_status, status) WHERE authoritative_record_key != ''", False),
     ("idx_sturns_session", "speaking_turns(session_id, part, turn_order)", False),
     ("idx_sturns_session_qkey_uniq", "speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != ''", True),
+    ("idx_sturns_user_audio_match_key", "speaking_turns(user_audio_match_key) WHERE user_audio_match_key != ''", False),
+    ("idx_sturns_user_audio_local_path", "speaking_turns(user_audio_local_path) WHERE user_audio_local_path != ''", False),
     ("idx_question_items_log_qnum", "question_items(log_id, q_num)", True),
     ("idx_qitems_log_part_qnum", "question_items(log_id, part, q_num, is_correct)", False),
     ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1", False),
@@ -574,7 +594,7 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
                 added_any = True
 
-    if tx_uv >= USER_VERSION and not added_any:
+    if tx_uv >= 1400 and not added_any:
         return
 
     conn.execute(
@@ -662,6 +682,345 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
     )
 
 
+_AUTH_ID_KINDS = frozenset({"result", "report", "note", "record", "exam", "attempt"})
+_GENERIC_ATTEMPT_TOKENS = frozenset({
+    "latest", "index", "list", "answer", "result", "report", "analysis", "detail",
+    "practice", "test", "mock", "newmock", "paper", "practical", "end", "lyric",
+    "part1", "part2", "part3", "part23", "task1", "task2", "null", "undefined",
+})
+_STRONG_AUTH_QUERY_KEYS = (
+    "testResultId", "test_result_id", "resultId", "result_id",
+    "reportId", "report_id", "recordId", "record_id",
+    "examId", "exam_id", "attemptId", "attempt_id",
+    "writingNoteId", "writing_note_id",
+)
+_AUTH_TEST_QUERY_ROUTE_TOKENS = ("/result", "/report", "/answer", "/analysis", "/detail")
+_AUTH_PATH_SEGMENTS = frozenset({"report", "result", "analysis", "detail"})
+_SPEAKING_RECORD_FILENAME_RE = re.compile(r"ieltsrecord_\d{10,}", re.IGNORECASE)
+_STATIC_MEDIA_EXTENSIONS = (
+    ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".webm", ".mp4",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp",
+)
+_VOLATILE_SIGNED_QUERY_KEYS = frozenset({
+    "expires", "expire", "signature", "sig", "sign", "ossaccesskeyid", "accesskeyid",
+    "security-token", "security_token", "auth_key", "auth", "token", "access_token",
+    "e", "t", "_t", "ts", "timestamp", "nonce", "rnd", "_", "spm", "from", "ref",
+    "v", "ver", "version", "policy", "key-pair-id", "response-content-disposition",
+    "x-oss-signature", "x-oss-expires", "x-oss-access-key-id", "x-oss-security-token",
+})
+_SKILL_TOKEN_MAP = {
+    "listening": "listening", "listen": "listening",
+    "reading": "reading", "read": "reading",
+    "writing": "writing", "write": "writing",
+    "speaking": "speaking", "speak": "speaking",
+}
+
+
+def _fnv1a64_hex(text: str) -> str:
+    h = 0xCBF29CE484222325
+    for b in text.encode("utf-8"):
+        h = ((h ^ b) * 0x00000100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
+def _clean_id_segment(raw: str) -> str:
+    s = (raw or "").strip().lower()
+    while s.endswith("/"):
+        s = s[:-1]
+    for suffix in (".html.json", ".html", ".json"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+            break
+    return s.strip()
+
+
+def _normalize_lookup_fingerprint(raw: str) -> str:
+    trimmed = (raw or "").strip()
+    if not trimmed:
+        return ""
+    parts = trimmed.split(":")
+    if len(parts) < 4:
+        return _clean_id_segment(trimmed)
+    provider = parts[0].strip().lower()
+    skill = parts[1].strip().lower()
+    kind = parts[2].strip().lower()
+    if not provider or not skill or not kind:
+        return trimmed
+    norm_parts = [provider, skill, kind, _clean_id_segment(parts[3])]
+    if len(parts) > 4:
+        norm_parts.extend(_clean_id_segment(p) for p in parts[4:])
+    return ":".join(norm_parts)
+
+
+def _valid_attempt_token(raw: str | None) -> str | None:
+    norm = _clean_id_segment(raw or "")
+    if not norm or norm in _GENERIC_ATTEMPT_TOKENS:
+        return None
+    return norm
+
+
+def _authoritative_id_from_fingerprint(fingerprint: str, expected_skill: str | None) -> str | None:
+    norm = _normalize_lookup_fingerprint(fingerprint)
+    if not norm:
+        return None
+    parts = norm.split(":")
+    if len(parts) < 4 or parts[2] not in _AUTH_ID_KINDS:
+        return None
+    if expected_skill is not None and _SKILL_TOKEN_MAP.get(parts[1]) != expected_skill:
+        return None
+    return _valid_attempt_token(parts[3])
+
+
+def _authoritative_id_from_url(source_url: str) -> str | None:
+    trimmed = (source_url or "").strip()
+    if not trimmed:
+        return None
+    try:
+        parsed = urlsplit(trimmed)
+    except ValueError:
+        return None
+    lower_path = parsed.path.lower()
+    query_items = parse_qsl(parsed.query, keep_blank_values=True)
+    if query_items:
+        for key in _STRONG_AUTH_QUERY_KEYS:
+            key_lower = key.lower()
+            for qk, qv in query_items:
+                if qk.lower() == key_lower:
+                    tok = _valid_attempt_token(qv)
+                    if tok is not None:
+                        return tok
+                    break
+        if any(route_tok in lower_path for route_tok in _AUTH_TEST_QUERY_ROUTE_TOKENS):
+            for qk, qv in query_items:
+                if qk.lower() == "test":
+                    tok = _valid_attempt_token(qv)
+                    if tok is not None and len(tok) >= 5 and tok.isascii() and tok.isdigit():
+                        return tok
+                    break
+    segs = [s for s in lower_path.split("/") if s]
+    for idx in range(len(segs) - 1):
+        if segs[idx] in _AUTH_PATH_SEGMENTS:
+            tok = _valid_attempt_token(segs[idx + 1])
+            if tok is not None:
+                return tok
+    return None
+
+
+def _authoritative_record_key(
+    fingerprint: str, source_url: str, skill: str, task_type: str | None = None
+) -> str:
+    auth_id = _authoritative_id_from_fingerprint(fingerprint, skill) or _authoritative_id_from_url(source_url)
+    if not auth_id:
+        return ""
+    if skill == "writing":
+        if task_type:
+            return f"writing:rec:{auth_id}:{task_type}"
+        parts = _normalize_lookup_fingerprint(fingerprint).split(":")
+        for seg in parts[4:]:
+            if seg in ("task1", "task2"):
+                return f"writing:rec:{auth_id}:{seg}"
+    return f"{skill}:rec:{auth_id}"
+
+
+def _normalize_answer_token(raw: str) -> str:
+    trimmed = (raw or "").strip()
+    if not trimmed:
+        return ""
+    out: list[str] = []
+    pending_space = False
+    for ch in trimmed:
+        v = ord(ch)
+        if v in (0x20, 0x09, 0x0A, 0x0D, 0x00A0, 0x3000):
+            if out:
+                pending_space = True
+            continue
+        if pending_space:
+            out.append(" ")
+            pending_space = False
+        if v in (0x2018, 0x2019):
+            out.append("'")
+        elif v in (0x201C, 0x201D):
+            out.append('"')
+        elif v in (0x2013, 0x2014):
+            out.append("-")
+        elif 0x41 <= v <= 0x5A:
+            out.append(chr(v + 32))
+        elif v < 0x80:
+            out.append(ch)
+        else:
+            out.append(ch.lower())
+    return "".join(out)
+
+
+def _objective_content_digest(skill: str, items_by_qnum: dict[int, tuple[str, str]]) -> str:
+    if not items_by_qnum:
+        return ""
+    buf_parts = [f"obj|{skill}"]
+    for q_num in sorted(items_by_qnum):
+        if q_num > 0:
+            u, c = items_by_qnum[q_num]
+            buf_parts.append(f"{q_num}:{u}={c}")
+    return _fnv1a64_hex("|".join(buf_parts))
+
+
+def _canonical_speaking_audio_match_key(raw: str) -> str:
+    trimmed = (raw or "").strip()
+    if not trimmed:
+        return ""
+    m = _SPEAKING_RECORD_FILENAME_RE.search(trimmed)
+    if m:
+        return f"ieltsrecord:{m.group(0).lower()}"
+    try:
+        parsed = urlsplit(trimmed)
+    except ValueError:
+        return trimmed
+    if not parsed.scheme and not parsed.netloc:
+        return trimmed
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
+        port = None
+    netloc = f"{host}:{port}" if (host and port is not None) else host
+    path = parsed.path
+    while "//" in path:
+        path = path.replace("//", "/")
+    lower_path = path.lower()
+    if any(lower_path.endswith(ext) for ext in _STATIC_MEDIA_EXTENSIONS) or _SPEAKING_RECORD_FILENAME_RE.search(lower_path):
+        query = ""
+    elif parsed.query:
+        kept: list[tuple[str, str]] = []
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+            kl = k.strip().lower()
+            if (
+                not kl
+                or kl.startswith("x-amz-")
+                or kl.startswith("x-oss-")
+                or kl.startswith("utm_")
+                or kl in _VOLATILE_SIGNED_QUERY_KEYS
+            ):
+                continue
+            kept.append((kl, v.strip()))
+        kept.sort()
+        query = urlencode(kept)
+    else:
+        query = ""
+    normalized = urlunsplit((scheme, netloc, path, query, ""))
+    return normalized or trimmed
+
+
+V15_MIGRATION_COLUMNS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "practice_logs",
+        (
+            ("normalized_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+            ("authoritative_record_key", "TEXT NOT NULL DEFAULT ''"),
+            ("content_digest", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    ),
+    (
+        "writing_submissions",
+        (
+            ("normalized_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+            ("authoritative_record_key", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    ),
+    (
+        "speaking_sessions",
+        (
+            ("normalized_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+            ("authoritative_record_key", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    ),
+    (
+        "speaking_turns",
+        (
+            ("user_audio_match_key", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    ),
+)
+
+
+def _apply_v15_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> None:
+    added_any = False
+    for table, cols in V15_MIGRATION_COLUMNS:
+        existing_cols = {row[1].lower() for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+        if not existing_cols:
+            continue
+        for col_name, col_def in cols:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
+                added_any = True
+
+    if tx_uv >= USER_VERSION and not added_any:
+        return
+
+    items_by_log: dict[int, dict[int, tuple[str, str]]] = {}
+    for log_id, q_num, user_ans, correct_ans in conn.execute(
+        "SELECT log_id, q_num, user_answer, correct_answer FROM question_items;"
+    ).fetchall():
+        q = int(q_num)
+        if q > 0:
+            items_by_log.setdefault(int(log_id), {})[q] = (
+                _normalize_answer_token(user_ans or ""),
+                _normalize_answer_token(correct_ans or ""),
+            )
+
+    log_updates: list[tuple[str, str, str, int]] = []
+    for row_id, skill, fp, url in conn.execute(
+        "SELECT id, skill, capture_fingerprint, source_url FROM practice_logs;"
+    ).fetchall():
+        rid = int(row_id)
+        norm_fp = _normalize_lookup_fingerprint(fp or "")
+        auth_key = _authoritative_record_key(fp or "", url or "", skill or "")
+        digest = _objective_content_digest(skill or "", items_by_log.get(rid, {}))
+        log_updates.append((norm_fp, auth_key, digest, rid))
+    if log_updates:
+        conn.executemany(
+            "UPDATE practice_logs SET normalized_fingerprint = ?, authoritative_record_key = ?, content_digest = ? WHERE id = ?;",
+            log_updates,
+        )
+
+    writing_updates: list[tuple[str, str, int]] = []
+    for row_id, task_type, fp, url in conn.execute(
+        "SELECT id, task_type, capture_fingerprint, source_url FROM writing_submissions;"
+    ).fetchall():
+        norm_fp = _normalize_lookup_fingerprint(fp or "")
+        auth_key = _authoritative_record_key(fp or "", url or "", "writing", task_type or None)
+        writing_updates.append((norm_fp, auth_key, int(row_id)))
+    if writing_updates:
+        conn.executemany(
+            "UPDATE writing_submissions SET normalized_fingerprint = ?, authoritative_record_key = ? WHERE id = ?;",
+            writing_updates,
+        )
+
+    speaking_updates: list[tuple[str, str, int]] = []
+    for row_id, fp, url in conn.execute(
+        "SELECT id, capture_fingerprint, source_url FROM speaking_sessions;"
+    ).fetchall():
+        norm_fp = _normalize_lookup_fingerprint(fp or "")
+        auth_key = _authoritative_record_key(fp or "", url or "", "speaking")
+        speaking_updates.append((norm_fp, auth_key, int(row_id)))
+    if speaking_updates:
+        conn.executemany(
+            "UPDATE speaking_sessions SET normalized_fingerprint = ?, authoritative_record_key = ? WHERE id = ?;",
+            speaking_updates,
+        )
+
+    turn_updates: list[tuple[str, int]] = []
+    for row_id, audio_url in conn.execute(
+        "SELECT id, user_audio_url FROM speaking_turns WHERE TRIM(user_audio_url) != '';"
+    ).fetchall():
+        match_key = _canonical_speaking_audio_match_key(audio_url or "")
+        if match_key:
+            turn_updates.append((match_key, int(row_id)))
+    if turn_updates:
+        conn.executemany(
+            "UPDATE speaking_turns SET user_audio_match_key = ? WHERE id = ?;",
+            turn_updates,
+        )
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -716,6 +1075,7 @@ def init_db(db_path: Path | None = None) -> Path:
                 _merge_duplicate_speaking_turns(conn)
                 conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
             _apply_v14_upgrades_and_backfills(conn, tx_uv)
+            _apply_v15_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")

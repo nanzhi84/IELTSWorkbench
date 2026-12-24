@@ -67,7 +67,7 @@ class TestConcurrentInitAndAtomicMigrations:
             assert rc == 0, f"Concurrent startup failed: rc={rc}, stderr={stderr}"
 
         with open_conn(db_path) as check:
-            assert check.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert check.execute("PRAGMA user_version;").fetchone() == (1500,)
             indexes = db_indexes(check)
             required = {
                 "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_clips_skill_source",

@@ -128,6 +128,7 @@ extension DatabaseManager {
             try executeRaw(Self.schemaSQL, on: conn)
             try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+            try ensureV15SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
@@ -572,6 +573,145 @@ extension DatabaseManager {
             """,
             on: conn
         )
+    }
+
+    private func ensureV15SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+        var addedAnyColumn = false
+        let tableColumns: [(table: String, cols: [(name: String, def: String)])] = [
+            ("practice_logs", [
+                ("normalized_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+                ("authoritative_record_key", "TEXT NOT NULL DEFAULT ''"),
+                ("content_digest", "TEXT NOT NULL DEFAULT ''"),
+            ]),
+            ("writing_submissions", [
+                ("normalized_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+                ("authoritative_record_key", "TEXT NOT NULL DEFAULT ''"),
+            ]),
+            ("speaking_sessions", [
+                ("normalized_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+                ("authoritative_record_key", "TEXT NOT NULL DEFAULT ''"),
+            ]),
+            ("speaking_turns", [
+                ("user_audio_match_key", "TEXT NOT NULL DEFAULT ''"),
+            ]),
+        ]
+        for (table, cols) in tableColumns {
+            let existing = try tableColumnNamesUnlocked(table: table, on: conn)
+            for col in cols where !existing.contains(col.name) {
+                try executeRaw("ALTER TABLE \(table) ADD COLUMN \(col.name) \(col.def);", on: conn)
+                addedAnyColumn = true
+            }
+        }
+
+        guard uv < 1500 || addedAnyColumn else { return }
+
+        // 1. Backfill practice_logs normalized_fingerprint, authoritative_record_key, and content_digest
+        var itemsByLog: [Int64: [Int: (user: String, correct: String)]] = [:]
+        try conn.forEachRow(
+            "SELECT log_id, q_num, user_answer, correct_answer FROM question_items;",
+            cacheable: false
+        ) { r in
+            let qNum = r.i(1)
+            guard qNum > 0 else { return }
+            itemsByLog[r.i64(0), default: [:]][qNum] = (
+                CaptureCanonicalIdentity.normalizeAnswerToken(r.str(2)),
+                CaptureCanonicalIdentity.normalizeAnswerToken(r.str(3))
+            )
+        }
+
+        var logUpdates: [(normFp: String, authKey: String, digest: String, id: Int64)] = []
+        try conn.forEachRow(
+            "SELECT id, skill, capture_fingerprint, source_url FROM practice_logs;",
+            cacheable: false
+        ) { r in
+            let id = r.i64(0)
+            guard let skill = r.skill(1) else { return }
+            let fp = r.str(2), url = r.str(3)
+            let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(fp)
+            let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(fingerprint: fp, sourceUrl: url, skill: skill) ?? ""
+            let digest: String
+            if let qMap = itemsByLog[id], !qMap.isEmpty {
+                digest = CaptureCanonicalIdentity.objectiveContentDigest(skill: skill, normalizedItemsByQNum: qMap)
+            } else {
+                digest = ""
+            }
+            logUpdates.append((normFp, authKey, digest, id))
+        }
+        if !logUpdates.isEmpty {
+            try conn.execBatch(
+                "UPDATE practice_logs SET normalized_fingerprint = ?, authoritative_record_key = ?, content_digest = ? WHERE id = ?;",
+                items: logUpdates, cacheable: false
+            ) { stmt, item in
+                bindParams(stmt, item.normFp, item.authKey, item.digest, item.id)
+            }
+        }
+
+        // 2. Backfill writing_submissions normalized_fingerprint and authoritative_record_key
+        var writingUpdates: [(normFp: String, authKey: String, id: Int64)] = []
+        try conn.forEachRow(
+            "SELECT id, task_type, capture_fingerprint, source_url FROM writing_submissions;",
+            cacheable: false
+        ) { r in
+            let id = r.i64(0)
+            let taskType = WritingTaskType(rawValue: r.str(1))
+            let fp = r.str(2), url = r.str(3)
+            let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(fp)
+            let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                fingerprint: fp, sourceUrl: url, skill: .writing, taskType: taskType
+            ) ?? ""
+            writingUpdates.append((normFp, authKey, id))
+        }
+        if !writingUpdates.isEmpty {
+            try conn.execBatch(
+                "UPDATE writing_submissions SET normalized_fingerprint = ?, authoritative_record_key = ? WHERE id = ?;",
+                items: writingUpdates, cacheable: false
+            ) { stmt, item in
+                bindParams(stmt, item.normFp, item.authKey, item.id)
+            }
+        }
+
+        // 3. Backfill speaking_sessions normalized_fingerprint and authoritative_record_key
+        var speakingUpdates: [(normFp: String, authKey: String, id: Int64)] = []
+        try conn.forEachRow(
+            "SELECT id, capture_fingerprint, source_url FROM speaking_sessions;",
+            cacheable: false
+        ) { r in
+            let id = r.i64(0)
+            let fp = r.str(1), url = r.str(2)
+            let normFp = CaptureCanonicalIdentity.normalizeLookupFingerprint(fp)
+            let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                fingerprint: fp, sourceUrl: url, skill: .speaking
+            ) ?? ""
+            speakingUpdates.append((normFp, authKey, id))
+        }
+        if !speakingUpdates.isEmpty {
+            try conn.execBatch(
+                "UPDATE speaking_sessions SET normalized_fingerprint = ?, authoritative_record_key = ? WHERE id = ?;",
+                items: speakingUpdates, cacheable: false
+            ) { stmt, item in
+                bindParams(stmt, item.normFp, item.authKey, item.id)
+            }
+        }
+
+        // 4. Backfill speaking_turns user_audio_match_key
+        var turnUpdates: [(matchKey: String, id: Int64)] = []
+        try conn.forEachRow(
+            "SELECT id, user_audio_url FROM speaking_turns WHERE TRIM(user_audio_url) != '';",
+            cacheable: false
+        ) { r in
+            let key = Self.canonicalSpeakingAudioMatchKey(r.str(1))
+            if !key.isEmpty {
+                turnUpdates.append((key, r.i64(0)))
+            }
+        }
+        if !turnUpdates.isEmpty {
+            try conn.execBatch(
+                "UPDATE speaking_turns SET user_audio_match_key = ? WHERE id = ?;",
+                items: turnUpdates, cacheable: false
+            ) { stmt, item in
+                bindParams(stmt, item.matchKey, item.id)
+            }
+        }
     }
 
     private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {
