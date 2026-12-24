@@ -6,7 +6,7 @@
 
 - **操作系统**：macOS 14.0+（Sonoma 及以上）
 - **Swift 工具链**：Swift 5.9+ 与 Xcode Command Line Tools（提供 `swift` / `SwiftPM`、`SwiftUI`、`Swift Charts`、`WebKit` 与系统 `libsqlite3`）
-- **Python 3 与 uv**：`python3` 与 `uv`（用于运行 `scripts/init_db.py` 与 `uv run --with pytest`）
+- **Python 3.11+ 与 uv**：`python3`（3.11+）与 `uv`（用于运行 `scripts/init_db.py` 与 `uv run --frozen pytest`）
 - **Node.js**：用于执行 `KoolearnCaptureBridge.js` 黑盒测试（以及可选的 `harness` CLI）
 - **可选：Universal Harness CLI**：将 `harness` 注册至 `PATH`，用于仓库结构、文档链接与分层静态检查
 
@@ -74,9 +74,9 @@ printf '{"skill":"listening","raw_score":30}' | app/.build/debug/ielts-cli band
 1. **跨语言黑盒测试（`pytest`）**：零 Mock，直接驱动真实 Python 建表脚本、Swift `ielts-cli` 二进制与 Node.js 采集桥（`tests/conftest.py` 内置基于内容哈希的 Swift 探针二进制缓存于 `app/.build/pytest-swift-cache/`，大幅缩短重复运行耗时）：
 
 ```bash
-uv run --with pytest python -m pytest tests/ -v
+uv run --frozen pytest tests/ -v
 # 使用 harness 包裹（回执落盘至 artifacts/）：
-# harness run verify-tests --timeout 2m -- uv run --with pytest python -m pytest tests/ -v
+# harness run verify-tests --timeout 2m -- uv run --frozen pytest tests/ -v
 ```
 
 2. **Swift 原生单元测试（`swift test`）**：在 `app/Package.swift` 拆分 `IELTSAppCore` 库目标并接入原生 `.testTarget`（`app/Tests/`）后，同步运行 SwiftPM 单元测试验证 `WorkbenchController`、`LocalAudioPlaybackEngine` 及应用层状态机：
