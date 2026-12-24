@@ -664,7 +664,9 @@ public final class DatabaseManager: @unchecked Sendable {
         var questionItems: [Int64: [QuestionItem]] = [:], practiceMaterials: [Int64: [PracticeMaterial]] = [:]
         var materialBackfillSummary: [Int64: LogMaterialBackfillSummary]?
         var writingSubmissions: [WritingSubmission]?, writingSubmissionsAll: [WritingSubmission]?, writingSubmissionById: [Int64: WritingSubmission] = [:]
+        var writingSubmissionSummaries: [WritingSubmissionSummary]?, writingSubmissionSummariesAll: [WritingSubmissionSummary]?
         var speakingSessions: [SpeakingSession]?, speakingSessionsAll: [SpeakingSession]?, speakingSessionById: [Int64: SpeakingSession] = [:], speakingTurns: [Int64: [SpeakingTurn]] = [:]
+        var speakingSessionSummaries: [SpeakingSessionSummary]?, speakingSessionSummariesAll: [SpeakingSessionSummary]?
         var pendingRawCaptureCount: Int?
         var reviewDrillsByTarget: [ReviewDrillTarget: [ReviewDrillRecord]] = [:]
         var reviewDrillProgressMap: [ReviewDrillSkill: [Int64: ReviewDrillProgressSummary]] = [:]
@@ -687,9 +689,15 @@ public final class DatabaseManager: @unchecked Sendable {
                 studyClipsNav = [:]; clipsForConsolidation = [:]; clipCounts = [:]
                 studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
             }
-            if !domains.isDisjoint(with: .writingReadDomains) { writingSubmissions = nil; writingSubmissionsAll = nil; writingSubmissionById = [:] }
+            if !domains.isDisjoint(with: .writingReadDomains) {
+                writingSubmissions = nil; writingSubmissionsAll = nil; writingSubmissionById = [:]
+                writingSubmissionSummaries = nil; writingSubmissionSummariesAll = nil
+            }
             if !domains.isDisjoint(with: .captureRichnessReadDomains) { persistedCaptureRichness = [:] }
-            if domains.contains(.speaking) { speakingSessions = nil; speakingSessionsAll = nil; speakingSessionById = [:]; speakingTurns = [:] }
+            if domains.contains(.speaking) {
+                speakingSessions = nil; speakingSessionsAll = nil; speakingSessionById = [:]; speakingTurns = [:]
+                speakingSessionSummaries = nil; speakingSessionSummariesAll = nil
+            }
             if domains.contains(.rawCaptures) { pendingRawCaptureCount = nil }
             if !domains.isDisjoint(with: .reviewDrillsReadDomains) { reviewDrillsByTarget = [:]; reviewDrillProgressMap = [:] }
         }

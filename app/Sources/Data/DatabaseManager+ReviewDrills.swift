@@ -22,6 +22,30 @@ extension DatabaseManager {
         )
     }
 
+    internal static let writingSubmissionSummarySelectColumnsSQL = """
+    id, practiced_date, task_type, test_name,
+    CASE WHEN canonical_test_key = '' OR canonical_test_key LIKE 'entity:%'
+         THEN SUBSTR(LTRIM(prompt_text, ' ' || char(9, 10, 13)), 1, 48)
+         ELSE '' END AS prompt_snippet,
+    word_count, status, band_overall, tr_score, cc_score, lr_score, gra_score,
+    CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review,
+    capture_fingerprint, source_url,
+    canonical_test_key, canonical_unit_key, source_entity_id, attempt_status
+    """
+
+    public func fetchWritingSubmissionSummaries(includeArchived: Bool = false) throws -> [WritingSubmissionSummary] {
+        try cachedRead(
+            domains: CacheDomain.writingReadDomains,
+            lookup: { includeArchived ? $0.writingSubmissionSummariesAll : $0.writingSubmissionSummaries },
+            store: { if includeArchived { $0.writingSubmissionSummariesAll = $1 } else { $0.writingSubmissionSummaries = $1 } },
+            load: { conn in
+                let whereClause = includeArchived ? "" : "WHERE attempt_status = 'active' "
+                let sql = "SELECT \(Self.writingSubmissionSummarySelectColumnsSQL) FROM writing_submissions \(whereClause)ORDER BY practiced_date DESC, id DESC;"
+                return try conn.queryRows(sql, map: readWritingSubmissionSummaryRow)
+            }
+        )
+    }
+
     public func fetchWritingSubmission(id: Int64) throws -> WritingSubmission? {
         try cachedOptionalRead(
             domains: CacheDomain.writingReadDomains,
@@ -167,6 +191,30 @@ extension DatabaseManager {
         )
     }
 
+    internal func readWritingSubmissionSummaryRow(_ r: SQLiteRow) -> WritingSubmissionSummary {
+        WritingSubmissionSummary(
+            id: r.i64(0), practicedDate: r.str(1), taskType: WritingTaskType(rawValue: r.str(2)) ?? .task2,
+            testName: r.str(3), promptSnippet: r.str(4), wordCount: r.i(5),
+            status: WritingStatus(rawValue: r.str(6)) ?? .submitted,
+            bandOverall: r.optDbl(7), trScore: r.optDbl(8), ccScore: r.optDbl(9), lrScore: r.optDbl(10), graScore: r.optDbl(11),
+            hasReview: r.bool(12), captureFingerprint: r.str(13), sourceUrl: r.str(14),
+            canonicalTestKey: r.str(15), canonicalUnitKey: r.str(16), sourceEntityId: r.str(17),
+            attemptStatus: AttemptStatus(rawValue: r.str(18)) ?? .active
+        )
+    }
+
+    internal static let speakingSessionSummarySelectColumnsSQL = """
+    id, practiced_date, topic_title, part_scope, status,
+    band_overall, fc_score, lr_score, gra_score, p_score,
+    CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review,
+    capture_fingerprint, source_url,
+    canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
+    COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
+                   + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
+                   + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
+              FROM speaking_turns st WHERE st.session_id = speaking_sessions.id), 0) AS covered_parts_mask
+    """
+
     private static let speakingSessionSelectColumnsSQL = """
     id, practiced_date, topic_title, part_scope, status,
     band_overall, fc_score, lr_score, gra_score, p_score, review_json,
@@ -195,6 +243,21 @@ extension DatabaseManager {
                 return try $0.queryRows(
                     "SELECT \(Self.speakingSessionSelectColumnsSQL) FROM speaking_sessions \(whereClause)ORDER BY practiced_date DESC, id DESC;",
                     map: readSpeakingSessionRow
+                )
+            }
+        )
+    }
+
+    public func fetchSpeakingSessionSummaries(includeArchived: Bool = false) throws -> [SpeakingSessionSummary] {
+        try cachedRead(
+            domains: .speaking,
+            lookup: { includeArchived ? $0.speakingSessionSummariesAll : $0.speakingSessionSummaries },
+            store: { if includeArchived { $0.speakingSessionSummariesAll = $1 } else { $0.speakingSessionSummaries = $1 } },
+            load: {
+                let whereClause = includeArchived ? "" : "WHERE attempt_status = 'active' "
+                return try $0.queryRows(
+                    "SELECT \(Self.speakingSessionSummarySelectColumnsSQL) FROM speaking_sessions \(whereClause)ORDER BY practiced_date DESC, id DESC;",
+                    map: readSpeakingSessionSummaryRow
                 )
             }
         )
@@ -1455,6 +1518,18 @@ extension DatabaseManager {
             bandOverall: r.optDbl(5), fcScore: r.optDbl(6), lrScore: r.optDbl(7), graScore: r.optDbl(8), pScore: r.optDbl(9),
             reviewJSON: rawReview.trimmed.isEmpty ? "{}" : rawReview,
             captureFingerprint: r.str(11), sourceUrl: r.str(12),
+            canonicalTestKey: r.str(13), canonicalUnitKey: r.str(14), sourceEntityId: r.str(15),
+            attemptStatus: AttemptStatus(rawValue: r.str(16)) ?? .active,
+            coveredParts: Self.decodePartsMask(r.i(17))
+        )
+    }
+
+    private func readSpeakingSessionSummaryRow(_ r: SQLiteRow) -> SpeakingSessionSummary {
+        SpeakingSessionSummary(
+            id: r.i64(0), practicedDate: r.str(1), topicTitle: r.str(2), partScope: r.str(3),
+            status: SpeakingStatus(rawValue: r.str(4)) ?? .recorded,
+            bandOverall: r.optDbl(5), fcScore: r.optDbl(6), lrScore: r.optDbl(7), graScore: r.optDbl(8), pScore: r.optDbl(9),
+            hasReview: r.bool(10), captureFingerprint: r.str(11), sourceUrl: r.str(12),
             canonicalTestKey: r.str(13), canonicalUnitKey: r.str(14), sourceEntityId: r.str(15),
             attemptStatus: AttemptStatus(rawValue: r.str(16)) ?? .active,
             coveredParts: Self.decodePartsMask(r.i(17))

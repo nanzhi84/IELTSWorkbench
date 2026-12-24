@@ -637,11 +637,70 @@ public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
         canonicalUnitKey.hasPrefix("mock:") || CanonicalTestIdentity.isMockWriting(sourceUrl: sourceUrl, captureFingerprint: captureFingerprint)
     }
     public var decodedReview: WritingReviewPayload? { WritingReviewPayload.decode(from: reviewJSON) }
+    public var summary: WritingSubmissionSummary {
+        let trimmedReview = reviewJSON.trimmed
+        let needsPromptSnippet = canonicalTestKey.isEmpty || canonicalTestKey.hasPrefix("entity:")
+        let snippet = needsPromptSnippet
+            ? String(promptText.drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }).prefix(48))
+            : ""
+        return WritingSubmissionSummary(
+            id: id, practicedDate: practicedDate, taskType: taskType, testName: testName,
+            promptSnippet: snippet, wordCount: wordCount, status: status,
+            bandOverall: bandOverall, trScore: trScore, ccScore: ccScore, lrScore: lrScore, graScore: graScore,
+            hasReview: !trimmedReview.isEmpty && trimmedReview != "{}",
+            captureFingerprint: captureFingerprint, sourceUrl: sourceUrl,
+            canonicalTestKey: canonicalTestKey, canonicalUnitKey: canonicalUnitKey,
+            sourceEntityId: sourceEntityId, attemptStatus: attemptStatus
+        )
+    }
     internal static func decodeImagePaths(from json: String) -> [String] {
         guard !json.isEmpty && json != "[]" else { return [] }
         return LenientJSON.dedupTrimmedStrings(LenientJSON.decodeLossyArray(String.self, from: json))
     }
     internal static func encodeImagePaths(_ paths: [String]) -> String { LenientJSON.encodeArray(LenientJSON.dedupTrimmedStrings(paths)) }
+}
+
+public struct WritingSubmissionSummary: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let practicedDate: String
+    public let taskType: WritingTaskType
+    public let testName: String
+    public let promptSnippet: String
+    public let wordCount: Int
+    public let status: WritingStatus
+    public let bandOverall: Double?
+    public let trScore: Double?
+    public let ccScore: Double?
+    public let lrScore: Double?
+    public let graScore: Double?
+    public let hasReview: Bool
+    public let captureFingerprint: String
+    public let sourceUrl: String
+    public let canonicalTestKey: String
+    public let canonicalUnitKey: String
+    public let sourceEntityId: String
+    public let attemptStatus: AttemptStatus
+
+    public init(
+        id: Int64, practicedDate: String, taskType: WritingTaskType, testName: String,
+        promptSnippet: String = "", wordCount: Int, status: WritingStatus,
+        bandOverall: Double?, trScore: Double?, ccScore: Double?, lrScore: Double?, graScore: Double?,
+        hasReview: Bool = false, captureFingerprint: String = "", sourceUrl: String = "",
+        canonicalTestKey: String = "", canonicalUnitKey: String = "",
+        sourceEntityId: String = "", attemptStatus: AttemptStatus = .active
+    ) {
+        self.id = id; self.practicedDate = practicedDate; self.taskType = taskType; self.testName = testName
+        self.promptSnippet = promptSnippet; self.wordCount = wordCount; self.status = status
+        self.bandOverall = bandOverall; self.trScore = trScore; self.ccScore = ccScore
+        self.lrScore = lrScore; self.graScore = graScore; self.hasReview = hasReview
+        self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.canonicalTestKey = canonicalTestKey; self.canonicalUnitKey = canonicalUnitKey
+        self.sourceEntityId = sourceEntityId; self.attemptStatus = attemptStatus
+    }
+
+    public var isMock: Bool {
+        canonicalUnitKey.hasPrefix("mock:") || CanonicalTestIdentity.isMockWriting(sourceUrl: sourceUrl, captureFingerprint: captureFingerprint)
+    }
 }
 
 public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
@@ -704,6 +763,59 @@ public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
 
     public var isGraded: Bool { status == .graded }
     public var decodedReview: SpeakingSessionReviewPayload? { SpeakingSessionReviewPayload.decode(from: reviewJSON) }
+    public var summary: SpeakingSessionSummary {
+        let trimmedReview = reviewJSON.trimmed
+        return SpeakingSessionSummary(
+            id: id, practicedDate: practicedDate, topicTitle: topicTitle, partScope: partScope,
+            status: status, bandOverall: bandOverall, fcScore: fcScore, lrScore: lrScore,
+            graScore: graScore, pScore: pScore,
+            hasReview: !trimmedReview.isEmpty && trimmedReview != "{}",
+            captureFingerprint: captureFingerprint, sourceUrl: sourceUrl,
+            canonicalTestKey: canonicalTestKey, canonicalUnitKey: canonicalUnitKey,
+            sourceEntityId: sourceEntityId, attemptStatus: attemptStatus, coveredParts: coveredParts
+        )
+    }
+}
+
+public struct SpeakingSessionSummary: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let practicedDate: String
+    public let topicTitle: String
+    public let partScope: String
+    public let status: SpeakingStatus
+    public let bandOverall: Double?
+    public let fcScore: Double?
+    public let lrScore: Double?
+    public let graScore: Double?
+    public let pScore: Double?
+    public let hasReview: Bool
+    public let captureFingerprint: String
+    public let sourceUrl: String
+    public let canonicalTestKey: String
+    public let canonicalUnitKey: String
+    public let sourceEntityId: String
+    public let attemptStatus: AttemptStatus
+    public let coveredParts: [Int]
+
+    public init(
+        id: Int64, practicedDate: String, topicTitle: String, partScope: String = "",
+        status: SpeakingStatus = .graded, bandOverall: Double? = nil, fcScore: Double? = nil,
+        lrScore: Double? = nil, graScore: Double? = nil, pScore: Double? = nil,
+        hasReview: Bool = false, captureFingerprint: String = "", sourceUrl: String = "",
+        canonicalTestKey: String = "", canonicalUnitKey: String = "",
+        sourceEntityId: String = "", attemptStatus: AttemptStatus = .active,
+        coveredParts: [Int] = []
+    ) {
+        self.id = id; self.practicedDate = practicedDate; self.topicTitle = topicTitle; self.partScope = partScope
+        self.status = status; self.bandOverall = bandOverall; self.fcScore = fcScore
+        self.lrScore = lrScore; self.graScore = graScore; self.pScore = pScore; self.hasReview = hasReview
+        self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.canonicalTestKey = canonicalTestKey; self.canonicalUnitKey = canonicalUnitKey
+        self.sourceEntityId = sourceEntityId; self.attemptStatus = attemptStatus
+        self.coveredParts = coveredParts
+    }
+
+    public var isGraded: Bool { status == .graded }
 }
 
 public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {

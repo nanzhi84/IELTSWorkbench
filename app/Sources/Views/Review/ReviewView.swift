@@ -210,8 +210,13 @@ public struct ReviewView: View {
 
     @State private var listeningStore = SegmentRecordStore<PracticeLog>()
     @State private var readingStore = SegmentRecordStore<PracticeLog>()
-    @State private var writingStore = SegmentRecordStore<WritingSubmission>()
-    @State private var speakingStore = SegmentRecordStore<SpeakingSession>()
+    @State private var writingStore = SegmentRecordStore<WritingSubmissionSummary>()
+    @State private var speakingStore = SegmentRecordStore<SpeakingSessionSummary>()
+    @State private var loadedWritingSubmission: WritingSubmission?
+    @State private var loadedSpeakingSession: SpeakingSession?
+    @State private var writingDetailFailedId: Int64?
+    @State private var speakingDetailFailedId: Int64?
+    @State private var cachedMenuNodesBySegment: [ReviewSegment: [ReviewRecordMenuNode]] = [:]
     @State private var drillProgressBySegment: [ReviewSegment: [Int64: ReviewDrillProgressSummary]] = [:]
     @State private var activeVerification: ReviewVerificationRequest?
 
@@ -321,9 +326,20 @@ public struct ReviewView: View {
         case .reading:
             readingStore.selectedId = id
             partFocusRequests[.reading] = partFocus
-        case .writing: writingStore.selectedId = id
-        case .speaking: speakingStore.selectedId = id
+        case .writing:
+            writingStore.selectedId = id
+            writingDetailFailedId = nil
+            if writingStore.contains(id), loadedWritingSubmission?.id != id {
+                loadWritingDetailAsync(for: id)
+            }
+        case .speaking:
+            speakingStore.selectedId = id
+            speakingDetailFailedId = nil
+            if speakingStore.contains(id), loadedSpeakingSession?.id != id {
+                loadSpeakingDetailAsync(for: id)
+            }
         }
+        rebuildCachedMenuNodes(for: segment)
     }
 
     public var body: some View {
@@ -373,6 +389,14 @@ public struct ReviewView: View {
             if memoryEvictionBox.value == nil {
                 memoryEvictionBox.value = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler {
                     if mountedSegments.count > 1 || mountedSegments != [selectedSegment] { mountedSegments = [selectedSegment] }
+                    if selectedSegment != .writing {
+                        loadedWritingSubmission = nil
+                        writingDetailFailedId = nil
+                    }
+                    if selectedSegment != .speaking {
+                        loadedSpeakingSession = nil
+                        speakingDetailFailedId = nil
+                    }
                 }
             }
             dwellTracker.attach(recorder: observabilityRecorder)
@@ -464,8 +488,15 @@ public struct ReviewView: View {
                 markInactiveLoadedSegmentsDirty(except: segment)
             }
             reloadSegmentDataAsync(segment, autoFocusErrorFilter: !isExplicitNavigationActive(for: segment))
-        } else if let pending = pendingNavigationRequest, pending.segment == segment {
-            scheduleDeferredPendingNavigationClear(nonce: pending.nonce, segment: pending.segment)
+        } else {
+            if segment == .writing, let id = writingStore.selected?.id, loadedWritingSubmission?.id != id {
+                loadWritingDetailAsync(for: id)
+            } else if segment == .speaking, let id = speakingStore.selected?.id, loadedSpeakingSession?.id != id {
+                loadSpeakingDetailAsync(for: id)
+            }
+            if let pending = pendingNavigationRequest, pending.segment == segment {
+                scheduleDeferredPendingNavigationClear(nonce: pending.nonce, segment: pending.segment)
+            }
         }
     }
 
@@ -525,23 +556,39 @@ public struct ReviewView: View {
         switch selectedSegment {
         case .listening: listeningStore.selected.map(ReviewRecordHierarchy.objectiveDisplayTitle(for:)) ?? "暂无记录"
         case .reading: readingStore.selected.map(ReviewRecordHierarchy.objectiveDisplayTitle(for:)) ?? "暂无记录"
-        case .writing: writingStore.selected.map(ReviewRecordHierarchy.writingDisplayTitle(for:)) ?? "暂无记录"
-        case .speaking: speakingStore.selected.map(ReviewRecordHierarchy.speakingDisplayTitle(for:)) ?? "暂无记录"
+        case .writing: writingStore.selected.map { ReviewRecordHierarchy.writingDisplayTitle(for: $0) } ?? "暂无记录"
+        case .speaking: speakingStore.selected.map { ReviewRecordHierarchy.speakingDisplayTitle(for: $0) } ?? "暂无记录"
         }
     }
 
-    private func buildRecordMenuNodes() -> [DesktopMenuNode] {
-        let rawNodes: [ReviewRecordMenuNode] = switch selectedSegment {
-        case .listening, .reading:
-            ReviewRecordHierarchy.buildObjectiveMenu(
-                logs: selectedSegment == .listening ? listeningStore.records : readingStore.records,
-                skill: selectedSegment == .listening ? .listening : .reading,
-                selectedId: (selectedSegment == .listening ? listeningStore.selected : readingStore.selected)?.id
+    private func computeRecordMenuNodes(for segment: ReviewSegment) -> [ReviewRecordMenuNode] {
+        switch segment {
+        case .listening:
+            return ReviewRecordHierarchy.buildObjectiveMenu(
+                logs: listeningStore.records, skill: .listening, selectedId: listeningStore.selected?.id
             )
-        case .writing: ReviewRecordHierarchy.buildWritingMenu(submissions: writingStore.records, selectedId: writingStore.selected?.id)
-        case .speaking: ReviewRecordHierarchy.buildSpeakingMenu(sessions: speakingStore.records, selectedId: speakingStore.selected?.id)
+        case .reading:
+            return ReviewRecordHierarchy.buildObjectiveMenu(
+                logs: readingStore.records, skill: .reading, selectedId: readingStore.selected?.id
+            )
+        case .writing:
+            return ReviewRecordHierarchy.buildWritingMenu(
+                summaries: writingStore.records, selectedId: writingStore.selected?.id
+            )
+        case .speaking:
+            return ReviewRecordHierarchy.buildSpeakingMenu(
+                summaries: speakingStore.records, selectedId: speakingStore.selected?.id
+            )
         }
+    }
+
+    private func rebuildCachedMenuNodes(for segment: ReviewSegment) {
+        cachedMenuNodesBySegment[segment] = computeRecordMenuNodes(for: segment)
+    }
+
+    private func buildRecordMenuNodes() -> [DesktopMenuNode] {
         let seg = selectedSegment
+        let rawNodes = cachedMenuNodesBySegment[seg] ?? computeRecordMenuNodes(for: seg)
         let progressMap = drillProgressBySegment[seg] ?? [:]
         return Self.mapToDesktopMenuNodes(rawNodes, progressMap: progressMap) { id in
             pendingNavigationRequest = nil
@@ -604,7 +651,7 @@ public struct ReviewView: View {
                             ("CC", sub.ccScore), ("LR", sub.lrScore), ("GRA", sub.graScore),
                         ],
                         ungradedTitle: "待批改",
-                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: sub.reviewJSON),
+                        canToggleDiagnosis: sub.hasReview,
                         rightTabStore: writingRightTabBox.value
                     )
                     verificationToolbarControl
@@ -617,7 +664,7 @@ public struct ReviewView: View {
                         isGraded: session.status == .graded, overall: session.bandOverall,
                         criteria: [("FC", session.fcScore), ("LR", session.lrScore), ("GRA", session.graScore), ("P", session.pScore)],
                         ungradedTitle: "待复盘",
-                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: session.reviewJSON),
+                        canToggleDiagnosis: session.hasReview,
                         rightTabStore: speakingRightTabBox.value
                     )
                     verificationToolbarControl
@@ -690,11 +737,6 @@ public struct ReviewView: View {
                 .fixedSize()
             }
         }
-    }
-
-    private static func hasSubjectiveDiagnosis(reviewJSON: String) -> Bool {
-        let trimmed = reviewJSON.dsTrimmed
-        return !trimmed.isEmpty && trimmed != "{}"
     }
 
     private var objectiveFilterSpec: (skill: Skill, onlyWrong: Binding<Bool>, errorFilter: Binding<String?>)? {
@@ -790,20 +832,54 @@ public struct ReviewView: View {
                 )
             }
             mountedSegment(.writing, in: mounted) { segActive in
-                WritingReviewView(
-                    submission: writingStore.selected, databaseManager: databaseManager,
-                    refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
-                    observabilityRecorder: observabilityRecorder,
-                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
-                )
+                if let selectedSummary = writingStore.selected {
+                    if let full = loadedWritingSubmission, full.id == selectedSummary.id {
+                        WritingReviewView(
+                            submission: full, databaseManager: databaseManager,
+                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
+                            observabilityRecorder: observabilityRecorder,
+                            onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
+                        )
+                    } else if writingDetailFailedId == selectedSummary.id {
+                        DSEmptyState("加载作文详情失败", actionTitle: "重试") {
+                            loadWritingDetailAsync(for: selectedSummary.id)
+                        }
+                    } else {
+                        DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    WritingReviewView(
+                        submission: nil, databaseManager: databaseManager,
+                        refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
+                        observabilityRecorder: observabilityRecorder,
+                        onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
+                    )
+                }
             }
             mountedSegment(.speaking, in: mounted) { segActive in
-                SpeakingReviewView(
-                    session: speakingStore.selected, databaseManager: databaseManager,
-                    refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
-                    observabilityRecorder: observabilityRecorder,
-                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
-                )
+                if let selectedSummary = speakingStore.selected {
+                    if let full = loadedSpeakingSession, full.id == selectedSummary.id {
+                        SpeakingReviewView(
+                            session: full, databaseManager: databaseManager,
+                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
+                            observabilityRecorder: observabilityRecorder,
+                            onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
+                        )
+                    } else if speakingDetailFailedId == selectedSummary.id {
+                        DSEmptyState("加载口语详情失败", actionTitle: "重试") {
+                            loadSpeakingDetailAsync(for: selectedSummary.id)
+                        }
+                    } else {
+                        DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    SpeakingReviewView(
+                        session: nil, databaseManager: databaseManager,
+                        refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
+                        observabilityRecorder: observabilityRecorder,
+                        onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -899,17 +975,85 @@ public struct ReviewView: View {
                 let setFocus: (ReviewPartFocusRequest) -> Void = { partFocusRequests[skill] = $0 }
                 if segment == .listening {
                     applyLoadedRecords(fetched, to: &listeningStore, segment: .listening, onPartFocus: setFocus, autoFocus: autoFocus)
+                    rebuildCachedMenuNodes(for: .listening)
                 } else {
                     applyLoadedRecords(fetched, to: &readingStore, segment: .reading, onPartFocus: setFocus, autoFocus: autoFocus)
+                    rebuildCachedMenuNodes(for: .reading)
                 }
             }
         case .writing:
-            startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissions() }) {
+            startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissionSummaries() }) {
                 applyLoadedRecords($0, to: &writingStore, segment: .writing)
+                rebuildCachedMenuNodes(for: .writing)
+                if let selectedId = writingStore.selected?.id {
+                    loadWritingDetailAsync(for: selectedId)
+                } else {
+                    taskGates["detail-writing"]?.cancel()
+                    loadedWritingSubmission = nil
+                    writingDetailFailedId = nil
+                }
             }
         case .speaking:
-            startSegmentLoad(.speaking, fetch: { try db.fetchSpeakingSessions() }) {
+            startSegmentLoad(.speaking, fetch: { try db.fetchSpeakingSessionSummaries() }) {
                 applyLoadedRecords($0, to: &speakingStore, segment: .speaking)
+                rebuildCachedMenuNodes(for: .speaking)
+                if let selectedId = speakingStore.selected?.id {
+                    loadSpeakingDetailAsync(for: selectedId)
+                } else {
+                    taskGates["detail-speaking"]?.cancel()
+                    loadedSpeakingSession = nil
+                    speakingDetailFailedId = nil
+                }
+            }
+        }
+    }
+
+    private func loadWritingDetailAsync(for targetId: Int64) {
+        let db = databaseManager
+        writingDetailFailedId = nil
+        gate("detail-writing").run(work: {
+            try db.fetchWritingSubmission(id: targetId)
+        }) { result in
+            guard writingStore.selected?.id == targetId else { return }
+            switch result {
+            case .success(let submission):
+                if let submission {
+                    writingDetailFailedId = nil
+                    loadedWritingSubmission = submission
+                } else {
+                    loadedWritingSubmission = nil
+                    writingDetailFailedId = targetId
+                }
+            case .failure(let error):
+                if loadedWritingSubmission?.id != targetId {
+                    writingDetailFailedId = targetId
+                }
+                onShowNotice?("加载作文详情失败：\(error.localizedDescription)", .error)
+            }
+        }
+    }
+
+    private func loadSpeakingDetailAsync(for targetId: Int64) {
+        let db = databaseManager
+        speakingDetailFailedId = nil
+        gate("detail-speaking").run(work: {
+            try db.fetchSpeakingSession(id: targetId)
+        }) { result in
+            guard speakingStore.selected?.id == targetId else { return }
+            switch result {
+            case .success(let session):
+                if let session {
+                    speakingDetailFailedId = nil
+                    loadedSpeakingSession = session
+                } else {
+                    loadedSpeakingSession = nil
+                    speakingDetailFailedId = targetId
+                }
+            case .failure(let error):
+                if loadedSpeakingSession?.id != targetId {
+                    speakingDetailFailedId = targetId
+                }
+                onShowNotice?("加载口语详情失败：\(error.localizedDescription)", .error)
             }
         }
     }
@@ -971,7 +1115,13 @@ public struct ReviewView: View {
             switch result {
             case .success(let matchedId):
                 guard let matchedId else { return }
-                if skill == .reading { readingStore.selectedId = matchedId } else { listeningStore.selectedId = matchedId }
+                if skill == .reading {
+                    readingStore.selectedId = matchedId
+                    rebuildCachedMenuNodes(for: .reading)
+                } else {
+                    listeningStore.selectedId = matchedId
+                    rebuildCachedMenuNodes(for: .listening)
+                }
             case .failure(let error):
                 onShowNotice?("定位错因记录失败：\(error.localizedDescription)", .error)
             }

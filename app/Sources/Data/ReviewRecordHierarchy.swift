@@ -329,6 +329,43 @@ public enum ReviewRecordHierarchy {
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-w-test-", leafIdPrefix: "hier-w-")
     }
 
+    public static func buildWritingMenu(summaries: [WritingSubmissionSummary], selectedId: Int64?) -> [ReviewRecordMenuNode] {
+        let activeSubs = summaries.filter { $0.attemptStatus == .active }
+        let entries: [HierarchyEntry] = activeSubs.map { sub in
+            let resolved = CanonicalTestIdentity.resolveWriting(
+                testName: sub.testName, taskType: sub.taskType, isMockHint: sub.isMock,
+                sourceEntityId: sub.sourceEntityId, sourceUrl: sub.sourceUrl,
+                captureFingerprint: sub.captureFingerprint
+            )
+            let groupKey = makeGroupKey(from: resolved)
+            let canonTestKey = !sub.canonicalTestKey.isEmpty ? sub.canonicalTestKey : resolved.canonicalTestKey
+            let canonUnitKey = !sub.canonicalUnitKey.isEmpty ? sub.canonicalUnitKey : resolved.canonicalUnitKey
+            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
+                ? "writing|\(sub.taskType.rawValue)|\(canonTestKey)|\(canonUnitKey)" : ""
+            let richnessRank = (sub.status == .graded ? 100_000 : 0) + (sub.hasReview ? 10_000 : 0) + sub.wordCount
+            return HierarchyEntry(
+                recordId: sub.id,
+                groupKey: groupKey,
+                unitLabel: resolved.unitDisplayLabel,
+                unitSortOrder: resolved.unitSortOrder,
+                fallbackTitle: groupKey == nil ? writingDisplayTitle(for: sub) : "",
+                trailingText: (sub.status == .graded ? sub.bandOverall.map(formatBand) : nil) ?? "待批改",
+                primaryDate: sub.practicedDate,
+                monthDay: shortMonthDay(sub.practicedDate),
+                canonicalDedupKey: dedupKey,
+                richnessRank: richnessRank
+            )
+        }
+        return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-w-test-", leafIdPrefix: "hier-w-")
+    }
+
+    public static func writingDisplayTitle(for summary: WritingSubmissionSummary) -> String {
+        writingDisplayTitle(
+            testName: summary.testName, taskType: summary.taskType,
+            promptText: summary.promptSnippet, isMock: summary.isMock
+        )
+    }
+
     public static func writingDisplayTitle(for submission: WritingSubmission) -> String {
         writingDisplayTitle(
             testName: submission.testName, taskType: submission.taskType,
@@ -490,6 +527,56 @@ public enum ReviewRecordHierarchy {
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-s-test-", leafIdPrefix: "hier-s-")
+    }
+
+    public static func buildSpeakingMenu(summaries: [SpeakingSessionSummary], selectedId: Int64?) -> [ReviewRecordMenuNode] {
+        let activeSessions = summaries.filter { $0.attemptStatus == .active }
+        let entries: [HierarchyEntry] = activeSessions.map { session in
+            let resolved = CanonicalTestIdentity.resolveSpeaking(
+                topicTitle: session.topicTitle, partScope: session.partScope,
+                coveredParts: Set(session.coveredParts),
+                sourceEntityId: session.sourceEntityId, sourceUrl: session.sourceUrl,
+                captureFingerprint: session.captureFingerprint
+            )
+            let groupKey = makeGroupKey(from: resolved)
+            let canonTestKey = !session.canonicalTestKey.isEmpty ? session.canonicalTestKey : resolved.canonicalTestKey
+            let canonUnitKey = !session.canonicalUnitKey.isEmpty ? session.canonicalUnitKey : resolved.canonicalUnitKey
+            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
+                ? "speaking|\(canonTestKey)|\(canonUnitKey)" : ""
+            let unitLabel: String
+            let unitSortOrder: Int
+            if !resolved.unitDisplayLabel.isEmpty {
+                unitLabel = resolved.unitDisplayLabel
+                unitSortOrder = resolved.unitSortOrder
+            } else if groupKey != nil {
+                unitLabel = CanonicalTestIdentity.mockDisplayLabel
+                unitSortOrder = 0
+            } else {
+                unitLabel = ""
+                unitSortOrder = Int.max
+            }
+            let richnessRank = (session.status == .graded ? 100_000 : 0) + (session.hasReview ? 10_000 : 0) + session.coveredParts.count * 100
+            return HierarchyEntry(
+                recordId: session.id,
+                groupKey: groupKey,
+                unitLabel: unitLabel,
+                unitSortOrder: unitSortOrder,
+                fallbackTitle: groupKey == nil ? speakingDisplayTitle(for: session) : "",
+                trailingText: (session.status == .graded ? session.bandOverall.map(formatBand) : nil) ?? "待批改",
+                primaryDate: session.practicedDate,
+                monthDay: shortMonthDay(session.practicedDate),
+                canonicalDedupKey: dedupKey,
+                richnessRank: richnessRank
+            )
+        }
+        return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-s-test-", leafIdPrefix: "hier-s-")
+    }
+
+    public static func speakingDisplayTitle(for summary: SpeakingSessionSummary) -> String {
+        speakingDisplayTitle(
+            topicTitle: summary.topicTitle, partScope: summary.partScope,
+            coveredParts: Set(summary.coveredParts)
+        )
     }
 
     public static func speakingDisplayTitle(for session: SpeakingSession) -> String {
