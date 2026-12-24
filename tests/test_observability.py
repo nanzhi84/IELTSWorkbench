@@ -2108,3 +2108,23 @@ struct BackpressureProbe {{
         # 6. speaking-takes read-only CLI works cleanly
         takes = _obs("speaking-takes", db_path)
         assert takes["count"] == 0 and takes["takes"] == []
+
+    def test_failing_cli_command_exits_nonzero_with_zero_obs_ui_events_writes(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "cli_fail_no_db_write.db"
+        init_db(db_path)
+
+        # Writable command failing on missing target + read-only command failing on invalid flag
+        failing_invocations = [
+            (["update-writing-review", "--db", str(db_path), "--id", "999999"], "{}"),
+            (["obs-events", "--db", str(db_path), "--nonexistent-flag"], None),
+        ]
+        for args, raw_input in failing_invocations:
+            res = run_cli_raw(args, db_path=db_path, raw_input=raw_input)
+            assert res.returncode != 0, f"Expected non-zero exit for {args}, got 0"
+            assert res.stdout.strip() == "", f"Failing CLI must not pollute stdout: {res.stdout!r}"
+            err_payload = json.loads(res.stderr)
+            assert isinstance(err_payload.get("error"), str) and err_payload["error"]
+
+        with open_conn(db_path) as conn:
+            ui_event_count = conn.execute("SELECT COUNT(*) FROM obs_ui_events;").fetchone()[0]
+            assert ui_event_count == 0, f"Failing CLI commands must not write obs_ui_events rows, found {ui_event_count}"
