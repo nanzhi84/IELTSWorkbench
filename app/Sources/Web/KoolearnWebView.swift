@@ -2672,6 +2672,16 @@ public final class KoolearnWebController: ObservableObject {
         let rawGroup = ((dict["bridge_telemetry"] as? [String: Any])?["attempt_group_id"] as? String)?.webTrimmed
             ?? (dict["attempt_group_id"] as? String)?.webTrimmed
         let attemptGroupID = (rawGroup?.isEmpty == false) ? rawGroup : nil
+        guard JSONSerialization.isValidJSONObject(dict) else {
+            recordAutoCaptureDecodeFailure(
+                runId: runId, sourceUrl: sourceUrl,
+                code: "ipc_invalid_json_object",
+                detail: "Auto-capture bridge dictionary is not a valid JSON object.",
+                fp: fp, attemptGroupID: attemptGroupID,
+                raw: #"{"error":"invalid_json_object"}"#
+            )
+            return nil
+        }
         return PreparedAutoCaptureMessage(
             payload: .dictionary(SendableAutoCaptureDictionary(value: dict)),
             estimatedBytes: 0,

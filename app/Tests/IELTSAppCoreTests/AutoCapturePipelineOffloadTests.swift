@@ -158,12 +158,22 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         XCTAssertEqual(metrics?.auditedOffMainThread, true)
         XCTAssertEqual(metrics?.usedPrecomputedAudit, true)
 
-        var invalidMetrics: KoolearnWebController.AutoCaptureWorkerThreadMetrics?
-        controller.onAutoCaptureWorkerMetricsForTesting = { invalidMetrics = $0 }
+        // Invalid fallback dictionaries must be rejected synchronously before overwriting failure cache
+        // or cancelling an in-flight parse for the same source_fingerprint.
+        let validEnvelope = sampleObjectiveEnvelope(resultId: 88403)
+        var completedDraft: CaptureDraft?
+        var completedMetrics: KoolearnWebController.AutoCaptureWorkerThreadMetrics?
+        var incompleteFingerprint: String?
+        controller.onAutoCaptureWorkerMetricsForTesting = { completedMetrics = $0 }
+        controller.onAutoCaptureDetectedWithContext = { draft, _, _ in completedDraft = draft }
+        controller.onAutoCaptureIncomplete = { fp in incompleteFingerprint = fp }
+        controller.receiveAutoCaptureMessage(validEnvelope)
         controller.receiveAutoCaptureMessage(["source_fingerprint": "koolearn:listening:result:88403", "bad": Date()])
-        let invalidDone = await waitUntil { invalidMetrics != nil }
-        XCTAssertTrue(invalidDone)
-        XCTAssertEqual(invalidMetrics?.encodedOffMainThread, true)
-        XCTAssertEqual(invalidMetrics?.usedPrecomputedAudit, false)
+        let validStillCompleted = await waitUntil { completedDraft != nil && completedMetrics != nil }
+        XCTAssertTrue(validStillCompleted, "Invalid fallback dict must not cancel in-flight parse of the same taskKey")
+        XCTAssertEqual(incompleteFingerprint, "koolearn:listening:result:88403")
+        XCTAssertEqual(completedMetrics?.encodedOffMainThread, true)
+        XCTAssertEqual(completedMetrics?.auditedOffMainThread, true)
+        XCTAssertEqual(completedMetrics?.usedPrecomputedAudit, true)
     }
 }
