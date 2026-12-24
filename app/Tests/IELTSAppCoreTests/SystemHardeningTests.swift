@@ -1080,6 +1080,63 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
     }
 
+    func testMediaDownloaderHostAllowlistAndOriginOnlyReferer() {
+        let allowedURLs = [
+            "https://chuguo-cos.koocdn.com/ielts/p1.mp3",
+            "https://daxue-oss.koocdn.com/upload/ti/chart.png",
+            "https://uploadimg.koolearn.com/chart.png",
+            "https://cdn.xdf.cn/ielts/p1.mp3",
+        ]
+        for raw in allowedURLs {
+            let url = URL(string: raw)!
+            XCTAssertTrue(KoolearnMediaDownloader.isAllowedMediaURL(url), "Expected allowed media URL: \(raw)")
+        }
+
+        let blockedURLs = [
+            "https://untrusted-bucket.oss-cn-hangzhou.aliyuncs.com/marker.png",
+            "https://untrusted-bucket-99999.cos.ap-shanghai.myqcloud.com/a.m4a",
+            "https://ielts-12500.cos.ap-beijing.myqcloud.com/a.m4a",
+            "https://untrusted.qcloud.com/a.mp3",
+            "https://untrusted.qcloudcdn.com/a.mp3",
+            "http://chuguo-cos.koocdn.com/ielts/p1.mp3",
+            "https://evil-koocdn.com/ielts/p1.mp3",
+            "https://example.com/p1.mp3",
+        ]
+        for raw in blockedURLs {
+            let url = URL(string: raw)!
+            XCTAssertFalse(KoolearnMediaDownloader.isAllowedMediaURL(url), "Expected blocked media URL: \(raw)")
+        }
+
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: "https://liuxue.koolearn.com/ielts/paper/analysis/listen/?testResultId=55001"),
+            "https://liuxue.koolearn.com/"
+        )
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: "https://IELTS.KOOLEARN.COM:443/ielts/read/result/?id=9999#section"),
+            "https://ielts.koolearn.com/"
+        )
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: "https://liuxue.koolearn.com:8443/ielts/listen/?id=1"),
+            "https://liuxue.koolearn.com:8443/"
+        )
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: "https://user:pass@liuxue.koolearn.com/ielts/listen/?token=secret"),
+            "https://liuxue.koolearn.com/"
+        )
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: "http://liuxue.koolearn.com/ielts/listen/?id=1"),
+            "https://liuxue.koolearn.com/"
+        )
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: "https://untrusted.example.com/ielts/listen/?id=1"),
+            "https://liuxue.koolearn.com/"
+        )
+        XCTAssertEqual(
+            KoolearnMediaDownloader.resolveReferer(from: ""),
+            "https://liuxue.koolearn.com/"
+        )
+    }
+
     func testAttachmentStoreStrictRootConfinementAndSymlinkEscapeProtection() throws {
         defer { AttachmentStore.purgeAllMemoryCaches() }
         let dbURL = tempDir.appendingPathComponent("confinement_test.db")
