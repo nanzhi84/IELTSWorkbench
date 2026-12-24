@@ -281,7 +281,6 @@ public final class KoolearnWebController: ObservableObject {
     public var onHighlightActionFailed: ((String) -> Void)?
     public var onPresentLocalDictionaryLookup: ((_ term: String, _ anchorRect: NSRect, _ positioningView: NSView) -> Void)?
 
-    public var currentCanonicalRouteKey: String { Self.canonicalRouteKey(for: webView?.url ?? currentURL) }
     public static func canonicalRouteKey(for url: URL?) -> String { canonicalPrefetchRouteKey(for: url) }
 
     @Published public var pageZoom: Double {
@@ -670,9 +669,6 @@ public final class KoolearnWebController: ObservableObject {
             meta: meta
         )
     }
-    public func zoomIn() { applyZoomAction(pageZoom + 0.1, controlId: "zoom_in", trigger: "control") }
-    public func zoomOut() { applyZoomAction(pageZoom - 0.1, controlId: "zoom_out", trigger: "control") }
-    public func resetZoom() { applyZoomAction(1.0, controlId: "zoom_reset", trigger: "control") }
     public func performZoomIn(trigger: String, keyCombo: String? = nil) {
         applyZoomAction(pageZoom + 0.1, controlId: "zoom_in", trigger: trigger, keyCombo: keyCombo)
     }
@@ -3471,7 +3467,7 @@ public final class KoolearnWebController: ObservableObject {
             return (lowerAbs == "about:blank" || lowerAbs == "about:srcdoc") ? .allow : .cancel
         }
         if scheme == "data" || scheme == "blob" {
-            return (!isMainFrame || !isUserInitiatedLink) ? .allow : .cancel
+            return !isMainFrame ? .allow : .cancel
         }
         guard scheme == "https" || scheme == "http" else { return .cancel }
         if isAllowedNavigationHost(url.host) { return .allow }

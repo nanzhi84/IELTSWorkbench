@@ -288,9 +288,9 @@ public enum KoolearnMediaDownloader {
         return l.hasPrefix("http://") || l.hasPrefix("https://")
     }
 
-    private static func isExistingLocalPath(_ path: String, in store: AttachmentStore, allowAbsoluteFile: Bool = false) -> Bool {
-        guard !path.isEmpty, !(allowAbsoluteFile && isHTTPURLString(path)) else { return false }
-        return store.existingFileURL(forRelativePath: path) != nil || (allowAbsoluteFile && FileManager.default.fileExists(atPath: path))
+    private static func isExistingLocalPath(_ path: String, in store: AttachmentStore) -> Bool {
+        guard !path.isEmpty else { return false }
+        return store.existingFileURL(forRelativePath: path) != nil
     }
 
     public static func cacheMediaIfNeeded(
@@ -349,11 +349,11 @@ public enum KoolearnMediaDownloader {
         @discardableResult
         func enqueueSlot<Tag>(
             existing: String, remote: String, sourceUrl: String, kind: AttachmentKind, tag: Tag,
-            allowAbsoluteFile: Bool = false, rejectNotice: String, jobs: inout [BatchJob<Tag>], tally: inout Tally,
+            rejectNotice: String, jobs: inout [BatchJob<Tag>], tally: inout Tally,
             onCacheHit: (String) -> Void
         ) -> String? {
             let local = existing.webTrimmed
-            if isExistingLocalPath(local, in: attachmentStore, allowAbsoluteFile: allowAbsoluteFile) { return local }
+            if isExistingLocalPath(local, in: attachmentStore) { return local }
             let trimmedRemote = remote.webTrimmed
             guard !trimmedRemote.isEmpty else { return nil }
             if kind == .audio && isExcludedSpeakingAudioURL(trimmedRemote) { return nil }
@@ -487,14 +487,14 @@ public enum KoolearnMediaDownloader {
             let remotePrimary = !rawPrimary.isEmpty ? rawPrimary : (isHTTPURLString(existingPrimary) ? existingPrimary : "")
             enqueueSlot(
                 existing: existingPrimary, remote: remotePrimary, sourceUrl: writing.sourceUrl, kind: .image, tag: 0,
-                allowAbsoluteFile: true, rejectNotice: "Writing primary image URL rejected by media host allowlist", jobs: &jobs, tally: &tally
+                rejectNotice: "Writing primary image URL rejected by media host allowlist", jobs: &jobs, tally: &tally
             ) { writing.imagePath = $0 }
             let missing = writing.extraImageUrls.count - writing.extraImagePaths.count
             if missing > 0 { writing.extraImagePaths.append(contentsOf: Array(repeating: "", count: missing)) }
             for (extraIdx, rawExtra) in writing.extraImageUrls.enumerated() {
                 enqueueSlot(
                     existing: writing.extraImagePaths[extraIdx], remote: rawExtra, sourceUrl: writing.sourceUrl,
-                    kind: .image, tag: extraIdx + 1, allowAbsoluteFile: true,
+                    kind: .image, tag: extraIdx + 1,
                     rejectNotice: "Writing extra image URL rejected by media host allowlist", jobs: &jobs, tally: &tally
                 ) { writing.extraImagePaths[extraIdx] = $0 }
             }

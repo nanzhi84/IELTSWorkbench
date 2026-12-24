@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 internal struct CompactPartCounts: Sendable {
     var p1Correct: Int32 = 0, p1Total: Int32 = 0
@@ -139,7 +140,7 @@ internal struct SpeakingOfficialInput: Sendable {
 
 public enum ObjectiveSetAssembler {
     private struct GroupKey: Hashable { let skill: Skill; let parentKey: String }
-    private struct ParseCacheKey: Hashable { let raw: String; let skill: Skill }
+    private struct ParseCacheKey: Hashable, Sendable { let raw: String; let skill: Skill }
     private struct PartCandidate { let performance: PartPerformance; let log: PracticeLog; let displayParent: String }
     private struct SubjectiveCandidate { let id: Int64; let practicedDate: String; let band: Double; let displayTitle: String }
 
@@ -224,16 +225,15 @@ public enum ObjectiveSetAssembler {
         }
     }
 
-    private static let parseCacheLock = UnfairLock()
-    private static var parseCache: [ParseCacheKey: ParsedObjectiveTestName] = [:]
+    private static let parseCache = OSAllocatedUnfairLock<[ParseCacheKey: ParsedObjectiveTestName]>(initialState: [:])
     private static let maxParseCacheEntries = 512
 
     public static func clearParseCache() {
-        parseCacheLock.withLock { parseCache.removeAll(keepingCapacity: true) }
+        parseCache.withLock { $0.removeAll(keepingCapacity: true) }
     }
 
     public static func purgeMemoryCaches() {
-        parseCacheLock.withLock { parseCache.removeAll(keepingCapacity: false) }
+        parseCache.withLock { $0.removeAll(keepingCapacity: false) }
     }
 
     private static func defaultSectionTotal(skill: Skill, part: Int) -> Int {
@@ -249,16 +249,16 @@ public enum ObjectiveSetAssembler {
             return ParsedObjectiveTestName(parentKey: nil, parentDisplayName: nil, sectionPart: nil)
         }
         let cacheKey = ParseCacheKey(raw: raw, skill: skill)
-        if let cached = parseCacheLock.withLock({ parseCache[cacheKey] }) { return cached }
+        if let cached = parseCache.withLock({ $0[cacheKey] }) { return cached }
         let resolved = CanonicalTestIdentity.resolveObjective(testName: raw, skill: skill)
         let parsed = ParsedObjectiveTestName(
             parentKey: (resolved.canonicalTestTitle != nil && !resolved.canonicalTestKey.isEmpty) ? resolved.canonicalTestKey : nil,
             parentDisplayName: resolved.canonicalTestTitle,
             sectionPart: resolved.sectionPart
         )
-        parseCacheLock.withLock {
-            if parseCache.count >= maxParseCacheEntries { parseCache.removeAll(keepingCapacity: true) }
-            parseCache[cacheKey] = parsed
+        parseCache.withLock { cache in
+            if cache.count >= maxParseCacheEntries { cache.removeAll(keepingCapacity: true) }
+            cache[cacheKey] = parsed
         }
         return parsed
     }

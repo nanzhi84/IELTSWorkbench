@@ -76,7 +76,15 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 CERT_PEM="$TMP_DIR/codesign.crt.pem"
 KEY_PEM="$TMP_DIR/codesign.key.pem"
 P12_FILE="$TMP_DIR/codesign.p12"
+PASS_FILE="$TMP_DIR/codesign.pass"
 OPENSSL_CNF="$TMP_DIR/openssl.cnf"
+
+escape_security_arg() {
+    local val="$1"
+    val="${val//\\/\\\\}"
+    val="${val//\"/\\\"}"
+    printf '"%s"' "$val"
+}
 
 if has_any_identity; then
     echo "==> Identity '${CERT_NAME}' already imported in ${KEYCHAIN}; exporting certificate to complete trust setup..."
@@ -110,20 +118,26 @@ EOF
         -out "$CERT_PEM" 2>/dev/null
 
     P12_PASS="$(/usr/bin/openssl rand -hex 16)"
+    (
+        umask 077
+        printf '%s\n' "$P12_PASS" > "$PASS_FILE"
+    )
+    chmod 600 "$PASS_FILE"
     /usr/bin/openssl pkcs12 -export \
         -inkey "$KEY_PEM" \
         -in "$CERT_PEM" \
         -out "$P12_FILE" \
         -name "$CERT_NAME" \
-        -passout "pass:${P12_PASS}"
+        -passout "file:${PASS_FILE}"
+    rm -f "$PASS_FILE"
 
     echo "==> Importing '${CERT_NAME}' into ${KEYCHAIN} (authorizing /usr/bin/codesign)..."
-    security import "$P12_FILE" \
-        -k "$KEYCHAIN" \
-        -P "$P12_PASS" \
-        -T /usr/bin/codesign \
-        -T /usr/bin/security >/dev/null
-    unset P12_PASS
+    P12_FILE_QUOTED="$(escape_security_arg "$P12_FILE")"
+    KEYCHAIN_QUOTED="$(escape_security_arg "$KEYCHAIN")"
+    P12_PASS_QUOTED="$(escape_security_arg "$P12_PASS")"
+    printf '%s\n' "import ${P12_FILE_QUOTED} -k ${KEYCHAIN_QUOTED} -P ${P12_PASS_QUOTED} -T /usr/bin/codesign -T /usr/bin/security" \
+        | security -i >/dev/null
+    unset P12_PASS P12_PASS_QUOTED
 fi
 
 if [[ "$SKIP_TRUST" -eq 0 ]]; then
@@ -132,14 +146,14 @@ if [[ "$SKIP_TRUST" -eq 0 ]]; then
         if ! security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$CERT_PEM"; then
             echo "Warning: Could not set Code Signing trust automatically." >&2
         fi
-        echo "==> Optional: authorize non-interactive 'codesign' key partition access (press Enter to skip and click 'Always Allow' on first sign):"
-        read -r -s -p "    macOS login keychain password: " KC_PASS || true
-        echo ""
-        if [[ -n "${KC_PASS:-}" ]]; then
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN" >/dev/null || \
-                echo "Warning: set-key-partition-list failed; click 'Always Allow' once when macOS prompts during build_app.sh." >&2
-            unset KC_PASS
-        fi
+        echo "==> Optional: authorize non-interactive 'codesign' key partition access (macOS 'security' will prompt for your login keychain password directly):"
+        read -r -p "    Configure key partition list now? [y/N]: " SET_PARTITION || true
+        case "${SET_PARTITION:-}" in
+            [yY]|[yY][eE][sS])
+                security set-key-partition-list -S apple-tool:,apple:,codesign: -s "$KEYCHAIN" >/dev/null || \
+                    echo "Warning: set-key-partition-list failed; click 'Always Allow' once when macOS prompts during build_app.sh." >&2
+                ;;
+        esac
     else
         echo "==> Non-interactive shell detected; skipping GUI trust prompt (security add-trusted-cert)."
     fi

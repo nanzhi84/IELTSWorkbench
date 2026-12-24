@@ -47,14 +47,6 @@ public enum CanonicalTestIdentity {
     private static let separatorTrimSet = CharacterSet(charactersIn: " \t\n\r-_/·|:：—–,，;；()（）[]【】")
     private static let edgeSepTrimSet = CharacterSet(charactersIn: " \t\n\r-_/·|:：—–")
 
-    private static let genericObjectiveNames: Set<String> = [
-        "", "ielts reading practice", "ielts listening practice", "ielts reading", "ielts listening",
-        "阅读套题", "听力套题", "阅读练习", "听力练习", "未命名", "未命名练习",
-    ]
-    private static let genericWritingNames: Set<String> = [
-        "", "ielts writing", "ielts writing practice", "writing", "writing practice",
-        "作文练习", "写作练习", "雅思写作", "雅思写作练习", "未命名", "未命名作文",
-    ]
     private static let genericSpeakingNames: Set<String> = [
         "", "ielts speaking", "ielts speaking practice", "speaking", "speaking practice",
         "口语练习", "雅思口语", "口语模考", "未命名", "未命名口语",

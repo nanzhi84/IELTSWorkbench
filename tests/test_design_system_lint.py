@@ -6,9 +6,9 @@ import os
 import re
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 try:
     import pytest
@@ -473,7 +473,7 @@ def collect_lint_targets() -> list[tuple[str, Path]]:
         targets.append(PURIFIER_SWIFT)
     return [(classify_slice(p), p) for p in targets]
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _lint_target_file_cached(path: Path, mtime_ns: int) -> tuple[LintViolation, ...]:
     rel_path = str(path.relative_to(REPO_ROOT))
     source = path.read_text(encoding="utf-8")
