@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum DataDomainUtil {
     @inline(__always)
@@ -195,18 +196,23 @@ public enum DataDomainUtil {
     }
 
     final class BoundedCache<Key: Hashable, Value>: @unchecked Sendable {
-        private let lock = UnfairLock()
+        private struct State {
+            var storage: [Key: Value] = [:]
+            var order: [Key] = []
+        }
+
         private let capacity: Int
-        private var storage: [Key: Value] = [:]
-        private var order: [Key] = []
+        private let lock: OSAllocatedUnfairLock<State>
 
         init(capacity: Int) {
             self.capacity = max(16, capacity)
-            storage.reserveCapacity(self.capacity)
-            order.reserveCapacity(self.capacity)
+            var state = State()
+            state.storage.reserveCapacity(self.capacity)
+            state.order.reserveCapacity(self.capacity)
+            self.lock = OSAllocatedUnfairLock(initialState: state)
         }
 
-        @inline(__always) func get(_ key: Key) -> Value? { lock.withLock { storage.isEmpty ? nil : storage[key] } }
+        @inline(__always) func get(_ key: Key) -> Value? { lock.withLockUnchecked { $0.storage.isEmpty ? nil : $0.storage[key] } }
 
         @inline(__always)
         func getOrInsert(_ key: Key, compute: () -> Value) -> Value {
@@ -217,23 +223,23 @@ public enum DataDomainUtil {
         }
 
         func set(_ key: Key, _ value: Value) {
-            lock.withLock {
-                if storage[key] == nil {
-                    if storage.count >= capacity, !order.isEmpty {
+            lock.withLockUnchecked { state in
+                if state.storage[key] == nil {
+                    if state.storage.count >= capacity, !state.order.isEmpty {
                         let evict = max(1, capacity / 8)
-                        for old in order.prefix(evict) { storage.removeValue(forKey: old) }
-                        order.removeFirst(min(evict, order.count))
+                        for old in state.order.prefix(evict) { state.storage.removeValue(forKey: old) }
+                        state.order.removeFirst(min(evict, state.order.count))
                     }
-                    order.append(key)
+                    state.order.append(key)
                 }
-                storage[key] = value
+                state.storage[key] = value
             }
         }
 
         func removeAll(keepingCapacity: Bool = true) {
-            lock.withLock {
-                storage.removeAll(keepingCapacity: keepingCapacity)
-                order.removeAll(keepingCapacity: keepingCapacity)
+            lock.withLock { state in
+                state.storage.removeAll(keepingCapacity: keepingCapacity)
+                state.order.removeAll(keepingCapacity: keepingCapacity)
             }
         }
     }

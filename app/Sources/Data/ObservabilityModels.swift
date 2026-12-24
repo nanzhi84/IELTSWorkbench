@@ -252,15 +252,14 @@ public enum ObsTimestamp {
 }
 
 public enum ObsCompactJSON {
-    private static let lock = UnfairLock()
-    private static let compactEncoder: JSONEncoder = {
+    private static let compactEncoder: OSAllocatedUnfairLock<JSONEncoder> = {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return e
+        return OSAllocatedUnfairLock(initialState: e)
     }()
 
     public static func encode<T: Encodable>(_ value: T) -> String? {
-        lock.withLock { try? compactEncoder.encode(value) }.flatMap { String(data: $0, encoding: .utf8) }
+        compactEncoder.withLockUnchecked { try? $0.encode(value) }.flatMap { String(data: $0, encoding: .utf8) }
     }
 
     public static func encodeDictionary(_ dict: [String: String]?) -> String? {
@@ -601,11 +600,19 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         }
     }
 
-    private let queryLock = UnfairLock(), cacheLock = UnfairLock(), maxSlowQueries: Int
-    private var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
-    private var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
-    private var slowQueries: [ObsSlowQueryRecord] = []
-    private var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
+    private struct QueryState {
+        var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
+        var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
+        var slowQueries: [ObsSlowQueryRecord] = []
+    }
+
+    private struct CacheState {
+        var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
+    }
+
+    private let queryState = OSAllocatedUnfairLock<QueryState>(initialState: QueryState())
+    private let cacheState = OSAllocatedUnfairLock<CacheState>(initialState: CacheState())
+    private let maxSlowQueries: Int
 
     public init(maxSlowQueries: Int = 32) { self.maxSlowQueries = max(4, min(maxSlowQueries, 256)) }
 
@@ -613,20 +620,20 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         guard durationMs.isFinite, durationMs >= 0 else { return }
         let record = durationMs >= slowThresholdMs
             ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: preview, is_transaction: isTransaction, trace_id: traceId) : nil
-        queryLock.withLock {
+        queryState.withLock { state in
             if isTransaction {
-                totalTransactions += 1
-                if durationMs > maxTransactionMs { maxTransactionMs = durationMs }
-                if record != nil { slowTransactionCount += 1 }
+                state.totalTransactions += 1
+                if durationMs > state.maxTransactionMs { state.maxTransactionMs = durationMs }
+                if record != nil { state.slowTransactionCount += 1 }
             } else {
-                totalQueries += 1
-                totalQueryMs += durationMs
-                if durationMs > maxQueryMs { maxQueryMs = durationMs }
-                if record != nil { slowQueryCount += 1 }
+                state.totalQueries += 1
+                state.totalQueryMs += durationMs
+                if durationMs > state.maxQueryMs { state.maxQueryMs = durationMs }
+                if record != nil { state.slowQueryCount += 1 }
             }
             if let record {
-                slowQueries.append(record)
-                if slowQueries.count > maxSlowQueries { slowQueries.removeFirst(slowQueries.count - maxSlowQueries) }
+                state.slowQueries.append(record)
+                if state.slowQueries.count > maxSlowQueries { state.slowQueries.removeFirst(state.slowQueries.count - maxSlowQueries) }
             }
         }
     }
@@ -640,32 +647,32 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
     }
 
     public func recordPreparedStatement(hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock { preparedStmtCache.record(hit: hit, eviction: eviction) }
+        cacheState.withLock { $0.preparedStmtCache.record(hit: hit, eviction: eviction) }
     }
 
     public func recordReadCache(hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock { readCache.record(hit: hit, eviction: eviction) }
+        cacheState.withLock { $0.readCache.record(hit: hit, eviction: eviction) }
     }
 
     public func recordMediaCache(hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock { mediaCache.record(hit: hit, eviction: eviction) }
+        cacheState.withLock { $0.mediaCache.record(hit: hit, eviction: eviction) }
     }
 
     public func snapshot() -> ObsQueryAndCacheSnapshot {
-        let q = queryLock.withLock {
-            (totalQueries, totalQueryMs, slowQueryCount, maxQueryMs, totalTransactions, slowTransactionCount, maxTransactionMs, slowQueries)
+        let q = queryState.withLock {
+            ($0.totalQueries, $0.totalQueryMs, $0.slowQueryCount, $0.maxQueryMs, $0.totalTransactions, $0.slowTransactionCount, $0.maxTransactionMs, $0.slowQueries)
         }
-        let cacheSnaps: [ObsCacheTelemetrySnapshot] = cacheLock.withLock {
+        let cacheSnaps: [ObsCacheTelemetrySnapshot] = cacheState.withLock { state in
             var snaps: [ObsCacheTelemetrySnapshot] = []
             snaps.reserveCapacity(3)
-            if mediaCache.touched {
-                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "media_cache", hits: mediaCache.hits, misses: mediaCache.misses, evictions: mediaCache.evictions))
+            if state.mediaCache.touched {
+                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "media_cache", hits: state.mediaCache.hits, misses: state.mediaCache.misses, evictions: state.mediaCache.evictions))
             }
-            if preparedStmtCache.touched {
-                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "prepared_statement", hits: preparedStmtCache.hits, misses: preparedStmtCache.misses, evictions: preparedStmtCache.evictions))
+            if state.preparedStmtCache.touched {
+                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "prepared_statement", hits: state.preparedStmtCache.hits, misses: state.preparedStmtCache.misses, evictions: state.preparedStmtCache.evictions))
             }
-            if readCache.touched {
-                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "read_cache", hits: readCache.hits, misses: readCache.misses, evictions: readCache.evictions))
+            if state.readCache.touched {
+                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "read_cache", hits: state.readCache.hits, misses: state.readCache.misses, evictions: state.readCache.evictions))
             }
             return snaps
         }
@@ -680,13 +687,13 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
     }
 
     public func reset() {
-        queryLock.withLock {
-            totalQueries = 0; totalQueryMs = 0; slowQueryCount = 0; maxQueryMs = 0
-            totalTransactions = 0; slowTransactionCount = 0; maxTransactionMs = 0
-            slowQueries.removeAll(keepingCapacity: false)
+        queryState.withLock { state in
+            state.totalQueries = 0; state.totalQueryMs = 0; state.slowQueryCount = 0; state.maxQueryMs = 0
+            state.totalTransactions = 0; state.slowTransactionCount = 0; state.maxTransactionMs = 0
+            state.slowQueries.removeAll(keepingCapacity: false)
         }
-        cacheLock.withLock {
-            preparedStmtCache = CacheCounter(); readCache = CacheCounter(); mediaCache = CacheCounter()
+        cacheState.withLock { state in
+            state.preparedStmtCache = CacheCounter(); state.readCache = CacheCounter(); state.mediaCache = CacheCounter()
         }
     }
 }

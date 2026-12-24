@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import SQLite3
 
 public struct AttachmentManifestEntry: Codable, Equatable, Hashable, Sendable {
@@ -83,20 +84,15 @@ extension DatabaseManager {
         userVersion >= 1400 ? canonicalTableNames : canonicalBaseTableNames
     }
 
-    private struct AttachmentHashCacheKey: Hashable {
+    private struct AttachmentHashCacheKey: Hashable, Sendable {
         let path: String
         let mtimeSec: Int
         let mtimeNsec: Int
         let sizeBytes: Int64
     }
 
-    private final class AttachmentHashCacheBox: @unchecked Sendable {
-        let lock = UnfairLock()
-        var entries: [AttachmentHashCacheKey: String] = [:]
-        static let maxEntries = 4096
-    }
-
-    private static let attachmentHashCache = AttachmentHashCacheBox()
+    private static let attachmentHashCacheMaxEntries = 4096
+    private static let attachmentHashCache = OSAllocatedUnfairLock<[AttachmentHashCacheKey: String]>(initialState: [:])
 
     public static func attachmentsManifestPath(forBackup backupPath: String) -> String {
         backupPath + ".attachments_manifest.json"
@@ -402,16 +398,16 @@ extension DatabaseManager {
                 sizeBytes: sizeBytes
             )
             : nil
-        if let key, let cached = attachmentHashCache.lock.withLock({ attachmentHashCache.entries[key] }) {
+        if let key, let cached = attachmentHashCache.withLock({ $0[key] }) {
             return cached
         }
         let computed = sha256Hex(ofFileAt: url)
         if let key, !computed.isEmpty {
-            attachmentHashCache.lock.withLock {
-                if attachmentHashCache.entries.count >= AttachmentHashCacheBox.maxEntries {
-                    attachmentHashCache.entries.removeAll(keepingCapacity: true)
+            attachmentHashCache.withLock { entries in
+                if entries.count >= attachmentHashCacheMaxEntries {
+                    entries.removeAll(keepingCapacity: true)
                 }
-                attachmentHashCache.entries[key] = computed
+                entries[key] = computed
             }
         }
         return computed

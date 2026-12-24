@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import SQLite3
 
 public enum DatabaseError: Error, LocalizedError, Sendable {
@@ -584,7 +585,7 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    internal struct DomainSlots<T> {
+    internal struct DomainSlots<T: Sendable>: Sendable {
         var storage: (T, T, T, T, T, T, T, T, T, T)
 
         init(repeating v: T) { storage = (v, v, v, v, v, v, v, v, v, v) }
@@ -620,7 +621,7 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    internal struct DomainEpochs: Equatable {
+    internal struct DomainEpochs: Equatable, Sendable {
         private var slots = DomainSlots<UInt64>(repeating: 1)
         @inline(__always) static func == (lhs: Self, rhs: Self) -> Bool { lhs.slots.elementsEqual(rhs.slots, for: .all) }
         @inline(__always) mutating func bump(_ domains: CacheDomain) { slots.mutate(domains) { $0 &+= 1 } }
@@ -807,7 +808,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     internal static let readPoolCapacity = 4
     internal let readSemaphore = DispatchSemaphore(value: DatabaseManager.readPoolCapacity)
-    internal let readPoolLock = UnfairLock()
+    internal let readPoolLock = OSAllocatedUnfairLock<Void>()
     internal var idleReadConnections: [SQLiteConnection] = []
 
     internal struct ExternalFileStamp: Equatable {
@@ -824,7 +825,7 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var cachedFileStamp: ExternalFileStamp?
     internal var lastObservedDataVersion: Int64? = nil
 
-    internal let cacheLock = UnfairLock()
+    internal let cacheLock = OSAllocatedUnfairLock<Void>()
     internal var externalChangeEpoch: Int64 = 0
     internal var readCache = ReadCache()
     internal var mutationEpoch: UInt64 = 1
@@ -835,21 +836,24 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var inFlightObservabilityWrites: Int = 0
     internal var lastAllStudyClipCountHint: Int = 256
 
-    private let runtimeMetricsLock = UnfairLock()
-    private var busyRetryCountValue: Int64 = 0
-    private var slowQueryCountValue: Int64 = 0
-    private var maxQueryMsValue: Double = 0
-    private var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
-    private var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+    private struct RuntimeMetricsState {
+        var busyRetryCountValue: Int64 = 0
+        var slowQueryCountValue: Int64 = 0
+        var maxQueryMsValue: Double = 0
+        var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
+        var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+    }
+
+    private let runtimeMetricsLock = OSAllocatedUnfairLock<RuntimeMetricsState>(initialState: RuntimeMetricsState())
 
     public var onSlowQuery: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)? {
-        get { runtimeMetricsLock.withLock { slowQueryCallback } }
-        set { runtimeMetricsLock.withLock { slowQueryCallback = newValue } }
+        get { runtimeMetricsLock.withLock { $0.slowQueryCallback } }
+        set { runtimeMetricsLock.withLock { $0.slowQueryCallback = newValue } }
     }
 
     public var onBusyRetry: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)? {
-        get { runtimeMetricsLock.withLock { busyRetryCallback } }
-        set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
+        get { runtimeMetricsLock.withLock { $0.busyRetryCallback } }
+        set { runtimeMetricsLock.withLock { $0.busyRetryCallback = newValue } }
     }
 
     internal static let currentSchemaVersionString = "14.0"
@@ -876,11 +880,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public var currentMutationEpoch: UInt64 { cacheLock.withLock { mutationEpoch } }
 
     public func runtimeMetrics() -> DatabaseRuntimeMetrics {
-        runtimeMetricsLock.withLock {
+        runtimeMetricsLock.withLock { state in
             DatabaseRuntimeMetrics(
-                busy_retry_count: busyRetryCountValue,
-                slow_query_count: slowQueryCountValue,
-                max_query_ms: (maxQueryMsValue * 1000.0).rounded() / 1000.0
+                busy_retry_count: state.busyRetryCountValue,
+                slow_query_count: state.slowQueryCountValue,
+                max_query_ms: (state.maxQueryMsValue * 1000.0).rounded() / 1000.0
             )
         }
     }
@@ -900,9 +904,9 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     internal func recordBusyRetry(rc: Int32, attempt: Int, context: String) {
-        let cb: (@Sendable (Int32, Int, String) -> Void)? = runtimeMetricsLock.withLock {
-            busyRetryCountValue += 1
-            return busyRetryCallback
+        let cb: (@Sendable (Int32, Int, String) -> Void)? = runtimeMetricsLock.withLock { state in
+            state.busyRetryCountValue += 1
+            return state.busyRetryCallback
         }
         ObsLog.database.warning(
             "SQLite busy/locked retry #\(attempt) (rc=\(rc)) on \(Self.abbreviatedSQL(context), privacy: .public)"
@@ -911,10 +915,10 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     internal func recordSlowQuery(elapsedMs: Double, sql: String) {
-        let cb: (@Sendable (Double, String) -> Void)? = runtimeMetricsLock.withLock {
-            slowQueryCountValue += 1
-            if elapsedMs > maxQueryMsValue { maxQueryMsValue = elapsedMs }
-            return slowQueryCallback
+        let cb: (@Sendable (Double, String) -> Void)? = runtimeMetricsLock.withLock { state in
+            state.slowQueryCountValue += 1
+            if elapsedMs > state.maxQueryMsValue { state.maxQueryMsValue = elapsedMs }
+            return state.slowQueryCallback
         }
         ObsLog.database.warning(
             "Slow SQLite query (\(String(format: "%.1f", elapsedMs), privacy: .public)ms): \(Self.abbreviatedSQL(sql), privacy: .public)"
