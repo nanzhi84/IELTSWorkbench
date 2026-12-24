@@ -144,7 +144,7 @@ if mode == "wait" || mode == "hide" || mode == "unhide" {
         exit(1)
     }
     let startNs = DispatchTime.now().uptimeNanoseconds
-    let ok = (mode == "hide") ? app.hide() : (app.unhide() || app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]))
+    let ok = (mode == "hide") ? app.hide() : (app.unhide() || app.activate(options: [.activateAllWindows]))
     let deadline = startNs + 5_000_000_000
     while DispatchTime.now().uptimeNanoseconds < deadline {
         let visible = findMainWindow(pid: targetPID) != nil
@@ -166,7 +166,7 @@ guard args.count > pidArgIndex, let targetPID = Int32(args[pidArgIndex]) else {
     exit(2)
 }
 if args.contains("--activate"), let app = NSRunningApplication(processIdentifier: targetPID) {
-    app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    app.activate(options: [.activateAllWindows])
 }
 
 let hasAccess = CGPreflightScreenCaptureAccess()
