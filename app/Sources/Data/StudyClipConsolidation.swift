@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum StudyClipSourceOrganizer {
     public static let unclassifiedDisplayName = "未归类来源"
@@ -331,6 +332,43 @@ public struct RecallTransitionResult: Codable, Hashable, Sendable {
     }
 }
 
+public struct StudyClipConsolidationSummary: Codable, Hashable, Sendable {
+    public let totalCount: Int
+    public let readyDueCount: Int
+    public let coolingDownCount: Int
+    public let earliestNextReadyDays: Int?
+
+    public var hasConsolidatable: Bool { readyDueCount > 0 || coolingDownCount > 0 }
+
+    public static let empty = StudyClipConsolidationSummary(
+        totalCount: 0, readyDueCount: 0, coolingDownCount: 0, earliestNextReadyDays: nil
+    )
+
+    public init(
+        totalCount: Int, readyDueCount: Int, coolingDownCount: Int, earliestNextReadyDays: Int?
+    ) {
+        self.totalCount = totalCount
+        self.readyDueCount = readyDueCount
+        self.coolingDownCount = coolingDownCount
+        self.earliestNextReadyDays = earliestNextReadyDays
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case totalCount = "total_count"
+        case readyDueCount = "ready_due_count"
+        case coolingDownCount = "cooling_down_count"
+        case earliestNextReadyDays = "earliest_next_ready_days"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(totalCount, forKey: .totalCount)
+        try c.encode(readyDueCount, forKey: .readyDueCount)
+        try c.encode(coolingDownCount, forKey: .coolingDownCount)
+        try c.encOrNil(earliestNextReadyDays, forKey: .earliestNextReadyDays)
+    }
+}
+
 public struct StudyClipLoopProjection: Sendable {
     public let isMastered: Bool
     public let recallStreak: Int
@@ -369,16 +407,16 @@ public enum StudyClipConsolidationEngine {
     private static let punctuationAndSymbolTrimSet = CharacterSet.punctuationCharacters.union(.symbols)
     private static let typedAnswerEdgeTrimSet = CharacterSet(charactersIn: ".,;:!?\"'()[]")
     private static let maxDiffChars = 160
-    private static let isoFormatterLock = UnfairLock()
-    private static let iso8601WithFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private static let iso8601Basic: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
+    private struct ISOFormatters {
+        let withFractional: ISO8601DateFormatter
+        let basic: ISO8601DateFormatter
+    }
+    private static let isoFormatters: OSAllocatedUnfairLock<ISOFormatters> = {
+        let withFractional = ISO8601DateFormatter()
+        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return OSAllocatedUnfairLock(uncheckedState: ISOFormatters(withFractional: withFractional, basic: basic))
     }()
 
     private static func analyzeShape(for clip: StudyClip) -> (
@@ -958,7 +996,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     private static func parseISO8601Date(_ trimmed: String) -> Date? {
-        isoFormatterLock.withLock { iso8601WithFractional.date(from: trimmed) ?? iso8601Basic.date(from: trimmed) }
+        isoFormatters.withLockUnchecked { $0.withFractional.date(from: trimmed) ?? $0.basic.date(from: trimmed) }
     }
 
     private static func gregorianCivilDay(for date: Date, calendar: Calendar) -> Int? {
@@ -1081,6 +1119,74 @@ public enum StudyClipConsolidationEngine {
             unmasteredCount: unmastered,
             masteredCount: mastered,
             totalCount: clips.count
+        )
+    }
+
+    @inline(__always)
+    private static func accumulateConsolidationSummary(
+        isMastered: Bool, recallStreak: Int, lastRecalledAt: String?, masteredAt: String?, updatedAt: String,
+        clock: DayClock, readyDue: inout Int, coolingDown: inout Int, earliest: inout Int?
+    ) {
+        if isMastered {
+            if let el = clock.daysSinceVerification(
+                lastRecalledAt: lastRecalledAt, masteredAt: masteredAt, updatedAt: updatedAt
+            ), el >= longTermSpotCheckDays {
+                readyDue += 1
+            }
+        } else if recallStreak <= 0 {
+            readyDue += 1
+        } else {
+            let rem = clock.remainingCooldownDays(
+                recallStreak: recallStreak, lastRecalledAt: lastRecalledAt, updatedAt: updatedAt
+            )
+            if rem == 0 {
+                readyDue += 1
+            } else {
+                coolingDown += 1
+                earliest = earliest.map { min($0, rem) } ?? rem
+            }
+        }
+    }
+
+    public static func computeConsolidationSummary(
+        from clips: [StudyClip], now: Date = Date(), calendar: Calendar = .current
+    ) -> StudyClipConsolidationSummary {
+        guard !clips.isEmpty else { return .empty }
+        let clock = DayClock(now: now, calendar: calendar)
+        var readyDue = 0
+        var coolingDown = 0
+        var earliest: Int?
+        for clip in clips {
+            accumulateConsolidationSummary(
+                isMastered: clip.isMastered, recallStreak: clip.recallStreak,
+                lastRecalledAt: clip.lastRecalledAt, masteredAt: clip.masteredAt, updatedAt: clip.updatedAt,
+                clock: clock, readyDue: &readyDue, coolingDown: &coolingDown, earliest: &earliest
+            )
+        }
+        return StudyClipConsolidationSummary(
+            totalCount: clips.count, readyDueCount: readyDue,
+            coolingDownCount: coolingDown, earliestNextReadyDays: earliest
+        )
+    }
+
+    public static func computeConsolidationSummary(
+        from clips: [StudyClipLoopProjection], now: Date = Date(), calendar: Calendar = .current
+    ) -> StudyClipConsolidationSummary {
+        guard !clips.isEmpty else { return .empty }
+        let clock = DayClock(now: now, calendar: calendar)
+        var readyDue = 0
+        var coolingDown = 0
+        var earliest: Int?
+        for clip in clips {
+            accumulateConsolidationSummary(
+                isMastered: clip.isMastered, recallStreak: clip.recallStreak,
+                lastRecalledAt: clip.lastRecalledAt, masteredAt: clip.masteredAt, updatedAt: clip.updatedAt,
+                clock: clock, readyDue: &readyDue, coolingDown: &coolingDown, earliest: &earliest
+            )
+        }
+        return StudyClipConsolidationSummary(
+            totalCount: clips.count, readyDueCount: readyDue,
+            coolingDownCount: coolingDown, earliestNextReadyDays: earliest
         )
     }
 

@@ -1,3 +1,4 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 import SQLite3
@@ -395,6 +396,160 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNil(store.existingFileURL(forRelativePath: orphanRel), "Stale unreferenced orphan must be pruned")
     }
 
+    func testAttachmentStorePayloadReuseStreamedCommitAndErrorCleanup() throws {
+        let fm = FileManager.default
+        let dbURL = tempDir.appendingPathComponent("attachments_commit_helpers.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+
+        // 1. Payload save + fast-path reuse keeps the same inode, records remote URL, and bumps mutation epoch.
+        let imagePayload = Data("synthetic-chart-image-bytes-for-reuse-test".utf8)
+        let epochBeforeFirstSave = AttachmentStore.currentMutationEpoch
+        let firstRel = try store.saveAttachment(data: imagePayload, kind: .image, preferredExtension: " .PNG ")
+        XCTAssertTrue(firstRel.hasPrefix("attachments/images/"))
+        XCTAssertTrue(firstRel.hasSuffix(".png"))
+        XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeFirstSave)
+
+        let storedImageURL = try XCTUnwrap(store.existingFileURL(forRelativePath: firstRel))
+        let initialInode = (try fm.attributesOfItem(atPath: storedImageURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertNotNil(initialInode)
+
+        let reuseRemoteURL = "https://chuguo-cos.koocdn.com/ielts/reused_chart.png"
+        let epochBeforeReuse = AttachmentStore.currentMutationEpoch
+        let reusedRel = try store.saveAndRecordCachedMedia(
+            data: imagePayload,
+            kind: .image,
+            preferredExtension: "png",
+            remoteURL: reuseRemoteURL
+        )
+        XCTAssertEqual(reusedRel, firstRel)
+        XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeReuse)
+        let reusedInode = (try fm.attributesOfItem(atPath: storedImageURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(reusedInode, initialInode, "Fast-path payload reuse must keep the existing file in place")
+        XCTAssertEqual(store.cachedRelativePath(forRemoteURL: reuseRemoteURL), firstRel)
+
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let leftoverImageTemps = try fm.contentsOfDirectory(at: imagesDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".tmp") }
+        XCTAssertTrue(leftoverImageTemps.isEmpty, "Payload reuse must not leave temporary files behind")
+
+        // 2. Streamed atomic commit with explicit timestamp and matching-size reuse on subsequent commit.
+        let audioPayload = Data("streamed-audio-bytes-for-atomic-commit".utf8)
+        let audioDigest = SHA256.hash(data: audioPayload)
+        let t1 = Date(timeIntervalSince1970: 1_710_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_710_010_000)
+        let remote1 = "https://chuguo-cos.koocdn.com/ielts/stream_commit_1.mp3"
+        let remote2 = "https://chuguo-cos.koocdn.com/ielts/stream_commit_2.mp3"
+
+        let streamTmp1 = try store.prepareStreamingTempFileURL(prefix: "commit1")
+        try audioPayload.write(to: streamTmp1)
+        let streamedRel1 = try store.commitStreamedCachedMedia(
+            tempFileURL: streamTmp1,
+            sha256Digest: audioDigest,
+            byteCount: Int64(audioPayload.count),
+            kind: .audio,
+            preferredExtension: "MP3",
+            remoteURL: remote1,
+            now: t1
+        )
+        XCTAssertFalse(fm.fileExists(atPath: streamTmp1.path))
+        let storedAudioURL = try XCTUnwrap(store.existingFileURL(forRelativePath: streamedRel1))
+        let audioInode1 = (try fm.attributesOfItem(atPath: storedAudioURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: remote1), t1)
+
+        let streamTmp2 = try store.prepareStreamingTempFileURL(prefix: "commit2")
+        try audioPayload.write(to: streamTmp2)
+        let streamedRel2 = try store.commitStreamedCachedMedia(
+            tempFileURL: streamTmp2,
+            sha256Digest: audioDigest,
+            byteCount: Int64(audioPayload.count),
+            kind: .audio,
+            preferredExtension: "mp3",
+            remoteURL: remote2,
+            now: t2
+        )
+        XCTAssertEqual(streamedRel2, streamedRel1)
+        XCTAssertFalse(fm.fileExists(atPath: streamTmp2.path), "Duplicate streamed temp file must be removed on reuse")
+        let audioInode2 = (try fm.attributesOfItem(atPath: storedAudioURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(audioInode2, audioInode1, "Matching-size streamed commit must reuse existing target file")
+        XCTAssertEqual(store.cachedRelativePath(forRemoteURL: remote2, now: t2), streamedRel1)
+        XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: remote2), t2)
+
+        // 3. Directory creation failure cleans up streamed temp file and wraps in writeFailed.
+        let dirFailBase = tempDir.appendingPathComponent("dir_fail_case", isDirectory: true)
+        let dirFailStore = AttachmentStore(databasePath: dirFailBase.appendingPathComponent("test.db").path)
+        try fm.createDirectory(at: dirFailStore.attachmentsDirectoryURL, withIntermediateDirectories: true)
+        let blockedAudioDir = dirFailStore.attachmentsDirectoryURL.appendingPathComponent("audio", isDirectory: false)
+        try Data("blocker".utf8).write(to: blockedAudioDir)
+
+        let dirFailTmp = try dirFailStore.prepareStreamingTempFileURL(prefix: "dirfail")
+        try audioPayload.write(to: dirFailTmp)
+        XCTAssertTrue(fm.fileExists(atPath: dirFailTmp.path))
+        do {
+            _ = try dirFailStore.commitStreamedCachedMedia(
+                tempFileURL: dirFailTmp,
+                sha256Digest: audioDigest,
+                byteCount: Int64(audioPayload.count),
+                kind: .audio,
+                preferredExtension: "mp3",
+                now: t1
+            )
+            XCTFail("Expected writeFailed when target directory creation is blocked")
+        } catch AttachmentStoreError.writeFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.writeFailed, got \(error)")
+        }
+        XCTAssertFalse(fm.fileExists(atPath: dirFailTmp.path), "Streamed temp file must be removed when directory creation fails")
+
+        do {
+            _ = try dirFailStore.saveAttachment(data: audioPayload, kind: .audio, preferredExtension: "mp3")
+            XCTFail("Expected writeFailed when persistPayload directory creation is blocked")
+        } catch AttachmentStoreError.writeFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.writeFailed, got \(error)")
+        }
+
+        // 4. Locked commit failure cleans up temp files and preserves AttachmentStoreError.lockFailed.
+        let lockFailBase = tempDir.appendingPathComponent("lock_fail_case", isDirectory: true)
+        let lockFailStore = AttachmentStore(databasePath: lockFailBase.appendingPathComponent("test.db").path)
+        try fm.createDirectory(at: lockFailStore.attachmentsDirectoryURL, withIntermediateDirectories: true)
+        let lockBlockerDir = lockFailStore.attachmentsDirectoryURL.appendingPathComponent(".media_url_index.lock", isDirectory: true)
+        try fm.createDirectory(at: lockBlockerDir, withIntermediateDirectories: true)
+
+        let lockFailStreamTmp = try lockFailStore.prepareStreamingTempFileURL(prefix: "lockfail")
+        try audioPayload.write(to: lockFailStreamTmp)
+        do {
+            _ = try lockFailStore.commitStreamedCachedMedia(
+                tempFileURL: lockFailStreamTmp,
+                sha256Digest: audioDigest,
+                byteCount: Int64(audioPayload.count),
+                kind: .audio,
+                preferredExtension: "mp3",
+                now: t1
+            )
+            XCTFail("Expected lockFailed when media index lock path is a directory")
+        } catch AttachmentStoreError.lockFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.lockFailed, got \(error)")
+        }
+        XCTAssertFalse(fm.fileExists(atPath: lockFailStreamTmp.path), "Streamed temp file must be cleaned up on commit failure")
+
+        do {
+            _ = try lockFailStore.saveAttachment(data: audioPayload, kind: .audio, preferredExtension: "mp3")
+            XCTFail("Expected lockFailed when persistPayload cannot acquire media index lock")
+        } catch AttachmentStoreError.lockFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.lockFailed, got \(error)")
+        }
+        let lockFailAudioDir = lockFailStore.attachmentsDirectoryURL.appendingPathComponent("audio", isDirectory: true)
+        let leftoverLockFailTemps = try fm.contentsOfDirectory(at: lockFailAudioDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".tmp") }
+        XCTAssertTrue(leftoverLockFailTemps.isEmpty, "Staged payload temp file must be cleaned up on commit failure")
+    }
+
     func testKoolearnMediaDownloaderPriorityPromotionAndAuthRefreshBeforeCooldown() async {
         let promo = await KoolearnMediaDownloader.verifySingleFlightPriorityPromotion()
         XCTAssertTrue(promo.promotedBeforeBlockerFinished, "userSave joining proactivePrefetch must promote immediately")
@@ -444,6 +599,283 @@ final class SystemHardeningTests: XCTestCase {
         let longEssay = String(repeating: "session=keep user=alice ", count: 50)
         XCTAssertGreaterThan(longEssay.count, 512)
         XCTAssertEqual(ObsSanitizer.capLearningContent(longEssay), longEssay, "Learning content >512 chars must not be truncated or redacted")
+    }
+
+    func testObsSanitizerDefaultRedactsUnmatchedKeysAndRelativeURLQueries() {
+        let meta: [String: String] = [
+            "endpoint": "https://example.invalid/api?token=DUMMY_MARKER_TOKEN&id=4220",
+            "relative_endpoint": "/api/submit?xdf_sid=DUMMY_MARKER_SID&id=4220&tab=passage2#access_token=DUMMY_FRAG&section=1",
+            "note": "Bearer DUMMY_MARKER_BEARER",
+            "label": "user@example.invalid",
+            "field_key": "contact 13812345678 q_14_blank",
+            "passage_key": "read:4220",
+            "question_code": "W_8801",
+            "biz_status": "ERR_NET",
+        ]
+        let sanitized = ObsSanitizer.sanitizeMetaDictionary(meta) ?? [:]
+
+        let endpoint = sanitized["endpoint"] ?? ""
+        XCTAssertFalse(endpoint.contains("DUMMY_MARKER_TOKEN"), "Absolute URL query secret in endpoint must be redacted")
+        XCTAssertTrue(endpoint.contains("token=REDACTED"))
+        XCTAssertTrue(endpoint.contains("id=4220"), "Non-secret query parameter must be preserved")
+
+        let relEndpoint = sanitized["relative_endpoint"] ?? ""
+        XCTAssertFalse(relEndpoint.contains("DUMMY_MARKER_SID"), "Relative URL query secret must be redacted")
+        XCTAssertFalse(relEndpoint.contains("DUMMY_FRAG"), "Relative URL fragment secret must be redacted")
+        XCTAssertTrue(relEndpoint.contains("xdf_sid=REDACTED"))
+        XCTAssertTrue(relEndpoint.contains("id=4220"), "Non-secret relative query param id must be preserved")
+        XCTAssertTrue(relEndpoint.contains("tab=passage2"), "Non-secret relative query param tab must be preserved")
+        XCTAssertTrue(relEndpoint.contains("section=1"), "Non-secret fragment param must be preserved")
+
+        XCTAssertEqual(sanitized["note"], "Bearer REDACTED")
+        XCTAssertEqual(sanitized["label"], "[REDACTED_EMAIL]")
+        XCTAssertEqual(sanitized["field_key"], "contact [REDACTED_PHONE] q_14_blank")
+
+        // Benign unmatched domain keys must remain intact.
+        XCTAssertEqual(sanitized["passage_key"], "read:4220")
+        XCTAssertEqual(sanitized["question_code"], "W_8801")
+        XCTAssertEqual(sanitized["biz_status"], "ERR_NET")
+    }
+
+    func testObsSanitizerMetaJSONAndRecorderDraftOverloadsRedactSecrets() async throws {
+        // 1. Direct sanitizeMetaJSON verification (nested objects, arrays, sensitive keys, empty objects, idempotency).
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON(nil))
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON(""))
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON("{}"))
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON("  {   }  "))
+
+        let rawNestedJSON = """
+        {
+            "endpoint": "/api/submit?token=DUMMY_MARKER_TOKEN&id=4220",
+            "note": "Bearer DUMMY_MARKER_BEARER",
+            "label": "user@example.invalid",
+            "auth_token": "DUMMY_SECRET_KEY_VALUE",
+            "nested": {
+                "field_key": "phone 13812345678",
+                "items": ["https://example.invalid/x?secret=DUMMY_ARR_SECRET&keep=1", "ok"]
+            },
+            "passage_key": "read:4220",
+            "count": 3
+        }
+        """
+        let cleanJSON = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(rawNestedJSON))
+        for secret in ["DUMMY_MARKER_TOKEN", "DUMMY_MARKER_BEARER", "user@example.invalid", "DUMMY_SECRET_KEY_VALUE", "13812345678", "DUMMY_ARR_SECRET"] {
+            XCTAssertFalse(cleanJSON.contains(secret), "Secret \(secret) must not appear in sanitized metaJSON: \(cleanJSON)")
+        }
+        XCTAssertTrue(cleanJSON.contains("id=4220"))
+        XCTAssertTrue(cleanJSON.contains("keep=1"))
+        XCTAssertTrue(cleanJSON.contains("read:4220"))
+        XCTAssertEqual(ObsSanitizer.sanitizeMetaJSON(cleanJSON), cleanJSON, "sanitizeMetaJSON must be idempotent")
+
+        // 2. End-to-end verification across ObservabilityRecorder draft overloads persisted to SQLite.
+        let dbURL = tempDir.appendingPathComponent("obs_raw_meta_json_sanitize.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-raw-meta-json"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let rawDraftMeta = #"{"endpoint":"https://example.invalid/api?token=DUMMY_MARKER_TOKEN&id=4220","note":"Bearer DUMMY_MARKER_BEARER","label":"user@example.invalid","field_key":"13812345678","passage_key":"read:4220"}"#
+        let longEssay = "Academic essay discussing privacy and emails like student@example.com. "
+            + String(repeating: "Furthermore, clean energy policy matters. ", count: 16)
+        XCTAssertGreaterThan(longEssay.count, 512)
+
+        recorder.recordUIEvent(ObsUIEventDraft(
+            sessionId: sessionId,
+            rawEventType: ObsUIEventType.webSubmit.rawValue,
+            entityType: "koolearn_reading",
+            entityId: "4220",
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordInputEvent(ObsInputEventDraft(
+            sessionId: sessionId,
+            source: "koolearn_web",
+            surface: "koolearn.writing",
+            fieldName: "web_draft_snapshot",
+            action: "draft_snapshot",
+            entityType: "koolearn_writing",
+            entityId: "8801",
+            contentText: longEssay,
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordAudioEvent(ObsAudioEventDraft(
+            sessionId: sessionId,
+            playSessionId: "ps-raw-1",
+            action: .play,
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            sessionId: sessionId,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220&token=DUMMY_CAPTURE_TOKEN",
+            pageKind: "reading_result",
+            outcome: .saved,
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordPerfSample(ObsPerfSampleDraft(
+            sessionId: sessionId,
+            sampleKind: .trace,
+            metricName: ObsPerfMetricName.spanDurationMs,
+            value: 14.5,
+            unit: "ms",
+            metaJSON: rawDraftMeta
+        ))
+
+        _ = await recorder.flushNow()
+
+        func assertRedactedMetaJSON(_ metaJSON: String?, label: String) {
+            let meta = metaJSON ?? ""
+            XCTAssertFalse(meta.isEmpty, "\(label) meta_json must be non-empty")
+            for secret in ["DUMMY_MARKER_TOKEN", "DUMMY_MARKER_BEARER", "user@example.invalid", "13812345678"] {
+                XCTAssertFalse(meta.contains(secret), "\(label) leaked \(secret): \(meta)")
+            }
+            XCTAssertTrue(meta.contains("token=REDACTED"), "\(label) expected redacted URL token: \(meta)")
+            XCTAssertTrue(meta.contains("id=4220"), "\(label) expected preserved non-secret query param: \(meta)")
+            XCTAssertTrue(meta.contains("Bearer REDACTED"), "\(label) expected redacted Bearer token: \(meta)")
+            XCTAssertTrue(meta.contains("[REDACTED_EMAIL]"), "\(label) expected redacted email: \(meta)")
+            XCTAssertTrue(meta.contains("[REDACTED_PHONE]"), "\(label) expected redacted phone: \(meta)")
+            XCTAssertTrue(meta.contains("read:4220"), "\(label) expected preserved benign domain key: \(meta)")
+        }
+
+        let uiRows = try db.fetchObservabilityEvents(sessionID: sessionId)
+        XCTAssertEqual(uiRows.count, 1)
+        assertRedactedMetaJSON(uiRows[0].meta_json, label: "obs_ui_events")
+
+        let inputRows = try db.fetchObservabilityInputEvents(sessionID: sessionId)
+        XCTAssertEqual(inputRows.count, 1)
+        assertRedactedMetaJSON(inputRows[0].meta_json, label: "obs_input_events")
+        XCTAssertEqual(inputRows[0].content_text, longEssay, "Learning contentText >512 chars must remain untouched")
+
+        let audioRows = try db.fetchObservabilityAudioEvents(sessionID: sessionId)
+        XCTAssertEqual(audioRows.count, 1)
+        assertRedactedMetaJSON(audioRows[0].meta_json, label: "obs_audio_events")
+
+        let captureRows = try db.fetchObservabilityRuns(sessionID: sessionId)
+        XCTAssertEqual(captureRows.count, 1)
+        XCTAssertFalse(captureRows[0].source_url.contains("DUMMY_CAPTURE_TOKEN"))
+        assertRedactedMetaJSON(captureRows[0].meta_json, label: "obs_capture_runs")
+
+        // Query obs_perf_samples meta_json directly via SQLite3.
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let perfSQL = "SELECT meta_json FROM obs_perf_samples WHERE session_id = ?;"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, perfSQL, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+        var perfMetas: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let ptr = sqlite3_column_text(stmt, 0) {
+                perfMetas.append(String(cString: ptr))
+            }
+        }
+        XCTAssertEqual(perfMetas.count, 1)
+        assertRedactedMetaJSON(perfMetas.first, label: "obs_perf_samples")
+    }
+
+    func testObsSanitizerPreservesMetricKitCallStackTreeUpTo8KBWhileRedactingSecretsAndFastPathParity() async throws {
+        // 1. MetricKit ~6KB call_stack_tree must NOT be truncated to 512 chars, while embedded secrets are still redacted.
+        let frameBlock = String(repeating: "frame#IELTSWorkbench+0x1a2b ", count: 200) // ~5600 chars
+        let stackWithSecret = "\(frameBlock)url=https://example.invalid/crash?token=DUMMY_STACK_TOK&id=7 contact=dev@example.invalid"
+        XCTAssertGreaterThan(stackWithSecret.count, 5000)
+        XCTAssertLessThan(stackWithSecret.count, 8192)
+
+        let sanitizedDict = ObsSanitizer.sanitizeMetaDictionary([
+            "source": "metrickit",
+            "diagnostic_kind": "crash",
+            "call_stack_tree": stackWithSecret,
+        ]) ?? [:]
+        let cleanStackFromDict = try XCTUnwrap(sanitizedDict["call_stack_tree"])
+        XCTAssertGreaterThan(cleanStackFromDict.count, 5000, "call_stack_tree must not be truncated to 512 chars in sanitizeMetaDictionary")
+        XCTAssertFalse(cleanStackFromDict.contains("DUMMY_STACK_TOK"))
+        XCTAssertFalse(cleanStackFromDict.contains("dev@example.invalid"))
+        XCTAssertTrue(cleanStackFromDict.contains("token=REDACTED"))
+        XCTAssertTrue(cleanStackFromDict.contains("[REDACTED_EMAIL]"))
+
+        let encodedMetaJSON = try XCTUnwrap(ObsCompactJSON.encodeDictionary([
+            "source": "metrickit",
+            "diagnostic_kind": "hang",
+            "call_stack_tree": stackWithSecret,
+        ]))
+        let sanitizedMetaJSON = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(encodedMetaJSON))
+        let parsedSanitized = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(sanitizedMetaJSON.utf8)) as? [String: Any]
+        )
+        let cleanStackFromJSON = try XCTUnwrap(parsedSanitized["call_stack_tree"] as? String)
+        XCTAssertGreaterThan(cleanStackFromJSON.count, 5000, "call_stack_tree must not be truncated to 512 chars in sanitizeMetaJSON")
+        XCTAssertFalse(cleanStackFromJSON.contains("DUMMY_STACK_TOK"))
+        XCTAssertFalse(cleanStackFromJSON.contains("dev@example.invalid"))
+        XCTAssertTrue(cleanStackFromJSON.contains("token=REDACTED"))
+        XCTAssertTrue(cleanStackFromJSON.contains("[REDACTED_EMAIL]"))
+
+        // 2. Oversized call_stack_tree (>8192 chars) is bounded at 8192 chars.
+        let oversizedStack = String(repeating: "x", count: 9500)
+        let boundedDict = ObsSanitizer.sanitizeMetaDictionary(["call_stack_tree": oversizedStack]) ?? [:]
+        XCTAssertEqual(boundedDict["call_stack_tree"]?.count, 8192)
+
+        // 3. Clean compact JSON fast-path preserves exact JSON, while Unicode-escaped secrets still trigger slow-path redaction.
+        let cleanCompact = #"{"from":"dashboard","passage_key":"read:4220","to":"review","trace_id":"tr_fast_1"}"#
+        XCTAssertEqual(ObsSanitizer.sanitizeMetaJSON(cleanCompact), cleanCompact)
+        let escapedEmailJSON = #"{"label":"user\u0040example.invalid","ok":"yes"}"#
+        let redactedEscaped = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(escapedEmailJSON))
+        XCTAssertFalse(redactedEscaped.contains("example.invalid"))
+        XCTAssertTrue(redactedEscaped.contains("[REDACTED_EMAIL]"))
+
+        // 4. End-to-end: MetricKit recordPerfSamples + direct insertObservabilityBatch(alreadyNormalized: false) preserve call_stack_tree & redact secrets.
+        let dbURL = tempDir.appendingPathComponent("obs_call_stack_and_batch.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-metrickit-stack", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        recorder.recordPerfSamples([
+            ObsPerfSampleDraft(
+                sessionId: "sess-metrickit-stack",
+                sampleKind: .stability,
+                metricName: "metrickit_crash_diagnostic",
+                value: 1,
+                unit: "count",
+                metaJSON: encodedMetaJSON
+            ),
+        ])
+        _ = await recorder.flushNow()
+
+        let directWritten = try db.insertObservabilityBatch(ObsBatch(
+            perfSamples: [
+                ObsPerfSampleDraft(
+                    sessionId: "sess-metrickit-direct",
+                    ts: "2026-12-24T00:00:00.000Z",
+                    sampleKind: .fluidity,
+                    metricName: ObsPerfMetricName.hangMs,
+                    value: 420.0,
+                    unit: "ms",
+                    metaJSON: encodedMetaJSON
+                ),
+            ]
+        ))
+        XCTAssertEqual(directWritten, 1)
+
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let sql = "SELECT session_id, meta_json FROM obs_perf_samples ORDER BY session_id ASC;"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        var rows: [(String, String)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let sPtr = sqlite3_column_text(stmt, 0), let mPtr = sqlite3_column_text(stmt, 1) {
+                rows.append((String(cString: sPtr), String(cString: mPtr)))
+            }
+        }
+        XCTAssertEqual(rows.count, 2)
+        for (sid, meta) in rows {
+            XCTAssertGreaterThan(meta.count, 5000, "Persisted call_stack_tree for \(sid) must not be truncated to 512 chars")
+            XCTAssertFalse(meta.contains("DUMMY_STACK_TOK"), "Persisted \(sid) leaked stack token")
+            XCTAssertFalse(meta.contains("dev@example.invalid"), "Persisted \(sid) leaked stack email")
+            XCTAssertTrue(meta.contains("token=REDACTED"), "Persisted \(sid) missing REDACTED token")
+            XCTAssertTrue(meta.contains("[REDACTED_EMAIL]"), "Persisted \(sid) missing REDACTED_EMAIL")
+        }
     }
 
     func testObservabilityRecorderPerfFirstEvictionAndEagerInputFlush() async throws {
@@ -591,5 +1023,865 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(prunedOrphans, 0, "Historical speaking_audio_takes must be protected from orphan pruning")
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
+    }
+
+    func testAttachmentStoreStrictRootConfinementAndSymlinkEscapeProtection() throws {
+        defer { AttachmentStore.purgeAllMemoryCaches() }
+        let dbURL = tempDir.appendingPathComponent("confinement_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let fm = FileManager.default
+
+        let pngData = try XCTUnwrap(
+            Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8L8AAAAASUVORK5CYII=")
+        )
+        let validRel = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        let validAbsURL = try XCTUnwrap(store.existingFileURL(forRelativePath: validRel))
+        XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: validRel))
+        XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: "data/\(validRel)"))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: "data/\(validRel)"))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path))
+        XCTAssertEqual(store.fileSizeBytes(forRelativePath: validRel), Int64(pngData.count))
+        #if canImport(AppKit)
+        XCTAssertNotNil(store.loadImage(forRelativePath: validRel))
+        XCTAssertNotNil(store.cachedImage(forRelativePath: validRel))
+        #endif
+
+        // Outside files & sibling-prefix directory
+        let outsideFile = tempDir.appendingPathComponent("outside_secret.png")
+        try pngData.write(to: outsideFile)
+        let siblingDir = tempDir.appendingPathComponent("attachments_evil", isDirectory: true)
+        try fm.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        let siblingFile = siblingDir.appendingPathComponent("leak.png")
+        try pngData.write(to: siblingFile)
+
+        // Escaping symlinks inside attachmentsDirectoryURL
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let symlinkToEtcHosts = imagesDir.appendingPathComponent("escape_etc_hosts.png")
+        try fm.createSymbolicLink(atPath: symlinkToEtcHosts.path, withDestinationPath: "/etc/hosts")
+        let symlinkToParent = imagesDir.appendingPathComponent("escape_parent.png")
+        try fm.createSymbolicLink(atPath: symlinkToParent.path, withDestinationPath: outsideFile.path)
+
+        #if canImport(AppKit)
+        // Prime the static path cache with an unconfined file to verify cachedImage(forRelativePath:) still refuses it.
+        _ = AttachmentStore.loadImage(atPath: outsideFile.path)
+        #endif
+
+        let blockedPaths: [String] = [
+            "/etc/hosts",
+            outsideFile.path,
+            siblingFile.path,
+            store.attachmentsDirectoryURL.path,
+            "attachments",
+            "data/attachments",
+            "~",
+            "~/secret.png",
+            "../outside_secret.png",
+            "attachments/../../etc/hosts",
+            "data/attachments/../../etc/hosts",
+            "attachments/images/escape_etc_hosts.png",
+            "attachments/images/escape_parent.png",
+            symlinkToEtcHosts.path,
+            symlinkToParent.path,
+        ]
+
+        for blocked in blockedPaths {
+            XCTAssertNil(store.resolveAbsoluteURL(forRelativePath: blocked), "resolveAbsoluteURL must reject: \(blocked)")
+            XCTAssertNil(store.existingFileURL(forRelativePath: blocked), "existingFileURL must reject: \(blocked)")
+            XCTAssertNil(store.fileSizeBytes(forRelativePath: blocked), "fileSizeBytes must reject: \(blocked)")
+            #if canImport(AppKit)
+            XCTAssertNil(store.loadImage(forRelativePath: blocked), "loadImage must reject: \(blocked)")
+            XCTAssertNil(store.cachedImage(forRelativePath: blocked), "cachedImage must reject: \(blocked)")
+            #endif
+        }
+    }
+
+    func testWebCaptureStripsInjectedImageLocalPathsAndMediaDownloaderRejectsUnconfinedPaths() async throws {
+        let dbURL = tempDir.appendingPathComponent("web_confinement_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+
+        let payloadJSON = """
+        {
+          "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=9901",
+          "page_title": "Reading Confinement Test",
+          "skill_hint": "reading",
+          "dom": {
+            "title": "Reading Confinement Test",
+            "headings": ["Reading Confinement Test"],
+            "breadcrumbs": [],
+            "score_summary": "",
+            "text_excerpt": "",
+            "question_rows": [],
+            "transcripts": [],
+            "observed_audio_urls": []
+          },
+          "pinned_cache": [],
+          "network_cache": [
+            {
+              "url": "https://liuxue.koolearn.com/chuguoapi/ielts/direct/result",
+              "method": "GET",
+              "status": 200,
+              "timestamp": "2026-12-24T00:00:00Z",
+              "body": {
+                "paperName": "剑18 Test 1 Passage 1",
+                "questions": [
+                  {
+                    "q_num": 1,
+                    "part": 1,
+                    "question_type": "mcq",
+                    "question_text": "Which option is correct?",
+                    "user_answer": "A",
+                    "correct_answer": "A"
+                  }
+                ]
+              }
+            },
+            {
+              "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getQuestionData?id=9901",
+              "method": "GET",
+              "status": 200,
+              "timestamp": "2026-12-24T00:00:01Z",
+              "body": {
+                "code": 0,
+                "data": [
+                  {
+                    "part": 1,
+                    "title": "Passage 1",
+                    "content_blocks": [
+                      {"id": "p1", "label": "A", "text": "Sample reading passage paragraph."}
+                    ],
+                    "question_groups": [
+                      {
+                        "group_index": 1,
+                        "q_start": 1,
+                        "q_end": 1,
+                        "question_type": "mcq",
+                        "image_urls": ["https://example.com/x.png"],
+                        "image_local_paths": ["/etc/hosts"]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let payloadData = Data(payloadJSON.utf8)
+        let parsedDraft = try KoolearnCaptureParser.parse(payloadData: payloadData)
+
+        guard case .objectiveTest(let parsedObjective) = parsedDraft else {
+            XCTFail("Expected parsed objectiveTest draft, got: \(parsedDraft)")
+            return
+        }
+        let parsedGroups = parsedObjective.materials.flatMap(\.questionGroups)
+        XCTAssertFalse(parsedGroups.isEmpty, "Expected explicit question group to be parsed")
+        for group in parsedGroups {
+            XCTAssertNil(group.imageLocalPaths, "Untrusted web capture must strip image_local_paths")
+        }
+
+        let cachedOutcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(for: parsedDraft, attachmentStore: store)
+        if case .objectiveTest(let cachedObjective) = cachedOutcome.draft {
+            for group in cachedObjective.materials.flatMap(\.questionGroups) {
+                XCTAssertNil(group.imageLocalPaths, "cacheMediaIfNeeded must not persist /etc/hosts from parsed draft")
+            }
+        } else {
+            XCTFail("Expected objectiveTest draft from cacheMediaIfNeeded")
+        }
+
+        // Also verify KoolearnMediaDownloader directly drops unconfined imageLocalPaths even if constructed in-memory.
+        let tamperedDraft = CaptureDraft.objectiveTest(CapturedObjectiveTestDraft(
+            skill: .reading,
+            testName: "Tampered Test",
+            rawScore: 1,
+            bandScore: nil,
+            partBreakdown: ["1": 1],
+            items: [
+                CapturedQuestionDraft(
+                    qNum: 1, part: 1, questionType: "mcq", questionText: "Q1",
+                    userAnswer: "A", correctAnswer: "A", isCorrect: true, groupIndex: 1
+                ),
+            ],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/read/result/?id=9902",
+            materials: [
+                PracticeMaterialDraft(
+                    part: 1,
+                    title: "Passage 1",
+                    questionGroups: [
+                        QuestionGroup(
+                            groupIndex: 1, qStart: 1, qEnd: 1, questionType: "mcq",
+                            imageUrls: ["https://example.com/x.png"],
+                            imageLocalPaths: ["/etc/hosts"]
+                        ),
+                    ]
+                ),
+            ]
+        ))
+        let tamperedOutcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(for: tamperedDraft, attachmentStore: store)
+        if case .objectiveTest(let sanitizedObjective) = tamperedOutcome.draft {
+            for group in sanitizedObjective.materials.flatMap(\.questionGroups) {
+                XCTAssertNil(group.imageLocalPaths, "cacheMediaIfNeeded must drop unconfined /etc/hosts local path")
+            }
+        } else {
+            XCTFail("Expected objectiveTest draft from tampered cacheMediaIfNeeded")
+        }
+    }
+
+    func testAttachmentStoreConcurrentCachedRelativePathReadsAreRaceFree() throws {
+        let dbURL = tempDir.appendingPathComponent("concurrent_reads_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let now = Date()
+
+        var expected: [(url: String, relPath: String)] = []
+        for idx in 0..<32 {
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/concurrent_read_\(idx).mp3"
+            let relPath = try store.saveAndRecordCachedMedia(
+                data: Data("concurrent-media-payload-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3",
+                remoteURL: remoteURL
+            )
+            try store.recordCachedMedia(remoteURL: remoteURL, relativePath: relPath, now: now)
+            expected.append((url: remoteURL, relPath: relPath))
+        }
+
+        // Exercise both cold-cache (after purge) and warm-cache concurrent readers under the reader-writer lock.
+        let errorLock = NSLock()
+        var mismatches: [String] = []
+        for round in 0..<2 {
+            if round == 0 {
+                AttachmentStore.purgeAllMemoryCaches()
+            }
+            DispatchQueue.concurrentPerform(iterations: 8) { worker in
+                for step in 0..<64 {
+                    let item = expected[(worker * 7 + step) % expected.count]
+                    let actual = store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600)
+                    if actual != item.relPath {
+                        errorLock.withLock {
+                            mismatches.append("round=\(round) worker=\(worker) expected=\(item.relPath) got=\(String(describing: actual))")
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(mismatches.isEmpty, "Concurrent cachedRelativePath reads had mismatches: \(mismatches.prefix(5))")
+
+        // Verify concurrent readers encountering a corrupt media_url_index.json fail closed without dictionary races.
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        try Data("{corrupt-json".utf8).write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        var corruptHits = 0
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            let item = expected[worker % expected.count]
+            if store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600) != nil {
+                errorLock.withLock { corruptHits += 1 }
+            }
+        }
+        XCTAssertEqual(corruptHits, 0, "Corrupt media_url_index.json must return nil across all concurrent readers")
+
+        let filesInAttachDir = try FileManager.default.contentsOfDirectory(
+            at: store.attachmentsDirectoryURL,
+            includingPropertiesForKeys: nil
+        )
+        let backups = filesInAttachDir.filter { $0.lastPathComponent.hasPrefix("media_url_index.json.corrupt.") }
+        XCTAssertEqual(
+            backups.count,
+            1,
+            "Concurrent readers encountering the same corrupt media_url_index.json must create exactly one .corrupt backup without filename race"
+        )
+    }
+
+    func testAttachmentStoreBatchedOrphanPrunePreservesProtectionAgeCorruptFailClosedAndCancellation() throws {
+        let dbURL = tempDir.appendingPathComponent("batched_prune_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let now = Date()
+        let oldTime = now.addingTimeInterval(-(AttachmentStore.defaultStalePrefetchTTL + 3600))
+        let recentTime = now.addingTimeInterval(-10)
+
+        let explicitRel = try store.saveAttachment(
+            data: Data("explicit-referenced-audio".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        let remoteRefURL = "https://chuguo-cos.koocdn.com/ielts/adr0005_protected.mp3"
+        let remoteRefRel = try store.saveAttachment(
+            data: Data("adr0005-remote-protected-audio".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        try store.recordCachedMedia(remoteURL: remoteRefURL, relativePath: remoteRefRel, now: oldTime)
+
+        let freshPrefetchURL = "https://chuguo-cos.koocdn.com/ielts/fresh_within_ttl.mp3"
+        let freshPrefetchRel = try store.saveAttachment(
+            data: Data("fresh-prefetch-within-ttl".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        try store.recordCachedMedia(remoteURL: freshPrefetchURL, relativePath: freshPrefetchRel, now: now)
+
+        let recentOrphanRel = try store.saveAttachment(
+            data: Data("recent-orphan-under-min-age".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+
+        // Create 75 old orphan files so deletion spans multiple 64-file batches (64 + 11).
+        var oldOrphans: [String] = []
+        for idx in 0..<75 {
+            let rel = try store.saveAttachment(
+                data: Data("batched-old-orphan-\(idx)".utf8),
+                kind: idx.isMultiple(of: 2) ? .audio : .image,
+                preferredExtension: idx.isMultiple(of: 2) ? "mp3" : "png"
+            )
+            oldOrphans.append(rel)
+        }
+
+        let fm = FileManager.default
+        for rel in [explicitRel, remoteRefRel] + oldOrphans {
+            if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+        }
+        if let recentURL = store.resolveAbsoluteURL(forRelativePath: recentOrphanRel) {
+            try fm.setAttributes([.modificationDate: recentTime], ofItemAtPath: recentURL.path)
+        }
+
+        let pruned = store.pruneOrphanAttachments(
+            referencedPaths: [explicitRel],
+            referencedRemoteURLs: [remoteRefURL],
+            minimumAgeSeconds: 60,
+            stalePrefetchTTL: AttachmentStore.defaultStalePrefetchTTL,
+            now: now
+        )
+        XCTAssertEqual(pruned, 75, "All 75 old unreferenced orphans across multiple batches must be deleted")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: explicitRel), "Explicitly referenced file must survive")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: remoteRefRel), "ADR-0005 remote-referenced file must survive")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: freshPrefetchRel), "Fresh prefetch within TTL must survive")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: recentOrphanRel), "Recent file younger than minimumAgeSeconds must survive")
+        for orphan in oldOrphans {
+            XCTAssertNil(store.existingFileURL(forRelativePath: orphan), "Old orphan \(orphan) must be pruned")
+        }
+
+        // Fail-closed behavior on corrupt media_url_index.json.
+        var corruptOrphans: [String] = []
+        for idx in 0..<5 {
+            let rel = try store.saveAttachment(
+                data: Data("corrupt-fail-closed-orphan-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+            corruptOrphans.append(rel)
+        }
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        try Data("{not-valid-json".utf8).write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        let prunedWhenCorrupt = store.pruneOrphanAttachments(
+            referencedPaths: [],
+            minimumAgeSeconds: 60,
+            now: now
+        )
+        XCTAssertEqual(prunedWhenCorrupt, 0, "Corrupt media_url_index.json must fail closed and delete zero files")
+        for rel in corruptOrphans {
+            XCTAssertNotNil(store.existingFileURL(forRelativePath: rel), "Orphan must survive when media index is corrupted")
+        }
+
+        // Mid-chunk cancellation via shouldContinue() (isolated directory so corrupt media_url_index.json above does not shadow it).
+        let cancelDir = tempDir.appendingPathComponent("batched_cancel", isDirectory: true)
+        try fm.createDirectory(at: cancelDir, withIntermediateDirectories: true)
+        let cancelDB = cancelDir.appendingPathComponent("batched_cancel_test.db")
+        let cancelStore = AttachmentStore(databasePath: cancelDB.path)
+        var cancelOrphans: [String] = []
+        for idx in 0..<20 {
+            let rel = try cancelStore.saveAttachment(
+                data: Data("cancel-mid-chunk-orphan-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            if let url = cancelStore.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+            cancelOrphans.append(rel)
+        }
+
+        var checkCalls = 0
+        // Calls 1..4 cover entry guard, 2 kind scans, and chunk start; calls 5..7 allow 3 unlinks; call 8 cancels mid-chunk.
+        let prunedBeforeCancel = cancelStore.pruneOrphanAttachments(
+            referencedPaths: [],
+            minimumAgeSeconds: 60,
+            now: now,
+            shouldContinue: {
+                checkCalls += 1
+                return checkCalls <= 7
+            }
+        )
+        XCTAssertGreaterThan(prunedBeforeCancel, 0, "Expected at least one orphan pruned before cancellation")
+        XCTAssertLessThan(prunedBeforeCancel, cancelOrphans.count, "shouldContinue() must cancel pruning mid-chunk")
+        let survivingCount = cancelOrphans.filter { cancelStore.existingFileURL(forRelativePath: $0) != nil }.count
+        XCTAssertEqual(survivingCount, cancelOrphans.count - prunedBeforeCancel)
+    }
+
+    func testAttachmentStoreBatchedPruneAndConcurrentReadBenchmark() throws {
+        let indexedCount = 500
+        let orphanCount = 200
+        let chunkSize = 64
+
+        let dbURL = tempDir.appendingPathComponent("bench_attachments.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let now = Date()
+        let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
+        let oldTime = now.addingTimeInterval(-3600)
+        let fm = FileManager.default
+
+        var indexedEntries: [(url: String, relPath: String)] = []
+        indexedEntries.reserveCapacity(indexedCount)
+        var indexPayload: [String: [String: Any]] = [:]
+        indexPayload.reserveCapacity(indexedCount)
+
+        for idx in 0..<indexedCount {
+            let rel = try store.saveAttachment(
+                data: Data("bench-indexed-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/bench_indexed_\(idx).mp3"
+            let key = try XCTUnwrap(AttachmentStore.canonicalRemoteURLKey(remoteURL))
+            indexPayload[key] = ["path": rel, "last_accessed_at": nowEpoch]
+            indexedEntries.append((url: remoteURL, relPath: rel))
+        }
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        let indexData = try JSONSerialization.data(withJSONObject: indexPayload, options: [.sortedKeys])
+        try indexData.write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        var orphanPaths: [String] = []
+        orphanPaths.reserveCapacity(orphanCount)
+        for idx in 0..<orphanCount {
+            let rel = try store.saveAttachment(
+                data: Data("bench-orphan-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+            orphanPaths.append(rel)
+        }
+
+        // Before baseline: per-orphan full index verification (1 initial scan + O per-orphan scans = O(O * M)).
+        let baselineStart = ProcessInfo.processInfo.systemUptime
+        var baselineScanCount = 0
+        for _ in 0..<(1 + orphanCount) {
+            let protected = store.protectedRelativePaths()
+            XCTAssertEqual(protected.count, indexedCount)
+            baselineScanCount += 1
+        }
+        let baselineSeconds = ProcessInfo.processInfo.systemUptime - baselineStart
+
+        // After batched prune: 1 initial scan + ceil(O / 64) chunk scans = O(O + M).
+        let batchedStart = ProcessInfo.processInfo.systemUptime
+        let pruned = store.pruneOrphanAttachments(
+            referencedPaths: [],
+            minimumAgeSeconds: 60,
+            now: now
+        )
+        let batchedSeconds = ProcessInfo.processInfo.systemUptime - batchedStart
+        let batchedScanCount = 1 + ((orphanCount + chunkSize - 1) / chunkSize)
+
+        XCTAssertEqual(pruned, orphanCount, "All \(orphanCount) orphans must be deleted")
+        XCTAssertEqual(store.protectedRelativePaths().count, indexedCount, "All \(indexedCount) indexed entries must remain intact")
+        XCTAssertLessThan(batchedScanCount, baselineScanCount, "Batched scan count (\(batchedScanCount)) must be far lower than per-orphan baseline (\(baselineScanCount))")
+        XCTAssertLessThan(batchedSeconds, baselineSeconds, "Batched prune (\(batchedSeconds)s) must outperform O(O * M) per-orphan index scanning (\(baselineSeconds)s)")
+
+        // Measure concurrent cachedRelativePath reads across 8 threads under the reader-writer lock.
+        let readLock = NSLock()
+        var readHits = 0
+        let readStart = ProcessInfo.processInfo.systemUptime
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            var localHits = 0
+            for idx in stride(from: worker, to: indexedEntries.count, by: 8) {
+                let item = indexedEntries[idx]
+                if store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600) == item.relPath {
+                    localHits += 1
+                }
+            }
+            readLock.withLock { readHits += localHits }
+        }
+        let concurrentReadSeconds = ProcessInfo.processInfo.systemUptime - readStart
+        XCTAssertEqual(readHits, indexedCount, "All \(indexedCount) concurrent cachedRelativePath lookups must hit")
+
+        print(
+            String(
+                format: "[AttachmentStoreBench] M=%d O=%d baselineScans=%d (%.1fms) batchedScans=%d (%.1fms) concurrentReads=%d (%.1fms)",
+                indexedCount, orphanCount,
+                baselineScanCount, baselineSeconds * 1000.0,
+                batchedScanCount, batchedSeconds * 1000.0,
+                indexedCount, concurrentReadSeconds * 1000.0
+            )
+        )
+    }
+
+    func testPooledReadConnectionRollbackFailureDiscardsAndClosesConnection() throws {
+        let dbURL = tempDir.appendingPathComponent("pool_rollback_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: "sess-pool-rollback",
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+        db.attachObservabilityRecorder(recorder)
+        XCTAssertNotNil(db.onDatabaseError, "attachObservabilityRecorder must wire onDatabaseError")
+
+        let result = try db.verifyPooledReadRollbackDisposal()
+        XCTAssertTrue(result.connectionClosed, "Connection must be closed after rollback failure")
+        XCTAssertEqual(result.idleCountAfter, result.idleCountBefore, "Failed-rollback connection must not be appended to idleReadConnections")
+
+        let errors = recorder.recentErrorEvents(limit: 10)
+        XCTAssertTrue(
+            errors.contains { $0.source == "database" && $0.code == "read_pool_rollback_failed" },
+            "Rollback failure must record a read_pool_rollback_failed recent error"
+        )
+    }
+
+    func testEnsureSchemaUnlockedThrowsOnFailedUserVersionProbe() throws {
+        let dbURL = tempDir.appendingPathComponent("schema_probe_fail.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        XCTAssertThrowsError(try db.verifySchemaProbeErrorPropagation()) { error in
+            XCTAssertTrue(error is DatabaseError, "Expected DatabaseError when PRAGMA user_version fails, got \(error)")
+        }
+
+        let backupsDir = tempDir.appendingPathComponent("backups", isDirectory: true)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: backupsDir.path),
+            "Failed PRAGMA user_version must throw instead of defaulting to 0 and continuing migration"
+        )
+    }
+
+    func testPruneOldBackupsOmitsFailedRemovalsAndReportsError() throws {
+        let backupsDir = tempDir.appendingPathComponent("prune_fail_backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+
+        let names = [
+            "snap-20260101-000001.db",
+            "snap-20260102-000001.db",
+            "snap-20260103-000001.db",
+        ]
+        for name in names {
+            let fileURL = backupsDir.appendingPathComponent(name)
+            try Data("dummy".utf8).write(to: fileURL)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: backupsDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backupsDir.path)
+        }
+
+        var reportedErrors: [(code: String, message: String)] = []
+        let pruned = DatabaseManager.pruneOldBackups(in: backupsDir, prefix: "snap", keepCount: 1) { code, message in
+            reportedErrors.append((code, message))
+        }
+
+        XCTAssertTrue(pruned.isEmpty, "Failed FileManager.removeItem paths must not be included in pruned")
+        XCTAssertTrue(
+            reportedErrors.contains { $0.code == "backup_prune_remove_failed" },
+            "Failed backup snapshot removal must report backup_prune_remove_failed"
+        )
+        for name in names {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: backupsDir.appendingPathComponent(name).path))
+        }
+    }
+
+    func testDatabaseManagerCloseRejectsSubsequentReadsAndWritesIdempotently() throws {
+        let dbURL = tempDir.appendingPathComponent("closed_guard_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        _ = try db.fetchSettings()
+
+        db.close()
+        db.close() // idempotent
+
+        XCTAssertThrowsError(try db.fetchSettings()) { error in
+            guard case DatabaseError.openFailed(_, let message, _) = error else {
+                return XCTFail("Expected DatabaseError.openFailed after close(), got \(error)")
+            }
+            XCTAssertTrue(message.contains("closed"), "Expected closed-handle message, got: \(message)")
+        }
+        XCTAssertThrowsError(try db.updateSetting(key: "closed_guard_probe", value: "1")) { error in
+            guard case DatabaseError.openFailed(_, let message, _) = error else {
+                return XCTFail("Expected DatabaseError.openFailed on write after close(), got \(error)")
+            }
+            XCTAssertTrue(message.contains("closed"), "Expected closed-handle message, got: \(message)")
+        }
+    }
+
+    func testObsCompactJSONConcurrentEncodingProducesIdenticalSortedCompactJSON() {
+        struct SamplePayload: Encodable {
+            let z: String
+            let a: String
+            let m: String
+        }
+
+        let expected = #"{"a":"https://ielts.koolearn.com/a/b","m":"mid","z":"last"}"#
+        let lock = NSLock()
+        var mismatches: [String] = []
+
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            for _ in 0..<200 {
+                let dictJSON = ObsCompactJSON.encodeDictionary([
+                    "z": "last",
+                    "a": "https://ielts.koolearn.com/a/b",
+                    "m": "mid",
+                ])
+                let structJSON = ObsCompactJSON.encode(
+                    SamplePayload(z: "last", a: "https://ielts.koolearn.com/a/b", m: "mid")
+                )
+                if dictJSON != expected || structJSON != expected {
+                    lock.lock()
+                    mismatches.append("dict=\(dictJSON ?? "nil") struct=\(structJSON ?? "nil")")
+                    lock.unlock()
+                }
+            }
+        }
+
+        XCTAssertTrue(mismatches.isEmpty, "Concurrent ObsCompactJSON encoding mismatches: \(mismatches.prefix(3))")
+        XCTAssertNil(ObsCompactJSON.encodeDictionary(nil))
+        XCTAssertNil(ObsCompactJSON.encodeDictionary([:]))
+    }
+
+    func testObsQueryRuntimeTrackerShardedConcurrencyAndReset() {
+        let tracker = ObsQueryRuntimeTracker(maxSlowQueries: 16)
+        let threadCount = 8
+
+        DispatchQueue.concurrentPerform(iterations: threadCount) { threadIdx in
+            for _ in 0..<100 {
+                tracker.recordQuery(durationMs: 2.0, sql: "SELECT 1", slowThresholdMs: 100.0)
+            }
+            for slowIdx in 0..<2 {
+                tracker.recordQuery(
+                    durationMs: 120.0 + Double(threadIdx),
+                    sql: "SELECT * FROM study_clips WHERE idx=\(slowIdx)",
+                    slowThresholdMs: 100.0
+                )
+            }
+            for _ in 0..<5 {
+                tracker.recordTransaction(durationMs: 5.0, label: "fast_tx", slowThresholdMs: 100.0)
+            }
+            tracker.recordTransaction(
+                durationMs: 150.0 + Double(threadIdx),
+                label: "slow_tx_\(threadIdx)",
+                slowThresholdMs: 100.0
+            )
+            for i in 0..<10 {
+                tracker.recordPreparedStatement(hit: true)
+                if i < 2 {
+                    tracker.recordPreparedStatement(hit: false, eviction: i == 0)
+                }
+            }
+            for _ in 0..<6 {
+                tracker.recordReadCache(hit: true)
+            }
+            tracker.recordReadCache(hit: false)
+            for _ in 0..<4 {
+                tracker.recordMediaCache(hit: true)
+            }
+        }
+
+        let snap = tracker.snapshot()
+        XCTAssertEqual(snap.total_queries, Int64(threadCount * 102))
+        XCTAssertEqual(snap.slow_query_count, Int64(threadCount * 2))
+        XCTAssertEqual(snap.max_query_ms, 127.0)
+        XCTAssertEqual(snap.total_transactions, Int64(threadCount * 6))
+        XCTAssertEqual(snap.slow_transaction_count, Int64(threadCount))
+        XCTAssertEqual(snap.max_transaction_ms, 157.0)
+        XCTAssertEqual(snap.recent_slow_queries.count, 16)
+
+        let expectedTotalQueryMs = Double(threadCount) * (100.0 * 2.0) + (0..<threadCount).reduce(0.0) { acc, idx in
+            acc + 2.0 * (120.0 + Double(idx))
+        }
+        let expectedAvgMs = ((expectedTotalQueryMs / Double(threadCount * 102)) * 1000.0).rounded() / 1000.0
+        XCTAssertEqual(snap.avg_query_ms, expectedAvgMs)
+
+        let cachesByName = Dictionary(uniqueKeysWithValues: snap.caches.map { ($0.cache_name, $0) })
+        XCTAssertEqual(snap.caches.map(\.cache_name), ["media_cache", "prepared_statement", "read_cache"])
+        XCTAssertEqual(cachesByName["prepared_statement"]?.hits, Int64(threadCount * 10))
+        XCTAssertEqual(cachesByName["prepared_statement"]?.misses, Int64(threadCount * 2))
+        XCTAssertEqual(cachesByName["prepared_statement"]?.evictions, Int64(threadCount))
+        XCTAssertEqual(cachesByName["read_cache"]?.hits, Int64(threadCount * 6))
+        XCTAssertEqual(cachesByName["read_cache"]?.misses, Int64(threadCount))
+        XCTAssertEqual(cachesByName["media_cache"]?.hits, Int64(threadCount * 4))
+
+        tracker.reset()
+        let afterReset = tracker.snapshot()
+        XCTAssertEqual(afterReset.total_queries, 0)
+        XCTAssertEqual(afterReset.slow_query_count, 0)
+        XCTAssertEqual(afterReset.max_query_ms, 0)
+        XCTAssertEqual(afterReset.avg_query_ms, 0)
+        XCTAssertEqual(afterReset.total_transactions, 0)
+        XCTAssertEqual(afterReset.slow_transaction_count, 0)
+        XCTAssertEqual(afterReset.max_transaction_ms, 0)
+        XCTAssertTrue(afterReset.caches.isEmpty)
+        XCTAssertTrue(afterReset.recent_slow_queries.isEmpty)
+    }
+
+    func testObservabilityBatchNormalizationOnRecorderAndDirectInsert() async throws {
+        let dbURL = tempDir.appendingPathComponent("obs_norm_paths.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-rec-norm", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        recorder.recordUIEvent(
+            type: .tabSwitch,
+            entityType: "tab",
+            entityId: "review",
+            meta: [
+                "from": "dashboard",
+                "to": "review",
+                "prev_duration_ms": "1234",
+                "dwell_ms": "1234",
+                "last_tab": "dashboard",
+                "trace_id": "tr_rec_1",
+            ]
+        )
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            runId: "run-rec-1",
+            sourceUrl: "https://ielts.koolearn.com/test?token=secret123&id=42",
+            pageKind: "reading",
+            outcome: .parseError,
+            errorCode: "parse_failed",
+            errorDetail: "Contact alice@example.com for help",
+            metaJSON: " { } "
+        ))
+        recorder.recordPerfSample(ObsPerfSampleDraft(
+            sampleKind: .fluidity,
+            metricName: "custom_metric",
+            value: 12.5,
+            unit: "ms",
+            metaJSON: "{}"
+        ))
+        _ = await recorder.flushNow()
+
+        let recEvents = try db.fetchObservabilityEvents(sessionID: "sess-rec-norm")
+        XCTAssertEqual(recEvents.count, 1)
+        XCTAssertEqual(recEvents[0].trace_id, "tr_rec_1")
+        XCTAssertEqual(recEvents[0].meta_json, #"{"from":"dashboard","to":"review","trace_id":"tr_rec_1"}"#)
+
+        let recRuns = try db.fetchObservabilityRuns(sessionID: "sess-rec-norm")
+        XCTAssertEqual(recRuns.count, 1)
+        XCTAssertTrue(recRuns[0].source_url.contains("token=REDACTED"))
+        XCTAssertFalse(recRuns[0].source_url.contains("secret123"))
+        XCTAssertTrue(recRuns[0].error_detail?.contains("[REDACTED_EMAIL]") == true)
+        XCTAssertNil(recRuns[0].meta_json)
+
+        // Direct insertObservabilityBatch without alreadyNormalized must still normalize and sanitize
+        let directWritten = try db.insertObservabilityBatch(ObsBatch(
+            uiEvents: [
+                ObsUIEventDraft(
+                    sessionId: "sess-direct-norm",
+                    ts: "2026-12-24T00:00:00.000Z",
+                    rawEventType: ObsUIEventType.tabSwitch.rawValue,
+                    metaJSON: #"{"prev_duration_ms":"500","from":"clips","trace_id":"tr_direct_1"}"#
+                ),
+            ],
+            inputEvents: [
+                ObsInputEventDraft(
+                    sessionId: "sess-direct-norm",
+                    ts: "2026-12-24T00:00:01.000Z",
+                    surface: "clips",
+                    fieldName: "note",
+                    contentText: "direct input body",
+                    metaJSON: " { } "
+                ),
+            ],
+            captureRuns: [
+                ObsCaptureRunDraft(
+                    runId: "run-direct-1",
+                    sessionId: "sess-direct-norm",
+                    ts: "2026-12-24T00:00:02.000Z",
+                    sourceUrl: "https://ielts.koolearn.com/test?api_key=xyz999",
+                    pageKind: "listening",
+                    outcome: .mediaFailed,
+                    errorDetail: "Bearer secretTokenValue123",
+                    metaJSON: "   "
+                ),
+            ]
+        ))
+        XCTAssertEqual(directWritten, 3)
+
+        let directEvents = try db.fetchObservabilityEvents(sessionID: "sess-direct-norm")
+        XCTAssertEqual(directEvents.count, 1)
+        XCTAssertEqual(directEvents[0].trace_id, "tr_direct_1")
+        XCTAssertEqual(directEvents[0].meta_json, #"{"from":"clips","trace_id":"tr_direct_1"}"#)
+
+        let directInputs = try db.fetchObservabilityInputEvents(sessionID: "sess-direct-norm")
+        XCTAssertEqual(directInputs.count, 1)
+        XCTAssertEqual(directInputs[0].content_hash, ObsSanitizer.sha256Hex("direct input body"))
+        XCTAssertNil(directInputs[0].meta_json)
+
+        let directRuns = try db.fetchObservabilityRuns(sessionID: "sess-direct-norm")
+        XCTAssertEqual(directRuns.count, 1)
+        XCTAssertTrue(directRuns[0].source_url.contains("api_key=REDACTED"))
+        XCTAssertFalse(directRuns[0].source_url.contains("xyz999"))
+        XCTAssertTrue(directRuns[0].error_detail?.contains("Bearer REDACTED") == true)
+        XCTAssertNil(directRuns[0].meta_json)
+    }
+
+    func testMainThreadHangObserverDispatchesFluidityHandlerOffMainThread() throws {
+        final class MainThreadProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var calledOnMainValues: [Bool] = []
+            private var signaled = false
+            let sem = DispatchSemaphore(value: 0)
+
+            func record(isMain: Bool) {
+                lock.lock()
+                calledOnMainValues.append(isMain)
+                let shouldSignal = !signaled
+                signaled = true
+                lock.unlock()
+                if shouldSignal { sem.signal() }
+            }
+
+            func values() -> [Bool] {
+                lock.lock()
+                defer { lock.unlock() }
+                return calledOnMainValues
+            }
+        }
+
+        XCTAssertTrue(Thread.isMainThread)
+        let dbURL = tempDir.appendingPathComponent("hang_observer_off_main.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-hang-off-main", flushBatchSize: 50, flushIntervalSeconds: 60.0
+        )
+        let probe = MainThreadProbe()
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 20.0, hangThresholdMs: 40.0, hitchCooldownSeconds: 0.0, recorder: recorder
+        ) {
+            probe.record(isMain: Thread.isMainThread)
+            return ["tab": "review"]
+        }
+
+        observer.start()
+        let mainRL = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {
+            usleep(65_000)
+        }
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+        let waitResult = probe.sem.wait(timeout: .now() + 2.0)
+        observer.stop()
+
+        XCTAssertEqual(waitResult, .success, "Expected MainThreadHangObserver fluidity handler to run on background queue")
+        let vals = probe.values()
+        XCTAssertFalse(vals.isEmpty)
+        XCTAssertTrue(vals.allSatisfy { !$0 }, "metaProvider must run off the main thread, got: \(vals)")
+        XCTAssertGreaterThanOrEqual(observer.fluidityStats().hang_count, 1)
     }
 }

@@ -430,6 +430,98 @@ class TestDashboardClosedLoopStudyClips:
             "total_count": 7,
         }
 
+    def test_clip_loop_sql_aggregation_detects_non_canonical_timestamps_and_handles_empty(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "closed_loop_clips_sql_anomalies.db"
+        init_db(db_path)
+        dash_src = (APP_SOURCES / "Data" / "DatabaseManager+Dashboard.swift").read_text(encoding="utf-8")
+        marker = 'private static let clipLoopSummaryAggSQL = """\n'
+        start = dash_src.index(marker) + len(marker)
+        end = dash_src.index('\n    """', start)
+        agg_sql = dash_src[start:end]
+
+        with open_conn(db_path) as conn:
+            plan = " | ".join(
+                r[3]
+                for r in conn.execute(f"EXPLAIN QUERY PLAN {agg_sql}", ("2026-11-19", "2026-12-08", "2026-12-03")).fetchall()
+            )
+            assert "COVERING INDEX idx_clips_loop_summary_cover" in plan, f"Unexpected plan: {plan}"
+            assert conn.execute(agg_sql, ("2026-11-19", "2026-12-08", "2026-12-03")).fetchone() == (0, 0, 0, 0, 0)
+
+            conn.executemany(
+                """
+                INSERT INTO study_clips (
+                    selected_text, context_sentence, skill,
+                    is_mastered, mastered_at, recall_streak, last_recalled_at, updated_at
+                ) VALUES (?, ?, 'reading', ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("canon1", "S1", 0, None, 0, None, "2026-12-10 08:00:00"),
+                    ("canon2", "S2", 0, None, 1, "2026-12-08 09:00:00", "2026-12-08 09:00:00"),
+                    ("canon3", "S3", 0, None, 1, "2026-12-09 09:00:00", "2026-12-09 09:00:00"),
+                    ("canon4", "S4", 0, None, 2, "2026-12-03", "2026-12-03"),
+                    ("canon5", "S5", 1, "2026-11-19 09:00:00", 3, None, "2026-12-10 08:00:00"),
+                    ("canon6", "S6", 1, "2026-11-20 09:00:00", 3, "2026-11-20 09:00:00", "2026-12-10 08:00:00"),
+                ],
+            )
+            conn.commit()
+            assert conn.execute(agg_sql, ("2026-11-19", "2026-12-08", "2026-12-03")).fetchone() == (6, 2, 4, 4, 0)
+
+            for idx, bad_ts in enumerate((
+                "2026-12-08T09:00:00Z",
+                "2026-12-08T09:00:00+08:00",
+                "2026-12-08T09:00:00-05:00",
+                " 2026-12-08 09:00:00",
+                "",
+                "2026-02-30 09:00:00",
+                "not-a-date",
+            )):
+                conn.execute("DELETE FROM study_clips;")
+                conn.execute(
+                    """
+                    INSERT INTO study_clips (
+                        selected_text, context_sentence, skill,
+                        is_mastered, mastered_at, recall_streak, last_recalled_at, updated_at
+                    ) VALUES (?, 'S', 'reading', 0, NULL, 1, ?, '2026-12-10 08:00:00');
+                    """,
+                    (f"bad_{idx}", bad_ts),
+                )
+                row = conn.execute(agg_sql, ("2026-11-19", "2026-12-08", "2026-12-03")).fetchone()
+                assert row is not None and row[4] == 1, f"Expected anomaly for {bad_ts!r}, got {row}"
+
+    def test_clip_loop_fallback_matches_swift_engine_on_iso8601_and_malformed_timestamps(self, tmp_path: Path) -> None:
+        if not (BUILD_DIR / "ielts-cli").exists():
+            pytest.skip("ielts-cli not built yet")
+        db_path = tmp_path / "closed_loop_clips_fallback.db"
+        init_db(db_path)
+
+        with open_conn(db_path) as conn:
+            conn.executemany(
+                """
+                INSERT INTO study_clips (
+                    selected_text, context_sentence, skill,
+                    is_mastered, mastered_at, recall_streak, last_recalled_at, updated_at
+                ) VALUES (?, ?, 'reading', ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("iso_due", "S1", 0, None, 1, "2026-12-01T00:00:00Z", "2026-12-10 08:00:00"),
+                    ("iso_cool", "S2", 0, None, 1, "2026-12-10T12:00:00+00:00", "2026-12-10 08:00:00"),
+                    ("ws_due", "S3", 0, None, 2, " 2026-12-01 09:00:00", "2026-12-10 08:00:00"),
+                    ("empty_due", "S4", 0, None, 1, "", "2026-12-10 08:00:00"),
+                    ("bad_date_due", "S5", 0, None, 2, "2026-02-30 09:00:00", "2026-12-10 08:00:00"),
+                    ("mastered_fallback_due", "S6", 1, "2026-11-01 09:00:00", 3, "", "2026-12-10 08:00:00"),
+                    ("mastered_bad_not_due", "S7", 1, "2026-02-30 09:00:00", 3, "bad-ts", "2026-02-30 09:00:00"),
+                ],
+            )
+            conn.commit()
+
+        snap = _snapshot(db_path, now="2026-12-10 12:00:00")
+        assert snap["closed_loop"]["clip_loop"] == {
+            "ready_due_count": 5,
+            "unmastered_count": 5,
+            "mastered_count": 2,
+            "total_count": 7,
+        }
+
 class TestDashboardClosedLoopRealShapeAndContracts:
     def test_real_db_shaped_fixture_matches_expected_volume_and_pending_order(self, tmp_path: Path) -> None:
         db_path = tmp_path / "real_shaped.db"
@@ -561,12 +653,30 @@ struct CacheProbe {{
         let s3 = try db.fetchDashboardSnapshot()
         precondition(s3.closedLoop.clipLoop.masteredCount == 1 && s3.closedLoop.clipLoop.readyDueCount == 0,
                      "Expected clip mastery update to invalidate dashboard cache")
+
+        // Non-clip mutation invalidates dashboard core but preserves .studyClips summary cache
+        try db.updateSetting(key: "stage1_overall", value: "6.5")
+        let s4 = try db.fetchDashboardSnapshot()
+        precondition(s4.closedLoop.clipLoop == s3.closedLoop.clipLoop,
+                     "Expected non-clip dashboard refresh to preserve clip loop summary")
         print("OK")
     }}
 }}
 """
         out = compile_and_run_swift(tmp_path, "dashboard_cache_probe", swift_code, modules=("IELTSData",), parse_as_library=True)
         assert out.strip() == "OK", f"CacheProbe failed:\n{out}"
+
+    def test_clip_loop_summary_read_cache_domain_contracts(self) -> None:
+        dm_src = (APP_SOURCES / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        dash_src = (APP_SOURCES / "Data" / "DatabaseManager+Dashboard.swift").read_text(encoding="utf-8")
+        assert "var dashboardClipLoopSummaries: [Int: DashboardClipLoopSummary] = [:]" in dm_src
+        clear_body = extract_method_body(dm_src, r"\bmutating\s+func\s+clear\s*\([^)]*\)\s*\{")
+        study_clips_idx = clear_body.index("if domains.contains(.studyClips)")
+        study_clips_block = extract_brace_block(clear_body, clear_body.index("{", study_clips_idx))
+        assert "dashboardClipLoopSummaries = [:]" in study_clips_block
+        assert "domainInFlight.hasAny(in: .studyClips)" in dash_src
+        assert "readCache.dashboardClipLoopSummaries[dayKey]" in dash_src
+        assert "cache.dashboardClipLoopSummaries" in dash_src
 
     def test_dashboard_view_closed_loop_layout_and_live_refresh_contracts(self) -> None:
         dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")

@@ -2,16 +2,6 @@ import Darwin
 import Foundation
 import os
 
-internal final class UnfairLock: @unchecked Sendable {
-    private let storage: UnsafeMutablePointer<os_unfair_lock_s>
-    init() { storage = .allocate(capacity: 1); storage.initialize(to: os_unfair_lock_s()) }
-    deinit { storage.deinitialize(count: 1); storage.deallocate() }
-    @inline(__always)
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        os_unfair_lock_lock(storage); defer { os_unfair_lock_unlock(storage) }; return try body()
-    }
-}
-
 public enum Skill: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case listening, reading, writing, speaking
     public var id: String { rawValue }
@@ -145,7 +135,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
 
 internal enum LenientJSON {
     static let decoder = JSONDecoder()
-    private static let encoderLock = UnfairLock()
+    private static let encoderLock = OSAllocatedUnfairLock<Void>()
     static let sortedEncoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -159,7 +149,7 @@ internal enum LenientJSON {
     }
 
     static func encodeJSON<T: Encodable>(_ value: T, fallback: String) -> String {
-        encoderLock.withLock { try? sortedEncoder.encode(value) }.flatMap { String(data: $0, encoding: .utf8) } ?? fallback
+        encoderLock.withLockUnchecked { try? sortedEncoder.encode(value) }.flatMap { String(data: $0, encoding: .utf8) } ?? fallback
     }
 
     static func encodeArray<T: Encodable>(_ items: [T]) -> String { items.isEmpty ? "[]" : encodeJSON(items, fallback: "[]") }
@@ -1671,24 +1661,25 @@ extension CaptureDraft: Encodable {
 }
 
 public enum DateFormatting {
-    private struct DateCacheKey: Hashable { let packedYMD: Int64, timeZone: TimeZone }
-    private static let isoDateCacheLock = UnfairLock()
-    private static var isoDateCache: [DateCacheKey: Date] = [:]
-    private static var localISODateCache: [Int64: Date] = [:]
-    private static var localISODateCacheTZSignature: LocalTZSignature?
-
-    internal struct LocalTZSignature: Equatable { let baseOffset: Int, dstOffset: Int, tzEnv: String? }
+    private struct DateCacheKey: Hashable, Sendable { let packedYMD: Int64, timeZone: TimeZone }
+    internal struct LocalTZSignature: Equatable, Sendable { let baseOffset: Int, dstOffset: Int, tzEnv: String? }
     private struct CachedLocalDayWindow {
         let startSec: Int64, endSec: Int64, year: Int, month: Int, day: Int, ymdString: String, tzEnv: String?
     }
-    private static var cachedLocalDay: CachedLocalDayWindow?
+    private struct CacheState {
+        var isoDateCache: [DateCacheKey: Date] = [:]
+        var localISODateCache: [Int64: Date] = [:]
+        var localISODateCacheTZSignature: LocalTZSignature?
+        var cachedLocalDay: CachedLocalDayWindow?
+    }
+    private static let isoDateCacheLock = OSAllocatedUnfairLock<CacheState>(initialState: CacheState())
 
     internal static func localYMD(for date: Date) -> (year: Int, month: Int, day: Int)? {
         let ts = date.timeIntervalSince1970
         guard ts.isFinite else { return nil }
         let sec = Int64(floor(ts)), tzEnv = getenv("TZ").map { String(cString: $0) }
-        if let hit = isoDateCacheLock.withLock({ () -> (Int, Int, Int)? in
-            guard let w = cachedLocalDay, w.tzEnv == tzEnv, sec >= w.startSec, sec < w.endSec else { return nil }
+        if let hit = isoDateCacheLock.withLock({ state -> (Int, Int, Int)? in
+            guard let w = state.cachedLocalDay, w.tzEnv == tzEnv, sec >= w.startSec, sec < w.endSec else { return nil }
             return (w.year, w.month, w.day)
         }) { return hit }
         var t = time_t(sec), tmVal = tm()
@@ -1705,8 +1696,8 @@ public enum DateFormatting {
             && lastTm.tm_year == tmVal.tm_year && lastTm.tm_mon == tmVal.tm_mon && lastTm.tm_mday == tmVal.tm_mday
         if isUniform24hDay {
             let ymdStr = formatYMD(year: y, month: m, day: d)
-            isoDateCacheLock.withLock {
-                cachedLocalDay = CachedLocalDayWindow(
+            isoDateCacheLock.withLock { state in
+                state.cachedLocalDay = CachedLocalDayWindow(
                     startSec: startSec, endSec: startSec + 86_400, year: y, month: m, day: d, ymdString: ymdStr, tzEnv: tzEnv
                 )
             }
@@ -1739,15 +1730,15 @@ public enum DateFormatting {
         guard let ymd = parseGregorianISODateYMD(value) else { return nil }
         guard (1970...2099).contains(ymd.year) else { return parseISODate(value, calendar: .current) }
         let packed = packYMD(ymd), sig = tzSignature ?? currentLocalTZSignature()
-        if let hit = isoDateCacheLock.withLock({ localISODateCacheTZSignature == sig ? localISODateCache[packed] : nil }) { return hit }
+        if let hit = isoDateCacheLock.withLock({ state in state.localISODateCacheTZSignature == sig ? state.localISODateCache[packed] : nil }) { return hit }
         let resolved = mktimeMidnight(year: ymd.year, month: ymd.month, day: ymd.day)
             ?? calendarMidnight(year: ymd.year, month: ymd.month, day: ymd.day, calendar: Calendar(identifier: .gregorian), timeZone: TimeZone.current)
         guard let date = resolved else { return nil }
-        isoDateCacheLock.withLock {
-            if localISODateCacheTZSignature != sig || localISODateCache.count >= 512 {
-                localISODateCache.removeAll(keepingCapacity: true); localISODateCacheTZSignature = sig
+        isoDateCacheLock.withLock { state in
+            if state.localISODateCacheTZSignature != sig || state.localISODateCache.count >= 512 {
+                state.localISODateCache.removeAll(keepingCapacity: true); state.localISODateCacheTZSignature = sig
             }
-            localISODateCache[packed] = date
+            state.localISODateCache[packed] = date
         }
         return date
     }
@@ -1756,8 +1747,8 @@ public enum DateFormatting {
         let ts = date.timeIntervalSince1970
         if ts.isFinite {
             let sec = Int64(floor(ts)), tzEnv = getenv("TZ").map { String(cString: $0) }
-            if let cached = isoDateCacheLock.withLock({ () -> String? in
-                guard let w = cachedLocalDay, w.tzEnv == tzEnv, sec >= w.startSec, sec < w.endSec else { return nil }
+            if let cached = isoDateCacheLock.withLock({ state -> String? in
+                guard let w = state.cachedLocalDay, w.tzEnv == tzEnv, sec >= w.startSec, sec < w.endSec else { return nil }
                 return w.ymdString
             }) { return cached }
             if let ymd = localYMD(for: date) { return formatYMD(year: ymd.year, month: ymd.month, day: ymd.day) }
@@ -1792,6 +1783,24 @@ public enum DateFormatting {
         return era * 146_097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719_468
     }
 
+    @inline(__always) internal static func ymdFromCivilDays(_ daysSinceEpoch: Int) -> (year: Int, month: Int, day: Int) {
+        let z = daysSinceEpoch + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = mp + (mp < 10 ? 3 : -9)
+        return (y + (m <= 2 ? 1 : 0), m, d)
+    }
+
+    @inline(__always) internal static func formatCivilDayYMD(_ daysSinceEpoch: Int) -> String {
+        let ymd = ymdFromCivilDays(daysSinceEpoch)
+        return formatYMD(year: ymd.year, month: ymd.month, day: ymd.day)
+    }
+
     private static func parseSplitYMD(_ value: String) -> (year: Int, month: Int, day: Int)? {
         let parts = value.trimmed.split(separator: "-")
         guard parts.count >= 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2].prefix(2)) else { return nil }
@@ -1822,15 +1831,15 @@ public enum DateFormatting {
             let tz = calendar.timeZone
             if tz == TimeZone.current && (1970...2099).contains(ymd.year), let local = parseLocalISODateFast(value) { return local }
             let key = DateCacheKey(packedYMD: packYMD(ymd), timeZone: tz)
-            if let cached = isoDateCacheLock.withLock({ isoDateCache[key] }) { return cached }
+            if let cached = isoDateCacheLock.withLock({ $0.isoDateCache[key] }) { return cached }
             let isUTC = tz.secondsFromGMT() == 0 && ["GMT", "UTC", "Etc/GMT", "Etc/UTC"].contains(tz.identifier)
             let resolved = isUTC
                 ? Date(timeIntervalSince1970: Double(civilDaysFromEpoch(year: ymd.year, month: ymd.month, day: ymd.day)) * 86_400.0)
                 : calendarMidnight(year: ymd.year, month: ymd.month, day: ymd.day, calendar: calendar, timeZone: tz)
             guard let date = resolved else { return nil }
-            isoDateCacheLock.withLock {
-                if isoDateCache.count >= 512 { isoDateCache.removeAll(keepingCapacity: true) }
-                isoDateCache[key] = date
+            isoDateCacheLock.withLock { state in
+                if state.isoDateCache.count >= 512 { state.isoDateCache.removeAll(keepingCapacity: true) }
+                state.isoDateCache[key] = date
             }
             return date
         }

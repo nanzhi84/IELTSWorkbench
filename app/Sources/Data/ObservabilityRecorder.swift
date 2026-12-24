@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct ObservabilityRecorderStats: Codable, Equatable, Hashable, Sendable {
     public let buffered_count, total_flushed_count, flush_count, dropped_overflow_count: Int
@@ -49,7 +50,7 @@ public actor ObservabilityRecorder {
         }
     }
 
-    private let stagingLock = UnfairLock(), staging = StagingBox()
+    private let stagingLock = OSAllocatedUnfairLock<StagingBox>(initialState: StagingBox())
     private var delayedFlushTask: Task<Void, Never>?, delayedFlushGeneration: UInt64 = 0
     private var isFlushing = false, flushWaiters: [CheckedContinuation<Void, Never>] = []
     private var consecutiveFailures = 0, totalFlushedCount = 0, flushCount = 0, failedFlushCount = 0
@@ -63,7 +64,7 @@ public actor ObservabilityRecorder {
     }
     private nonisolated func readRing<T>(_ kp: KeyPath<StagingBox, [T]>, limit: Int, cap: Int) -> [T] {
         let clamped = max(1, min(limit, cap))
-        return stagingLock.withLock { Array(staging[keyPath: kp].suffix(clamped).reversed()) }
+        return stagingLock.withLockUnchecked { Array($0[keyPath: kp].suffix(clamped).reversed()) }
     }
 
     public init(
@@ -116,7 +117,7 @@ public actor ObservabilityRecorder {
             sessionId: sessionId, ts: eventTS, rawEventType: type.rawValue,
             entityType: entityType, entityId: entityId, durationMs: durationMs,
             metaJSON: resolvedMetaJSON, source: source, surface: surface, controlId: controlId, traceId: resolvedTraceId
-        ), recordError: false)
+        ), recordError: false, metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordClick(
@@ -165,20 +166,24 @@ public actor ObservabilityRecorder {
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
         let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        recordInputEvent(ObsInputEventDraft(
+        recordInputEventInternal(ObsInputEventDraft(
             sessionId: sessionId, ts: ts ?? "",
             source: source, surface: surface, fieldName: fieldName, action: action,
             entityType: entityType, entityId: entityId, trigger: trigger,
             contentText: contentText, previousText: previousText,
             outcome: outcome, metaJSON: resolvedMetaJSON
-        ))
+        ), metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordInputEvent(_ draft: ObsInputEventDraft) {
+        recordInputEventInternal(draft, metaAlreadyNormalized: false)
+    }
+
+    private nonisolated func recordInputEventInternal(_ draft: ObsInputEventDraft, metaAlreadyNormalized: Bool) {
         let cappedContent = ObsSanitizer.capLearningContent(draft.contentText, maxLength: ObsSanitizer.maxInputContentLength)
         let cappedPrev = draft.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
         let resolvedHash = DataDomainUtil.nonEmpty(draft.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
-        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let normalizedMeta = metaAlreadyNormalized ? draft.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         let itemBytes = cappedContent.utf8.count + (cappedPrev?.utf8.count ?? 0)
         enqueueStamped(draft, extra: {
             $0.contentText = cappedContent
@@ -222,7 +227,7 @@ public actor ObservabilityRecorder {
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
         let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        recordAudioEvent(ObsAudioEventDraft(
+        recordAudioEventInternal(ObsAudioEventDraft(
             sessionId: sessionId, ts: ts ?? "", playSessionId: playSessionId,
             source: source, skill: skill, barSurface: barSurface,
             entityType: entityType, entityId: entityId,
@@ -232,12 +237,16 @@ public actor ObservabilityRecorder {
             fromSec: fromSec, toSec: toSec, deltaSec: deltaSec,
             trackDurationSec: trackDurationSec, fromRate: fromRate, toRate: toRate,
             wasPlaying: wasPlaying, trigger: trigger, endReason: endReason, metaJSON: resolvedMetaJSON
-        ))
+        ), metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordAudioEvent(_ draft: ObsAudioEventDraft) {
+        recordAudioEventInternal(draft, metaAlreadyNormalized: false)
+    }
+
+    private nonisolated func recordAudioEventInternal(_ draft: ObsAudioEventDraft, metaAlreadyNormalized: Bool) {
         guard !DataDomainUtil.trimWS(draft.action).isEmpty else { return }
-        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let normalizedMeta = metaAlreadyNormalized ? draft.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.audioEvents.append($1) }
     }
 
@@ -251,11 +260,13 @@ public actor ObservabilityRecorder {
     }
 
     public nonisolated func recordUIEvent(_ draft: ObsUIEventDraft) {
-        recordUIEventInternal(draft, recordError: true)
+        recordUIEventInternal(draft, recordError: true, metaAlreadyNormalized: false)
     }
 
-    private nonisolated func recordUIEventInternal(_ draft: ObsUIEventDraft, recordError: Bool) {
-        let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON(draft.metaJSON, eventType: draft.eventType)
+    private nonisolated func recordUIEventInternal(_ draft: ObsUIEventDraft, recordError: Bool, metaAlreadyNormalized: Bool) {
+        let normalizedMeta = metaAlreadyNormalized
+            ? draft.metaJSON
+            : ObsCompactJSON.normalizeUIEventMetaJSON(draft.metaJSON, eventType: draft.eventType)
         if recordError && draft.eventType == ObsUIEventType.uiError.rawValue {
             var source = draft.entityType ?? "ui"
             var code = draft.entityId
@@ -281,7 +292,9 @@ public actor ObservabilityRecorder {
                 ts: draft.ts.isEmpty ? nil : draft.ts
             )
         }
-        let resolvedTraceId = Self.extractTraceId(explicit: draft.traceId, meta: nil, metaJSON: normalizedMeta)
+        let resolvedTraceId = metaAlreadyNormalized
+            ? draft.traceId
+            : Self.extractTraceId(explicit: draft.traceId, meta: nil, metaJSON: normalizedMeta)
         enqueueStamped(draft, extra: {
             $0.metaJSON = normalizedMeta
             $0.traceId = resolvedTraceId
@@ -291,7 +304,7 @@ public actor ObservabilityRecorder {
     @discardableResult
     public nonisolated func recordAudioSpan(_ draft: ObsAudioPlaySpanDraft) -> Bool {
         guard draft.isPersistable else {
-            stagingLock.withLock { staging.droppedShortAudioSpanCount += 1 }
+            stagingLock.withLock { $0.droppedShortAudioSpanCount += 1 }
             return false
         }
         enqueueStamped(draft) { $0.batch.audioSpans.append($1) }
@@ -302,6 +315,7 @@ public actor ObservabilityRecorder {
         var sanitized = draft
         sanitized.sourceUrl = ObsSanitizer.sanitizeURL(draft.sourceUrl)
         sanitized.errorDetail = ObsSanitizer.sanitizeOptionalText(draft.errorDetail, maxLength: 512)
+        sanitized.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
         let isFailure = (ObsCaptureOutcome(rawValue: sanitized.outcome)?.isFailure ?? false)
             || DataDomainUtil.nonEmpty(sanitized.errorCode) != nil
         if isFailure {
@@ -322,29 +336,34 @@ public actor ObservabilityRecorder {
         meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil
     ) {
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(meta)
-        recordPerfSample(ObsPerfSampleDraft(
+        recordPerfSampleInternal(ObsPerfSampleDraft(
             sessionId: sessionId, ts: ts ?? "", sampleKind: kind,
             metricName: metricName, value: value, unit: unit,
             metaJSON: ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON) ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        ))
+        ), metaAlreadyNormalized: true)
     }
 
     public nonisolated func recordPerfSample(_ draft: ObsPerfSampleDraft) {
+        recordPerfSampleInternal(draft, metaAlreadyNormalized: false)
+    }
+
+    private nonisolated func recordPerfSampleInternal(_ draft: ObsPerfSampleDraft, metaAlreadyNormalized: Bool) {
         guard draft.value.isFinite else { return }
-        enqueueStamped(draft) { $0.batch.perfSamples.append($1) }
+        let normalizedMeta = metaAlreadyNormalized ? draft.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.perfSamples.append($1) }
     }
 
     public nonisolated func recordPerfSamples(_ drafts: [ObsPerfSampleDraft]) {
         let valid = drafts.filter(\.value.isFinite)
         guard !valid.isEmpty else { return }
         let now = ObsTimestamp.nowISO8601()
-        enqueue {
-            $0.batch.perfSamples.append(contentsOf: valid.map { draft in
-                var item = draft
-                self.stampSessionAndTS(&item, now: now)
-                return item
-            })
+        let normalized = valid.map { draft -> ObsPerfSampleDraft in
+            var item = draft
+            item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+            self.stampSessionAndTS(&item, now: now)
+            return item
         }
+        enqueue { $0.batch.perfSamples.append(contentsOf: normalized) }
     }
 
     public nonisolated func recordRecentError(source: String, code: String? = nil, message: String, ts: String? = nil) {
@@ -354,7 +373,7 @@ public actor ObservabilityRecorder {
             code: ObsSanitizer.sanitizeOptionalText(code, maxLength: 64),
             message: ObsSanitizer.sanitizeText(message, maxLength: 256)
         )
-        stagingLock.withLock { Self.appendRing(&staging.recentErrors, entry, cap: Self.maxRecentErrorEvents) }
+        stagingLock.withLock { Self.appendRing(&$0.recentErrors, entry, cap: Self.maxRecentErrorEvents) }
     }
 
     public nonisolated func recentErrorEvents(limit: Int = 20) -> [ObsRecentErrorEvent] { readRing(\.recentErrors, limit: limit, cap: Self.maxRecentErrorEvents) }
@@ -389,7 +408,7 @@ public actor ObservabilityRecorder {
         let isHumanScaleSession = Self.humanScaleSessionSpanNames.contains(span.name)
         let isSlowOrFailed = (!isHumanScaleSession && span.duration_ms >= Self.slowOperationThresholdMs)
             || span.status != ObsSpanStatus.ok.rawValue
-        stagingLock.withLock {
+        stagingLock.withLock { staging in
             Self.appendRing(&staging.recentSpans, span, cap: Self.maxRecentSpans)
             if isSlowOrFailed { Self.appendRing(&staging.recentSlowOperations, span, cap: Self.maxRecentSlowOperations) }
         }
@@ -622,14 +641,20 @@ public actor ObservabilityRecorder {
     }
 
     public func recordSelfHealthIfNeeded() {
-        let (curOverflow, curBackpressure) = stagingLock.withLock { (staging.droppedOverflowCount, staging.backpressureEventsCount) }
+        let (curOverflow, curBackpressure) = stagingLock.withLock { ($0.droppedOverflowCount, $0.backpressureEventsCount) }
+        let curFailedFlush = failedFlushCount
         let dOver = max(0, curOverflow - lastReportedDroppedOverflow)
-        let dFail = max(0, failedFlushCount - lastReportedFailedFlush)
+        let dFail = max(0, curFailedFlush - lastReportedFailedFlush)
         let dBack = max(0, curBackpressure - lastReportedBackpressure)
         let slowFlush = pendingSlowFlushMs
         guard dOver > 0 || dFail > 0 || dBack > 0 || slowFlush != nil else { return }
+        if dOver > 0 { lastReportedDroppedOverflow = curOverflow }
+        if dFail > 0 { lastReportedFailedFlush = curFailedFlush }
+        if dBack > 0 { lastReportedBackpressure = curBackpressure }
+        if slowFlush != nil { pendingSlowFlushMs = nil }
         let now = ObsTimestamp.nowISO8601()
-        stagingLock.withLock {
+        stagingLock.withLock { box in
+            let staging = box
             func upsert(_ metric: String, delta: Int, key: String, total: Int) {
                 var combined = Double(delta)
                 if let idx = staging.batch.perfSamples.firstIndex(where: { $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == metric }) {
@@ -641,14 +666,13 @@ public actor ObservabilityRecorder {
                     value: combined, unit: "count", metaJSON: ObsCompactJSON.encodeDictionary([key: "\(total)"])
                 ))
             }
-            if dOver > 0 { lastReportedDroppedOverflow = curOverflow; upsert(ObsPerfMetricName.obsDroppedOverflow, delta: dOver, key: "total_dropped", total: curOverflow) }
-            if dFail > 0 { lastReportedFailedFlush = failedFlushCount; upsert(ObsPerfMetricName.obsFailedFlush, delta: dFail, key: "total_failed", total: failedFlushCount) }
-            if dBack > 0 { lastReportedBackpressure = curBackpressure; upsert(ObsPerfMetricName.obsBackpressureCount, delta: dBack, key: "total_backpressure", total: curBackpressure) }
+            if dOver > 0 { upsert(ObsPerfMetricName.obsDroppedOverflow, delta: dOver, key: "total_dropped", total: curOverflow) }
+            if dFail > 0 { upsert(ObsPerfMetricName.obsFailedFlush, delta: dFail, key: "total_failed", total: curFailedFlush) }
+            if dBack > 0 { upsert(ObsPerfMetricName.obsBackpressureCount, delta: dBack, key: "total_backpressure", total: curBackpressure) }
             if let flushMs = slowFlush {
-                pendingSlowFlushMs = nil
                 staging.batch.perfSamples.append(ObsPerfSampleDraft(sessionId: sessionId, ts: now, sampleKind: .stability, metricName: ObsPerfMetricName.obsFlushMs, value: flushMs, unit: "ms"))
             }
-            enforceBufferCapLocked()
+            enforceBufferCapLocked(staging)
         }
     }
 
@@ -665,7 +689,7 @@ public actor ObservabilityRecorder {
         }
         let batch = drainStagingBatch()
         guard !batch.isEmpty else { return 0 }
-        do { return try database.insertObservabilityBatch(batch) }
+        do { return try database.insertObservabilityBatch(batch, alreadyNormalized: true) }
         catch {
             let errDesc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
             ObsLog.observability.error("Synchronous termination flush failed (batch=\(batch.totalCount)): \(errDesc, privacy: .public)")
@@ -676,7 +700,7 @@ public actor ObservabilityRecorder {
     }
 
     public func stats() -> ObservabilityRecorderStats {
-        let s = stagingLock.withLock {
+        let s = stagingLock.withLock { staging in
             (buffered: staging.batch.totalCount, overflow: staging.droppedOverflowCount,
              shortSpans: staging.droppedShortAudioSpanCount, enqueued: staging.totalEnqueuedCount,
              backpressure: staging.backpressureEventsCount, peak: staging.peakBufferedCount, spans: staging.recentSpans.count)
@@ -700,13 +724,13 @@ public actor ObservabilityRecorder {
 
     private nonisolated func enqueue(_ mutate: (StagingBox) -> Void) {
         let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        let action: EnqueueAction = stagingLock.withLock {
+        let action: EnqueueAction = stagingLock.withLockUnchecked { staging in
             let before = staging.batch.totalCount
             mutate(staging)
             let afterRaw = staging.batch.totalCount
             let added = max(0, afterRaw - before)
             staging.totalEnqueuedCount += added
-            enforceBufferCapLocked()
+            enforceBufferCapLocked(staging)
             let count = staging.batch.totalCount
             if count > staging.peakBufferedCount { staging.peakBufferedCount = count }
             let inBackoff = staging.nextRetryAllowedNs > nowNs
@@ -729,7 +753,7 @@ public actor ObservabilityRecorder {
         }
     }
 
-    private nonisolated func enforceBufferCapLocked() {
+    private nonisolated func enforceBufferCapLocked(_ staging: StagingBox) {
         var overflow = staging.batch.totalCount - maxBufferedItems
         guard overflow > 0 else { return }
         staging.droppedOverflowCount += overflow
@@ -753,7 +777,7 @@ public actor ObservabilityRecorder {
     }
 
     private nonisolated func drainStagingBatch() -> ObsBatch {
-        stagingLock.withLock {
+        stagingLock.withLock { staging in
             let drained = staging.batch
             staging.batch = ObsBatch()
             staging.stagedInputBytes = 0
@@ -764,9 +788,9 @@ public actor ObservabilityRecorder {
     }
 
     private nonisolated func requeueOnFailure(_ failed: ObsBatch, backoffSeconds: TimeInterval? = nil) {
-        func prepend<T>(_ dst: inout [T], _ src: [T]) { if !src.isEmpty { dst.insert(contentsOf: src, at: 0) } }
         let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        stagingLock.withLock {
+        stagingLock.withLock { staging in
+            func prepend<T>(_ dst: inout [T], _ src: [T]) { if !src.isEmpty { dst.insert(contentsOf: src, at: 0) } }
             prepend(&staging.batch.uiEvents, failed.uiEvents)
             prepend(&staging.batch.inputEvents, failed.inputEvents)
             prepend(&staging.batch.audioSpans, failed.audioSpans)
@@ -774,7 +798,7 @@ public actor ObservabilityRecorder {
             prepend(&staging.batch.captureRuns, failed.captureRuns)
             prepend(&staging.batch.perfSamples, failed.perfSamples)
             staging.recomputeStagedInputBytes()
-            enforceBufferCapLocked()
+            enforceBufferCapLocked(staging)
             if let backoffSeconds, backoffSeconds > 0 {
                 let delayNs = UInt64(backoffSeconds * 1_000_000_000.0)
                 staging.nextRetryAllowedNs = nowNs &+ delayNs
@@ -785,7 +809,7 @@ public actor ObservabilityRecorder {
     }
 
     private func armCoalescedTimerIfNeeded(delayOverrideSeconds: TimeInterval? = nil) {
-        guard stagingLock.withLock({ !staging.batch.isEmpty }) else {
+        guard stagingLock.withLock({ !$0.batch.isEmpty }) else {
             cancelDelayedFlushTask()
             return
         }
@@ -846,7 +870,7 @@ public actor ObservabilityRecorder {
                 let db = self.database
                 let flushStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let written = try await db.performAsync(qos: .utility) { manager in
-                    try manager.insertObservabilityBatch(batch)
+                    try manager.insertObservabilityBatch(batch, alreadyNormalized: true)
                 }
                 let flushEndNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let flushMs = Double(flushEndNs >= flushStartNs ? (flushEndNs - flushStartNs) : 0) / 1_000_000.0
@@ -856,11 +880,11 @@ public actor ObservabilityRecorder {
                     pendingSlowFlushMs = max(pendingSlowFlushMs ?? 0, (flushMs * 1000.0).rounded() / 1000.0)
                 }
                 consecutiveFailures = 0
-                stagingLock.withLock { staging.nextRetryAllowedNs = 0 }
+                stagingLock.withLock { $0.nextRetryAllowedNs = 0 }
                 totalWritten += written
                 totalFlushedCount += written
                 flushCount += 1
-                let (remaining, remainingInputBytes) = stagingLock.withLock { (staging.batch.totalCount, staging.stagedInputBytes) }
+                let (remaining, remainingInputBytes) = stagingLock.withLock { ($0.batch.totalCount, $0.stagedInputBytes) }
                 if remaining >= flushBatchSize || remainingInputBytes >= Self.eagerInputFlushBytesThreshold { continue }
                 if remaining > 0 { armCoalescedTimerIfNeeded() }
                 return totalWritten
