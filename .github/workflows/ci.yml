@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: Build & Test (SwiftPM + pytest)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Cache uv
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-pytest-9.2.0-${{ hashFiles('tests/conftest.py') }}
+          restore-keys: |
+            uv-${{ runner.os }}-${{ runner.arch }}-pytest-9.2.0-
+            uv-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache SwiftPM build and pytest Swift probe cache
+        uses: actions/cache@v4
+        with:
+          path: app/.build
+          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'app/Tests/**', 'tests/**') }}
+          restore-keys: |
+            swift-build-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Print toolchain versions
+        run: |
+          swift --version
+          python3 --version
+          uv --version
+          node --version
+
+      - name: Build Swift package (warnings as errors)
+        run: swift build --package-path app -Xswiftc -warnings-as-errors
+
+      - name: Run SwiftPM unit tests
+        run: swift test --package-path app
+
+      - name: Run pytest suite
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+        run: uv run --with "pytest==9.2.0" python -m pytest tests/ -v
+
+  package-app:
+    name: Package & Verify macOS App
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cache SwiftPM release build
+        uses: actions/cache@v4
+        with:
+          path: app/.build
+          key: swift-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}
+          restore-keys: |
+            swift-release-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Print Swift version
+        run: swift --version
+
+      - name: Build and ad-hoc sign macOS app bundle
+        env:
+          CODESIGN_IDENTITY: "-"
+        run: bash app/scripts/build_app.sh
+
+      - name: Verify app bundle, dSYM archive, and Info.plist
+        run: |
+          test -d dist/IELTSWorkbench.app
+          test -d dist/IELTSWorkbench.app.dSYM
+          plutil -lint dist/IELTSWorkbench.app/Contents/Info.plist
+          mic_desc="$(plutil -extract NSMicrophoneUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist)"
+          test -n "$mic_desc"
+          echo "Verified NSMicrophoneUsageDescription: $mic_desc"
