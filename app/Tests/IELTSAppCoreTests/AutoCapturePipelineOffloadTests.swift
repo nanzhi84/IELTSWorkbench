@@ -44,20 +44,28 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
                 ],
                 "network_cache": [
                     [
-                        "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=\(resultId)",
+                        "url": "https://liuxue.koolearn.com/chuguoapi/ielts/direct/result?testResultId=\(resultId)",
                         "method": "GET",
                         "status": 200,
+                        "timestamp": "2026-12-24T00:00:00Z",
                         "body": [
-                            "code": 0,
-                            "data": [
-                                "testResultId": resultId,
-                                "paperName": "剑18 Test 1",
-                                "skill": "listening",
-                                "totalCount": 40,
-                                "correctCount": 26,
-                                "userAnswers": [
-                                    ["q_num": 1, "user_answer": "45", "correct_answer": "45", "is_correct": true],
-                                    ["q_num": 2, "user_answer": "Kemp", "correct_answer": "Kemp", "is_correct": true],
+                            "paperName": "剑18 Test 1",
+                            "questions": [
+                                [
+                                    "q_num": 1,
+                                    "part": 1,
+                                    "question_type": "gap_fill",
+                                    "question_text": "Write ONE NUMBER for Question 1.",
+                                    "user_answer": "45",
+                                    "correct_answer": "45",
+                                ],
+                                [
+                                    "q_num": 2,
+                                    "part": 1,
+                                    "question_type": "gap_fill",
+                                    "question_text": "Write ONE WORD for Question 2.",
+                                    "user_answer": "Kemp",
+                                    "correct_answer": "Kemp",
                                 ],
                             ],
                         ],
