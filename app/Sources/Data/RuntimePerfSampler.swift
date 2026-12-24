@@ -516,7 +516,7 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         }
     }
 
-    private let lock = OSAllocatedUnfairLock<ObserverState>(initialState: ObserverState()), hitchCooldownNs: UInt64
+    private let lock = OSAllocatedUnfairLock<ObserverState>(uncheckedState: ObserverState()), hitchCooldownNs: UInt64
     private let onHang: @Sendable (Double) -> Void, onHitch: (@Sendable (Double) -> Void)?
 
     public init(
@@ -555,7 +555,7 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     }
 
     public func fluidityStats() -> MainThreadFluidityStats {
-        lock.withLock { state in
+        lock.withLockUnchecked { state in
             func r(_ v: Double) -> Double { (v * 1000.0).rounded() / 1000.0 }
             return MainThreadFluidityStats(
                 hang_count: state.hangCount, hitch_count: state.hitchCount, max_turn_ms: r(state.maxTurnMs),
@@ -572,10 +572,10 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         return (s != nil || e != nil) ? DetachBox(s, e) : nil
     }
 
-    deinit { lock.withLock { Self.takeDetachBoxLocked(&$0) }?.detachOnMain() }
+    deinit { lock.withLockUnchecked { Self.takeDetachBoxLocked(&$0) }?.detachOnMain() }
 
     public func start() {
-        let shouldAttach = lock.withLock { state -> Bool in
+        let shouldAttach = lock.withLockUnchecked { state -> Bool in
             guard !state.isRunning else { return false }
             state.isRunning = true
             return true
@@ -586,13 +586,13 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     }
 
     public func stop() {
-        guard let box = lock.withLock({ Self.takeDetachBoxLocked(&$0) }) else { return }
+        guard let box = lock.withLockUnchecked({ Self.takeDetachBoxLocked(&$0) }) else { return }
         if Thread.isMainThread { box.detachOnMain() }
         else { DispatchQueue.main.async { box.detachOnMain() } }
     }
 
     private func attachOnMainRunLoop() {
-        let stillRunning = lock.withLock { $0.isRunning && $0.startObserver == nil && $0.endObserver == nil }
+        let stillRunning = lock.withLockUnchecked { $0.isRunning && $0.startObserver == nil && $0.endObserver == nil }
         guard stillRunning else { return }
 
         let startActivities: CFRunLoopActivity = [.entry, .afterWaiting, .beforeTimers]
@@ -627,7 +627,7 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     private func handleRunLoopActivity(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
         let nowNs = RuntimePerfSampler.activeUptimeNanoseconds()
         let isBeforeTimers = activity.contains(.beforeTimers)
-        let (detectedHangMs, detectedHitchMs): (Double?, Double?) = lock.withLock { state in
+        let (detectedHangMs, detectedHitchMs): (Double?, Double?) = lock.withLockUnchecked { state in
             guard state.isRunning else {
                 state.turnStartActiveNs = 0
                 return (nil, nil)

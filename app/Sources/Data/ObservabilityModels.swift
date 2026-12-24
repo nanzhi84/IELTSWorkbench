@@ -255,7 +255,7 @@ public enum ObsCompactJSON {
     private static let compactEncoder: OSAllocatedUnfairLock<JSONEncoder> = {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return OSAllocatedUnfairLock(initialState: e)
+        return OSAllocatedUnfairLock(uncheckedState: e)
     }()
 
     public static func encode<T: Encodable>(_ value: T) -> String? {

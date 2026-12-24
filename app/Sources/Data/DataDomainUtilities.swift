@@ -209,7 +209,7 @@ public enum DataDomainUtil {
             var state = State()
             state.storage.reserveCapacity(self.capacity)
             state.order.reserveCapacity(self.capacity)
-            self.lock = OSAllocatedUnfairLock(initialState: state)
+            self.lock = OSAllocatedUnfairLock(uncheckedState: state)
         }
 
         @inline(__always) func get(_ key: Key) -> Value? { lock.withLockUnchecked { $0.storage.isEmpty ? nil : $0.storage[key] } }
@@ -237,7 +237,7 @@ public enum DataDomainUtil {
         }
 
         func removeAll(keepingCapacity: Bool = true) {
-            lock.withLock { state in
+            lock.withLockUnchecked { state in
                 state.storage.removeAll(keepingCapacity: keepingCapacity)
                 state.order.removeAll(keepingCapacity: keepingCapacity)
             }

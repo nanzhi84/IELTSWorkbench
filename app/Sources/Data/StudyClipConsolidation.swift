@@ -379,7 +379,7 @@ public enum StudyClipConsolidationEngine {
         withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let basic = ISO8601DateFormatter()
         basic.formatOptions = [.withInternetDateTime]
-        return OSAllocatedUnfairLock(initialState: ISOFormatters(withFractional: withFractional, basic: basic))
+        return OSAllocatedUnfairLock(uncheckedState: ISOFormatters(withFractional: withFractional, basic: basic))
     }()
 
     private static func analyzeShape(for clip: StudyClip) -> (
@@ -959,7 +959,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     private static func parseISO8601Date(_ trimmed: String) -> Date? {
-        isoFormatters.withLock { $0.withFractional.date(from: trimmed) ?? $0.basic.date(from: trimmed) }
+        isoFormatters.withLockUnchecked { $0.withFractional.date(from: trimmed) ?? $0.basic.date(from: trimmed) }
     }
 
     private static func gregorianCivilDay(for date: Date, calendar: Calendar) -> Int? {
