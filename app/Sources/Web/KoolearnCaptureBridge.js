@@ -1969,7 +1969,7 @@
       }
       window.addEventListener?.("pagehide", () => {
         safeRun(() => flushPendingActivityAndQueue("pagehide"), "activity_pagehide_flush");
-        flushPendingAutoCaptureBeforeLeave(); clearSelectionSnapshot(); clearTimer("loginDomDebounce");
+        flushPendingAutoCaptureBeforeLeave(); clearSelectionSnapshot(); invalidateNormalizedTextMapCache(); clearTimer("loginDomDebounce");
         stopLoginHydrationObserver(); unsubscribeObserver(containerObserverEntries, "login_containers");
         stopFlaggedSub("loginPortal", "login_portal", (id) => unsubscribeObserver(bodyPortalSubscribers, id));
       });
@@ -4401,7 +4401,7 @@
       const pageTitle = cleanText(d?.title || "");
       const headings = safeQueryAll("h1, h2, h3").slice(0, 6).map((n) => elementText(n)).filter(Boolean);
       const inferredSkill = inferSkillHint(sourceUrl, pageTitle, headings);
-      const textMap = buildNormalizedTextMap();
+      const textMap = getNormalizedTextMap();
       captureSelectionSnapshotFromDOM(textMap, range, selectedText);
       const hlState = getPageHighlightState(textMap);
       return {
@@ -4510,7 +4510,10 @@
           const sel = window.getSelection?.();
           if (!sel || sel.isCollapsed) return;
           consume();
-          const res = isSelectionFullyHighlighted() ? removeHighlightsInCurrentSelection() : highlightCurrentSelection();
+          const textMap = getNormalizedTextMap();
+          const res = isSelectionFullyHighlighted(textMap)
+            ? removeHighlightsInCurrentSelection(undefined, textMap)
+            : highlightCurrentSelection(undefined, textMap);
           if (res) tryRun(() => getMessageHandler("ieltsWorkbenchQuickHighlight")?.postMessage(res), undefined, "ipc_quick_highlight");
         }
       }, true);
@@ -4606,6 +4609,15 @@
 
   const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
 
+  const NORMALIZED_TEXT_MAP_ATTR_FILTER = ["style", "class", "hidden", "aria-hidden", "data-ielts-wb-clutter"];
+  let normalizedTextMapCache = null;
+
+  function invalidateNormalizedTextMapCache() {
+    const cached = normalizedTextMapCache;
+    normalizedTextMapCache = null;
+    if (cached?.observer) tryRun(() => cached.observer.disconnect());
+  }
+
   function buildNormalizedTextMap() {
     const empty = { text: "", nodes: [], offsets: [], realIndices: [] };
     return tryRun(() => {
@@ -4632,9 +4644,21 @@
       while (stack.length) {
         const frame = stack[stack.length - 1], cur = frame.node;
         if (frame.childIdx === 0 && cur !== body) {
-          const cs = isEl(cur) ? safeComputedStyle(cur, true) : null, tag = isEl(cur) ? upperTag(cur) : "";
-          const skipped = !tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) || hasHiddenDomAttr(cur, true) || cur.style?.display === "none" || cs?.display === "none";
-          if (skipped) { if (tag === "BR") emitVirtualSpace(); stack.pop(); continue; }
+          const tag = upperTag(cur);
+          if (!tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) || hasHiddenDomAttr(cur, true) || cur.style?.display === "none") {
+            if (tag === "BR") emitVirtualSpace();
+            stack.pop();
+            continue;
+          }
+          if (!cur.childNodes?.length && prevWasSpace) {
+            stack.pop();
+            continue;
+          }
+          const cs = safeComputedStyle(cur, true);
+          if (cs?.display === "none") {
+            stack.pop();
+            continue;
+          }
           const vis = cur.style?.visibility || cs?.visibility || "";
           if (vis === "hidden" || vis === "collapse") frame.hiddenVis = true;
           else if (vis === "visible") frame.hiddenVis = false;
@@ -4647,6 +4671,7 @@
           const nextChild = kids[frame.childIdx++];
           if (!nextChild) continue;
           if (nextChild.nodeType === 3) { emitTextNode(nextChild, frame.hiddenVis); continue; }
+          if (nextChild.nodeType !== 1) continue;
           stack.push({ node: nextChild, childIdx: 0, isBlock: false, hiddenVis: frame.hiddenVis });
           pushed = true; break;
         }
@@ -4658,6 +4683,57 @@
       }
       return { text: chars.join(""), nodes, offsets, realIndices };
     }, empty, "highlight_text_map");
+  }
+
+  function getNormalizedTextMap() {
+    const body = doc()?.body;
+    if (typeof MutationObserver !== "function" || !body) {
+      if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
+      return buildNormalizedTextMap();
+    }
+    const cached = normalizedTextMapCache;
+    if (cached) {
+      const hasPending = typeof cached.observer?.takeRecords === "function"
+        ? tryRun(() => {
+          const recs = cached.observer.takeRecords();
+          return Array.isArray(recs) && recs.length > 0;
+        }, true)
+        : false;
+      const kids = body.childNodes;
+      const childCount = kids?.length || 0;
+      const firstChild = childCount ? kids[0] : null;
+      const lastChild = childCount ? kids[childCount - 1] : null;
+      if (!hasPending && cached.body === body && cached.childCount === childCount &&
+        cached.firstChild === firstChild && cached.lastChild === lastChild) {
+        return cached.map;
+      }
+      invalidateNormalizedTextMapCache();
+    }
+    const map = buildNormalizedTextMap();
+    const obs = tryRun(() => {
+      const o = new MutationObserver(() => { invalidateNormalizedTextMapCache(); });
+      o.observe(body, {
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: NORMALIZED_TEXT_MAP_ATTR_FILTER,
+        subtree: true,
+      });
+      return o;
+    }, null);
+    if (obs) {
+      const kids = body.childNodes;
+      const childCount = kids?.length || 0;
+      normalizedTextMapCache = {
+        map,
+        body,
+        childCount,
+        firstChild: childCount ? kids[0] : null,
+        lastChild: childCount ? kids[childCount - 1] : null,
+        observer: obs,
+      };
+    }
+    return map;
   }
 
   function findBestTextMatchIndex(haystack, needle, prefix, suffix, preferredOcc) {
@@ -4842,7 +4918,7 @@
   function renderHighlights(precomputedTextMap) {
     const saved = loadHighlightsFromStorage();
     if (!saved.length) return { savedCount: 0, renderedCount: 0, cssSupported: clearRenderedHighlights().supported, cssApplied: 0 };
-    const { resolved } = resolveSavedHighlightsInMap(saved, precomputedTextMap || buildNormalizedTextMap());
+    const { resolved } = resolveSavedHighlightsInMap(saved, precomputedTextMap || getNormalizedTextMap());
     activeHighlightRanges = resolved.filter((e) => e.range).map(({ id, range, start, end }) => ({ id, range, start, end }));
     const cssRes = applyHighlightRangesToCSS(activeHighlightRanges.map((e) => e.range));
     return {
@@ -4879,7 +4955,7 @@
       const range = explicitRange || active?.range || null;
       const rawText = cleanHighlightText(explicitRange ? explicitText || "" : active?.sel.toString() || "");
       if (!range || range.collapsed) return null;
-      const textMap = precomputedTextMap || buildNormalizedTextMap();
+      const textMap = precomputedTextMap || getNormalizedTextMap();
       const iv = textMap.text ? resolveSelectionIntervalInMap(range, textMap) : null;
       const item = iv ? buildHighlightItemFromMap(textMap, iv.start, iv.end) : null;
       return (lastActiveSelectionSnapshot = {
@@ -4945,7 +5021,7 @@
     const saved = loadHighlightsFromStorage();
     const active = saved.length ? getActiveSelectionRange() : null;
     if (!active) return false;
-    const textMap = precomputedTextMap || buildNormalizedTextMap();
+    const textMap = precomputedTextMap || getNormalizedTextMap();
     ensureRenderedHighlightsConnected(textMap);
     const selIv = textMap?.text ? resolveSelectionIntervalInMap(active.range, textMap) : null;
     const { resolved } = selIv ? resolveSavedHighlightsInMap(saved, textMap) : { resolved: [] };
@@ -5001,11 +5077,11 @@
     return { ok: true, action, ...extra, count: nextItems.length, rendered_count: activeHighlightRanges.length };
   }
 
-  function highlightCurrentSelection(fallbackPayload) {
+  function highlightCurrentSelection(fallbackPayload, precomputedTextMap) {
     const fail = (reason, count, action = "none") => ({ ok: false, action, reason, count });
     try {
       if (getExpandedSelection() && isCurrentSelectionEditable() && !lastActiveSelectionSnapshot && !fallbackPayload) return fail("editable", loadHighlightsFromStorage().length);
-      const textMap = buildNormalizedTextMap(), target = resolveTargetSelectionInMap(textMap, fallbackPayload), existing = loadHighlightsFromStorage();
+      const textMap = precomputedTextMap || getNormalizedTextMap(), target = resolveTargetSelectionInMap(textMap, fallbackPayload), existing = loadHighlightsFromStorage();
       if (!target?.text) return fail(textMap.text ? "unmappable" : "no_selection", existing.length);
       if (target.text.length > MAX_HIGHLIGHT_SELECTION_CHARS) return fail("too_long", existing.length);
       let nextItems = existing.slice();
@@ -5032,12 +5108,12 @@
     } catch (err) { recordBridgeError("highlight_add", err); return fail("exception", loadHighlightsFromStorage().length, "error"); }
   }
 
-  function removeHighlightsInCurrentSelection(fallbackPayload) {
+  function removeHighlightsInCurrentSelection(fallbackPayload, precomputedTextMap) {
     const fail = (reason, count, action = "none") => ({ ok: false, action, reason, removed: 0, count });
     try {
       const existing = loadHighlightsFromStorage();
       if (!existing.length) return fail("empty", 0);
-      const textMap = buildNormalizedTextMap(), target = resolveTargetSelectionInMap(textMap, fallbackPayload);
+      const textMap = precomputedTextMap || getNormalizedTextMap(), target = resolveTargetSelectionInMap(textMap, fallbackPayload);
       let nextItems = null, modified = false;
       const filterDrop = (pred) => existing.filter((it) => (!pred(it) ? true : ((modified = true), false)));
       if (target?.text && textMap.text.length > 0 && target.start >= 0 && target.end > target.start) {
@@ -5075,17 +5151,19 @@
   };
 
   function scheduleHighlightRestoreForCurrentPage() {
-    stopHighlightRestoreObserver(); highlightRestoreAttemptCount = 0;
+    stopHighlightRestoreObserver(); invalidateNormalizedTextMapCache(); highlightRestoreAttemptCount = 0;
     const currentUrl = safeHref(), parsedUrl = resolveUrl(currentUrl);
     const saved = (parsedUrl && isCatalogPathname(parsedUrl.pathname)) || isEndSummaryRoute(currentUrl) ? [] : loadHighlightsFromStorage();
     if (!saved.length) return void clearRenderedHighlights();
     const attempt = () => { const res = renderHighlights(); if (!res.savedCount || res.renderedCount >= res.savedCount) stopHighlightRestoreObserver(); };
     attempt();
     if (activeHighlightRanges.length >= saved.length || typeof MutationObserver !== "function") return;
-    const startObs = () => {
+    const startObs = (runInitialAttempt) => {
       if (!doc()?.body) return;
-      attempt();
-      if (activeHighlightRanges.length >= loadHighlightsFromStorage().length) return;
+      if (runInitialAttempt) {
+        attempt();
+        if (activeHighlightRanges.length >= loadHighlightsFromStorage().length) return;
+      }
       const ok = startFlaggedSub("hlRestore", "highlight_restore", (records) => {
         if (deferOnHidden("hlRestore")) return;
         if (highlightRestoreAttemptCount >= MAX_HIGHLIGHT_RESTORE_ATTEMPTS) return stopHighlightRestoreObserver();
@@ -5098,7 +5176,7 @@
       setTimer("highlightRestoreStop", 15000, stopHighlightRestoreObserver);
     };
     const d = doc();
-    if (d?.body) startObs(); else tryRun(() => d?.addEventListener?.("DOMContentLoaded", startObs, { once: true }));
+    if (d?.body) startObs(false); else tryRun(() => d?.addEventListener?.("DOMContentLoaded", () => startObs(true), { once: true }));
   }
 
   const ACTIVITY_SCHEMA_VERSION = 1;
