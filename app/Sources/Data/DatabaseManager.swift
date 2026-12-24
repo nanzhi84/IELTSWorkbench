@@ -419,9 +419,12 @@ public final class DatabaseManager: @unchecked Sendable {
                 if endNs > startNs {
                     let elapsedNs = endNs - startNs
                     let elapsedMs = Double(elapsedNs) / 1_000_000.0
+                    let activeTraceId = ObsTraceScope.current?.traceId
                     if owner?.isReadyForQueryTelemetry == true {
                         ObsQueryRuntimeTracker.shared.recordQuery(
-                            durationMs: elapsedMs, sql: sql, slowThresholdMs: Double(DatabaseManager.slowQueryThresholdNs) / 1_000_000.0
+                            durationMs: elapsedMs, sql: sql,
+                            slowThresholdMs: Double(DatabaseManager.slowQueryThresholdNs) / 1_000_000.0,
+                            traceId: activeTraceId
                         )
                     }
                     if elapsedNs >= DatabaseManager.slowQueryThresholdNs {
@@ -852,8 +855,8 @@ public final class DatabaseManager: @unchecked Sendable {
         set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
     }
 
-    internal static let currentSchemaVersionString = "14.0"
-    internal static let currentUserVersion: Int64 = 1400
+    internal static let currentSchemaVersionString = "15.0"
+    internal static let currentUserVersion: Int64 = 1500
     internal static let minimumSupportedUserVersion: Int64 = 1200
     internal static let maxBusyRetries = 6
     internal static let busyRetryBaseMicros: UInt32 = 2_000
@@ -892,10 +895,19 @@ public final class DatabaseManager: @unchecked Sendable {
             return
         }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
-            recorder?.recordSlowQuerySample(operation: Self.abbreviatedSQL(sql), durationMs: elapsedMs)
+            recorder?.recordSlowQuerySample(
+                operation: Self.abbreviatedSQL(sql),
+                durationMs: elapsedMs,
+                trace: ObsTraceScope.current
+            )
         }
         onBusyRetry = { [weak recorder] rc, attempt, context in
-            recorder?.recordBusyRetrySample(rc: rc, attempt: attempt, operation: Self.abbreviatedSQL(context))
+            recorder?.recordBusyRetrySample(
+                rc: rc,
+                attempt: attempt,
+                operation: Self.abbreviatedSQL(context),
+                trace: ObsTraceScope.current
+            )
         }
     }
 
@@ -1210,7 +1222,7 @@ public final class DatabaseManager: @unchecked Sendable {
         entity_type TEXT NOT NULL DEFAULT '', entity_id TEXT NOT NULL DEFAULT '',
         trigger TEXT NOT NULL DEFAULT '', content_text TEXT NOT NULL DEFAULT '',
         previous_text TEXT, content_hash TEXT NOT NULL DEFAULT '',
-        outcome TEXT NOT NULL DEFAULT '', meta_json TEXT
+        outcome TEXT NOT NULL DEFAULT '', meta_json TEXT, trace_id TEXT
     );
     CREATE TABLE IF NOT EXISTS obs_audio_play_spans (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
@@ -1233,7 +1245,7 @@ public final class DatabaseManager: @unchecked Sendable {
         audio_local_path TEXT NOT NULL DEFAULT '', action TEXT NOT NULL,
         from_sec REAL, to_sec REAL, delta_sec REAL, track_duration_sec REAL,
         from_rate REAL, to_rate REAL, was_playing INTEGER,
-        trigger TEXT NOT NULL DEFAULT '', end_reason TEXT NOT NULL DEFAULT '', meta_json TEXT
+        trigger TEXT NOT NULL DEFAULT '', end_reason TEXT NOT NULL DEFAULT '', meta_json TEXT, trace_id TEXT
     );
     CREATE TABLE IF NOT EXISTS speaking_audio_takes (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -1254,11 +1266,11 @@ public final class DatabaseManager: @unchecked Sendable {
         db_ms REAL NOT NULL DEFAULT 0, payload_bytes INTEGER NOT NULL DEFAULT 0,
         error_code TEXT, error_detail TEXT, raw_capture_id INTEGER, quality_json TEXT,
         anomalies_json TEXT, richness_before INTEGER, richness_after INTEGER, meta_json TEXT,
-        saved_log_id INTEGER, target_table TEXT, attempt_group_id TEXT, parse_source TEXT
+        saved_log_id INTEGER, target_table TEXT, attempt_group_id TEXT, parse_source TEXT, trace_id TEXT
     );
     CREATE TABLE IF NOT EXISTS obs_perf_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
-        sample_kind TEXT NOT NULL, metric_name TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL, meta_json TEXT
+        sample_kind TEXT NOT NULL, metric_name TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL, meta_json TEXT, trace_id TEXT
     );
     """
 
@@ -1297,12 +1309,14 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_input_events_session_ts ON obs_input_events(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_input_events_entity_ts ON obs_input_events(entity_type, entity_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_input_events_surface_ts ON obs_input_events(surface, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_input_events_trace_id ON obs_input_events(trace_id) WHERE trace_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_session ON obs_audio_play_spans(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_ts ON obs_audio_events(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_session_ts ON obs_audio_events(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_entity_ts ON obs_audio_events(entity_type, entity_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_events_trace_id ON obs_audio_events(trace_id) WHERE trace_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_turn ON speaking_audio_takes(speaking_turn_id, take_index);
     CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_drill ON speaking_audio_takes(review_drill_id, take_index);
     CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_session ON speaking_audio_takes(speaking_session_id, created_at);
@@ -1312,8 +1326,10 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_raw_capture ON obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_session ON obs_capture_runs(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_group ON obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_trace_id ON obs_capture_runs(trace_id) WHERE trace_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_kind_metric_ts ON obs_perf_samples(sample_kind, metric_name, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_ts ON obs_perf_samples(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_trace_id ON obs_perf_samples(trace_id) WHERE trace_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_log ON review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_writing ON review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_speaking ON review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL;

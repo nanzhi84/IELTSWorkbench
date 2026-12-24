@@ -7,10 +7,13 @@ extension DatabaseManager {
         qos: DispatchQoS.QoSClass = .userInitiated,
         _ work: @escaping @Sendable (DatabaseManager) throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        let inheritedTrace = ObsTraceScope.current
+        return try await withCheckedThrowingContinuation { continuation in
             let op = BlockOperation {
-                do { continuation.resume(returning: try work(self)) }
-                catch { continuation.resume(throwing: error) }
+                ObsTraceScope.withTrace(inheritedTrace) {
+                    do { continuation.resume(returning: try work(self)) }
+                    catch { continuation.resume(throwing: error) }
+                }
             }
             switch qos {
             case .background:
@@ -667,7 +670,8 @@ extension DatabaseManager {
                     ObsQueryRuntimeTracker.shared.recordTransaction(
                         durationMs: Double(endNs - startNs) / 1_000_000.0,
                         label: "write_tx",
-                        slowThresholdMs: Double(Self.slowQueryThresholdNs) / 1_000_000.0
+                        slowThresholdMs: Double(Self.slowQueryThresholdNs) / 1_000_000.0,
+                        traceId: ObsTraceScope.current?.traceId
                     )
                 }
             }

@@ -173,96 +173,109 @@ public final class SelectionClipHostController: ObservableObject {
         showStatus("已收入")
         onOptimisticSave?(effectiveSelected)
 
-        mutationChain.enqueue { [weak self] in
-            let saveResult = await Task.detached(priority: .userInitiated) {
-                Result {
-                    let res = try databaseManager.upsertStudyClip(
-                        selectedText: selectedText, contextSentence: draft.contextSentence,
-                        highlightStart: draft.highlightStart, highlightEnd: draft.highlightEnd,
-                        note: resolvedNote,
-                        meaning: resolvedMeaning,
-                        skill: draft.skill, sourceTest: draft.sourceTest, sourceURL: draft.sourceURL
-                    )
-                    return (id: res.id, inserted: res.inserted)
-                }
-            }.value
+        let traceSpan = recorder?.startTrace(
+            name: "selection_clip_save", kind: .userAction,
+            attributes: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
+        )
+        let activeTrace = traceSpan?.context
+        ObsTraceScope.withTrace(activeTrace) {
+            mutationChain.enqueue { [weak self] in
+                let saveResult = await Task.detached(priority: .userInitiated) {
+                    ObsTraceScope.withTrace(activeTrace) {
+                        Result {
+                            let res = try databaseManager.upsertStudyClip(
+                                selectedText: selectedText, contextSentence: draft.contextSentence,
+                                highlightStart: draft.highlightStart, highlightEnd: draft.highlightEnd,
+                                note: resolvedNote,
+                                meaning: resolvedMeaning,
+                                skill: draft.skill, sourceTest: draft.sourceTest, sourceURL: draft.sourceURL
+                            )
+                            return (id: res.id, inserted: res.inserted)
+                        }
+                    }
+                }.value
 
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
-            switch saveResult {
-            case .success(let saved):
-                self?.lastSavedSelectedText = effectiveSelected
-                recorder?.recordOptimisticUpdate(
-                    action: "clip_save", entityType: "study_clip", entityId: "\(saved.id)",
-                    outcome: .committed, durationMs: elapsedMs,
-                    extra: [
-                        "skill": draft.skill.rawValue,
-                        "inserted": saved.inserted ? "1" : "0",
-                        "trigger": effectiveTrigger,
-                    ]
-                )
-                recorder?.recordUIEvent(
-                    type: .clipSave, entityType: "study_clip", entityId: "\(saved.id)",
-                    meta: [
-                        "skill": draft.skill.rawValue,
-                        "inserted": saved.inserted ? "1" : "0",
-                        "has_note": hasNote ? "1" : "0",
-                        "trigger": effectiveTrigger,
-                    ]
-                )
-                recorder?.recordInputEvent(
-                    surface: "selection_clip",
-                    fieldName: "clip_save",
-                    action: saved.inserted ? "save" : "update",
-                    contentText: Self.encodeClipInputContent(
-                        selectedText: effectiveSelected,
-                        contextSentence: draft.contextSentence,
-                        note: resolvedNote,
-                        meaning: resolvedMeaning,
-                        sourceTest: draft.sourceTest
-                    ),
-                    previousText: nil,
-                    entityType: "study_clip",
-                    entityId: "\(saved.id)",
-                    trigger: effectiveTrigger,
-                    outcome: saved.inserted ? "inserted" : "updated",
-                    meta: [
-                        "skill": draft.skill.rawValue,
-                        "has_note": hasNote ? "1" : "0",
-                        "source_test": draft.sourceTest,
-                    ]
-                )
-                onSaved?()
-                if !saved.inserted { self?.showStatus("已更新") }
-            case .failure(let error):
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.error(
-                    "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
-                )
-                recorder?.recordOptimisticUpdate(
-                    action: "clip_save", entityType: "study_clip", entityId: "clip_save_failed",
-                    outcome: .rolledBack, durationMs: elapsedMs,
-                    errorCategory: .database, errorMessage: detail,
-                    extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
-                )
-                recorder?.recordUIEvent(
-                    type: .uiError, entityType: "selection_clip", entityId: "clip_save_failed",
-                    meta: [
-                        "source_module": "selection_clip", "source": "selection_clip",
-                        "code": "clip_save_failed", "skill": draft.skill.rawValue,
-                        "trigger": effectiveTrigger, "message": detail,
-                    ]
-                )
-                if !wasSaved {
-                    self?.sessionSavedKeys.remove(key)
-                    self?.sessionSavedKeys.remove(resolvedKey)
-                    if self?.lastSavedSelectedText == effectiveSelected { self?.lastSavedSelectedText = nil }
-                }
-                onSaveRollback?(effectiveSelected)
-                if let onError {
-                    self?.clearStatus()
-                    onError(error.localizedDescription)
-                } else {
-                    self?.showErrorInternal("保存词句失败：\(error.localizedDescription)", recordTelemetry: false)
+                let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+                ObsTraceScope.withTrace(activeTrace) {
+                    switch saveResult {
+                    case .success(let saved):
+                        _ = traceSpan?.end(status: .ok)
+                        self?.lastSavedSelectedText = effectiveSelected
+                        recorder?.recordOptimisticUpdate(
+                            action: "clip_save", entityType: "study_clip", entityId: "\(saved.id)",
+                            outcome: .committed, durationMs: elapsedMs,
+                            extra: [
+                                "skill": draft.skill.rawValue,
+                                "inserted": saved.inserted ? "1" : "0",
+                                "trigger": effectiveTrigger,
+                            ]
+                        )
+                        recorder?.recordUIEvent(
+                            type: .clipSave, entityType: "study_clip", entityId: "\(saved.id)",
+                            meta: [
+                                "skill": draft.skill.rawValue,
+                                "inserted": saved.inserted ? "1" : "0",
+                                "has_note": hasNote ? "1" : "0",
+                                "trigger": effectiveTrigger,
+                            ]
+                        )
+                        recorder?.recordInputEvent(
+                            surface: "selection_clip",
+                            fieldName: "clip_save",
+                            action: saved.inserted ? "save" : "update",
+                            contentText: Self.encodeClipInputContent(
+                                selectedText: effectiveSelected,
+                                contextSentence: draft.contextSentence,
+                                note: resolvedNote,
+                                meaning: resolvedMeaning,
+                                sourceTest: draft.sourceTest
+                            ),
+                            previousText: nil,
+                            entityType: "study_clip",
+                            entityId: "\(saved.id)",
+                            trigger: effectiveTrigger,
+                            outcome: saved.inserted ? "inserted" : "updated",
+                            meta: [
+                                "skill": draft.skill.rawValue,
+                                "has_note": hasNote ? "1" : "0",
+                                "source_test": draft.sourceTest,
+                            ]
+                        )
+                        onSaved?()
+                        if !saved.inserted { self?.showStatus("已更新") }
+                    case .failure(let error):
+                        _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                        let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                        ObsLog.ui.error(
+                            "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                        )
+                        recorder?.recordOptimisticUpdate(
+                            action: "clip_save", entityType: "study_clip", entityId: "clip_save_failed",
+                            outcome: .rolledBack, durationMs: elapsedMs,
+                            errorCategory: .database, errorMessage: detail,
+                            extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
+                        )
+                        recorder?.recordUIEvent(
+                            type: .uiError, entityType: "selection_clip", entityId: "clip_save_failed",
+                            meta: [
+                                "source_module": "selection_clip", "source": "selection_clip",
+                                "code": "clip_save_failed", "skill": draft.skill.rawValue,
+                                "trigger": effectiveTrigger, "message": detail,
+                            ]
+                        )
+                        if !wasSaved {
+                            self?.sessionSavedKeys.remove(key)
+                            self?.sessionSavedKeys.remove(resolvedKey)
+                            if self?.lastSavedSelectedText == effectiveSelected { self?.lastSavedSelectedText = nil }
+                        }
+                        onSaveRollback?(effectiveSelected)
+                        if let onError {
+                            self?.clearStatus()
+                            onError(error.localizedDescription)
+                        } else {
+                            self?.showErrorInternal("保存词句失败：\(error.localizedDescription)", recordTelemetry: false)
+                        }
+                    }
                 }
             }
         }
@@ -294,91 +307,104 @@ public final class SelectionClipHostController: ObservableObject {
         showStatus("已取消收录")
         onOptimisticRemove?(effectiveSelected)
 
-        mutationChain.enqueue { [weak self] in
-            let removeResult = await Task.detached(priority: .userInitiated) {
-                Result {
-                    try databaseManager.deleteStudyClip(
-                        selectedText: draft.selectedText, contextSentence: draft.contextSentence,
-                        highlightStart: draft.highlightStart, highlightEnd: draft.highlightEnd, scope: scope
-                    )
-                }
-            }.value
+        let traceSpan = recorder?.startTrace(
+            name: "selection_clip_remove", kind: .userAction,
+            attributes: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
+        )
+        let activeTrace = traceSpan?.context
+        ObsTraceScope.withTrace(activeTrace) {
+            mutationChain.enqueue { [weak self] in
+                let removeResult = await Task.detached(priority: .userInitiated) {
+                    ObsTraceScope.withTrace(activeTrace) {
+                        Result {
+                            try databaseManager.deleteStudyClip(
+                                selectedText: draft.selectedText, contextSentence: draft.contextSentence,
+                                highlightStart: draft.highlightStart, highlightEnd: draft.highlightEnd, scope: scope
+                            )
+                        }
+                    }
+                }.value
 
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
-            switch removeResult {
-            case .success(let deletedIds):
-                self?.lastRemovedSelectedText = effectiveSelected
-                let entityId = deletedIds.first.map(String.init) ?? "none"
-                recorder?.recordOptimisticUpdate(
-                    action: "clip_remove", entityType: "study_clip", entityId: entityId,
-                    outcome: .committed, durationMs: elapsedMs,
-                    extra: [
-                        "skill": draft.skill.rawValue,
-                        "deleted_count": "\(deletedIds.count)",
-                        "trigger": effectiveTrigger,
-                    ]
-                )
-                recorder?.recordUIEvent(
-                    type: .clipAction, entityType: "study_clip", entityId: entityId,
-                    meta: [
-                        "action": "unclip",
-                        "skill": draft.skill.rawValue,
-                        "deleted_count": "\(deletedIds.count)",
-                        "trigger": effectiveTrigger,
-                    ]
-                )
-                recorder?.recordInputEvent(
-                    surface: "selection_clip",
-                    fieldName: "clip_unclip",
-                    action: "unclip",
-                    contentText: Self.encodeClipInputContent(
-                        selectedText: effectiveSelected,
-                        contextSentence: draft.contextSentence,
-                        note: draft.note,
-                        meaning: draft.meaning,
-                        sourceTest: draft.sourceTest
-                    ),
-                    previousText: nil,
-                    entityType: "study_clip",
-                    entityId: entityId,
-                    trigger: effectiveTrigger,
-                    outcome: "deleted",
-                    meta: [
-                        "skill": draft.skill.rawValue,
-                        "deleted_count": "\(deletedIds.count)",
-                        "source_test": draft.sourceTest,
-                    ]
-                )
-                onRemoved?()
-            case .failure(let error):
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.error(
-                    "[SelectionClipHost] clip remove failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
-                )
-                recorder?.recordOptimisticUpdate(
-                    action: "clip_remove", entityType: "study_clip", entityId: "clip_remove_failed",
-                    outcome: .rolledBack, durationMs: elapsedMs,
-                    errorCategory: .database, errorMessage: detail,
-                    extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
-                )
-                recorder?.recordUIEvent(
-                    type: .uiError, entityType: "selection_clip", entityId: "clip_remove_failed",
-                    meta: [
-                        "source_module": "selection_clip", "source": "selection_clip",
-                        "code": "clip_remove_failed", "skill": draft.skill.rawValue,
-                        "trigger": effectiveTrigger, "message": detail,
-                    ]
-                )
-                if wasSaved {
-                    self?.sessionSavedKeys.insert(key)
-                    self?.sessionSavedKeys.insert(resolvedKey)
-                }
-                onRemoveRollback?(effectiveSelected)
-                if let onError {
-                    self?.clearStatus()
-                    onError(error.localizedDescription)
-                } else {
-                    self?.showErrorInternal("取消收录失败：\(error.localizedDescription)", recordTelemetry: false)
+                let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+                ObsTraceScope.withTrace(activeTrace) {
+                    switch removeResult {
+                    case .success(let deletedIds):
+                        _ = traceSpan?.end(status: .ok)
+                        self?.lastRemovedSelectedText = effectiveSelected
+                        let entityId = deletedIds.first.map(String.init) ?? "none"
+                        recorder?.recordOptimisticUpdate(
+                            action: "clip_remove", entityType: "study_clip", entityId: entityId,
+                            outcome: .committed, durationMs: elapsedMs,
+                            extra: [
+                                "skill": draft.skill.rawValue,
+                                "deleted_count": "\(deletedIds.count)",
+                                "trigger": effectiveTrigger,
+                            ]
+                        )
+                        recorder?.recordUIEvent(
+                            type: .clipAction, entityType: "study_clip", entityId: entityId,
+                            meta: [
+                                "action": "unclip",
+                                "skill": draft.skill.rawValue,
+                                "deleted_count": "\(deletedIds.count)",
+                                "trigger": effectiveTrigger,
+                            ]
+                        )
+                        recorder?.recordInputEvent(
+                            surface: "selection_clip",
+                            fieldName: "clip_unclip",
+                            action: "unclip",
+                            contentText: Self.encodeClipInputContent(
+                                selectedText: effectiveSelected,
+                                contextSentence: draft.contextSentence,
+                                note: draft.note,
+                                meaning: draft.meaning,
+                                sourceTest: draft.sourceTest
+                            ),
+                            previousText: nil,
+                            entityType: "study_clip",
+                            entityId: entityId,
+                            trigger: effectiveTrigger,
+                            outcome: "deleted",
+                            meta: [
+                                "skill": draft.skill.rawValue,
+                                "deleted_count": "\(deletedIds.count)",
+                                "source_test": draft.sourceTest,
+                            ]
+                        )
+                        onRemoved?()
+                    case .failure(let error):
+                        _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                        let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                        ObsLog.ui.error(
+                            "[SelectionClipHost] clip remove failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                        )
+                        recorder?.recordOptimisticUpdate(
+                            action: "clip_remove", entityType: "study_clip", entityId: "clip_remove_failed",
+                            outcome: .rolledBack, durationMs: elapsedMs,
+                            errorCategory: .database, errorMessage: detail,
+                            extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
+                        )
+                        recorder?.recordUIEvent(
+                            type: .uiError, entityType: "selection_clip", entityId: "clip_remove_failed",
+                            meta: [
+                                "source_module": "selection_clip", "source": "selection_clip",
+                                "code": "clip_remove_failed", "skill": draft.skill.rawValue,
+                                "trigger": effectiveTrigger, "message": detail,
+                            ]
+                        )
+                        if wasSaved {
+                            self?.sessionSavedKeys.insert(key)
+                            self?.sessionSavedKeys.insert(resolvedKey)
+                        }
+                        onRemoveRollback?(effectiveSelected)
+                        if let onError {
+                            self?.clearStatus()
+                            onError(error.localizedDescription)
+                        } else {
+                            self?.showErrorInternal("取消收录失败：\(error.localizedDescription)", recordTelemetry: false)
+                        }
+                    }
                 }
             }
         }

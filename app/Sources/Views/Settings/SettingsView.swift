@@ -78,20 +78,28 @@ public struct SettingsView: View {
         .obsScreen("settings")
         .onChange(of: preferences.speechAccent) { previous, next in
             guard isActive else { return }
-            resolvedRecorder?.recordOptimisticUpdate(
-                action: "speech_accent_change", entityType: "settings", entityId: next.rawValue,
-                outcome: .committed, durationMs: 0
+            let traceSpan = resolvedRecorder?.startTrace(
+                name: "settings_speech_accent_change", kind: .userAction,
+                attributes: ["accent": next.rawValue, "previous_accent": previous.rawValue],
+                persistPerfSample: false
             )
-            resolvedRecorder?.recordUIEvent(
-                type: .settingsChange, entityType: "settings", entityId: "speech_accent",
-                meta: ["accent": next.rawValue, "previous_accent": previous.rawValue],
-                surface: "settings", controlId: "settings_speech_accent"
-            )
-            resolvedRecorder?.recordInputEvent(
-                surface: "settings", fieldName: "speech_accent", action: "change",
-                contentText: next.rawValue, previousText: previous.rawValue,
-                entityType: "settings", entityId: "speech_accent", trigger: "tab", outcome: "committed"
-            )
+            ObsTraceScope.withTrace(traceSpan?.context) {
+                resolvedRecorder?.recordOptimisticUpdate(
+                    action: "speech_accent_change", entityType: "settings", entityId: next.rawValue,
+                    outcome: .committed, durationMs: 0
+                )
+                resolvedRecorder?.recordUIEvent(
+                    type: .settingsChange, entityType: "settings", entityId: "speech_accent",
+                    meta: ["accent": next.rawValue, "previous_accent": previous.rawValue],
+                    surface: "settings", controlId: "settings_speech_accent"
+                )
+                resolvedRecorder?.recordInputEvent(
+                    surface: "settings", fieldName: "speech_accent", action: "change",
+                    contentText: next.rawValue, previousText: previous.rawValue,
+                    entityType: "settings", entityId: "speech_accent", trigger: "tab", outcome: "committed"
+                )
+            }
+            _ = traceSpan?.end(status: .ok)
         }
         .onChange(of: isActive) { _, active in
             if !active {
@@ -427,10 +435,18 @@ public struct SettingsView: View {
         if WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
         if event.isARepeat { return true }
 
-        switch WorkbenchPreferencesStore.captureBinding(from: event, for: action) {
-        case .ignore:
-            return false
-        case .cancel:
+        let captureResult = WorkbenchPreferencesStore.captureBinding(from: event, for: action)
+        if case .ignore = captureResult { return false }
+        let traceSpan = resolvedRecorder?.startTrace(
+            name: "settings_shortcut_record", kind: .userAction,
+            attributes: ["action": action.rawValue], persistPerfSample: false
+        )
+        defer { _ = traceSpan?.end(status: .ok) }
+        return ObsTraceScope.withTrace(traceSpan?.context) {
+            switch captureResult {
+            case .ignore:
+                return false
+            case .cancel:
             recordingAction = nil
             WindowKeyDownMonitor.recordHandledShortcut(
                 actionId: "shortcut_record_cancel", surface: "settings", event: event,
@@ -535,10 +551,16 @@ public struct SettingsView: View {
             }
             return true
         }
+        }
     }
 
     private func restoreShortcutConfiguration(_ target: WorkbenchShortcutConfiguration) {
-        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let traceSpan = resolvedRecorder?.startTrace(
+            name: "settings_shortcut_undo", kind: .userAction, persistPerfSample: false
+        )
+        defer { _ = traceSpan?.end(status: .ok) }
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let previousCount = preferences.shortcuts.overrides.count
         recordingAction = nil
         preferences.resetAllShortcuts()
@@ -581,6 +603,7 @@ public struct SettingsView: View {
             setNotice(.info("已撤销上次快捷键修改"), autoDismissSeconds: 3.0)
         } else {
             setNotice(.info("已尽可能恢复原快捷键配置"), autoDismissSeconds: 4.0)
+        }
         }
     }
 

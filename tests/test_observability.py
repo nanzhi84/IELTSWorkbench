@@ -71,6 +71,8 @@ class TestObservabilitySchema:
                 "idx_obs_sessions_started",
                 "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
                 "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
+                "idx_obs_input_events_trace_id", "idx_obs_audio_events_trace_id",
+                "idx_obs_capture_runs_trace_id", "idx_obs_perf_samples_trace_id",
                 "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
                 "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
                 "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
@@ -83,7 +85,7 @@ class TestObservabilitySchema:
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             conn.execute(
                 """
                 INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome)
@@ -1036,7 +1038,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 1400 and health["schema_version"] == "14.0"
+        assert health["user_version"] == 1500 and health["schema_version"] == "15.0"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 7
         assert health["obs_storage"]["no_ttl_enabled"] is True
         assert health["obs_within_budget"] is True

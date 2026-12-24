@@ -334,17 +334,19 @@ extension DatabaseManager {
                     sql: """
                     INSERT INTO obs_input_events (
                         session_id, ts, source, surface, field_name, action, entity_type, entity_id,
-                        trigger, content_text, previous_text, content_hash, outcome, meta_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        trigger, content_text, previous_text, content_hash, outcome, meta_json, trace_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
                     let cappedContent = ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
                     let cappedPrev = $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
                     let hash = DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
+                    let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.source, $1.surface, $1.fieldName, $1.action,
                         $1.entityType, $1.entityId, $1.trigger, cappedContent, cappedPrev, hash,
-                        $1.outcome, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        $1.outcome, normalizedMeta, resolvedTrace
                     )
                 }
 
@@ -375,17 +377,19 @@ extension DatabaseManager {
                         session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
                         speaking_turn_id, review_drill_id, track_kind, audio_take_id, audio_local_path,
                         action, from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate,
-                        was_playing, trigger, end_reason, meta_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        was_playing, trigger, end_reason, meta_json, trace_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.playSessionId, $1.source, $1.skill, $1.barSurface,
                         $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
                         $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.action,
                         $1.fromSec, $1.toSec, $1.deltaSec, $1.trackDurationSec, $1.fromRate, $1.toRate,
                         $1.wasPlaying.map { Int64($0 ? 1 : 0) }, $1.trigger, $1.endReason,
-                        ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        normalizedMeta, resolvedTrace
                     )
                 }
 
@@ -396,8 +400,8 @@ extension DatabaseManager {
                         run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome,
                         parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id,
                         quality_json, anomalies_json, richness_before, richness_after, meta_json,
-                        saved_log_id, target_table, attempt_group_id, parse_source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        saved_log_id, target_table, attempt_group_id, parse_source, trace_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(run_id) DO UPDATE SET
                         ts = excluded.ts,
                         capture_fingerprint = COALESCE(excluded.capture_fingerprint, obs_capture_runs.capture_fingerprint),
@@ -413,31 +417,35 @@ extension DatabaseManager {
                         saved_log_id = COALESCE(excluded.saved_log_id, obs_capture_runs.saved_log_id),
                         target_table = COALESCE(excluded.target_table, obs_capture_runs.target_table),
                         attempt_group_id = COALESCE(excluded.attempt_group_id, obs_capture_runs.attempt_group_id),
-                        parse_source = COALESCE(excluded.parse_source, obs_capture_runs.parse_source);
+                        parse_source = COALESCE(excluded.parse_source, obs_capture_runs.parse_source),
+                        trace_id = COALESCE(excluded.trace_id, obs_capture_runs.trace_id);
                     """
                 ) { stmt, r in
                     let cleanURL = ObsSanitizer.sanitizeURL(r.sourceUrl)
                     let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                    let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON)
+                    let resolvedTrace = DataDomainUtil.nonEmpty(r.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
                     bindParams(
                         stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
                         r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
                         r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
                         r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
-                        ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
-                        r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
+                        normalizedMeta, r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource, resolvedTrace
                     )
                 }
 
                 try writeBatch(
                     batch.perfSamples.filter(\.value.isFinite),
                     sql: """
-                    INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json, trace_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.sampleKind, $1.metricName,
-                        $1.value, $1.unit, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        $1.value, $1.unit, normalizedMeta, resolvedTrace
                     )
                 }
                 return written
@@ -714,7 +722,7 @@ extension DatabaseManager {
     id, run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome,
     parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id,
     quality_json, anomalies_json, richness_before, richness_after, meta_json,
-    saved_log_id, target_table, attempt_group_id, parse_source
+    saved_log_id, target_table, attempt_group_id, parse_source, trace_id
     """
 
     private struct ObsSQLFilters {
@@ -791,7 +799,8 @@ extension DatabaseManager {
             quality_json: r.optStr(15), anomalies_json: r.optStr(16),
             richness_before: r.optInt(17), richness_after: r.optInt(18), meta_json: r.optStr(19),
             saved_log_id: r.optI64(20), target_table: DataDomainUtil.nonEmpty(r.optStr(21)),
-            attempt_group_id: DataDomainUtil.nonEmpty(r.optStr(22)), parse_source: DataDomainUtil.nonEmpty(r.optStr(23))
+            attempt_group_id: DataDomainUtil.nonEmpty(r.optStr(22)), parse_source: DataDomainUtil.nonEmpty(r.optStr(23)),
+            trace_id: DataDomainUtil.nonEmpty(r.optStr(24))
         )
     }
 
@@ -1341,7 +1350,7 @@ extension DatabaseManager {
         return try performRead { conn in
             let sql = """
             SELECT id, session_id, ts, source, surface, field_name, action, entity_type, entity_id,
-                   trigger, content_text, previous_text, content_hash, outcome, meta_json
+                   trigger, content_text, previous_text, content_hash, outcome, meta_json, trace_id
             FROM obs_input_events \(f.whereClause) ORDER BY ts DESC, id DESC LIMIT ?;
             """
             return try conn.queryRows(sql, f.values, clampedLimit, cacheable: false) { r in
@@ -1349,7 +1358,7 @@ extension DatabaseManager {
                     id: r.i64(0), session_id: r.str(1), ts: r.str(2), source: r.str(3), surface: r.str(4),
                     field_name: r.str(5), action: r.str(6), entity_type: r.str(7), entity_id: r.str(8),
                     trigger: r.str(9), content_text: r.str(10), previous_text: r.optStr(11),
-                    content_hash: r.str(12), outcome: r.str(13), meta_json: r.optStr(14)
+                    content_hash: r.str(12), outcome: r.str(13), meta_json: r.optStr(14), trace_id: r.optStr(15)
                 )
             }
         }
@@ -1383,7 +1392,7 @@ extension DatabaseManager {
             SELECT id, session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
                    speaking_turn_id, review_drill_id, track_kind, audio_take_id, audio_local_path,
                    action, from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate,
-                   was_playing, trigger, end_reason, meta_json
+                   was_playing, trigger, end_reason, meta_json, trace_id
             FROM obs_audio_events \(whereSQL) ORDER BY ts DESC, id DESC LIMIT ?;
             """
             return try conn.queryRows(sql, strVals, intVals, clampedLimit, cacheable: false) { r in
@@ -1395,7 +1404,7 @@ extension DatabaseManager {
                     action: r.str(14), from_sec: r.optDbl(15), to_sec: r.optDbl(16), delta_sec: r.optDbl(17),
                     track_duration_sec: r.optDbl(18), from_rate: r.optDbl(19), to_rate: r.optDbl(20),
                     was_playing: r.optInt(21).map { $0 != 0 }, trigger: r.str(22), end_reason: r.str(23),
-                    meta_json: r.optStr(24)
+                    meta_json: r.optStr(24), trace_id: r.optStr(25)
                 )
             }
         }
@@ -1443,7 +1452,7 @@ extension DatabaseManager {
         guard let trimmedTrace = DataDomainUtil.nonEmpty(traceID) else {
             throw DatabaseError.invalidData("trace_id must not be empty.")
         }
-        let clampedLimit = max(1, min(limit, 2000)), pattern = "%\"trace_id\":\"\(trimmedTrace)\"%"
+        let clampedLimit = max(1, min(limit, 2000))
         return try performRead { conn in
             var entries: [ObsTraceEntry] = []
             try conn.forEachRow(
@@ -1461,35 +1470,74 @@ extension DatabaseManager {
                 ))
             }
             try conn.forEachRow(
-                "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
-                pattern, clampedLimit, cacheable: false
+                "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE trace_id = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
             ) { r in
                 let metaRaw = r.optStr(6)
-                guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
+                let meta = ObsMetaDict(metaRaw)
                 entries.append(ObsTraceEntry(
-                    source: "perf_sample", ts: r.str(1), session_id: r.str(0), span_id: meta.str("span_id"),
-                    parent_span_id: meta.str("parent_span_id"), name: meta.str("span_name") ?? r.str(3),
-                    kind: meta.str("span_kind") ?? r.str(2), status: meta.str("status") ?? "ok",
+                    source: "perf_sample", ts: r.str(1), session_id: r.str(0), span_id: meta?.str("span_id"),
+                    parent_span_id: meta?.str("parent_span_id"), name: meta?.str("span_name") ?? r.str(3),
+                    kind: meta?.str("span_kind") ?? r.str(2), status: meta?.str("status") ?? "ok",
                     duration_ms: r.str(5) == "ms" ? Self.roundScale(r.dbl(4)) : nil,
                     entity_type: r.str(2), entity_id: r.str(3), meta_json: metaRaw
                 ))
             }
             try conn.forEachRow(
-                "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json FROM obs_capture_runs WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
-                pattern, clampedLimit, cacheable: false
+                "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json FROM obs_capture_runs WHERE trace_id = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
             ) { r in
                 let metaRaw = r.optStr(8)
-                guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
+                let meta = ObsMetaDict(metaRaw)
                 entries.append(ObsTraceEntry(
-                    source: "capture_run", ts: r.str(1), session_id: r.str(0), span_id: meta.str("span_id") ?? r.str(2),
-                    parent_span_id: meta.str("parent_span_id"), name: "capture:\(r.str(3))", kind: ObsSpanKind.captureStage.rawValue,
+                    source: "capture_run", ts: r.str(1), session_id: r.str(0), span_id: meta?.str("span_id") ?? r.str(2),
+                    parent_span_id: meta?.str("parent_span_id"), name: "capture:\(r.str(3))", kind: ObsSpanKind.captureStage.rawValue,
                     status: r.str(4), duration_ms: Self.roundScale(r.dbl(5) + r.dbl(6) + r.dbl(7)),
                     entity_type: r.str(3), entity_id: r.str(2), meta_json: metaRaw
                 ))
             }
+            try conn.forEachRow(
+                "SELECT session_id, ts, source, surface, field_name, action, entity_type, entity_id, outcome, meta_json FROM obs_input_events WHERE trace_id = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
+            ) { r in
+                let metaRaw = r.optStr(9)
+                let meta = ObsMetaDict(metaRaw)
+                let fieldName = r.str(4)
+                let action = r.str(5)
+                let name = fieldName.isEmpty ? action : "\(fieldName):\(action)"
+                entries.append(ObsTraceEntry(
+                    source: "input_event", ts: r.str(1), session_id: r.str(0), span_id: meta?.str("span_id"),
+                    parent_span_id: meta?.str("parent_span_id"), name: name,
+                    kind: DataDomainUtil.nonEmpty(r.str(3)) ?? DataDomainUtil.nonEmpty(r.str(2)),
+                    status: DataDomainUtil.nonEmpty(r.str(8)) ?? "ok",
+                    duration_ms: nil,
+                    entity_type: DataDomainUtil.nonEmpty(r.str(6)),
+                    entity_id: DataDomainUtil.nonEmpty(r.str(7)),
+                    meta_json: metaRaw
+                ))
+            }
+            try conn.forEachRow(
+                "SELECT session_id, ts, source, skill, bar_surface, entity_type, entity_id, action, end_reason, meta_json FROM obs_audio_events WHERE trace_id = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
+            ) { r in
+                let metaRaw = r.optStr(9)
+                let meta = ObsMetaDict(metaRaw)
+                let action = r.str(7)
+                let entityId = r.i64(6)
+                entries.append(ObsTraceEntry(
+                    source: "audio_event", ts: r.str(1), session_id: r.str(0), span_id: meta?.str("span_id"),
+                    parent_span_id: meta?.str("parent_span_id"), name: "audio:\(action)",
+                    kind: DataDomainUtil.nonEmpty(r.str(4)) ?? DataDomainUtil.nonEmpty(r.str(3)) ?? DataDomainUtil.nonEmpty(r.str(2)),
+                    status: action == ObsAudioEventAction.loadError.rawValue ? "error" : "ok",
+                    duration_ms: nil,
+                    entity_type: DataDomainUtil.nonEmpty(r.str(5)),
+                    entity_id: entityId > 0 ? "\(entityId)" : nil,
+                    meta_json: metaRaw
+                ))
+            }
             entries.sort { ($0.ts, $0.source, $0.name) < ($1.ts, $1.source, $1.name) }
             let limited = Array(entries.prefix(clampedLimit))
-            let errStatuses: Set<String> = ["error", "rolled_back", "parse_error", "media_failed", "incomplete"]
+            let errStatuses: Set<String> = ["error", "failed", "rolled_back", "parse_error", "media_failed", "incomplete"]
             return ObsTraceTimeline(
                 trace_id: trimmedTrace, entry_count: limited.count, started_at: limited.first?.ts, ended_at: limited.last?.ts,
                 span_count: limited.filter { $0.span_id != nil }.count,

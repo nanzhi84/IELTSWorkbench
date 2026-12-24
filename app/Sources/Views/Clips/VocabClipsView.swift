@@ -1288,78 +1288,86 @@ public struct VocabClipsView: View {
             )
         }
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipNote(id: clipId, note: trimmed) }, onComplete: { result in
-            let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
-            switch result {
-            case .success(let saved):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .committed,
-                    durationMs: elapsedMs, extra: ["detached": isDetached ? "1" : "0", "trigger": trigger.rawValue]
-                )
-                recordClipAction(
-                    "save_note", entityType: "clip", entityId: "\(clipId)",
-                    meta: [
-                        "has_note": saved.note.isEmpty ? "0" : "1",
-                        "trigger": trigger.rawValue,
-                        "selected_text": clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText,
-                    ]
-                )
-                observabilityRecorder?.recordInputEvent(
-                    surface: "clips.detail",
-                    fieldName: "clip_note",
-                    action: "save",
-                    contentText: saved.note,
-                    previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
-                    trigger: trigger.rawValue,
-                    outcome: "committed",
-                    meta: [
-                        "detached": isDetached ? "1" : "0",
-                        "selected_text": clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText,
-                    ]
-                )
-                if isDetached { noteFlusher.markPersisted(saved.note, for: clipId); return }
-                let latestDraft = noteFlusher.activeClipId == clipId ? noteFlusher.draftNote.dsTrimmed : nil
-                if latestDraft == nil || latestDraft == saved.note {
-                    noteFlusher.markPersisted(saved.note, for: clipId)
-                    applyUpdatedClipInPlace(saved, bumpEpoch: false)
-                    detailCommandBox.lastSavedClipId = clipId
-                    detailCommandBox.noteSaveSuccessToken &+= 1
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "clip_note_save", kind: .userAction,
+            attributes: ["clip_id": "\(clipId)", "trigger": trigger.rawValue]
+        )
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipNote(id: clipId, note: trimmed) }, onComplete: { result in
+                let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
+                switch result {
+                case .success(let saved):
+                    _ = traceSpan?.end(status: .ok)
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .committed,
+                        durationMs: elapsedMs, extra: ["detached": isDetached ? "1" : "0", "trigger": trigger.rawValue]
+                    )
+                    recordClipAction(
+                        "save_note", entityType: "clip", entityId: "\(clipId)",
+                        meta: [
+                            "has_note": saved.note.isEmpty ? "0" : "1",
+                            "trigger": trigger.rawValue,
+                            "selected_text": clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText,
+                        ]
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: "clips.detail",
+                        fieldName: "clip_note",
+                        action: "save",
+                        contentText: saved.note,
+                        previousText: previousNote,
+                        entityType: "study_clip",
+                        entityId: "\(clipId)",
+                        trigger: trigger.rawValue,
+                        outcome: "committed",
+                        meta: [
+                            "detached": isDetached ? "1" : "0",
+                            "selected_text": clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText,
+                        ]
+                    )
+                    if isDetached { noteFlusher.markPersisted(saved.note, for: clipId); return }
+                    let latestDraft = noteFlusher.activeClipId == clipId ? noteFlusher.draftNote.dsTrimmed : nil
+                    if latestDraft == nil || latestDraft == saved.note {
+                        noteFlusher.markPersisted(saved.note, for: clipId)
+                        applyUpdatedClipInPlace(saved, bumpEpoch: false)
+                        detailCommandBox.lastSavedClipId = clipId
+                        detailCommandBox.noteSaveSuccessToken &+= 1
+                    }
+                    onClipsMutated(false)
+                case .failure(let error):
+                    _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
+                        durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
+                    )
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .optimisticRollback, source: "clips_detail_note", code: "note_save",
+                        message: error.localizedDescription, recovery: .rollback
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: "clips.detail",
+                        fieldName: "clip_note",
+                        action: "save",
+                        contentText: trimmed,
+                        previousText: previousNote,
+                        entityType: "study_clip",
+                        entityId: "\(clipId)",
+                        trigger: trigger.rawValue,
+                        outcome: "failed",
+                        meta: [
+                            "detached": isDetached ? "1" : "0",
+                            "selected_text": clipSelectedText,
+                        ]
+                    )
+                    noteFlusher.recordSaveFailure(error.localizedDescription, for: clipId, draftOverride: note)
+                    if !isDetached {
+                        if let previousClip, rowModel(for: clipId)?.clip.note == trimmed { applyUpdatedClipInPlace(previousClip) }
+                        detailCommandBox.noteSaveFailureToken &+= 1
+                    }
+                    onShowNotice?("保存备注失败：\(error.localizedDescription)", .error)
                 }
-                onClipsMutated(false)
-            case .failure(let error):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
-                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
-                )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_detail_note", code: "note_save",
-                    message: error.localizedDescription, recovery: .rollback
-                )
-                observabilityRecorder?.recordInputEvent(
-                    surface: "clips.detail",
-                    fieldName: "clip_note",
-                    action: "save",
-                    contentText: trimmed,
-                    previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
-                    trigger: trigger.rawValue,
-                    outcome: "failed",
-                    meta: [
-                        "detached": isDetached ? "1" : "0",
-                        "selected_text": clipSelectedText,
-                    ]
-                )
-                noteFlusher.recordSaveFailure(error.localizedDescription, for: clipId, draftOverride: note)
-                if !isDetached {
-                    if let previousClip, rowModel(for: clipId)?.clip.note == trimmed { applyUpdatedClipInPlace(previousClip) }
-                    detailCommandBox.noteSaveFailureToken &+= 1
-                }
-                onShowNotice?("保存备注失败：\(error.localizedDescription)", .error)
-            }
-        })
+            })
+        }
     }
 
     private func applyUpdatedClipInPlace(_ saved: StudyClip, resortIfNeeded: Bool = false, bumpEpoch: Bool = true) {
@@ -1429,69 +1437,77 @@ public struct VocabClipsView: View {
 
         let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipPriority(id: clip.id, priority: priority) }, onComplete: { result in
-            let isLatest = (priorityMutationGenerations[clip.id] == nextGen)
-            let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
-            switch result {
-            case .success(let saved):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "update_priority", entityType: "clip", entityId: "\(clip.id)",
-                    outcome: isLatest ? .committed : .superseded, durationMs: elapsedMs
-                )
-                recordClipAction(
-                    "update_priority", entityType: "clip", entityId: "\(clip.id)",
-                    meta: [
-                        "from": "\(clip.priority.rawValue)",
-                        "to": "\(saved.priority.rawValue)",
-                        "skill": clip.skill.rawValue,
-                        "selected_text": clip.selectedText,
-                        "trigger": trigger,
-                    ]
-                )
-                observabilityRecorder?.recordInputEvent(
-                    surface: trigger.hasPrefix("detail") ? "clips.detail" : "clips.browse",
-                    fieldName: "clip_priority",
-                    action: "change",
-                    contentText: "\(saved.priority.rawValue)",
-                    previousText: "\(clip.priority.rawValue)",
-                    entityType: "study_clip",
-                    entityId: "\(clip.id)",
-                    trigger: trigger,
-                    outcome: isLatest ? "committed" : "superseded",
-                    meta: ["selected_text": clip.selectedText, "skill": clip.skill.rawValue]
-                )
-                if isLatest {
-                    priorityInFlightBaseline.removeValue(forKey: clip.id)
-                    applyUpdatedClipInPlace(saved, resortIfNeeded: true, bumpEpoch: false)
-                    inlineErrorBanner = nil
-                    if hiddenByPriorityFilter { onShowNotice?("已设为\(saved.priority.displayName)（已移出当前权重筛选）", .info) }
-                } else {
-                    priorityInFlightBaseline[clip.id] = saved.priority
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "clip_update_priority", kind: .userAction,
+            attributes: ["clip_id": "\(clip.id)", "priority": "\(priority.rawValue)", "trigger": trigger]
+        )
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipPriority(id: clip.id, priority: priority) }, onComplete: { result in
+                let isLatest = (priorityMutationGenerations[clip.id] == nextGen)
+                let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
+                switch result {
+                case .success(let saved):
+                    _ = traceSpan?.end(status: .ok)
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: "update_priority", entityType: "clip", entityId: "\(clip.id)",
+                        outcome: isLatest ? .committed : .superseded, durationMs: elapsedMs
+                    )
+                    recordClipAction(
+                        "update_priority", entityType: "clip", entityId: "\(clip.id)",
+                        meta: [
+                            "from": "\(clip.priority.rawValue)",
+                            "to": "\(saved.priority.rawValue)",
+                            "skill": clip.skill.rawValue,
+                            "selected_text": clip.selectedText,
+                            "trigger": trigger,
+                        ]
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: trigger.hasPrefix("detail") ? "clips.detail" : "clips.browse",
+                        fieldName: "clip_priority",
+                        action: "change",
+                        contentText: "\(saved.priority.rawValue)",
+                        previousText: "\(clip.priority.rawValue)",
+                        entityType: "study_clip",
+                        entityId: "\(clip.id)",
+                        trigger: trigger,
+                        outcome: isLatest ? "committed" : "superseded",
+                        meta: ["selected_text": clip.selectedText, "skill": clip.skill.rawValue]
+                    )
+                    if isLatest {
+                        priorityInFlightBaseline.removeValue(forKey: clip.id)
+                        applyUpdatedClipInPlace(saved, resortIfNeeded: true, bumpEpoch: false)
+                        inlineErrorBanner = nil
+                        if hiddenByPriorityFilter { onShowNotice?("已设为\(saved.priority.displayName)（已移出当前权重筛选）", .info) }
+                    } else {
+                        priorityInFlightBaseline[clip.id] = saved.priority
+                    }
+                    onClipsMutated(true)
+                case .failure(let error):
+                    _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: "update_priority", entityType: "clip", entityId: "\(clip.id)",
+                        outcome: isLatest ? .rolledBack : .superseded, durationMs: elapsedMs,
+                        errorCategory: .database, errorMessage: error.localizedDescription
+                    )
+                    guard isLatest else { return }
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .optimisticRollback, source: "clips_browse", code: "update_priority",
+                        message: error.localizedDescription, recovery: .rollback
+                    )
+                    let persisted = priorityInFlightBaseline.removeValue(forKey: clip.id) ?? clip.priority
+                    if let current = rowModel(for: clip.id)?.clip {
+                        applyUpdatedClipInPlace(current.withPriority(persisted), resortIfNeeded: true)
+                        if previousSelectedId == clip.id, (filteredRowIds?.contains(clip.id) ?? true) { selectedClipId = clip.id }
+                    }
+                    let errMsg = "更新权重失败：\(error.localizedDescription)"
+                    inlineErrorBanner = BrowseInlineError(code: "update_priority", message: errMsg) {
+                        if let current = rowModel(for: clip.id)?.clip { updateClipPriorityAsync(current, priority: priority, trigger: "retry") }
+                    }
+                    onShowNotice?(errMsg, .error)
                 }
-                onClipsMutated(true)
-            case .failure(let error):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "update_priority", entityType: "clip", entityId: "\(clip.id)",
-                    outcome: isLatest ? .rolledBack : .superseded, durationMs: elapsedMs,
-                    errorCategory: .database, errorMessage: error.localizedDescription
-                )
-                guard isLatest else { return }
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_browse", code: "update_priority",
-                    message: error.localizedDescription, recovery: .rollback
-                )
-                let persisted = priorityInFlightBaseline.removeValue(forKey: clip.id) ?? clip.priority
-                if let current = rowModel(for: clip.id)?.clip {
-                    applyUpdatedClipInPlace(current.withPriority(persisted), resortIfNeeded: true)
-                    if previousSelectedId == clip.id, (filteredRowIds?.contains(clip.id) ?? true) { selectedClipId = clip.id }
-                }
-                let errMsg = "更新权重失败：\(error.localizedDescription)"
-                inlineErrorBanner = BrowseInlineError(code: "update_priority", message: errMsg) {
-                    if let current = rowModel(for: clip.id)?.clip { updateClipPriorityAsync(current, priority: priority, trigger: "retry") }
-                }
-                onShowNotice?(errMsg, .error)
-            }
-        })
+            })
+        }
     }
 
     private func beginScopedMutation(flushClipId: Int64? = nil) -> ScopedMutationContext {
@@ -1578,53 +1594,61 @@ public struct VocabClipsView: View {
         }
         let actionName = markMastered ? "mark_mastered" : "reset_progress"
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: ConsolidationSummarySnapshot?) in
-            let saved = markMastered
-                ? try db.toggleStudyClipMastered(id: clip.id, isMastered: true)
-                : try db.resetStudyClipProgress(id: clip.id)
-            return (saved, try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck))
-        }, onComplete: { result in
-            finishScopedMutation(
-                result, context: ctx, action: actionName, entityId: "\(clip.id)",
-                successNotice: markMastered ? "已标记掌握" : "已重置进度",
-                errorPrefix: markMastered ? "标记已掌握失败" : "重置巩固进度失败",
-                retryAction: { mutateClipMasteryAsync(clip, markMastered: markMastered, trigger: "retry") },
-                onSuccessInScope: {
-                    if ctx.mastered != removeWhen { applyUpdatedClipInPlace($0.saved, bumpEpoch: false) }
-                    if let checked = $0.checked { applyCheckedConsolidatable(checked) }
-                    else if !markMastered { data.hasConsolidatableClips = true }
-                },
-                onSuccessAlways: { _ in
-                    recordClipAction(
-                        actionName, entityType: "clip", entityId: "\(clip.id)",
-                        meta: [
-                            "from": previousMastered,
-                            "to": nextMastered,
-                            "previous_streak": "\(clip.recallStreak)",
-                            "skill": clip.skill.rawValue,
-                            "selected_text": clip.selectedText,
-                            "trigger": trigger,
-                        ]
-                    )
-                    observabilityRecorder?.recordInputEvent(
-                        surface: trigger.hasPrefix("detail") ? "clips.detail" : "clips.browse",
-                        fieldName: "clip_mastered",
-                        action: actionName,
-                        contentText: nextMastered,
-                        previousText: previousMastered,
-                        entityType: "study_clip",
-                        entityId: "\(clip.id)",
-                        trigger: trigger,
-                        outcome: "committed",
-                        meta: [
-                            "previous_streak": "\(clip.recallStreak)",
-                            "selected_text": clip.selectedText,
-                            "skill": clip.skill.rawValue,
-                        ]
-                    )
-                }
-            )
-        })
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "clip_\(actionName)", kind: .userAction,
+            attributes: ["clip_id": "\(clip.id)", "trigger": trigger]
+        )
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: ConsolidationSummarySnapshot?) in
+                let saved = markMastered
+                    ? try db.toggleStudyClipMastered(id: clip.id, isMastered: true)
+                    : try db.resetStudyClipProgress(id: clip.id)
+                return (saved, try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck))
+            }, onComplete: { result in
+                if case .success = result { _ = traceSpan?.end(status: .ok) }
+                else if case .failure(let error) = result { _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription]) }
+                finishScopedMutation(
+                    result, context: ctx, action: actionName, entityId: "\(clip.id)",
+                    successNotice: markMastered ? "已标记掌握" : "已重置进度",
+                    errorPrefix: markMastered ? "标记已掌握失败" : "重置巩固进度失败",
+                    retryAction: { mutateClipMasteryAsync(clip, markMastered: markMastered, trigger: "retry") },
+                    onSuccessInScope: {
+                        if ctx.mastered != removeWhen { applyUpdatedClipInPlace($0.saved, bumpEpoch: false) }
+                        if let checked = $0.checked { applyCheckedConsolidatable(checked) }
+                        else if !markMastered { data.hasConsolidatableClips = true }
+                    },
+                    onSuccessAlways: { _ in
+                        recordClipAction(
+                            actionName, entityType: "clip", entityId: "\(clip.id)",
+                            meta: [
+                                "from": previousMastered,
+                                "to": nextMastered,
+                                "previous_streak": "\(clip.recallStreak)",
+                                "skill": clip.skill.rawValue,
+                                "selected_text": clip.selectedText,
+                                "trigger": trigger,
+                            ]
+                        )
+                        observabilityRecorder?.recordInputEvent(
+                            surface: trigger.hasPrefix("detail") ? "clips.detail" : "clips.browse",
+                            fieldName: "clip_mastered",
+                            action: actionName,
+                            contentText: nextMastered,
+                            previousText: previousMastered,
+                            entityType: "study_clip",
+                            entityId: "\(clip.id)",
+                            trigger: trigger,
+                            outcome: "committed",
+                            meta: [
+                                "previous_streak": "\(clip.recallStreak)",
+                                "selected_text": clip.selectedText,
+                                "skill": clip.skill.rawValue,
+                            ]
+                        )
+                    }
+                )
+            })
+        }
     }
 
     private func requestDeleteClip(_ clip: StudyClip, trigger: String) {
@@ -1648,28 +1672,36 @@ public struct VocabClipsView: View {
         removeClipOptimistically(id: clip.id, decrementsScopeTotal: true)
         let needsCheck = updateOptimisticConsolidatableFlag(capturedMastered: ctx.mastered)
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> ConsolidationSummarySnapshot? in
-            _ = try db.deleteStudyClip(id: clip.id)
-            return try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck)
-        }, onComplete: { result in
-            finishScopedMutation(
-                result, context: ctx, action: "delete_clip", entityId: "\(clip.id)",
-                successNotice: "已删除词句", errorPrefix: "删除词句失败",
-                retryAction: { deleteClipAsync(clip, trigger: "retry") }, onSuccessInScope: applyCheckedConsolidatable,
-                onSuccessAlways: { _ in
-                    recordClipAction(
-                        "delete", entityType: "clip", entityId: "\(clip.id)",
-                        meta: [
-                            "skill": clip.skill.rawValue,
-                            "selected_text": clip.selectedText,
-                            "trigger": trigger,
-                        ]
-                    )
-                    if wasActiveInFlusher { noteFlusher.clear(ifMatching: clip.id) }
-                },
-                onFailureAlways: { if wasActiveInFlusher { noteFlusher.suppressNextFlush = false } }
-            )
-        })
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "clip_delete", kind: .userAction,
+            attributes: ["clip_id": "\(clip.id)", "trigger": trigger]
+        )
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> ConsolidationSummarySnapshot? in
+                _ = try db.deleteStudyClip(id: clip.id)
+                return try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck)
+            }, onComplete: { result in
+                if case .success = result { _ = traceSpan?.end(status: .ok) }
+                else if case .failure(let error) = result { _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription]) }
+                finishScopedMutation(
+                    result, context: ctx, action: "delete_clip", entityId: "\(clip.id)",
+                    successNotice: "已删除词句", errorPrefix: "删除词句失败",
+                    retryAction: { deleteClipAsync(clip, trigger: "retry") }, onSuccessInScope: applyCheckedConsolidatable,
+                    onSuccessAlways: { _ in
+                        recordClipAction(
+                            "delete", entityType: "clip", entityId: "\(clip.id)",
+                            meta: [
+                                "skill": clip.skill.rawValue,
+                                "selected_text": clip.selectedText,
+                                "trigger": trigger,
+                            ]
+                        )
+                        if wasActiveInFlusher { noteFlusher.clear(ifMatching: clip.id) }
+                    },
+                    onFailureAlways: { if wasActiveInFlusher { noteFlusher.suppressNextFlush = false } }
+                )
+            })
+        }
     }
 }
 

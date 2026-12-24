@@ -13,8 +13,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "14.0"
-USER_VERSION = 1400
+SCHEMA_VERSION = "15.0"
+USER_VERSION = 1500
 MINIMUM_SUPPORTED_USER_VERSION = 1200
 
 TABLE_SCHEMAS: dict[str, str] = {
@@ -223,7 +223,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         previous_text TEXT,
         content_hash  TEXT NOT NULL DEFAULT '',
         outcome       TEXT NOT NULL DEFAULT '',
-        meta_json     TEXT
+        meta_json     TEXT,
+        trace_id      TEXT
     )""",
     "obs_audio_play_spans": """(
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,7 +276,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         was_playing        INTEGER,
         trigger            TEXT NOT NULL DEFAULT '',
         end_reason         TEXT NOT NULL DEFAULT '',
-        meta_json          TEXT
+        meta_json          TEXT,
+        trace_id           TEXT
     )""",
     "speaking_audio_takes": """(
         id                    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -324,7 +326,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         saved_log_id        INTEGER,
         target_table        TEXT,
         attempt_group_id    TEXT,
-        parse_source        TEXT
+        parse_source        TEXT,
+        trace_id            TEXT
     )""",
     "obs_perf_samples": """(
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -334,7 +337,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         metric_name TEXT NOT NULL,
         value       REAL NOT NULL,
         unit        TEXT NOT NULL,
-        meta_json   TEXT
+        meta_json   TEXT,
+        trace_id    TEXT
     )""",
 }
 
@@ -373,12 +377,14 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_input_events_session_ts", "obs_input_events(session_id, ts)", False),
     ("idx_obs_input_events_entity_ts", "obs_input_events(entity_type, entity_id, ts)", False),
     ("idx_obs_input_events_surface_ts", "obs_input_events(surface, ts)", False),
+    ("idx_obs_input_events_trace_id", "obs_input_events(trace_id) WHERE trace_id IS NOT NULL", False),
     ("idx_obs_audio_spans_log_part", "obs_audio_play_spans(log_id, part_index)", False),
     ("idx_obs_audio_spans_ts", "obs_audio_play_spans(ts)", False),
     ("idx_obs_audio_spans_session", "obs_audio_play_spans(session_id, ts)", False),
     ("idx_obs_audio_events_ts", "obs_audio_events(ts)", False),
     ("idx_obs_audio_events_session_ts", "obs_audio_events(session_id, ts)", False),
     ("idx_obs_audio_events_entity_ts", "obs_audio_events(entity_type, entity_id, ts)", False),
+    ("idx_obs_audio_events_trace_id", "obs_audio_events(trace_id) WHERE trace_id IS NOT NULL", False),
     ("idx_speaking_audio_takes_turn", "speaking_audio_takes(speaking_turn_id, take_index)", False),
     ("idx_speaking_audio_takes_drill", "speaking_audio_takes(review_drill_id, take_index)", False),
     ("idx_speaking_audio_takes_session", "speaking_audio_takes(speaking_session_id, created_at)", False),
@@ -388,8 +394,10 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_capture_runs_raw_capture", "obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL", False),
     ("idx_obs_capture_runs_session", "obs_capture_runs(session_id, ts)", False),
     ("idx_obs_capture_runs_group", "obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL", False),
+    ("idx_obs_capture_runs_trace_id", "obs_capture_runs(trace_id) WHERE trace_id IS NOT NULL", False),
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", False),
     ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", False),
+    ("idx_obs_perf_samples_trace_id", "obs_perf_samples(trace_id) WHERE trace_id IS NOT NULL", False),
     ("idx_review_drills_log", "review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL", False),
     ("idx_review_drills_writing", "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL", False),
     ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", False),
@@ -574,7 +582,7 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
                 added_any = True
 
-    if tx_uv >= USER_VERSION and not added_any:
+    if tx_uv >= 1400 and not added_any:
         return
 
     conn.execute(
@@ -662,6 +670,48 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
     )
 
 
+V15_TRACE_TABLES: tuple[str, ...] = (
+    "obs_perf_samples",
+    "obs_capture_runs",
+    "obs_input_events",
+    "obs_audio_events",
+)
+
+
+def _apply_v15_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> None:
+    added_any = False
+    for table in V15_TRACE_TABLES:
+        existing_cols = {row[1].lower() for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+        if not existing_cols:
+            continue
+        if "trace_id" not in existing_cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN trace_id TEXT;")
+            added_any = True
+
+    if tx_uv >= 1500 and not added_any:
+        return
+
+    for table in V15_TRACE_TABLES:
+        trace_rows = conn.execute(
+            f"""
+            SELECT id, meta_json FROM {table}
+            WHERE trace_id IS NULL AND meta_json IS NOT NULL AND INSTR(meta_json, '"trace_id"') > 0;
+            """
+        ).fetchall()
+        trace_updates: list[tuple[str, int]] = []
+        for row_id, raw_meta in trace_rows:
+            try:
+                obj = json.loads(raw_meta)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                tid = obj.get("trace_id")
+                if isinstance(tid, str) and tid.strip():
+                    trace_updates.append((tid.strip(), int(row_id)))
+        if trace_updates:
+            conn.executemany(f"UPDATE {table} SET trace_id = ? WHERE id = ?;", trace_updates)
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -716,6 +766,7 @@ def init_db(db_path: Path | None = None) -> Path:
                 _merge_duplicate_speaking_turns(conn)
                 conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
             _apply_v14_upgrades_and_backfills(conn, tx_uv)
+            _apply_v15_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")

@@ -238,12 +238,20 @@ public struct DashboardView: View {
                 ) {
                     guard selectedSkill != skill || !hasManualSkillSelection else { return }
                     let previousSkill = selectedSkill
-                    hasManualSkillSelection = true
-                    selectedSkill = skill
-                    observabilityRecorder?.recordUIEvent(
-                        type: .dashboardAction, entityType: "dashboard_skill", entityId: skill.rawValue,
-                        meta: ["action": "skill_switch", "from": previousSkill.rawValue, "to": skill.rawValue]
+                    let traceSpan = observabilityRecorder?.startTrace(
+                        name: "dashboard_skill_switch", kind: .userAction,
+                        attributes: ["from": previousSkill.rawValue, "to": skill.rawValue],
+                        persistPerfSample: false
                     )
+                    ObsTraceScope.withTrace(traceSpan?.context) {
+                        hasManualSkillSelection = true
+                        selectedSkill = skill
+                        observabilityRecorder?.recordUIEvent(
+                            type: .dashboardAction, entityType: "dashboard_skill", entityId: skill.rawValue,
+                            meta: ["action": "skill_switch", "from": previousSkill.rawValue, "to": skill.rawValue]
+                        )
+                    }
+                    _ = traceSpan?.end(status: .ok)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }

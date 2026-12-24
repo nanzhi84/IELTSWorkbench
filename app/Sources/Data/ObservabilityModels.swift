@@ -454,6 +454,19 @@ public struct ObsTraceContext: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum ObsTraceScope {
+    @TaskLocal
+    public static var current: ObsTraceContext?
+
+    public static func withTrace<T>(_ context: ObsTraceContext?, operation: () throws -> T) rethrows -> T {
+        try $current.withValue(context, operation: operation)
+    }
+
+    public static func withTrace<T>(_ context: ObsTraceContext?, operation: () async throws -> T) async rethrows -> T {
+        try await $current.withValue(context, operation: operation)
+    }
+}
+
 public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
     case uiAction = "ui_action"
     case navigation
@@ -790,13 +803,14 @@ public struct ObsInputEventDraft: Hashable, Sendable, ObsTimestampedDraft {
     public var contentHash: String
     public let outcome: String
     public var metaJSON: String?
+    public var traceId: String?
 
     public init(
         sessionId: String = "", ts: String = "",
         source: String = "native", surface: String = "", fieldName: String = "", action: String = "submit",
         entityType: String = "", entityId: String = "", trigger: String = "",
         contentText: String = "", previousText: String? = nil, contentHash: String = "",
-        outcome: String = "", metaJSON: String? = nil
+        outcome: String = "", metaJSON: String? = nil, traceId: String? = nil
     ) {
         self.sessionId = sessionId
         self.ts = ts
@@ -812,6 +826,7 @@ public struct ObsInputEventDraft: Hashable, Sendable, ObsTimestampedDraft {
         self.contentHash = contentHash
         self.outcome = outcome
         self.metaJSON = metaJSON
+        self.traceId = DataDomainUtil.nonEmpty(traceId)
     }
 }
 
@@ -827,6 +842,7 @@ public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let wasPlaying: Bool?
     public let trigger, endReason: String
     public var metaJSON: String?
+    public var traceId: String?
 
     public init(
         sessionId: String = "", ts: String = "", playSessionId: String = "",
@@ -837,7 +853,8 @@ public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
         action: ObsAudioEventAction,
         fromSec: Double? = nil, toSec: Double? = nil, deltaSec: Double? = nil,
         trackDurationSec: Double? = nil, fromRate: Double? = nil, toRate: Double? = nil,
-        wasPlaying: Bool? = nil, trigger: String = "", endReason: String = "", metaJSON: String? = nil
+        wasPlaying: Bool? = nil, trigger: String = "", endReason: String = "",
+        metaJSON: String? = nil, traceId: String? = nil
     ) {
         self.init(
             sessionId: sessionId, ts: ts, playSessionId: playSessionId,
@@ -848,7 +865,8 @@ public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
             rawAction: action.rawValue,
             fromSec: fromSec, toSec: toSec, deltaSec: deltaSec,
             trackDurationSec: trackDurationSec, fromRate: fromRate, toRate: toRate,
-            wasPlaying: wasPlaying, trigger: trigger, endReason: endReason, metaJSON: metaJSON
+            wasPlaying: wasPlaying, trigger: trigger, endReason: endReason,
+            metaJSON: metaJSON, traceId: traceId
         )
     }
 
@@ -861,7 +879,8 @@ public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
         rawAction: String,
         fromSec: Double? = nil, toSec: Double? = nil, deltaSec: Double? = nil,
         trackDurationSec: Double? = nil, fromRate: Double? = nil, toRate: Double? = nil,
-        wasPlaying: Bool? = nil, trigger: String = "", endReason: String = "", metaJSON: String? = nil
+        wasPlaying: Bool? = nil, trigger: String = "", endReason: String = "",
+        metaJSON: String? = nil, traceId: String? = nil
     ) {
         self.sessionId = sessionId
         self.ts = ts
@@ -895,6 +914,7 @@ public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
         self.trigger = trigger
         self.endReason = endReason
         self.metaJSON = metaJSON
+        self.traceId = DataDomainUtil.nonEmpty(traceId)
     }
 }
 
@@ -970,9 +990,10 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let rawCaptureId: Int64?
     public let qualityJSON, anomaliesJSON: String?
     public let richnessBefore, richnessAfter: Int?
-    public let metaJSON: String?
+    public var metaJSON: String?
     public let savedLogID: Int64?
     public let targetTable, attemptGroupID, parseSource: String?
+    public var traceId: String?
 
     public init(
         runId: String = "", sessionId: String = "", ts: String = "", sourceUrl: String, pageKind: String,
@@ -980,7 +1001,8 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
         dbMs: Double = 0, payloadBytes: Int = 0, errorCode: String? = nil, errorDetail: String? = nil,
         rawCaptureId: Int64? = nil, qualityJSON: String? = nil, anomaliesJSON: String? = nil,
         richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaJSON: String? = nil,
-        savedLogID: Int64? = nil, targetTable: String? = nil, attemptGroupID: String? = nil, parseSource: String? = nil
+        savedLogID: Int64? = nil, targetTable: String? = nil, attemptGroupID: String? = nil, parseSource: String? = nil,
+        traceId: String? = nil
     ) {
         (self.runId, self.sessionId, self.ts, self.sourceUrl, self.pageKind, self.captureFingerprint, self.outcome) =
             (runId, sessionId, ts, sourceUrl, pageKind, captureFingerprint, outcome.rawValue)
@@ -990,6 +1012,7 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
             (qualityJSON, anomaliesJSON, richnessBefore, richnessAfter, metaJSON)
         (self.savedLogID, self.targetTable, self.attemptGroupID, self.parseSource) =
             (savedLogID, targetTable, attemptGroupID, parseSource)
+        self.traceId = DataDomainUtil.nonEmpty(traceId)
     }
 }
 
@@ -998,14 +1021,16 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let sampleKind, metricName: String
     public let value: Double
     public let unit: String
-    public let metaJSON: String?
+    public var metaJSON: String?
+    public var traceId: String?
 
     public init(
         sessionId: String = "", ts: String = "", sampleKind: ObsPerfSampleKind,
-        metricName: String, value: Double, unit: String, metaJSON: String? = nil
+        metricName: String, value: Double, unit: String, metaJSON: String? = nil, traceId: String? = nil
     ) {
         (self.sessionId, self.ts, self.sampleKind, self.metricName, self.value, self.unit, self.metaJSON) =
             (sessionId, ts, sampleKind.rawValue, metricName, value, unit, metaJSON)
+        self.traceId = DataDomainUtil.nonEmpty(traceId)
     }
 }
 
@@ -1046,13 +1071,15 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
     public let meta_json: String?
     public let saved_log_id: Int64?
     public let target_table, attempt_group_id, parse_source: String?
+    public let trace_id: String?
 
     public init(
         id: Int64, run_id: String, session_id: String, ts: String, source_url: String, page_kind: String,
         capture_fingerprint: String?, outcome: String, parse_ms: Double, media_ms: Double,
         db_ms: Double, payload_bytes: Int, error_code: String?, error_detail: String?, raw_capture_id: Int64?,
         quality_json: String?, anomalies_json: String?, richness_before: Int?, richness_after: Int?, meta_json: String?,
-        saved_log_id: Int64? = nil, target_table: String? = nil, attempt_group_id: String? = nil, parse_source: String? = nil
+        saved_log_id: Int64? = nil, target_table: String? = nil, attempt_group_id: String? = nil, parse_source: String? = nil,
+        trace_id: String? = nil
     ) {
         (self.id, self.run_id, self.session_id, self.ts, self.source_url, self.page_kind, self.capture_fingerprint, self.outcome) =
             (id, run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome)
@@ -1060,8 +1087,8 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
             (parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id)
         (self.quality_json, self.anomalies_json, self.richness_before, self.richness_after, self.meta_json) =
             (quality_json, anomalies_json, richness_before, richness_after, meta_json)
-        (self.saved_log_id, self.target_table, self.attempt_group_id, self.parse_source) =
-            (saved_log_id, target_table, attempt_group_id, parse_source)
+        (self.saved_log_id, self.target_table, self.attempt_group_id, self.parse_source, self.trace_id) =
+            (saved_log_id, target_table, attempt_group_id, parse_source, trace_id)
     }
 }
 
@@ -1101,6 +1128,31 @@ public struct ObsInputEventRecord: Codable, Identifiable, Hashable, Sendable {
     public let previous_text: String?
     public let content_hash, outcome: String
     public let meta_json: String?
+    public let trace_id: String?
+
+    public init(
+        id: Int64, session_id: String, ts: String, source: String, surface: String,
+        field_name: String, action: String, entity_type: String, entity_id: String,
+        trigger: String, content_text: String, previous_text: String?,
+        content_hash: String, outcome: String, meta_json: String?, trace_id: String? = nil
+    ) {
+        self.id = id
+        self.session_id = session_id
+        self.ts = ts
+        self.source = source
+        self.surface = surface
+        self.field_name = field_name
+        self.action = action
+        self.entity_type = entity_type
+        self.entity_id = entity_id
+        self.trigger = trigger
+        self.content_text = content_text
+        self.previous_text = previous_text
+        self.content_hash = content_hash
+        self.outcome = outcome
+        self.meta_json = meta_json
+        self.trace_id = trace_id
+    }
 }
 
 public struct ObsAudioEventRecord: Codable, Identifiable, Hashable, Sendable {
@@ -1115,6 +1167,44 @@ public struct ObsAudioEventRecord: Codable, Identifiable, Hashable, Sendable {
     public let was_playing: Bool?
     public let trigger, end_reason: String
     public let meta_json: String?
+    public let trace_id: String?
+
+    public init(
+        id: Int64, session_id: String, ts: String, play_session_id: String, source: String,
+        skill: String, bar_surface: String, entity_type: String, entity_id: Int64,
+        speaking_turn_id: Int64?, review_drill_id: Int64?, track_kind: String,
+        audio_take_id: Int64?, audio_local_path: String, action: String,
+        from_sec: Double?, to_sec: Double?, delta_sec: Double?, track_duration_sec: Double?,
+        from_rate: Double?, to_rate: Double?, was_playing: Bool?, trigger: String,
+        end_reason: String, meta_json: String?, trace_id: String? = nil
+    ) {
+        self.id = id
+        self.session_id = session_id
+        self.ts = ts
+        self.play_session_id = play_session_id
+        self.source = source
+        self.skill = skill
+        self.bar_surface = bar_surface
+        self.entity_type = entity_type
+        self.entity_id = entity_id
+        self.speaking_turn_id = speaking_turn_id
+        self.review_drill_id = review_drill_id
+        self.track_kind = track_kind
+        self.audio_take_id = audio_take_id
+        self.audio_local_path = audio_local_path
+        self.action = action
+        self.from_sec = from_sec
+        self.to_sec = to_sec
+        self.delta_sec = delta_sec
+        self.track_duration_sec = track_duration_sec
+        self.from_rate = from_rate
+        self.to_rate = to_rate
+        self.was_playing = was_playing
+        self.trigger = trigger
+        self.end_reason = end_reason
+        self.meta_json = meta_json
+        self.trace_id = trace_id
+    }
 }
 
 public struct SpeakingAudioTakeRecord: Codable, Identifiable, Hashable, Sendable {

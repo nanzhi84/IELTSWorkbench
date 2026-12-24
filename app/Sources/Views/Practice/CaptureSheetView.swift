@@ -990,10 +990,17 @@ public struct CaptureSheetView: View {
         let pageKind = KoolearnCaptureParser.canonicalPageKind(for: draftSnapshot, fallback: runContext?.pageKind ?? "unknown")
         let fp = PracticeDraftHelpers.resolvedFingerprint(draft: draftSnapshot, runContext: runContext)
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        let traceSpan = observabilityRecorder?.startTrace(
-            name: "capture_sheet_save", kind: .captureStage, metricName: ObsPerfMetricName.captureTotalMs,
-            attributes: ["page_kind": pageKind, "updating": wasUpdating ? "1" : "0"], persistPerfSample: true
-        )
+        let parentTrace = runContext?.traceContext ?? ObsTraceScope.current
+        let traceSpan = parentTrace != nil
+            ? observabilityRecorder?.startSpan(
+                name: "capture_sheet_save", kind: .captureStage, parent: parentTrace,
+                metricName: ObsPerfMetricName.captureTotalMs,
+                attributes: ["page_kind": pageKind, "updating": wasUpdating ? "1" : "0"], persistPerfSample: true
+            )
+            : observabilityRecorder?.startTrace(
+                name: "capture_sheet_save", kind: .captureStage, metricName: ObsPerfMetricName.captureTotalMs,
+                attributes: ["page_kind": pageKind, "updating": wasUpdating ? "1" : "0"], persistPerfSample: true
+            )
         if let priorError {
             observabilityRecorder?.recordErrorAndRecovery(
                 category: .database, source: "capture_sheet", code: "capture_save_failed",
@@ -1004,65 +1011,70 @@ public struct CaptureSheetView: View {
         savingStatusLabel = defaultLabel
 
         saveTask?.cancel()
-        saveTask = Task { @MainActor in
-            var spanEnded = false
-            defer {
-                if !spanEnded { _ = traceSpan?.end(status: .cancelled) }
-                isCommittingToDatabase = false
-                isSaving = false
-                savingStatusLabel = ""
-                saveTask = nil
-            }
-            let pendingLabel = await Task.detached(priority: .userInitiated) {
-                Self.pendingRemoteMediaStatusLabel(for: draftSnapshot, attachmentStore: db.attachmentStore)
-            }.value
-            guard !Task.isCancelled else { return }
-            if let pendingLabel { savingStatusLabel = pendingLabel }
-            let needsMedia = Self.needsMediaBinding(for: draftSnapshot)
-            if needsMedia, let observabilityRecorder {
-                KoolearnMediaDownloader.configureObservabilityRecorder(observabilityRecorder)
-            }
-            let media = needsMedia ? await prepareMediaOutcome?(draftSnapshot) : nil
-            guard !Task.isCancelled else { return }
-            if let media, media.failedCount > 0 || media.rejectedHostCount > 0 {
-                observabilityRecorder?.recordEdgeState(
-                    kind: .mediaFallback, screen: "capture_sheet", detail: "media_partial_cache", trace: traceSpan?.context
+        let activeTrace = traceSpan?.context ?? parentTrace
+        saveTask = ObsTraceScope.withTrace(activeTrace) {
+            Task { @MainActor in
+                var spanEnded = false
+                defer {
+                    if !spanEnded { _ = traceSpan?.end(status: .cancelled) }
+                    isCommittingToDatabase = false
+                    isSaving = false
+                    savingStatusLabel = ""
+                    saveTask = nil
+                }
+                let pendingLabel = await Task.detached(priority: .userInitiated) {
+                    ObsTraceScope.withTrace(activeTrace) {
+                        Self.pendingRemoteMediaStatusLabel(for: draftSnapshot, attachmentStore: db.attachmentStore)
+                    }
+                }.value
+                guard !Task.isCancelled else { return }
+                if let pendingLabel { savingStatusLabel = pendingLabel }
+                let needsMedia = Self.needsMediaBinding(for: draftSnapshot)
+                if needsMedia, let observabilityRecorder {
+                    KoolearnMediaDownloader.configureObservabilityRecorder(observabilityRecorder)
+                }
+                let media = needsMedia ? await prepareMediaOutcome?(draftSnapshot) : nil
+                guard !Task.isCancelled else { return }
+                if let media, media.failedCount > 0 || media.rejectedHostCount > 0 {
+                    observabilityRecorder?.recordEdgeState(
+                        kind: .mediaFallback, screen: "capture_sheet", detail: "media_partial_cache", trace: traceSpan?.context
+                    )
+                }
+                isCommittingToDatabase = true
+                savingStatusLabel = defaultLabel
+                let finalDraft = media?.draft ?? draftSnapshot
+                let result = await Self.persistAndAuditDraft(
+                    finalDraft, databaseManager: db,
+                    allowClearGuessed: allowClearGuessed, manualErrorOverrides: manualErrorOverrides,
+                    wasUpdatingExisting: wasUpdating, mediaMs: media?.durationMs ?? 0,
+                    mediaCachedCount: media?.cachedCount ?? 0, mediaFailedCount: media?.failedCount ?? 0,
+                    mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
+                    mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
+                    runContext: runContext, observabilityRecorder: observabilityRecorder
                 )
-            }
-            isCommittingToDatabase = true
-            savingStatusLabel = defaultLabel
-            let finalDraft = media?.draft ?? draftSnapshot
-            let result = await Self.persistAndAuditDraft(
-                finalDraft, databaseManager: db,
-                allowClearGuessed: allowClearGuessed, manualErrorOverrides: manualErrorOverrides,
-                wasUpdatingExisting: wasUpdating, mediaMs: media?.durationMs ?? 0,
-                mediaCachedCount: media?.cachedCount ?? 0, mediaFailedCount: media?.failedCount ?? 0,
-                mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
-                mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
-                runContext: runContext, observabilityRecorder: observabilityRecorder
-            )
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
-            let actionName = wasUpdating ? "capture_update" : "capture_confirm"
-            switch result {
-            case .success:
-                spanEnded = true
-                _ = traceSpan?.end(status: .ok)
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: actionName, entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
-                    outcome: .committed, durationMs: elapsedMs, trace: traceSpan?.context
-                )
-                if let warning = media?.diagnosticMessage?.dsNonEmpty { onMediaWarning?(warning) }
-                onSaved(finalDraft)
-            case .failure(let error):
-                spanEnded = true
-                _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: actionName, entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
-                    outcome: .rolledBack, durationMs: elapsedMs, errorCategory: .database,
-                    errorMessage: error.localizedDescription, trace: traceSpan?.context
-                )
-                saveErrorMessage = error.localizedDescription
-                onSaveFailed?()
+                let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+                let actionName = wasUpdating ? "capture_update" : "capture_confirm"
+                switch result {
+                case .success:
+                    spanEnded = true
+                    _ = traceSpan?.end(status: .ok)
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: actionName, entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
+                        outcome: .committed, durationMs: elapsedMs, trace: traceSpan?.context
+                    )
+                    if let warning = media?.diagnosticMessage?.dsNonEmpty { onMediaWarning?(warning) }
+                    onSaved(finalDraft)
+                case .failure(let error):
+                    spanEnded = true
+                    _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: actionName, entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
+                        outcome: .rolledBack, durationMs: elapsedMs, errorCategory: .database,
+                        errorMessage: error.localizedDescription, trace: traceSpan?.context
+                    )
+                    saveErrorMessage = error.localizedDescription
+                    onSaveFailed?()
+                }
             }
         }
     }
@@ -1076,8 +1088,10 @@ public struct CaptureSheetView: View {
         richnessLookupMs: Double? = nil,
         runContext: CaptureRunContext? = nil, observabilityRecorder: ObservabilityRecorder? = nil
     ) async -> Result<Int64, Error> {
-        await Task.detached(priority: .userInitiated) {
-            let resolvedMediaMs = mediaOutcome?.durationMs ?? mediaMs
+        let inheritedTrace = ObsTraceScope.current ?? runContext?.traceContext
+        return await Task.detached(priority: .userInitiated) {
+            ObsTraceScope.withTrace(inheritedTrace) {
+                let resolvedMediaMs = mediaOutcome?.durationMs ?? mediaMs
             let resolvedMediaCachedCount = mediaOutcome?.cachedCount ?? mediaCachedCount
             let resolvedMediaFailedCount = mediaOutcome?.failedCount ?? mediaFailedCount
             let resolvedMediaRejectedHostCount = mediaOutcome?.rejectedHostCount ?? mediaRejectedHostCount
@@ -1254,7 +1268,8 @@ public struct CaptureSheetView: View {
                     savedLogID: resolvedSavedLogID, targetTable: resolvedTargetTable
                 ))
             }
-            return saveResult
+                return saveResult
+            }
         }.value
     }
 

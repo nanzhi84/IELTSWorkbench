@@ -1116,95 +1116,103 @@ struct ClipConsolidationSprintView: View {
         let (db, modeRaw, currentHintLevel) = (databaseManager, activeMode.rawValue, card.hintLevel)
         let typedInput = card.typedInput
         let targetText = renderCache(for: item.clip).targetText
-        if activeMode.requiresTyping || !typedInput.dsTrimmed.isEmpty {
-            observabilityRecorder?.recordInputEvent(
-                surface: "clips.sprint",
-                fieldName: "typed_spelling",
-                action: "submit",
-                contentText: typedInput,
-                previousText: nil,
-                entityType: "study_clip",
-                entityId: "\(clipId)",
-                trigger: trigger,
-                outcome: passed ? "passed" : "failed",
-                meta: [
-                    "target_text": targetText,
-                    "mode": modeRaw,
-                    "hint_level": "\(currentHintLevel)",
-                    "is_override": isOverrideFromPass ? "1" : "0",
-                    "streak": "\(transition.recallStreak)",
-                ]
-            )
-        }
         let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let actionName = isOverrideFromPass ? "sprint_judgment_override" : "sprint_judgment"
-        ClipAsyncWriteQueue.shared.enqueueDetached({
-            try db.recordStudyClipRecall(
-                id: clipId, passed: passed, hadMissedEarlierInSprint: hadMissedEarlier,
-                isEarlyCooldownPractice: item.isEarlyCooldownPractice, now: now
-            )
-        }, onComplete: { result in
-            let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
-            if case .success(let persisted) = result {
-                sprintTracker.recordJudgment(passed: passed, settledCount: stats.count(.settled), promotedCount: stats.count(.promoted))
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: actionName, entityType: "clip", entityId: "\(persisted.clip.id)", outcome: .committed,
-                    durationMs: elapsedMs, extra: ["passed": passed ? "1" : "0", "mode": modeRaw]
-                )
-                observabilityRecorder?.recordUIEvent(
-                    type: .clipRecall, entityType: "clip", entityId: "\(persisted.clip.id)",
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "clip_\(actionName)", kind: .userAction,
+            attributes: ["clip_id": "\(clipId)", "mode": modeRaw, "passed": passed ? "1" : "0"]
+        )
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            if activeMode.requiresTyping || !typedInput.dsTrimmed.isEmpty {
+                observabilityRecorder?.recordInputEvent(
+                    surface: "clips.sprint",
+                    fieldName: "typed_spelling",
+                    action: "submit",
+                    contentText: typedInput,
+                    previousText: nil,
+                    entityType: "study_clip",
+                    entityId: "\(clipId)",
+                    trigger: trigger,
+                    outcome: passed ? "passed" : "failed",
                     meta: [
-                        "clip_id": "\(persisted.clip.id)", "passed": passed ? "1" : "0",
-                        "mode": modeRaw, "hint_level": "\(currentHintLevel)",
-                        "is_override": isOverrideFromPass ? "1" : "0", "is_spot_check": item.isLongTermSpotCheck ? "1" : "0",
-                        "is_early_cooldown": item.isEarlyCooldownPractice ? "1" : "0",
-                        "promoted": persisted.transition.newlyPromotedToMastered ? "1" : "0",
-                        "demoted": persisted.transition.demotedFromMastered ? "1" : "0",
+                        "target_text": targetText,
+                        "mode": modeRaw,
+                        "hint_level": "\(currentHintLevel)",
+                        "is_override": isOverrideFromPass ? "1" : "0",
+                        "streak": "\(transition.recallStreak)",
                     ]
                 )
-            } else if case .failure(let error) = result {
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: actionName, entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
-                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
-                )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_sprint", code: actionName,
-                    message: error.localizedDescription, recovery: .rollback
-                )
             }
-            guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
-            switch result {
-            case .success(let persisted):
-                if presentationStepId == rollback.stepId, card.updatedClip?.id == persisted.clip.id {
-                    (card.updatedClip, card.lastTransition) = (persisted.clip, persisted.transition)
-                }
-            case .failure(let error):
-                stats.restoreMembership(for: clipId, from: rollback.stats)
-                let msg: String
-                if phase == .active && presentationStepId == rollback.stepId {
-                    queueItems = rollback.queueItems
-                    (card.updatedClip, card.hasJudged, card.passed, card.lastTransition) = (
-                        rollback.updatedClip, rollback.hasJudged, rollback.passed, rollback.lastTransition
+            ClipAsyncWriteQueue.shared.enqueueDetached({
+                try db.recordStudyClipRecall(
+                    id: clipId, passed: passed, hadMissedEarlierInSprint: hadMissedEarlier,
+                    isEarlyCooldownPractice: item.isEarlyCooldownPractice, now: now
+                )
+            }, onComplete: { result in
+                let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
+                if case .success(let persisted) = result {
+                    _ = traceSpan?.end(status: .ok)
+                    sprintTracker.recordJudgment(passed: passed, settledCount: stats.count(.settled), promotedCount: stats.count(.promoted))
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: actionName, entityType: "clip", entityId: "\(persisted.clip.id)", outcome: .committed,
+                        durationMs: elapsedMs, extra: ["passed": passed ? "1" : "0", "mode": modeRaw]
                     )
-                    msg = "进度保存失败，已恢复本题状态：\(error.localizedDescription)"
-                } else {
-                    if currentIndex + 1 < queueItems.count {
-                        let suffix = queueItems[(currentIndex + 1)...].filter { $0.clip.id != clipId }
-                        queueItems.replaceSubrange((currentIndex + 1)..., with: suffix)
-                    }
-                    let reinsertIdx = min(currentIndex + 1, queueItems.count)
-                    queueItems.insert(item, at: reinsertIdx)
-                    if phase == .summary {
-                        (currentIndex, phase) = (reinsertIdx, .active)
-                        resetCurrentCardState()
-                        beginActiveCard()
-                    }
-                    msg = "进度保存失败，已放回本轮重练"
+                    observabilityRecorder?.recordUIEvent(
+                        type: .clipRecall, entityType: "clip", entityId: "\(persisted.clip.id)",
+                        meta: [
+                            "clip_id": "\(persisted.clip.id)", "passed": passed ? "1" : "0",
+                            "mode": modeRaw, "hint_level": "\(currentHintLevel)",
+                            "is_override": isOverrideFromPass ? "1" : "0", "is_spot_check": item.isLongTermSpotCheck ? "1" : "0",
+                            "is_early_cooldown": item.isEarlyCooldownPractice ? "1" : "0",
+                            "promoted": persisted.transition.newlyPromotedToMastered ? "1" : "0",
+                            "demoted": persisted.transition.demotedFromMastered ? "1" : "0",
+                        ]
+                    )
+                } else if case .failure(let error) = result {
+                    _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: actionName, entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
+                        durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
+                    )
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .optimisticRollback, source: "clips_sprint", code: actionName,
+                        message: error.localizedDescription, recovery: .rollback
+                    )
                 }
-                sprintInlineError = msg
-                onShowNotice?(msg, .error)
-            }
-        })
+                guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
+                switch result {
+                case .success(let persisted):
+                    if presentationStepId == rollback.stepId, card.updatedClip?.id == persisted.clip.id {
+                        (card.updatedClip, card.lastTransition) = (persisted.clip, persisted.transition)
+                    }
+                case .failure(let error):
+                    stats.restoreMembership(for: clipId, from: rollback.stats)
+                    let msg: String
+                    if phase == .active && presentationStepId == rollback.stepId {
+                        queueItems = rollback.queueItems
+                        (card.updatedClip, card.hasJudged, card.passed, card.lastTransition) = (
+                            rollback.updatedClip, rollback.hasJudged, rollback.passed, rollback.lastTransition
+                        )
+                        msg = "进度保存失败，已恢复本题状态：\(error.localizedDescription)"
+                    } else {
+                        if currentIndex + 1 < queueItems.count {
+                            let suffix = queueItems[(currentIndex + 1)...].filter { $0.clip.id != clipId }
+                            queueItems.replaceSubrange((currentIndex + 1)..., with: suffix)
+                        }
+                        let reinsertIdx = min(currentIndex + 1, queueItems.count)
+                        queueItems.insert(item, at: reinsertIdx)
+                        if phase == .summary {
+                            (currentIndex, phase) = (reinsertIdx, .active)
+                            resetCurrentCardState()
+                            beginActiveCard()
+                        }
+                        msg = "进度保存失败，已放回本轮重练"
+                    }
+                    sprintInlineError = msg
+                    onShowNotice?(msg, .error)
+                }
+            })
+        }
         return true
     }
 
@@ -1290,58 +1298,66 @@ struct ClipConsolidationSprintView: View {
 
         let (db, clipId, sessionGen, activeScheme) = (databaseManager, clip.id, sprintSessionGeneration, colorScheme)
         let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipNote(id: clipId, note: trimmed) }, onComplete: { result in
-            let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
-            switch result {
-            case .success(let saved):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)",
-                    outcome: .committed, durationMs: elapsedMs, extra: ["trigger": trigger]
-                )
-                observabilityRecorder?.recordInputEvent(
-                    surface: "clips.sprint",
-                    fieldName: "clip_note",
-                    action: "save",
-                    contentText: saved.note,
-                    previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
-                    trigger: trigger,
-                    outcome: "committed",
-                    meta: ["selected_text": saved.selectedText]
-                )
-                guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
-                applyClipUpdateInSprint(saved, colorSchemeOverride: activeScheme)
-            case .failure(let error):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
-                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
-                )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_sprint_note", code: "sprint_quick_note",
-                    message: error.localizedDescription, recovery: .rollback
-                )
-                observabilityRecorder?.recordInputEvent(
-                    surface: "clips.sprint",
-                    fieldName: "clip_note",
-                    action: "save",
-                    contentText: trimmed,
-                    previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
-                    trigger: trigger,
-                    outcome: "failed",
-                    meta: ["selected_text": previousClip.selectedText]
-                )
-                guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
-                applyClipUpdateInSprint(previousClip, colorSchemeOverride: activeScheme)
-                let msg = "备注保存失败：\(error.localizedDescription)"
-                if displayedClip?.id == clipId {
-                    (card.quickNoteDraft, card.quickNoteError, card.isEditingQuickNote) = (trimmed, msg, true)
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "clip_sprint_note_save", kind: .userAction,
+            attributes: ["clip_id": "\(clipId)", "trigger": trigger]
+        )
+        ObsTraceScope.withTrace(traceSpan?.context) {
+            ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipNote(id: clipId, note: trimmed) }, onComplete: { result in
+                let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
+                switch result {
+                case .success(let saved):
+                    _ = traceSpan?.end(status: .ok)
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)",
+                        outcome: .committed, durationMs: elapsedMs, extra: ["trigger": trigger]
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: "clips.sprint",
+                        fieldName: "clip_note",
+                        action: "save",
+                        contentText: saved.note,
+                        previousText: previousNote,
+                        entityType: "study_clip",
+                        entityId: "\(clipId)",
+                        trigger: trigger,
+                        outcome: "committed",
+                        meta: ["selected_text": saved.selectedText]
+                    )
+                    guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
+                    applyClipUpdateInSprint(saved, colorSchemeOverride: activeScheme)
+                case .failure(let error):
+                    _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                    observabilityRecorder?.recordOptimisticUpdate(
+                        action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
+                        durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
+                    )
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .optimisticRollback, source: "clips_sprint_note", code: "sprint_quick_note",
+                        message: error.localizedDescription, recovery: .rollback
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: "clips.sprint",
+                        fieldName: "clip_note",
+                        action: "save",
+                        contentText: trimmed,
+                        previousText: previousNote,
+                        entityType: "study_clip",
+                        entityId: "\(clipId)",
+                        trigger: trigger,
+                        outcome: "failed",
+                        meta: ["selected_text": previousClip.selectedText]
+                    )
+                    guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
+                    applyClipUpdateInSprint(previousClip, colorSchemeOverride: activeScheme)
+                    let msg = "备注保存失败：\(error.localizedDescription)"
+                    if displayedClip?.id == clipId {
+                        (card.quickNoteDraft, card.quickNoteError, card.isEditingQuickNote) = (trimmed, msg, true)
+                    }
+                    onShowNotice?(msg, .error)
                 }
-                onShowNotice?(msg, .error)
-            }
-        })
+            })
+        }
     }
 
     private func applyClipUpdateInSprint(_ updated: StudyClip, colorSchemeOverride: ColorScheme? = nil) {

@@ -128,6 +128,7 @@ extension DatabaseManager {
             try executeRaw(Self.schemaSQL, on: conn)
             try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+            try ensureV15SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
@@ -572,6 +573,44 @@ extension DatabaseManager {
             """,
             on: conn
         )
+    }
+
+    private func ensureV15SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+        var addedAnyColumn = false
+        let v15TraceTables = ["obs_perf_samples", "obs_capture_runs", "obs_input_events", "obs_audio_events"]
+        for table in v15TraceTables {
+            let existingCols = try tableColumnNamesUnlocked(table: table, on: conn)
+            if !existingCols.contains("trace_id") {
+                try executeRaw("ALTER TABLE \(table) ADD COLUMN trace_id TEXT;", on: conn)
+                addedAnyColumn = true
+            }
+        }
+
+        guard uv < 1500 || addedAnyColumn else { return }
+
+        // Idempotently backfill trace_id from legacy meta_json across all four v15 trace-bearing tables.
+        for table in v15TraceTables {
+            var traceBackfills: [(id: Int64, traceId: String)] = []
+            try conn.forEachRow(
+                """
+                SELECT id, meta_json FROM \(table)
+                WHERE trace_id IS NULL AND meta_json IS NOT NULL AND INSTR(meta_json, '"trace_id"') > 0;
+                """,
+                cacheable: false
+            ) { r in
+                guard let data = r.str(1).data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let rawTrace = obj["trace_id"] as? String,
+                      let tid = DataDomainUtil.nonEmpty(rawTrace)
+                else { return }
+                traceBackfills.append((r.i64(0), tid))
+            }
+            if !traceBackfills.isEmpty {
+                try conn.execBatch("UPDATE \(table) SET trace_id = ? WHERE id = ?;", items: traceBackfills, cacheable: false) { stmt, item in
+                    bindParams(stmt, item.traceId, item.id)
+                }
+            }
+        }
     }
 
     private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {

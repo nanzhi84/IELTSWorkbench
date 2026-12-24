@@ -91,17 +91,53 @@ public actor ObservabilityRecorder {
         return DataDomainUtil.nonEmpty(tid)
     }
 
+    private static func injectTraceIntoMetaJSON(_ raw: String?, trace: ObsTraceContext?) -> String? {
+        guard let trace else { return raw }
+        guard let raw, !raw.isEmpty else {
+            return ObsCompactJSON.encodeDictionary(trace.metaFields())
+        }
+        if raw.contains("\"trace_id\"") { return raw }
+        guard raw.first == "{",
+              let data = raw.data(using: .utf8),
+              var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return raw }
+        obj["trace_id"] = trace.traceId
+        obj["span_id"] = trace.spanId
+        if let parentSpanId = trace.parentSpanId, !parentSpanId.isEmpty {
+            obj["parent_span_id"] = parentSpanId
+        }
+        guard JSONSerialization.isValidJSONObject(obj),
+              let compact = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let encoded = String(data: compact, encoding: .utf8)
+        else { return raw }
+        return encoded
+    }
+
+    private static func resolveTraceAndMeta(
+        explicitTraceId: String?, metaJSON: String?, inheritedTrace: ObsTraceContext? = ObsTraceScope.current
+    ) -> (traceId: String?, metaJSON: String?) {
+        if let existing = extractTraceId(explicit: explicitTraceId, meta: nil, metaJSON: metaJSON) {
+            return (existing, metaJSON)
+        }
+        guard let inheritedTrace else { return (nil, metaJSON) }
+        return (inheritedTrace.traceId, injectTraceIntoMetaJSON(metaJSON, trace: inheritedTrace))
+    }
+
     public nonisolated func recordUIEvent(
         type: ObsUIEventType, entityType: String? = nil, entityId: String? = nil,
         durationMs: Int? = nil, meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil,
         source: String = "native", surface: String = "", controlId: String = "", traceId: String? = nil
     ) {
+        let hasExplicitTrace = DataDomainUtil.nonEmpty(traceId) != nil || DataDomainUtil.nonEmpty(meta?["trace_id"]) != nil
+        let effectiveMeta = (metaJSON == nil && !hasExplicitTrace)
+            ? ObsCompactJSON.mergingMeta(meta, trace: ObsTraceScope.current)
+            : meta
         let sanitizedMeta = ObsCompactJSON.sanitizeUIEventMetaDictionary(
-            ObsSanitizer.sanitizeMetaDictionary(meta), eventType: type.rawValue
+            ObsSanitizer.sanitizeMetaDictionary(effectiveMeta), eventType: type.rawValue
         )
-        let resolvedMetaJSON = ObsCompactJSON.normalizeUIEventMetaJSON(metaJSON, eventType: type.rawValue)
+        let normalizedMetaJSON = ObsCompactJSON.normalizeUIEventMetaJSON(metaJSON, eventType: type.rawValue)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
-        let resolvedTraceId = Self.extractTraceId(explicit: traceId, meta: sanitizedMeta, metaJSON: resolvedMetaJSON)
+        let resolved = Self.resolveTraceAndMeta(explicitTraceId: traceId, metaJSON: normalizedMetaJSON)
         let eventTS = ts ?? ""
         if type == .uiError {
             let msg = sanitizedMeta?["message"] ?? sanitizedMeta?["error"] ?? sanitizedMeta?["detail"] ?? entityId ?? "UI error"
@@ -115,7 +151,7 @@ public actor ObservabilityRecorder {
         recordUIEventInternal(ObsUIEventDraft(
             sessionId: sessionId, ts: eventTS, rawEventType: type.rawValue,
             entityType: entityType, entityId: entityId, durationMs: durationMs,
-            metaJSON: resolvedMetaJSON, source: source, surface: surface, controlId: controlId, traceId: resolvedTraceId
+            metaJSON: resolved.metaJSON, source: source, surface: surface, controlId: controlId, traceId: resolved.traceId
         ), recordError: false)
     }
 
@@ -131,17 +167,18 @@ public actor ObservabilityRecorder {
         meta: [String: String]? = nil,
         ts: String? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         recordUIEvent(
             type: eventType,
             entityType: entityType ?? (surface.isEmpty ? nil : surface),
             entityId: entityId ?? (controlId.isEmpty ? nil : controlId),
             durationMs: durationMs,
-            meta: ObsCompactJSON.mergingMeta(meta, trace: trace),
+            meta: ObsCompactJSON.mergingMeta(meta, trace: effectiveTrace),
             ts: ts,
             source: source,
             surface: surface,
             controlId: controlId,
-            traceId: trace?.traceId
+            traceId: effectiveTrace?.traceId
         )
     }
 
@@ -161,7 +198,8 @@ public actor ObservabilityRecorder {
         metaJSON: String? = nil,
         ts: String? = nil
     ) {
-        let mergedMeta = ObsCompactJSON.mergingMeta(meta, trace: trace)
+        let effectiveTrace = trace ?? ObsTraceScope.current
+        let mergedMeta = ObsCompactJSON.mergingMeta(meta, trace: effectiveTrace)
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
         let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
@@ -170,7 +208,7 @@ public actor ObservabilityRecorder {
             source: source, surface: surface, fieldName: fieldName, action: action,
             entityType: entityType, entityId: entityId, trigger: trigger,
             contentText: contentText, previousText: previousText,
-            outcome: outcome, metaJSON: resolvedMetaJSON
+            outcome: outcome, metaJSON: resolvedMetaJSON, traceId: effectiveTrace?.traceId
         ))
     }
 
@@ -179,12 +217,14 @@ public actor ObservabilityRecorder {
         let cappedPrev = draft.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
         let resolvedHash = DataDomainUtil.nonEmpty(draft.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
         let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let resolved = Self.resolveTraceAndMeta(explicitTraceId: draft.traceId, metaJSON: normalizedMeta)
         let itemBytes = cappedContent.utf8.count + (cappedPrev?.utf8.count ?? 0)
         enqueueStamped(draft, extra: {
             $0.contentText = cappedContent
             $0.previousText = cappedPrev
             $0.contentHash = resolvedHash
-            $0.metaJSON = normalizedMeta
+            $0.metaJSON = resolved.metaJSON
+            $0.traceId = resolved.traceId
         }) { box, item in
             box.batch.inputEvents.append(item)
             box.stagedInputBytes += itemBytes
@@ -218,7 +258,8 @@ public actor ObservabilityRecorder {
         metaJSON: String? = nil,
         ts: String? = nil
     ) {
-        let mergedMeta = ObsCompactJSON.mergingMeta(meta, trace: trace)
+        let effectiveTrace = trace ?? ObsTraceScope.current
+        let mergedMeta = ObsCompactJSON.mergingMeta(meta, trace: effectiveTrace)
         let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
         let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
@@ -231,14 +272,19 @@ public actor ObservabilityRecorder {
             action: action,
             fromSec: fromSec, toSec: toSec, deltaSec: deltaSec,
             trackDurationSec: trackDurationSec, fromRate: fromRate, toRate: toRate,
-            wasPlaying: wasPlaying, trigger: trigger, endReason: endReason, metaJSON: resolvedMetaJSON
+            wasPlaying: wasPlaying, trigger: trigger, endReason: endReason,
+            metaJSON: resolvedMetaJSON, traceId: effectiveTrace?.traceId
         ))
     }
 
     public nonisolated func recordAudioEvent(_ draft: ObsAudioEventDraft) {
         guard !DataDomainUtil.trimWS(draft.action).isEmpty else { return }
         let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
-        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.audioEvents.append($1) }
+        let resolved = Self.resolveTraceAndMeta(explicitTraceId: draft.traceId, metaJSON: normalizedMeta)
+        enqueueStamped(draft, extra: {
+            $0.metaJSON = resolved.metaJSON
+            $0.traceId = resolved.traceId
+        }) { $0.batch.audioEvents.append($1) }
     }
 
     private nonisolated func enqueueStamped<T: ObsTimestampedDraft>(
@@ -281,10 +327,10 @@ public actor ObservabilityRecorder {
                 ts: draft.ts.isEmpty ? nil : draft.ts
             )
         }
-        let resolvedTraceId = Self.extractTraceId(explicit: draft.traceId, meta: nil, metaJSON: normalizedMeta)
+        let resolved = Self.resolveTraceAndMeta(explicitTraceId: draft.traceId, metaJSON: normalizedMeta)
         enqueueStamped(draft, extra: {
-            $0.metaJSON = normalizedMeta
-            $0.traceId = resolvedTraceId
+            $0.metaJSON = resolved.metaJSON
+            $0.traceId = resolved.traceId
         }) { $0.batch.uiEvents.append($1) }
     }
 
@@ -302,6 +348,8 @@ public actor ObservabilityRecorder {
         var sanitized = draft
         sanitized.sourceUrl = ObsSanitizer.sanitizeURL(draft.sourceUrl)
         sanitized.errorDetail = ObsSanitizer.sanitizeOptionalText(draft.errorDetail, maxLength: 512)
+        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let resolved = Self.resolveTraceAndMeta(explicitTraceId: draft.traceId, metaJSON: normalizedMeta)
         let isFailure = (ObsCaptureOutcome(rawValue: sanitized.outcome)?.isFailure ?? false)
             || DataDomainUtil.nonEmpty(sanitized.errorCode) != nil
         if isFailure {
@@ -314,6 +362,8 @@ public actor ObservabilityRecorder {
         }
         enqueueStamped(sanitized, extra: {
             if $0.runId.isEmpty { $0.runId = UUID().uuidString.lowercased() }
+            $0.metaJSON = resolved.metaJSON
+            $0.traceId = resolved.traceId
         }) { $0.batch.captureRuns.append($1) }
     }
 
@@ -331,16 +381,28 @@ public actor ObservabilityRecorder {
 
     public nonisolated func recordPerfSample(_ draft: ObsPerfSampleDraft) {
         guard draft.value.isFinite else { return }
-        enqueueStamped(draft) { $0.batch.perfSamples.append($1) }
+        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let resolved = Self.resolveTraceAndMeta(explicitTraceId: draft.traceId, metaJSON: normalizedMeta)
+        enqueueStamped(draft, extra: {
+            $0.metaJSON = resolved.metaJSON
+            $0.traceId = resolved.traceId
+        }) { $0.batch.perfSamples.append($1) }
     }
 
     public nonisolated func recordPerfSamples(_ drafts: [ObsPerfSampleDraft]) {
         let valid = drafts.filter(\.value.isFinite)
         guard !valid.isEmpty else { return }
         let now = ObsTimestamp.nowISO8601()
+        let inheritedTrace = ObsTraceScope.current
         enqueue {
             $0.batch.perfSamples.append(contentsOf: valid.map { draft in
                 var item = draft
+                let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(item.metaJSON)
+                let resolved = Self.resolveTraceAndMeta(
+                    explicitTraceId: item.traceId, metaJSON: normalizedMeta, inheritedTrace: inheritedTrace
+                )
+                item.metaJSON = resolved.metaJSON
+                item.traceId = resolved.traceId
                 self.stampSessionAndTS(&item, now: now)
                 return item
             })
@@ -365,15 +427,20 @@ public actor ObservabilityRecorder {
         name: String, kind: ObsSpanKind = .uiAction, metricName: String? = nil,
         attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0
     ) -> ObsActiveSpan {
-        startSpan(name: name, kind: kind, parent: nil, metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs)
+        ObsActiveSpan(
+            context: ObsTraceContext.root(), name: name, kind: kind,
+            metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample,
+            minPersistMs: minPersistMs, recorder: self
+        )
     }
 
     public nonisolated func startSpan(
         name: String, kind: ObsSpanKind, parent: ObsTraceContext? = nil, metricName: String? = nil,
         attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0
     ) -> ObsActiveSpan {
-        ObsActiveSpan(
-            context: parent?.child() ?? ObsTraceContext.root(), name: name, kind: kind,
+        let resolvedParent = parent ?? ObsTraceScope.current
+        return ObsActiveSpan(
+            context: resolvedParent?.child() ?? ObsTraceContext.root(), name: name, kind: kind,
             metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample,
             minPersistMs: minPersistMs, recorder: self
         )
@@ -409,8 +476,10 @@ public actor ObservabilityRecorder {
         attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0, _ body: () throws -> T
     ) rethrows -> T {
         let span = startSpan(name: name, kind: kind, parent: parent, metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs)
-        do { let res = try body(); _ = span.end(status: .ok); return res }
-        catch { _ = span.end(status: .error, attributes: ["error": error.localizedDescription]); throw error }
+        return try ObsTraceScope.withTrace(span.context) {
+            do { let res = try body(); _ = span.end(status: .ok); return res }
+            catch { _ = span.end(status: .error, attributes: ["error": error.localizedDescription]); throw error }
+        }
     }
 
     public nonisolated func measureAsyncSpan<T>(
@@ -418,8 +487,10 @@ public actor ObservabilityRecorder {
         attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0, _ body: () async throws -> T
     ) async rethrows -> T {
         let span = startSpan(name: name, kind: kind, parent: parent, metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs)
-        do { let res = try await body(); _ = span.end(status: .ok); return res }
-        catch { _ = span.end(status: .error, attributes: ["error": error.localizedDescription]); throw error }
+        return try await ObsTraceScope.withTrace(span.context) {
+            do { let res = try await body(); _ = span.end(status: .ok); return res }
+            catch { _ = span.end(status: .error, attributes: ["error": error.localizedDescription]); throw error }
+        }
     }
 
     public nonisolated func recordUIEvent(
@@ -427,29 +498,34 @@ public actor ObservabilityRecorder {
         durationMs: Int? = nil, trace: ObsTraceContext?, meta: [String: String]? = nil, ts: String? = nil,
         source: String = "native", surface: String = "", controlId: String = ""
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         recordUIEvent(type: type, entityType: entityType, entityId: entityId, durationMs: durationMs,
-                      meta: ObsCompactJSON.mergingMeta(meta, trace: trace), ts: ts,
-                      source: source, surface: surface, controlId: controlId, traceId: trace?.traceId)
+                      meta: ObsCompactJSON.mergingMeta(meta, trace: effectiveTrace), ts: ts,
+                      source: source, surface: surface, controlId: controlId, traceId: effectiveTrace?.traceId)
     }
 
     public nonisolated func recordScreenImpression(
         screen: String, tab: String? = nil, segment: String? = nil, dwellMs: Int? = nil,
         trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         var meta: [String: String] = [:]
         if let tab, !tab.isEmpty { meta["tab"] = tab }
         if let segment, !segment.isEmpty { meta["segment"] = segment }
         recordUIEvent(type: .screenImpression, entityType: "screen", entityId: screen, durationMs: dwellMs,
-                      meta: ObsCompactJSON.mergingMeta(meta.isEmpty ? nil : meta, trace: trace, extra: extra))
+                      meta: ObsCompactJSON.mergingMeta(meta.isEmpty ? nil : meta, trace: effectiveTrace, extra: extra),
+                      traceId: effectiveTrace?.traceId)
     }
 
     public nonisolated func recordFunnelTransition(
         from: ObsFunnelStage, to: ObsFunnelStage, trigger: String, entityId: String? = nil,
         trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         recordUIEvent(
             type: .funnelTransition, entityType: "funnel", entityId: entityId ?? "\(from.rawValue)->\(to.rawValue)",
-            meta: ObsCompactJSON.mergingMeta(["from": from.rawValue, "to": to.rawValue, "trigger": trigger], trace: trace, extra: extra)
+            meta: ObsCompactJSON.mergingMeta(["from": from.rawValue, "to": to.rawValue, "trigger": trigger], trace: effectiveTrace, extra: extra),
+            traceId: effectiveTrace?.traceId
         )
     }
 
@@ -458,19 +534,21 @@ public actor ObservabilityRecorder {
         durationMs: Double? = nil, errorCategory: ObsErrorCategory? = nil, errorMessage: String? = nil,
         trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         var base: [String: String] = ["action": action, "outcome": outcome.rawValue]
         if let errorCategory { base["error_category"] = errorCategory.rawValue }
         if let errorMessage, !errorMessage.isEmpty { base["error"] = errorMessage }
-        let merged = ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
+        let merged = ObsCompactJSON.mergingMeta(base, trace: effectiveTrace, extra: extra)
         recordUIEvent(type: .optimisticUpdate, entityType: entityType, entityId: entityId ?? action,
-                      durationMs: durationMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil }, meta: merged)
+                      durationMs: durationMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil },
+                      meta: merged, traceId: effectiveTrace?.traceId)
         if let durationMs, durationMs.isFinite, durationMs >= 0 {
             let metric = outcome == .rolledBack ? ObsPerfMetricName.optimisticRollbackMs : ObsPerfMetricName.optimisticCommitMs
             recordPerfSample(kind: .fluidity, metricName: metric, value: Self.roundMs(durationMs), unit: "ms", meta: merged)
         }
         if outcome == .rolledBack {
             recordPerfSample(kind: .stability, metricName: ObsPerfMetricName.optimisticRollbackCount, value: 1, unit: "count",
-                             meta: ObsCompactJSON.mergingMeta(["action": action, "entity_type": entityType], trace: trace))
+                             meta: ObsCompactJSON.mergingMeta(["action": action, "entity_type": entityType], trace: effectiveTrace))
             recordRecentError(source: "optimistic:\(entityType)", code: errorCategory?.rawValue ?? ObsErrorCategory.optimisticRollback.rawValue,
                               message: errorMessage ?? "Optimistic update rolled back for \(action)")
         }
@@ -480,21 +558,25 @@ public actor ObservabilityRecorder {
         kind: ObsEdgeStateKind, screen: String, detail: String? = nil,
         trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         var base = ["kind": kind.rawValue, "screen": screen]
         if let detail, !detail.isEmpty { base["detail"] = detail }
         recordUIEvent(type: .edgeState, entityType: "edge_state", entityId: kind.rawValue,
-                      meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
+                      meta: ObsCompactJSON.mergingMeta(base, trace: effectiveTrace, extra: extra),
+                      traceId: effectiveTrace?.traceId)
     }
 
     public nonisolated func recordErrorAndRecovery(
         category: ObsErrorCategory, source: String, code: String? = nil, message: String,
         recovery: ObsRecoveryAction? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         var base = ["category": category.rawValue, "source": source, "message": message]
         if let code, !code.isEmpty { base["code"] = code }
         if let recovery { base["recovery"] = recovery.rawValue }
         recordUIEvent(type: recovery != nil ? .errorRecovery : .uiError, entityType: source, entityId: code ?? category.rawValue,
-                      meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
+                      meta: ObsCompactJSON.mergingMeta(base, trace: effectiveTrace, extra: extra),
+                      traceId: effectiveTrace?.traceId)
         if recovery == nil {
             ObsLog.ui.error("[\(source, privacy: .public)] [\(category.rawValue, privacy: .public)] \(ObsSanitizer.sanitizeText(message, maxLength: 256), privacy: .public)")
         }
@@ -502,8 +584,9 @@ public actor ObservabilityRecorder {
 
     public nonisolated func recordNavigationLatency(from: String, to: String, durationMs: Double, trace: ObsTraceContext? = nil) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
+        let effectiveTrace = trace ?? ObsTraceScope.current
         recordPerfSample(kind: .fluidity, metricName: ObsPerfMetricName.navSwitchMs, value: Self.roundMs(durationMs),
-                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["from": from, "to": to], trace: trace))
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["from": from, "to": to], trace: effectiveTrace))
     }
 
     public nonisolated func recordViewRender(
@@ -511,14 +594,16 @@ public actor ObservabilityRecorder {
         trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
         guard durationMs.isFinite, durationMs >= max(0, minThresholdMs) else { return }
+        let effectiveTrace = trace ?? ObsTraceScope.current
         recordPerfSample(kind: .fluidity, metricName: ObsPerfMetricName.viewRenderMs, value: Self.roundMs(durationMs),
-                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["view": view], trace: trace, extra: extra))
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["view": view], trace: effectiveTrace, extra: extra))
     }
 
     public nonisolated func recordScrollHitch(view: String, durationMs: Double, trace: ObsTraceContext? = nil) {
         guard durationMs.isFinite, durationMs >= 16.0 else { return }
+        let effectiveTrace = trace ?? ObsTraceScope.current
         recordPerfSample(kind: .fluidity, metricName: ObsPerfMetricName.scrollHitchMs, value: Self.roundMs(durationMs),
-                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["view": view], trace: trace))
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["view": view], trace: effectiveTrace))
     }
 
     public nonisolated func recordCaptureStage(
@@ -526,25 +611,28 @@ public actor ObservabilityRecorder {
         attemptGroupId: String? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
+        let effectiveTrace = trace ?? ObsTraceScope.current
         var base = ["stage": stage.rawValue]
         if let runId, !runId.isEmpty { base["run_id"] = runId }
         if let pageKind, !pageKind.isEmpty { base["page_kind"] = pageKind }
         if let attemptGroupId, !attemptGroupId.isEmpty { base["attempt_group_id"] = attemptGroupId }
         recordPerfSample(kind: .capture, metricName: stage.metricName, value: Self.roundMs(durationMs),
-                         unit: "ms", meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(base, trace: effectiveTrace, extra: extra))
     }
 
     public nonisolated func recordCaptureDedup(
         outcome: ObsDedupOutcome, pageKind: String, fingerprint: String? = nil, matchKind: String? = nil,
         checkMs: Double? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
         var base = ["outcome": outcome.rawValue, "page_kind": pageKind]
         if let matchKind, !matchKind.isEmpty { base["match_kind"] = matchKind }
-        let merged = ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
+        let merged = ObsCompactJSON.mergingMeta(base, trace: effectiveTrace, extra: extra)
         recordUIEvent(type: .captureDedup, entityType: pageKind, entityId: fingerprint ?? outcome.rawValue,
-                      durationMs: checkMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil }, meta: merged)
+                      durationMs: checkMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil },
+                      meta: merged, traceId: effectiveTrace?.traceId)
         if let checkMs, checkMs.isFinite, checkMs >= 0 {
-            recordCaptureStage(stage: .dedupCheck, durationMs: checkMs, pageKind: pageKind, trace: trace, extra: base)
+            recordCaptureStage(stage: .dedupCheck, durationMs: checkMs, pageKind: pageKind, trace: effectiveTrace, extra: base)
         }
         if outcome == .skippedDuplicate || outcome == .rejectedLowerQuality {
             recordPerfSample(kind: .capture, metricName: ObsPerfMetricName.captureDupSuppressedCount, value: 1, unit: "count", meta: merged)
@@ -558,12 +646,13 @@ public actor ObservabilityRecorder {
         slowThresholdMs: Double = 100.0, trace: ObsTraceContext? = nil
     ) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
+        let effectiveTrace = trace ?? ObsTraceScope.current
         if isTransaction {
-            ObsQueryRuntimeTracker.shared.recordTransaction(durationMs: durationMs, label: operation, slowThresholdMs: slowThresholdMs, traceId: trace?.traceId)
+            ObsQueryRuntimeTracker.shared.recordTransaction(durationMs: durationMs, label: operation, slowThresholdMs: slowThresholdMs, traceId: effectiveTrace?.traceId)
         } else {
-            ObsQueryRuntimeTracker.shared.recordQuery(durationMs: durationMs, sql: operation, slowThresholdMs: slowThresholdMs, traceId: trace?.traceId)
+            ObsQueryRuntimeTracker.shared.recordQuery(durationMs: durationMs, sql: operation, slowThresholdMs: slowThresholdMs, traceId: effectiveTrace?.traceId)
         }
-        let rounded = Self.roundMs(durationMs), meta = ObsCompactJSON.mergingMeta(["op": operation], trace: trace)
+        let rounded = Self.roundMs(durationMs), meta = ObsCompactJSON.mergingMeta(["op": operation], trace: effectiveTrace)
         recordPerfSample(kind: .database, metricName: isTransaction ? ObsPerfMetricName.dbTransactionMs : ObsPerfMetricName.dbQueryMs,
                          value: rounded, unit: "ms", meta: meta)
         if durationMs >= slowThresholdMs {
@@ -575,17 +664,21 @@ public actor ObservabilityRecorder {
         operation: String, durationMs: Double, trace: ObsTraceContext? = nil
     ) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
+        let effectiveTrace = trace ?? ObsTraceScope.current
         let rounded = Self.roundMs(durationMs)
-        let meta = ObsCompactJSON.mergingMeta(["op": ObsSanitizer.sanitizeText(operation, maxLength: 160)], trace: trace)
+        let meta = ObsCompactJSON.mergingMeta(["op": ObsSanitizer.sanitizeText(operation, maxLength: 160)], trace: effectiveTrace)
         recordPerfSample(kind: .cpu, metricName: ObsPerfMetricName.slowQueryMs, value: rounded, unit: "ms", meta: meta)
     }
 
-    public nonisolated func recordBusyRetrySample(rc: Int32, attempt: Int, operation: String) {
-        let meta: [String: String] = [
+    public nonisolated func recordBusyRetrySample(
+        rc: Int32, attempt: Int, operation: String, trace: ObsTraceContext? = nil
+    ) {
+        let effectiveTrace = trace ?? ObsTraceScope.current
+        let meta = ObsCompactJSON.mergingMeta([
             "rc": "\(rc)",
             "attempt": "\(attempt)",
             "op": ObsSanitizer.sanitizeText(operation, maxLength: 160),
-        ]
+        ], trace: effectiveTrace)
         recordPerfSample(kind: .database, metricName: ObsPerfMetricName.dbBusyRetries, value: 1, unit: "count", meta: meta)
     }
 

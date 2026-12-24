@@ -253,7 +253,11 @@ public struct PracticeStudioView: View {
             observabilityRecorder: recorder, runContext: item.runContext,
             prepareDraftForSaveWithOutcome: {
                 if let recorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
-                return await webController.cacheRemoteMediaWithDiagnostics($0, attachmentStore: store)
+                return await webController.cacheRemoteMediaWithDiagnostics(
+                    $0, attachmentStore: store,
+                    trace: item.runContext?.traceContext ?? ObsTraceScope.current,
+                    runId: item.runContext?.runId
+                )
             },
             onMediaWarning: { onShowNotice?($0, .info) },
             onSaveFailed: { autoCapture.markActiveSheetSaveFailed(sheetId: item.id) },
@@ -1617,7 +1621,11 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                 return
             }
             if let recorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
-            let media = await webCtrl?.cacheRemoteMediaWithDiagnostics(item.draft, attachmentStore: db.attachmentStore)
+            let media = await webCtrl?.cacheRemoteMediaWithDiagnostics(
+                item.draft, attachmentStore: db.attachmentStore,
+                trace: item.runContext?.traceContext ?? ObsTraceScope.current,
+                runId: item.runContext?.runId
+            )
             let prepared = media?.draft ?? item.draft
             guard !Task.isCancelled else { return }
 

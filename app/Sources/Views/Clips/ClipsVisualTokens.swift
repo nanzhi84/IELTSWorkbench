@@ -200,16 +200,30 @@ final class ClipAsyncWriteQueue: @unchecked Sendable {
     private init() {}
 
     func enqueue<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { cont in queue.async { cont.resume(with: Result { try operation() }) } }
+        let inheritedTrace = ObsTraceScope.current
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                cont.resume(with: Result {
+                    try ObsTraceScope.withTrace(inheritedTrace) { try operation() }
+                })
+            }
+        }
     }
 
     func enqueueDetached<T: Sendable>(
         _ operation: @escaping @Sendable () throws -> T,
         onComplete: (@MainActor @Sendable (Result<T, Error>) -> Void)? = nil
     ) {
+        let inheritedTrace = ObsTraceScope.current
         queue.async {
-            let result = Result { try operation() }
-            if let onComplete { Task { @MainActor in onComplete(result) } }
+            let result = Result {
+                try ObsTraceScope.withTrace(inheritedTrace) { try operation() }
+            }
+            if let onComplete {
+                ObsTraceScope.withTrace(inheritedTrace) {
+                    Task { @MainActor in onComplete(result) }
+                }
+            }
         }
     }
 }

@@ -82,7 +82,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
     "obs_input_events": {
         "id", "session_id", "ts", "source", "surface", "field_name", "action",
         "entity_type", "entity_id", "trigger", "content_text", "previous_text",
-        "content_hash", "outcome", "meta_json",
+        "content_hash", "outcome", "meta_json", "trace_id",
     },
     "obs_audio_play_spans": {
         "id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger",
@@ -95,7 +95,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
         "track_kind", "audio_take_id", "audio_local_path", "action",
         "from_sec", "to_sec", "delta_sec", "track_duration_sec", "from_rate", "to_rate",
-        "was_playing", "trigger", "end_reason", "meta_json",
+        "was_playing", "trigger", "end_reason", "meta_json", "trace_id",
     },
     "speaking_audio_takes": {
         "id", "created_at", "obs_session_id", "speaking_session_id", "speaking_turn_id", "review_drill_id",
@@ -107,9 +107,9 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "run_id", "session_id", "ts", "source_url", "page_kind", "capture_fingerprint", "outcome",
         "parse_ms", "media_ms", "db_ms", "payload_bytes", "error_code", "error_detail",
         "raw_capture_id", "quality_json", "anomalies_json", "richness_before", "richness_after", "meta_json",
-        "saved_log_id", "target_table", "attempt_group_id", "parse_source",
+        "saved_log_id", "target_table", "attempt_group_id", "parse_source", "trace_id",
     },
-    "obs_perf_samples": {"id", "session_id", "ts", "sample_kind", "metric_name", "value", "unit", "meta_json"},
+    "obs_perf_samples": {"id", "session_id", "ts", "sample_kind", "metric_name", "value", "unit", "meta_json", "trace_id"},
 }
 
 EXPECTED_INDEXES: set[str] = {
@@ -127,13 +127,15 @@ EXPECTED_INDEXES: set[str] = {
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
     "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
     "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
-    "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
+    "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts", "idx_obs_input_events_trace_id",
     "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
     "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
+    "idx_obs_audio_events_trace_id",
     "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
+    "idx_obs_capture_runs_trace_id",
+    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_trace_id",
     "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
     "idx_review_drills_qitem", "idx_review_drills_sturn",
 }
@@ -180,7 +182,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 56
+            assert len(EXPECTED_INDEXES) == 60
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -191,8 +193,8 @@ class TestDatabaseInitialization:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             plan = " | ".join(
                 r[3]
                 for r in conn.execute(
@@ -224,7 +226,7 @@ class TestDatabaseInitialization:
         snap_py = schema_snapshot(fresh_py)
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
-        assert snap_py[2] == 1400 and snap_py[3] == "14.0"
+        assert snap_py[2] == 1500 and snap_py[3] == "15.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -262,7 +264,7 @@ class TestDatabaseInitialization:
         assert nested_db.exists()
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "14.0"
+            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "15.0"
 
     def test_init_db_cli_help_db_flag_and_unknown_flag_safety(self, tmp_path: Path) -> None:
         sentinel_env_db = tmp_path / "env_sentinel" / "should_not_exist.db"
@@ -306,8 +308,8 @@ class TestDatabaseInitialization:
         assert cli_target_db.is_file()
         assert not sentinel_env_db.exists()
         with _open(cli_target_db) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
 
 
 class TestDatabaseIntegrityConstraints:
@@ -952,3 +954,101 @@ print("OK")
 """
         out = compile_and_run_swift(tmp_path, "four_layer_idempotency_probe", swift_code, modules=("IELTSData",))
         assert out.strip() == "OK", f"Four-layer capture idempotency probe failed:\n{out}"
+
+    def test_v14_to_v15_migration_backfill_and_partial_index_query_plans(self, tmp_path: Path) -> None:
+        """Upgrading a v14 database creates a pre-v1500 backup, backfills trace_id from meta_json across
+        obs_perf_samples/obs_capture_runs/obs_input_events/obs_audio_events idempotently, and uses partial
+        indexes for WHERE trace_id = ? across all 5 observability tables."""
+        db_path = tmp_path / "v14_upgrade" / "ielts.db"
+        db_path.parent.mkdir()
+        init_db(db_path)
+
+        # Downgrade the 4 tables to pre-v15 shape (without trace_id column or v15 indexes) and user_version = 1400.
+        with _open(db_path) as conn:
+            for idx in (
+                "idx_obs_perf_samples_trace_id",
+                "idx_obs_capture_runs_trace_id",
+                "idx_obs_input_events_trace_id",
+                "idx_obs_audio_events_trace_id",
+            ):
+                conn.execute(f"DROP INDEX IF EXISTS {idx};")
+            for tbl in ("obs_perf_samples", "obs_capture_runs", "obs_input_events", "obs_audio_events"):
+                conn.execute(f"ALTER TABLE {tbl} DROP COLUMN trace_id;")
+            conn.execute("UPDATE settings SET value = '14.0' WHERE key = 'schema_version';")
+            conn.execute("PRAGMA user_version = 1400;")
+
+            # Seed historical v14 rows with trace_id embedded inside meta_json, plus edge cases.
+            conn.execute(
+                """
+                INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
+                VALUES
+                    ('s1', '2026-12-20T10:00:00.100Z', 'db', 'db_query_ms', 42.5, 'ms', '{"trace_id":"tr-v14-001","span_id":"sp1"}'),
+                    ('s1', '2026-12-20T10:00:00.150Z', 'db', 'db_query_ms', 12.0, 'ms', '{invalid-json'),
+                    ('s1', '2026-12-20T10:00:00.200Z', 'db', 'db_query_ms', 8.0, 'ms', '{"trace_id":"   "}');
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome, meta_json)
+                VALUES ('run-v14-1', 's1', '2026-12-20T10:00:00.300Z', 'https://example.test/r', 'reading', 'saved', '{"trace_id":"tr-v14-001"}');
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO obs_input_events (session_id, ts, surface, field_name, action, content_text, meta_json)
+                VALUES ('s1', '2026-12-20T10:00:00.400Z', 'clips.detail', 'clip_note', 'save', 'hello', '{"trace_id":" tr-v14-001 "}');
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO obs_audio_events (session_id, ts, action, meta_json)
+                VALUES ('s1', '2026-12-20T10:00:00.500Z', 'play', '{"trace_id":"tr-v14-001"}');
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO obs_ui_events (session_id, ts, event_type, meta_json, trace_id)
+                VALUES ('s1', '2026-12-20T10:00:00.050Z', 'ui_click', '{"trace_id":"tr-v14-001"}', 'tr-v14-001');
+                """
+            )
+            conn.commit()
+
+        # Run v14 -> v15 upgrade
+        init_db(db_path)
+        pre_snaps = sorted((db_path.parent / "backups").glob("pre-v1500-*.db"))
+        assert len(pre_snaps) == 1, f"Expected 1 pre-v1500 backup, found {pre_snaps}"
+        with _open(pre_snaps[0]) as snap_conn:
+            assert snap_conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+
+        # Second run must be idempotent and create no extra backups
+        init_db(db_path)
+        assert len(sorted((db_path.parent / "backups").glob("pre-v1500-*.db"))) == 1
+
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+
+            perf_traces = [r[0] for r in conn.execute("SELECT trace_id FROM obs_perf_samples ORDER BY id;").fetchall()]
+            assert perf_traces == ["tr-v14-001", None, None]
+            assert conn.execute("SELECT trace_id FROM obs_capture_runs WHERE run_id = 'run-v14-1';").fetchone() == ("tr-v14-001",)
+            assert conn.execute("SELECT trace_id FROM obs_input_events LIMIT 1;").fetchone() == ("tr-v14-001",)
+            assert conn.execute("SELECT trace_id FROM obs_audio_events LIMIT 1;").fetchone() == ("tr-v14-001",)
+
+            # Verify EXPLAIN QUERY PLAN uses the partial trace_id index on all 5 observability tables
+            expected_plans = {
+                "obs_ui_events": "idx_obs_ui_events_trace_id",
+                "obs_perf_samples": "idx_obs_perf_samples_trace_id",
+                "obs_capture_runs": "idx_obs_capture_runs_trace_id",
+                "obs_input_events": "idx_obs_input_events_trace_id",
+                "obs_audio_events": "idx_obs_audio_events_trace_id",
+            }
+            for table, idx_name in expected_plans.items():
+                plan = " | ".join(
+                    str(row[3])
+                    for row in conn.execute(
+                        f"EXPLAIN QUERY PLAN SELECT id FROM {table} WHERE trace_id = ?;",
+                        ("tr-v14-001",),
+                    ).fetchall()
+                )
+                assert idx_name in plan, f"Expected {idx_name} in EXPLAIN QUERY PLAN for {table}, got: {plan}"
+
