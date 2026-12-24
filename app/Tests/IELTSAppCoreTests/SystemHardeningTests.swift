@@ -1996,4 +1996,216 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(vals.allSatisfy { !$0 }, "metaProvider must run off the main thread, got: \(vals)")
         XCTAssertGreaterThanOrEqual(observer.fluidityStats().hang_count, 1)
     }
+
+    func testPrefetchMediaRecordsBatchedAllowlistRejectionTelemetryAndSanitizesSecrets() async throws {
+        defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
+        let dbURL = tempDir.appendingPathComponent("prefetch_allowlist_obs.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-prefetch-allowlist"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        await KoolearnMediaDownloader.prefetchMedia(
+            urls: [
+                ("https://bucket.cos.ap-beijing.myqcloud.com/ielts/part1.mp3?token=SECRET_PREFETCH_TOK_1", .audio),
+                ("https://cdn.example.invalid/charts/task1.png?api_key=SECRET_PREFETCH_KEY_2", .image),
+                ("https://chuguo-cos.koocdn.com/yd/imfile/teacher/demo.mp3", .audio),
+            ],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=801",
+            attachmentStore: db.attachmentStore,
+            observabilityRecorder: recorder
+        )
+        _ = await recorder.flushNow()
+
+        let events = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.errorRecovery.rawValue
+        )
+        XCTAssertEqual(events.count, 1, "Expected one batched error_recovery event for prefetch allowlist rejections")
+        XCTAssertEqual(events[0].entity_type, "KoolearnMediaDownloader")
+        XCTAssertEqual(events[0].entity_id, "host_not_allowed")
+        let meta = try XCTUnwrap(events[0].meta_json)
+        XCTAssertTrue(meta.contains(#""mode":"proactive_prefetch""#), "Unexpected prefetch meta: \(meta)")
+        XCTAssertTrue(meta.contains(#""recovery":"fallback""#), "Unexpected prefetch meta: \(meta)")
+        XCTAssertTrue(meta.contains(#""rejected_host_count":"2""#), "Unexpected prefetch meta: \(meta)")
+        XCTAssertTrue(meta.contains("bucket.cos.ap-beijing.myqcloud.com"), "Expected sanitized cloud host in meta: \(meta)")
+        XCTAssertTrue(meta.contains("cdn.example.invalid"), "Expected sanitized external host in meta: \(meta)")
+        XCTAssertFalse(meta.contains("SECRET_PREFETCH_TOK_1"), "Secret query param must not leak into prefetch telemetry")
+        XCTAssertFalse(meta.contains("SECRET_PREFETCH_KEY_2"), "Secret query param must not leak into prefetch telemetry")
+
+        // Verify headless nil-recorder invocation succeeds cleanly.
+        KoolearnMediaDownloader.configureObservabilityRecorder(nil)
+        await KoolearnMediaDownloader.prefetchMedia(
+            urls: [("https://untrusted.example.invalid/headless.png", .image)],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/write/result/?id=802",
+            attachmentStore: db.attachmentStore,
+            observabilityRecorder: nil
+        )
+    }
+
+    func testCacheMediaIfNeededEmitsErrorRecoveryAndDiagnosticForAllowlistOnlyRejections() async throws {
+        defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
+        let dbURL = tempDir.appendingPathComponent("cache_allowlist_only_obs.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-cache-allowlist-only"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let writingDraft = CaptureDraft.writing(CapturedWritingDraft(
+            taskType: .task1,
+            testName: "Allowlist Rejection Chart Test",
+            promptText: "Summarize the chart.",
+            essayText: "The chart illustrates energy production.",
+            wordCount: 6,
+            imageUrl: "https://media-bucket.oss-cn-beijing.aliyuncs.com/charts/q1.png?token=SECRET_WRITING_TOK",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/write/result/?id=803"
+        ))
+        let outcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(
+            for: writingDraft,
+            attachmentStore: db.attachmentStore,
+            observabilityRecorder: recorder
+        )
+        _ = await recorder.flushNow()
+
+        XCTAssertEqual(outcome.failedCount, 0)
+        XCTAssertEqual(outcome.rejectedHostCount, 1)
+        let diag = try XCTUnwrap(outcome.diagnosticMessage, "Allowlist-only rejection must surface a diagnostic fallback warning")
+        XCTAssertTrue(diag.contains("白名单"), "Expected allowlist fallback warning, got: \(diag)")
+
+        let events = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.errorRecovery.rawValue
+        )
+        XCTAssertEqual(events.count, 1, "Expected error_recovery UI event for allowlist-only capture rejection")
+        XCTAssertEqual(events[0].entity_type, "KoolearnMediaDownloader")
+        XCTAssertEqual(events[0].entity_id, "host_not_allowed")
+        let meta = try XCTUnwrap(events[0].meta_json)
+        XCTAssertTrue(meta.contains(#""rejected_host_count":"1""#), "Expected rejected_host_count=1 in meta: \(meta)")
+        XCTAssertTrue(meta.contains(#""recovery":"fallback""#), "Expected fallback recovery in meta: \(meta)")
+        XCTAssertTrue(meta.contains("media-bucket.oss-cn-beijing.aliyuncs.com"), "Expected sanitized host in meta: \(meta)")
+        XCTAssertFalse(meta.contains("SECRET_WRITING_TOK"), "Secret query token must not leak into capture telemetry")
+    }
+
+    func testMediaDownloaderRetryAndFlightPromotionTelemetry() async throws {
+        defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
+        let dbURL = tempDir.appendingPathComponent("retry_promotion_obs.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-retry-promotion"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        KoolearnMediaDownloader.configureObservabilityRecorder(recorder)
+
+        let auth = await KoolearnMediaDownloader.verifyAuthRefreshBeforeCooldown()
+        XCTAssertTrue(auth.succeededAfterRefresh)
+        XCTAssertEqual(auth.refreshCalls, 1)
+
+        let transient = await KoolearnMediaDownloader.verifyTransientRetryTelemetry()
+        XCTAssertTrue(transient.succeededAfterRetry, "Expected transient 503 retry to succeed")
+        XCTAssertEqual(transient.attempts, 2)
+
+        let promo = await KoolearnMediaDownloader.verifySingleFlightPriorityPromotion()
+        XCTAssertTrue(promo.promotedBeforeBlockerFinished)
+
+        _ = await recorder.flushNow()
+
+        let retryEvents = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.errorRecovery.rawValue
+        )
+        XCTAssertGreaterThanOrEqual(retryEvents.count, 2, "Expected error_recovery retry events for cookie refresh and transient retry")
+        let retryMetas = retryEvents.compactMap(\.meta_json)
+        XCTAssertTrue(
+            retryMetas.contains {
+                $0.contains(#""recovery":"retry""#)
+                    && $0.contains(#""outcome":"succeeded""#)
+                    && $0.contains(#""cookie_refresh_count":"1""#)
+            },
+            "Expected cookie refresh retry telemetry in: \(retryMetas)"
+        )
+        XCTAssertTrue(
+            retryMetas.contains {
+                $0.contains(#""recovery":"retry""#)
+                    && $0.contains(#""outcome":"succeeded""#)
+                    && $0.contains(#""transient_retry_count":"1""#)
+            },
+            "Expected transient retry telemetry in: \(retryMetas)"
+        )
+
+        let gateEvents = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.mediaGate.rawValue
+        )
+        XCTAssertTrue(
+            gateEvents.contains { $0.entity_type == "media_single_flight" && $0.entity_id == "flight_promoted" },
+            "Expected flight_promoted UI event in: \(gateEvents)"
+        )
+
+        // Verify .capture perf sample recorded for transient retry backoff latency.
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let sql = "SELECT metric_name, value FROM obs_perf_samples WHERE session_id = ? AND sample_kind = 'capture' AND metric_name = 'media_retry_backoff_ms';"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+        var backoffValues: [Double] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            backoffValues.append(sqlite3_column_double(stmt, 1))
+        }
+        XCTAssertEqual(backoffValues.count, 1, "Expected 1 media_retry_backoff_ms perf sample for transient retry")
+        XCTAssertGreaterThan(backoffValues[0], 0.0)
+    }
+
+    func testSpeakingAudioDurationProbeFailureRecordsTelemetry() async throws {
+        defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
+        let dbURL = tempDir.appendingPathComponent("audio_probe_fail_obs.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-audio-probe-fail"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let unreadableRelPath = try db.attachmentStore.saveAttachment(
+            data: Data("corrupt-not-a-valid-m4a-audio-container".utf8),
+            kind: .audio,
+            preferredExtension: "m4a"
+        )
+        let speakingDraft = CaptureDraft.speaking(CapturedSpeakingDraft(
+            topicTitle: "Unreadable Audio Duration Probe",
+            partScope: "part1",
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1,
+                    turnOrder: 1,
+                    examinerQuestion: "Tell me about your hometown.",
+                    userAudioLocalPath: unreadableRelPath,
+                    userAudioDurationSec: nil,
+                    userTranscript: "I come from a coastal city."
+                ),
+            ],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/result/?id=804"
+        ))
+
+        let outcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(
+            for: speakingDraft,
+            attachmentStore: db.attachmentStore,
+            observabilityRecorder: recorder
+        )
+        _ = await recorder.flushNow()
+
+        if case .speaking(let updated) = outcome.draft {
+            XCTAssertNil(updated.questions.first?.userAudioDurationSec, "Unreadable audio duration must remain nil")
+        } else {
+            XCTFail("Expected speaking draft from cacheMediaIfNeeded")
+        }
+
+        let events = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.errorRecovery.rawValue
+        )
+        XCTAssertTrue(
+            events.contains { $0.entity_type == "KoolearnMediaDownloader" && $0.entity_id == "audio_duration_probe_failed" },
+            "Expected audio_duration_probe_failed error_recovery event, got: \(events)"
+        )
+    }
 }

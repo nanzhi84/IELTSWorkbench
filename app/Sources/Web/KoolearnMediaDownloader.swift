@@ -122,6 +122,23 @@ public enum KoolearnMediaDownloader {
         return sanitizedHostAndPath(fromCleanURL: ObsSanitizer.sanitizeURL(candidate), fallbackHost: "invalid_url")
     }
 
+    private static func uniqueSanitizedRejectedHosts(from failures: [MediaCacheFailureDetail], maxCount: Int = 5) -> [String] {
+        var seen = Set<String>()
+        var hosts: [String] = []
+        let limit = max(1, maxCount)
+        for item in failures where item.errorCode == "host_not_allowed" {
+            let safeHost = ObsSanitizer.sanitizeText(item.host.webLowerTrimmed, maxLength: 128)
+            guard !safeHost.isEmpty, seen.insert(safeHost).inserted else { continue }
+            hosts.append(safeHost)
+            if hosts.count >= limit { break }
+        }
+        return hosts
+    }
+
+    private static func encodeBoundedFailures(_ failures: [MediaCacheFailureDetail], maxItems: Int = 5) -> String? {
+        failures.isEmpty ? nil : ObsCompactJSON.encode(Array(failures.prefix(max(1, maxItems))))
+    }
+
     private typealias DownloadContext = (
         referer: String, cookies: [HTTPCookie], store: AttachmentStore,
         cookieProvider: @Sendable () async -> [HTTPCookie]
@@ -203,23 +220,66 @@ public enum KoolearnMediaDownloader {
         }
     }
 
-    static func prefetchMedia(
+    public static func prefetchMedia(
         urls: [(url: String, kind: AttachmentKind)], sourceUrl: String = "", attachmentStore: AttachmentStore,
         observabilityRecorder: ObservabilityRecorder? = nil
     ) async {
         if let observabilityRecorder { observabilityBox.setRecorder(observabilityRecorder) }
         guard !urls.isEmpty, !Task.isCancelled else { return }
         var seen = Set<String>()
-        let uniqueJobs: [(url: URL, kind: AttachmentKind)] = urls.compactMap { entry in
-            if entry.kind == .audio && isExcludedSpeakingAudioURL(entry.url) { return nil }
-            guard let url = normalizedDownloadURL(from: entry.url, sourceUrl: sourceUrl),
-                  !(entry.kind == .audio && isExcludedSpeakingAudioURL(url)),
-                  seen.insert("\(entry.kind.rawValue):\(canonicalMediaLookupKey(for: url))").inserted else { return nil }
+        var rejectedCount = 0
+        var failedCount = 0
+        var failures: [MediaCacheFailureDetail] = []
+        var uniqueJobs: [(url: URL, kind: AttachmentKind)] = []
+
+        func emitBatchTelemetry() {
+            guard rejectedCount > 0 || failedCount > 0 else { return }
+            guard let recorder = observabilityRecorder ?? observabilityBox.currentRecorder() else { return }
+            let code = failures.first?.errorCode ?? (failedCount > 0 ? "media_download_failed" : "host_not_allowed")
+            let message: String
+            if failedCount > 0 && rejectedCount > 0 {
+                message = "Proactive media prefetch failed for \(failedCount) asset(s) and rejected \(rejectedCount) host(s)"
+            } else if failedCount > 0 {
+                message = "Proactive media prefetch failed for \(failedCount) asset(s)"
+            } else {
+                message = "Proactive media prefetch rejected \(rejectedCount) host(s) by allowlist"
+            }
+            var extra: [String: String] = [
+                "mode": "proactive_prefetch",
+                "failed_count": "\(failedCount)",
+                "rejected_host_count": "\(rejectedCount)",
+            ]
+            let rejectedHosts = uniqueSanitizedRejectedHosts(from: failures, maxCount: 5)
+            if !rejectedHosts.isEmpty { extra["rejected_hosts"] = rejectedHosts.joined(separator: ",") }
+            if let encoded = encodeBoundedFailures(failures, maxItems: 5) { extra["media_failures"] = encoded }
+            recorder.recordErrorAndRecovery(
+                category: .media, source: "KoolearnMediaDownloader",
+                code: code, message: message, recovery: .fallback, extra: extra
+            )
+        }
+        defer { emitBatchTelemetry() }
+
+        for entry in urls {
+            let trimmed = entry.url.webTrimmed
+            guard !trimmed.isEmpty else { continue }
+            if entry.kind == .audio && isExcludedSpeakingAudioURL(trimmed) { continue }
+            guard let url = normalizedDownloadURL(from: trimmed, sourceUrl: sourceUrl) else {
+                rejectedCount += 1
+                let hp = sanitizedHostAndPath(from: trimmed, sourceUrl: sourceUrl)
+                logger.notice("Proactive prefetch URL rejected by media host allowlist (host=\(hp.host, privacy: .public), path=\(hp.path, privacy: .public))")
+                failures.append(MediaCacheFailureDetail(
+                    kind: entry.kind.rawValue, host: hp.host, path: hp.path,
+                    errorCode: "host_not_allowed", detail: "Rejected by media host allowlist"
+                ))
+                continue
+            }
+            if entry.kind == .audio && isExcludedSpeakingAudioURL(url) { continue }
+            guard seen.insert("\(entry.kind.rawValue):\(canonicalMediaLookupKey(for: url))").inserted else { continue }
             if attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) != nil {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
-                return nil
+                continue
             }
-            return (url, entry.kind)
+            uniqueJobs.append((url, entry.kind))
         }
         guard !uniqueJobs.isEmpty, !(await downloadGate.shouldSkipProactiveBatch()) else { return }
         let cookies = await fetchWebKitCookies()
@@ -229,13 +289,43 @@ public enum KoolearnMediaDownloader {
             do { _ = try await resolveOrDownloadSingle(url: job.url, kind: job.kind, context: ctx, mode: .proactivePrefetch) }
             catch is CancellationError { return }
             catch {
-                let unwrapped = (error as? DownloadFailure)?.error ?? (error as? DownloadError)
-                let desc = ObsSanitizer.sanitizeText(unwrapped?.localizedDescription ?? error.localizedDescription, maxLength: 200)
+                let failure = mapDownloadFailure(error)
+                let unwrapped = failure.error
+                let desc = ObsSanitizer.sanitizeText(unwrapped.localizedDescription, maxLength: 200)
                 logger.debug("Proactive clone skipped (\(job.kind.rawValue, privacy: .public)): \(desc, privacy: .public)")
                 switch unwrapped {
-                case .proactivePaused, .proactiveBudgetExhausted, .cancelled: return
-                case .httpStatus(let code, _) where code == 429 || code == 401: return
-                default: continue
+                case .proactivePaused, .proactiveBudgetExhausted, .cancelled:
+                    return
+                case .hostNotAllowed(let blockedHost):
+                    rejectedCount += 1
+                    let hp = sanitizedHostAndPath(from: job.url)
+                    let safeBlockedHost = ObsSanitizer.sanitizeText(blockedHost.webLowerTrimmed, maxLength: 128)
+                    let resolvedHost = safeBlockedHost.isEmpty ? hp.host : safeBlockedHost
+                    logger.notice("Proactive prefetch redirect rejected by media host allowlist (host=\(resolvedHost, privacy: .public), path=\(hp.path, privacy: .public))")
+                    failures.append(MediaCacheFailureDetail(
+                        kind: job.kind.rawValue, host: resolvedHost, path: hp.path,
+                        errorCode: unwrapped.errorCode, httpStatus: unwrapped.httpStatusCode,
+                        retries: failure.retries, detail: desc
+                    ))
+                    continue
+                case .httpStatus(let code, _) where code == 429 || code == 401:
+                    failedCount += 1
+                    let hp = sanitizedHostAndPath(from: job.url)
+                    failures.append(MediaCacheFailureDetail(
+                        kind: job.kind.rawValue, host: hp.host, path: hp.path,
+                        errorCode: unwrapped.errorCode, httpStatus: code,
+                        retries: failure.retries, detail: desc
+                    ))
+                    return
+                default:
+                    failedCount += 1
+                    let hp = sanitizedHostAndPath(from: job.url)
+                    failures.append(MediaCacheFailureDetail(
+                        kind: job.kind.rawValue, host: hp.host, path: hp.path,
+                        errorCode: unwrapped.errorCode, httpStatus: unwrapped.httpStatusCode,
+                        retries: failure.retries, detail: desc
+                    ))
+                    continue
                 }
             }
         }
@@ -321,13 +411,26 @@ public enum KoolearnMediaDownloader {
                         cacheName: "media_cache", hits: Int64(tally.hits), misses: Int64(cacheMisses)
                     )
                 }
-                if tally.failed > 0 {
+                if tally.failed > 0 || tally.rejected > 0 {
+                    let defaultCode = tally.failed == 0 ? "host_not_allowed" : "media_download_failed"
+                    let defaultMessage = tally.failed == 0
+                        ? "Media cache rejected \(tally.rejected) host(s) by allowlist"
+                        : "Media cache failed for \(tally.failed) asset(s)"
+                    var extra: [String: String] = [
+                        "failed_count": "\(tally.failed)",
+                        "rejected_host_count": "\(tally.rejected)",
+                        "cached_count": "\(outcome.cachedCount)",
+                        "page_kind": pageKind,
+                    ]
+                    let rejectedHosts = uniqueSanitizedRejectedHosts(from: outcome.failures, maxCount: 5)
+                    if !rejectedHosts.isEmpty { extra["rejected_hosts"] = rejectedHosts.joined(separator: ",") }
+                    if let encodedFailures = outcome.failuresJSON(maxItems: 5) { extra["media_failures"] = encodedFailures }
                     recorder.recordErrorAndRecovery(
                         category: .media, source: "KoolearnMediaDownloader",
-                        code: outcome.failures.first?.errorCode ?? "media_download_failed",
-                        message: diag ?? "Media cache failed for \(tally.failed) asset(s)",
+                        code: outcome.failures.first?.errorCode ?? defaultCode,
+                        message: diag ?? defaultMessage,
                         recovery: .fallback, trace: trace,
-                        extra: ["failed_count": "\(tally.failed)", "cached_count": "\(outcome.cachedCount)", "page_kind": pageKind]
+                        extra: extra
                     )
                 }
             }
@@ -470,12 +573,24 @@ public enum KoolearnMediaDownloader {
                 let paths = (state.slots.compactMap { $0?.webTrimmed } + state.fallback).filter { !$0.isEmpty && seen.insert($0).inserted }
                 objective.materials[key.materialIdx].questionGroups[key.groupIdx].imageLocalPaths = paths.isEmpty ? nil : paths
             }
-            let diag: String? = tally.failed == 0 ? nil
-                : audioFailures > 0 && imageFailures > 0
+            let diag: String?
+            if tally.failed > 0 {
+                diag = audioFailures > 0 && imageFailures > 0
                     ? "部分听力音频与配图未能本地缓存（共 \(tally.failed) 份），作答记录已完整保留。"
                     : audioFailures > 0
                         ? "部分听力音频未能本地缓存（\(audioFailures) 份），作答记录已完整保留。"
                         : "部分题目配图未能本地缓存（\(imageFailures) 份），作答记录已完整保留。"
+            } else if tally.rejected > 0 {
+                let audioRejected = tally.failures.filter { $0.errorCode == "host_not_allowed" && $0.kind == AttachmentKind.audio.rawValue }.count
+                let imageRejected = tally.failures.filter { $0.errorCode == "host_not_allowed" && $0.kind == AttachmentKind.image.rawValue }.count
+                diag = audioRejected > 0 && imageRejected > 0
+                    ? "部分听力音频与配图因域名不在白名单未能本地缓存（共 \(tally.rejected) 份），作答记录已完整保留。"
+                    : audioRejected > 0
+                        ? "部分听力音频因域名不在白名单未能本地缓存（\(audioRejected) 份），作答记录已完整保留。"
+                        : "部分题目配图因域名不在白名单未能本地缓存（\(imageRejected) 份），作答记录已完整保留。"
+            } else {
+                diag = nil
+            }
             return makeOutcome(.objectiveTest(objective), diag: diag)
 
         case .writing(var writing):
@@ -499,14 +614,25 @@ public enum KoolearnMediaDownloader {
                 if tag == 0 { writing.imagePath = path }
                 else if tag - 1 < writing.extraImagePaths.count { writing.extraImagePaths[tag - 1] = path }
             }, onFailure: { _, err in "Writing chart cache skipped: \(err.localizedDescription)" })
-            return makeOutcome(.writing(writing), diag: tally.failed == 0 ? nil : "写作图表未能本地缓存（\(tally.failed) 份），作文原文已完整保留。")
+            let writingDiag: String?
+            if tally.failed > 0 {
+                writingDiag = "写作图表未能本地缓存（\(tally.failed) 份），作文原文已完整保留。"
+            } else if tally.rejected > 0 {
+                writingDiag = "写作图表因域名不在白名单未能本地缓存（\(tally.rejected) 份），作文原文已完整保留。"
+            } else {
+                writingDiag = nil
+            }
+            return makeOutcome(.writing(writing), diag: writingDiag)
 
         case .speaking(var speaking):
             var jobs: [BatchJob<(Int, SpeakingAudioSlot)>] = []
             func probeDurationIfNeeded(idx: Int, slot: SpeakingAudioSlot, path: String) async {
                 guard speaking.questions[idx][keyPath: slot.duration] == nil else { return }
                 speaking.questions[idx][keyPath: slot.duration] =
-                    await probeLocalAudioDurationSeconds(relativePath: path, attachmentStore: attachmentStore)
+                    await probeLocalAudioDurationSeconds(
+                        relativePath: path, attachmentStore: attachmentStore,
+                        observabilityRecorder: observabilityRecorder, trace: trace
+                    )
             }
             for idx in speaking.questions.indices {
                 for slot in SpeakingAudioSlot.allCases {
@@ -522,19 +648,52 @@ public enum KoolearnMediaDownloader {
                 speaking.questions[tag.0][keyPath: tag.1.local] = path
                 await probeDurationIfNeeded(idx: tag.0, slot: tag.1, path: path)
             }, onFailure: { tag, err in "Speaking \(tag.1.role) audio skipped: \(err.localizedDescription)" })
-            return makeOutcome(.speaking(speaking), diag: tally.failed == 0 ? nil : "部分口语音频未能本地缓存（\(tally.failed) 份），作答记录已完整保留。")
+            let speakingDiag: String?
+            if tally.failed > 0 {
+                speakingDiag = "部分口语音频未能本地缓存（\(tally.failed) 份），作答记录已完整保留。"
+            } else if tally.rejected > 0 {
+                speakingDiag = "部分口语音频因域名不在白名单未能本地缓存（\(tally.rejected) 份），作答记录已完整保留。"
+            } else {
+                speakingDiag = nil
+            }
+            return makeOutcome(.speaking(speaking), diag: speakingDiag)
 
         case .snapshot:
             return makeOutcome(draft)
         }
     }
 
-    private static func probeLocalAudioDurationSeconds(relativePath: String, attachmentStore: AttachmentStore) async -> Double? {
+    private static func probeLocalAudioDurationSeconds(
+        relativePath: String,
+        attachmentStore: AttachmentStore,
+        observabilityRecorder: ObservabilityRecorder? = nil,
+        trace: ObsTraceContext? = nil
+    ) async -> Double? {
         let trimmed = relativePath.webTrimmed
-        guard !trimmed.isEmpty, let fileURL = attachmentStore.existingFileURL(forRelativePath: trimmed),
-              let cmDuration = try? await AVURLAsset(url: fileURL).load(.duration) else { return nil }
-        let sec = CMTimeGetSeconds(cmDuration)
-        return (sec.isFinite && sec > 0 && sec < 86_400) ? ((sec * 100).rounded() / 100) : nil
+        guard !trimmed.isEmpty, let fileURL = attachmentStore.existingFileURL(forRelativePath: trimmed) else { return nil }
+        do {
+            let cmDuration = try await AVURLAsset(url: fileURL).load(.duration)
+            let sec = CMTimeGetSeconds(cmDuration)
+            return (sec.isFinite && sec > 0 && sec < 86_400) ? ((sec * 100).rounded() / 100) : nil
+        } catch {
+            let safePath = ObsSanitizer.sanitizeText(trimmed, maxLength: 160)
+            let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+            logger.warning("Audio duration probe failed for \(safePath, privacy: .public): \(desc, privacy: .public)")
+            let recorder = observabilityRecorder ?? observabilityBox.currentRecorder()
+            recorder?.recordErrorAndRecovery(
+                category: .media,
+                source: "KoolearnMediaDownloader",
+                code: "audio_duration_probe_failed",
+                message: "Audio duration probe failed: \(desc)",
+                recovery: .fallback,
+                trace: trace,
+                extra: [
+                    "path": safePath,
+                    "file_ext": ObsSanitizer.sanitizeText(fileURL.pathExtension.lowercased(), maxLength: 16),
+                ]
+            )
+            return nil
+        }
     }
 
     private enum DownloadMode: Hashable, Sendable { case proactivePrefetch, userSave }
@@ -600,6 +759,17 @@ public enum KoolearnMediaDownloader {
                         existing.waiters[waiter.id] = waiter
                         if mode == .userSave && existing.mode == .proactivePrefetch {
                             existing.mode = .userSave
+                            KoolearnMediaDownloader.observabilityBox.currentRecorder()?.recordUIEvent(
+                                type: .mediaGate,
+                                entityType: "media_single_flight",
+                                entityId: "flight_promoted",
+                                meta: [
+                                    "event": "flight_promoted",
+                                    "from_mode": "proactive_prefetch",
+                                    "to_mode": "user_save",
+                                    "waiter_count": "\(existing.waiters.count)",
+                                ]
+                            )
                             existing.onPromote?(existing.ticketId)
                         }
                         return
@@ -1087,6 +1257,26 @@ public enum KoolearnMediaDownloader {
         return (succeeded, await mock.refreshCalls, inCooldown)
     }
 
+    public static func verifyTransientRetryTelemetry() async -> (succeededAfterRetry: Bool, attempts: Int) {
+        let testURL = URL(string: "https://chuguo-cos.koocdn.com/ielts/transient_retry_test.mp3")!
+        actor Counter {
+            var value = 0
+            func next() -> Int { value += 1; return value }
+        }
+        let counter = Counter()
+        let succeeded: Bool = (try? await executeWithCookieRefreshRetry(
+            url: testURL, initialCookies: [], mode: .userSave, initialAttempt: 0,
+            cookieProvider: { [] },
+            performFetch: { _ in
+                if await counter.next() == 1 {
+                    throw DownloadError.httpStatus(503, retryAfter: 0.01)
+                }
+                return "attachments/audio/transient_retry_ok.mp3"
+            }
+        )) != nil
+        return (succeeded, await counter.value)
+    }
+
     private static func resolveOrDownloadSingle(
         url: URL, kind: AttachmentKind, context: DownloadContext, mode: DownloadMode
     ) async throws -> MediaResolveResult {
@@ -1162,10 +1352,55 @@ public enum KoolearnMediaDownloader {
         var didRefreshCookies = false
         var attempt = initialAttempt
         var retries = max(0, initialAttempt)
+        var cookieRefreshCount = 0
+        var transientRetryCount = 0
+        var totalBackoffMs = 0.0
+        var lastRetryErrorCode: String?
+        var lastRetryHttpStatus: Int?
+
+        func emitRetryTelemetry(succeeded: Bool, finalError: DownloadError? = nil) {
+            guard retries > 0, let recorder = observabilityBox.currentRecorder() else { return }
+            let hp = sanitizedHostAndPath(from: url)
+            let code = finalError?.errorCode ?? lastRetryErrorCode ?? (cookieRefreshCount > 0 ? "cookie_refresh_retry" : "media_retry")
+            let outcome = succeeded ? "succeeded" : "failed"
+            var extra: [String: String] = [
+                "mode": mode == .proactivePrefetch ? "proactive_prefetch" : "user_save",
+                "outcome": outcome,
+                "host": hp.host,
+                "path": hp.path,
+                "retries": "\(retries)",
+                "cookie_refresh_count": "\(cookieRefreshCount)",
+                "transient_retry_count": "\(transientRetryCount)",
+                "backoff_ms": String(format: "%.2f", totalBackoffMs),
+            ]
+            if let status = finalError?.httpStatusCode ?? lastRetryHttpStatus {
+                extra["http_status"] = "\(status)"
+            }
+            recorder.recordErrorAndRecovery(
+                category: .media,
+                source: "KoolearnMediaDownloader",
+                code: code,
+                message: "Media download \(outcome) after \(retries) retry attempt(s) on \(hp.host)",
+                recovery: .retry,
+                extra: extra
+            )
+            if totalBackoffMs > 0 {
+                recorder.recordPerfSample(
+                    kind: .capture,
+                    metricName: "media_retry_backoff_ms",
+                    value: (totalBackoffMs * 1000.0).rounded() / 1000.0,
+                    unit: "ms",
+                    meta: extra
+                )
+            }
+        }
+
         while true {
             do {
                 if Task.isCancelled { throw DownloadError.cancelled }
-                return try await performFetch(activeCookies)
+                let result = try await performFetch(activeCookies)
+                emitRetryTelemetry(succeeded: true)
+                return result
             } catch let err as DownloadError {
                 if case .httpStatus(let code, _) = err, (code == 401 || code == 403), !didRefreshCookies, !Task.isCancelled {
                     didRefreshCookies = true
@@ -1174,21 +1409,30 @@ public enum KoolearnMediaDownloader {
                     let nextSig = cookieSignature(for: url, cookies: refreshed)
                     if !nextSig.isEmpty && nextSig != prevSig {
                         activeCookies = refreshed
+                        cookieRefreshCount += 1
                         retries += 1
+                        lastRetryErrorCode = err.errorCode
+                        lastRetryHttpStatus = code
                         let host = sanitizedHostAndPath(from: url).host
                         logger.info("Refreshed WebKit cookies after HTTP \(code) on \(host, privacy: .public); retrying once before cooldown")
                         continue
                     }
                 }
                 guard mode == .userSave && attempt < transientRetryDelaysNs.count && err.isTransientRetryable && !Task.isCancelled else {
+                    if case .cancelled = err { throw DownloadFailure(error: err, retries: retries) }
+                    emitRetryTelemetry(succeeded: false, finalError: err)
                     throw DownloadFailure(error: err, retries: retries)
                 }
                 let baseDelay = transientRetryDelaysNs[attempt]
                 let delayNs: UInt64 = if case .httpStatus(_, let retryAfter) = err, let retryAfter, retryAfter > 0 {
                     UInt64(min(retryAfter, 3.0) * 1_000_000_000)
                 } else { baseDelay + UInt64.random(in: 0...(baseDelay / 4)) }
-                attempt += 1; retries += 1
+                attempt += 1; retries += 1; transientRetryCount += 1
+                lastRetryErrorCode = err.errorCode
+                lastRetryHttpStatus = err.httpStatusCode
+                let sleepStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 try? await Task.sleep(nanoseconds: delayNs)
+                totalBackoffMs += Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- sleepStartNs) / 1_000_000.0
                 if Task.isCancelled { throw DownloadFailure(error: .cancelled, retries: retries) }
             }
         }
