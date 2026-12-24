@@ -826,11 +826,12 @@ class TestStage2WebObservabilityWiring:
             'startSpan(\n            name: "capture_dedup_check"',
             "stage: .bridgeExtract",
             "recordCaptureDedup(",
-            "recordErrorAndRecovery(",
+            "recordError(",
+            "recordRecovery(",
             "web_process_manual_recovery",
             "web_process_auto_recovery",
             "auto_capture_retry",
-            "recovery: .reauth",
+            "action: .reauth",
         ):
             assert token in webview
 

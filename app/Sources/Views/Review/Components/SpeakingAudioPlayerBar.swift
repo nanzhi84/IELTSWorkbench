@@ -69,13 +69,13 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         base.onAudioError = { [weak self, weak recorder] code, message in
             let track = self?.activeTrackId
             let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
-            recorder?.recordUIEvent(
-                type: .uiError, entityType: "speaking_audio", entityId: code,
-                meta: [
-                    "source_module": "speaking_audio", "source": "speaking_audio",
-                    "code": code, "speaking_session_id": "\(self?.activeSessionId ?? 0)",
+            recorder?.recordError(
+                category: .audio, source: "speaking_audio", operation: "audio_playback",
+                code: code, message: sanitized,
+                extra: [
+                    "source_module": "speaking_audio",
+                    "speaking_session_id": "\(self?.activeSessionId ?? 0)",
                     "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.telemetryTrackKind ?? "unknown",
-                    "message": sanitized,
                 ]
             )
             recorder?.recordEdgeState(
@@ -170,9 +170,10 @@ final class SpeakingAudioPlaybackController: ObservableObject {
 
     func retryTrack(trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
         let prevError = base.loadErrorMessage ?? "audio_retry"
-        observabilityRecorder?.recordErrorAndRecovery(
-            category: .audio, source: "speaking_audio", code: "audio_retry",
-            message: prevError, recovery: .retry,
+        observabilityRecorder?.recordRecovery(
+            category: .audio, source: "speaking_audio", action: .retry,
+            operation: "retry_audio_track", code: "audio_retry",
+            message: prevError,
             extra: [
                 "speaking_session_id": "\(activeSessionId ?? 0)",
                 "turn_id": "\(trackId.turnId)", "track_kind": trackId.kind.telemetryTrackKind,

@@ -407,18 +407,18 @@ public struct VocabClipsView: View {
                     dismissControlId: "clips_browse_error_dismiss",
                     onRetry: banner.retryAction.map { retry in
                         {
-                            observabilityRecorder?.recordErrorAndRecovery(
-                                category: .database, source: "clips_browse", code: banner.code,
-                                message: banner.message, recovery: .retry
+                            observabilityRecorder?.recordRecovery(
+                                category: .database, source: "clips_browse", action: .retry,
+                                operation: banner.code, code: banner.code, message: banner.message
                             )
                             inlineErrorBanner = nil
                             retry()
                         }
                     },
                     onDismiss: {
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .database, source: "clips_browse", code: banner.code,
-                            message: banner.message, recovery: .dismiss
+                        observabilityRecorder?.recordRecovery(
+                            category: .database, source: "clips_browse", action: .dismiss,
+                            operation: banner.code, code: banner.code, message: banner.message
                         )
                         inlineErrorBanner = nil
                     }
@@ -515,9 +515,9 @@ public struct VocabClipsView: View {
                 icon: .warning, title: "词句读取失败", subtitle: loadErr, layout: layout,
                 primaryTitle: "重新加载", primaryControlId: "clips_empty_load_retry"
             ) {
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .database, source: "clips_browse", code: "load_failed",
-                    message: loadErr, recovery: .retry
+                observabilityRecorder?.recordRecovery(
+                    category: .database, source: "clips_browse", action: .retry,
+                    operation: "load_clips", code: "load_failed", message: loadErr
                 )
                 reloadClipsAsync(preserveSelection: true)
             }
@@ -679,9 +679,9 @@ public struct VocabClipsView: View {
                     onCancelNote: recordNoteCancel,
                     onRecordTTSAudio: recordBrowseTTSAudio,
                     onNoteErrorRecovery: { recovery, message in
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .database, source: "clips_detail_note", code: "note_save",
-                            message: message, recovery: recovery
+                        observabilityRecorder?.recordRecovery(
+                            category: .database, source: "clips_detail_note", action: recovery,
+                            operation: "update_clip_note", code: "note_save", message: message
                         )
                     },
                     callbacks: callbacks
@@ -1206,8 +1206,9 @@ public struct VocabClipsView: View {
                 guard !Task.isCancelled, generation == loadGeneration else { return }
                 (isLoadingInitialClips, loadErrorMessage) = (false, error.localizedDescription)
                 let errMsg = "词句读取失败：\(error.localizedDescription)"
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .database, source: "clips_browse", code: "load_failed", message: error.localizedDescription
+                observabilityRecorder?.recordError(
+                    category: .database, source: "clips_browse", operation: "load_clips",
+                    code: "load_failed", error: error, message: error.localizedDescription
                 )
                 if !data.rowModels.isEmpty {
                     inlineErrorBanner = BrowseInlineError(code: "load_failed", message: errMsg) { reloadClipsAsync(preserveSelection: true) }
@@ -1333,9 +1334,13 @@ public struct VocabClipsView: View {
                     action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
                     durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
                 )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_detail_note", code: "note_save",
-                    message: error.localizedDescription, recovery: .rollback
+                observabilityRecorder?.recordError(
+                    category: .optimisticRollback, source: "clips_detail_note", operation: "update_clip_note",
+                    code: "note_save", error: error, message: error.localizedDescription
+                )
+                observabilityRecorder?.recordRecovery(
+                    category: .optimisticRollback, source: "clips_detail_note", action: .rollback,
+                    operation: "update_clip_note", code: "note_save", message: error.localizedDescription
                 )
                 observabilityRecorder?.recordInputEvent(
                     surface: "clips.detail",
@@ -1476,9 +1481,13 @@ public struct VocabClipsView: View {
                     errorCategory: .database, errorMessage: error.localizedDescription
                 )
                 guard isLatest else { return }
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_browse", code: "update_priority",
-                    message: error.localizedDescription, recovery: .rollback
+                observabilityRecorder?.recordError(
+                    category: .optimisticRollback, source: "clips_browse", operation: "update_priority",
+                    code: "update_priority", error: error, message: error.localizedDescription
+                )
+                observabilityRecorder?.recordRecovery(
+                    category: .optimisticRollback, source: "clips_browse", action: .rollback,
+                    operation: "update_priority", code: "update_priority", message: error.localizedDescription
                 )
                 let persisted = priorityInFlightBaseline.removeValue(forKey: clip.id) ?? clip.priority
                 if let current = rowModel(for: clip.id)?.clip {
@@ -1525,9 +1534,13 @@ public struct VocabClipsView: View {
                 action: action, entityType: "clip", entityId: entityId, outcome: .rolledBack,
                 durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
             )
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .optimisticRollback, source: "clips_browse", code: action,
-                message: error.localizedDescription, recovery: .rollback
+            observabilityRecorder?.recordError(
+                category: .optimisticRollback, source: "clips_browse", operation: action,
+                code: action, error: error, message: error.localizedDescription
+            )
+            observabilityRecorder?.recordRecovery(
+                category: .optimisticRollback, source: "clips_browse", action: .rollback,
+                operation: action, code: action, message: error.localizedDescription
             )
             onFailureAlways()
             if sameScope {

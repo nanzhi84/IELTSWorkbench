@@ -300,9 +300,10 @@ struct SpokenDrillStageView: View {
         case .microphonePermissionDenied:
             DSInlineBanner("需要麦克风权限才能录制口语回答。", icon: .warning, style: .compact) {
                 DSTextButton("重新检测", muted: true) {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .permission, source: "local_audio_recorder", code: "mic_denied",
-                        message: "refresh_mic_availability", recovery: .retry,
+                    observabilityRecorder?.recordRecovery(
+                        category: .permission, source: "local_audio_recorder", action: .retry,
+                        operation: "refresh_mic_availability", code: "mic_denied",
+                        message: "refresh_mic_availability",
                         extra: ["drill_id": "\(drill.id)"]
                     )
                     _ = recorder.refreshAvailability()
@@ -310,9 +311,10 @@ struct SpokenDrillStageView: View {
                 .obsControlId("verification.spoken.refresh_mic")
                 .obsSkipAutoClick(true)
                 DSTextButton("打开系统设置") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .permission, source: "local_audio_recorder", code: "mic_denied",
-                        message: "open_system_settings", recovery: .openSettings,
+                    observabilityRecorder?.recordRecovery(
+                        category: .permission, source: "local_audio_recorder", action: .openSettings,
+                        operation: "open_microphone_privacy_settings", code: "mic_denied",
+                        message: "open_system_settings",
                         extra: ["drill_id": "\(drill.id)"]
                     )
                     recorder.openMicrophonePrivacySettings()
@@ -323,9 +325,10 @@ struct SpokenDrillStageView: View {
         case .error(let message):
             DSInlineBanner(message, icon: .warning, style: .compact) {
                 DSTextButton("重新检测", muted: true) {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .audio, source: "local_audio_recorder", code: "recorder_error",
-                        message: message, recovery: .retry,
+                    observabilityRecorder?.recordRecovery(
+                        category: .audio, source: "local_audio_recorder", action: .retry,
+                        operation: "refresh_audio_recorder_availability", code: "recorder_error",
+                        message: message,
                         extra: ["drill_id": "\(drill.id)"]
                     )
                     _ = recorder.refreshAvailability()

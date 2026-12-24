@@ -667,16 +667,20 @@ public final class DrillClipAudioController: ObservableObject {
 
     private func recordAudioErrorTelemetry(code: String, detail: String) {
         let sanitized = ObsSanitizer.sanitizeText(detail, maxLength: 256)
-        ObsLog.drills.error(
-            "Drill audio error (skill=\(self.currentSkill.rawValue, privacy: .public), drill_id=\(self.currentDrillId), kind=\(self.currentTrackKind, privacy: .public), code=\(code, privacy: .public)): \(sanitized, privacy: .public)"
-        )
-        observabilityRecorder?.recordUIEvent(
-            type: .uiError, entityType: "drill_audio", entityId: code,
-            meta: [
-                "source": "drill_audio", "source_module": "drill_audio", "skill": currentSkill.rawValue,
-                "drill_id": "\(currentDrillId)", "track_kind": currentTrackKind, "code": code, "message": sanitized,
-            ]
-        )
+        if let observabilityRecorder {
+            observabilityRecorder.recordError(
+                category: .audio, source: "drill_audio", operation: "drill_audio_playback",
+                code: code, message: sanitized,
+                extra: [
+                    "source_module": "drill_audio", "skill": currentSkill.rawValue,
+                    "drill_id": "\(currentDrillId)", "track_kind": currentTrackKind,
+                ]
+            )
+        } else {
+            ObsLog.drills.error(
+                "Drill audio error (skill=\(self.currentSkill.rawValue, privacy: .public), drill_id=\(self.currentDrillId), kind=\(self.currentTrackKind, privacy: .public), code=\(code, privacy: .public)): \(sanitized, privacy: .public)"
+            )
+        }
         observabilityRecorder?.recordEdgeState(
             kind: .mediaMissing, screen: "review.verification.audio", detail: code,
             extra: ["skill": currentSkill.rawValue, "drill_id": "\(currentDrillId)", "track_kind": currentTrackKind]

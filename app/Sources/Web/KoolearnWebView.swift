@@ -634,9 +634,10 @@ public final class KoolearnWebController: ObservableObject {
         didLastNavigationFail = false
         lastNavigationError = nil
         resetNavigationState(reason: "web_process_manual_recovery", resetLoginAuth: true)
-        observabilityRecorder?.recordErrorAndRecovery(
-            category: .network, source: "KoolearnWebController", code: "web_process_manual_recovery",
-            message: "Manual recovery triggered after web process termination", recovery: .reloadWeb,
+        observabilityRecorder?.recordRecovery(
+            category: .network, source: "KoolearnWebController", action: .reloadWeb,
+            operation: "web_process_manual_recovery", code: "web_process_manual_recovery",
+            message: "Manual recovery triggered after web process termination",
             extra: ["has_webview": webView != nil ? "true" : "false"]
         )
         guard let webView else { return load(url: recoveryTargetURL(for: nil)) }
@@ -968,9 +969,10 @@ public final class KoolearnWebController: ObservableObject {
         let hp = Self.hostPath(for: webView?.url ?? currentURL)
         let extra: [String: String]? = hp.combined.isEmpty ? nil : ["host_path": hp.combined]
         guard let webView else {
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .capture, source: "KoolearnWebController", code: "auto_capture_retry_no_webview",
-                message: "Auto-capture retry requested without active web view", recovery: .retry, extra: extra
+            observabilityRecorder?.recordRecovery(
+                category: .capture, source: "KoolearnWebController", action: .retry,
+                operation: "auto_capture_retry", code: "auto_capture_retry_no_webview",
+                message: "Auto-capture retry requested without active web view", extra: extra
             )
             return
         }
@@ -984,15 +986,17 @@ public final class KoolearnWebController: ObservableObject {
         """
         evalJS(script, in: webView) { this, wv, result, error in
             if error == nil && (result as? String) == "retried" {
-                this.observabilityRecorder?.recordErrorAndRecovery(
-                    category: .capture, source: "KoolearnWebController", code: "auto_capture_retry",
-                    message: "Auto-capture retry dispatched via capture bridge", recovery: .retry, extra: extra
+                this.observabilityRecorder?.recordRecovery(
+                    category: .capture, source: "KoolearnWebController", action: .retry,
+                    operation: "auto_capture_retry", code: "auto_capture_retry",
+                    message: "Auto-capture retry dispatched via capture bridge", extra: extra
                 )
                 return
             }
-            this.observabilityRecorder?.recordErrorAndRecovery(
-                category: .capture, source: "KoolearnWebController", code: "auto_capture_retry_reload",
-                message: "Capture bridge unavailable during retry; reloading web view", recovery: .reloadWeb, extra: extra
+            this.observabilityRecorder?.recordRecovery(
+                category: .capture, source: "KoolearnWebController", action: .reloadWeb,
+                operation: "auto_capture_retry", code: "auto_capture_retry_reload",
+                message: "Capture bridge unavailable during retry; reloading web view", extra: extra
             )
             this.cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: "fingerprint_reset")
             wv.evaluateJavaScript(Self.bridgeInvokeJS("resetFingerprint", args: ["undefined"]), completionHandler: nil)
@@ -1759,9 +1763,7 @@ public final class KoolearnWebController: ObservableObject {
                 "event": "web_content_process_terminated", "url": sanitizedURL, "crashes_in_30s": "\(recentCrashCount)",
                 "needs_manual_reload": triggeredManualRecovery ? "true" : "false",
                 "recovery_mode": triggeredManualRecovery ? "manual" : "auto_backoff", "backoff_ms": "\(backoffMs)",
-            ],
-            recentErrorCode: triggeredManualRecovery ? "web_process_terminated_manual" : "web_process_terminated",
-            recentErrorMessage: "WKWebContent terminated (\(recentCrashCount)x in 30s, manual=\(triggeredManualRecovery)) on \(hp.combined.isEmpty ? sanitizedURL : hp.combined)"
+            ]
         )
         observabilityRecorder?.recordPerfSample(
             kind: .stability, metricName: ObsPerfMetricName.crashCount, value: 1.0, unit: "count",
@@ -1770,10 +1772,11 @@ public final class KoolearnWebController: ObservableObject {
                 "needs_manual_reload": triggeredManualRecovery ? "true" : "false", "url": sanitizedURL,
             ]
         )
-        observabilityRecorder?.recordErrorAndRecovery(
+        observabilityRecorder?.recordError(
             category: .network, source: "KoolearnWebController",
+            operation: "web_content_process_terminated",
             code: triggeredManualRecovery ? "web_process_terminated_manual" : "web_process_terminated",
-            message: "WKWebContent terminated (\(recentCrashCount)x in 30s)", recovery: nil,
+            message: "WKWebContent terminated (\(recentCrashCount)x in 30s) on \(hp.combined.isEmpty ? sanitizedURL : hp.combined)",
             extra: [
                 "crashes_in_30s": "\(recentCrashCount)",
                 "recovery_mode": triggeredManualRecovery ? "manual" : "auto_backoff", "backoff_ms": "\(backoffMs)",
@@ -1792,9 +1795,10 @@ public final class KoolearnWebController: ObservableObject {
             self.prepareWebViewForRecovery(webView)
             await self.ensureAndAttachPureModeRuleListIfNeeded(to: webView)
             guard !Task.isCancelled else { return }
-            self.observabilityRecorder?.recordErrorAndRecovery(
-                category: .network, source: "KoolearnWebController", code: "web_process_auto_recovery",
-                message: "Reloading WKWebView after process termination backoff", recovery: .reloadWeb,
+            self.observabilityRecorder?.recordRecovery(
+                category: .network, source: "KoolearnWebController", action: .reloadWeb,
+                operation: "web_process_auto_recovery", code: "web_process_auto_recovery",
+                message: "Reloading WKWebView after process termination backoff",
                 extra: ["crashes_in_30s": "\(recentCrashCount)", "backoff_ms": "\(backoffMs)"]
             )
             webView.load(URLRequest(url: targetURL))
@@ -2290,8 +2294,9 @@ public final class KoolearnWebController: ObservableObject {
         }
         recorder.recordUIEvent(type: .webHealth, entityType: entityType, entityId: entityId, meta: payload)
         if let recentErrorMessage, !recentErrorMessage.isEmpty {
-            recorder.recordRecentError(
-                source: "web:\(entityType)", code: recentErrorCode ?? entityId, message: recentErrorMessage
+            recorder.recordError(
+                category: .network, source: "web:\(entityType)", operation: entityId,
+                code: recentErrorCode ?? entityId, message: recentErrorMessage, extra: payload
             )
         }
     }
@@ -3118,16 +3123,18 @@ public final class KoolearnWebController: ObservableObject {
         recorder.recordUIEvent(type: .authState, entityType: "auth", entityId: entityId, meta: meta)
         let authCode = reason.isEmpty ? entityId : reason
         if loggedIn == true && (awaitingLogin || (prevResolved && !prevLoggedIn)) {
-            recorder.recordErrorAndRecovery(
-                category: .auth, source: "KoolearnWebController", code: authCode,
-                message: "Auth session restored (\(entityId))", recovery: .reauth, extra: meta
+            recorder.recordRecovery(
+                category: .auth, source: "KoolearnWebController", action: .reauth,
+                operation: "auth_session_restored", code: authCode,
+                message: "Auth session restored (\(entityId))", extra: meta
             )
         } else if Self.notableAuthReasonTokens.contains(reason) || entityId == "poll_unresolved"
             || (prevResolved && prevLoggedIn && loggedIn == false)
         {
-            recorder.recordErrorAndRecovery(
-                category: .auth, source: "KoolearnWebController", code: authCode,
-                message: "Auth state failure or session loss (\(entityId), reason=\(authCode))", recovery: nil, extra: meta
+            recorder.recordError(
+                category: .auth, source: "KoolearnWebController", operation: "auth_state_transition",
+                code: authCode, message: "Auth state failure or session loss (\(entityId), reason=\(authCode))",
+                extra: meta
             )
         }
     }

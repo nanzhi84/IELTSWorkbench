@@ -485,9 +485,10 @@ public final class ReviewVerificationSessionModel: ObservableObject {
     }
     func retryLoad() {
         if case .loadError(let prevMsg) = phase {
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .database, source: "review_drills", code: "load_failed",
-                message: prevMsg, recovery: .retry, extra: ["skill": request.skill.rawValue]
+            observabilityRecorder?.recordRecovery(
+                category: .database, source: "review_drills", action: .retry,
+                operation: "load_review_drills", code: "load_failed",
+                message: prevMsg, extra: ["skill": request.skill.rawValue]
             )
         }
         loadSession(scope: request.scope, isRetest: request.isRetest)
@@ -495,9 +496,10 @@ public final class ReviewVerificationSessionModel: ObservableObject {
 
     func dismissPersistenceError() {
         if let prev = persistenceErrorMessage {
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .storage, source: "review_drills", code: "persistence_error",
-                message: prev, recovery: .dismiss, trace: sessionTraceSpan?.context,
+            observabilityRecorder?.recordRecovery(
+                category: .storage, source: "review_drills", action: .dismiss,
+                operation: "persist_review_drill", code: "persistence_error",
+                message: prev, trace: sessionTraceSpan?.context,
                 extra: ["skill": request.skill.rawValue]
             )
         }
@@ -594,7 +596,9 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                     "Failed to load review drills (skill=\(skill.rawValue, privacy: .public), target=\(target.targetType, privacy: .public)#\(target.recordId)): \(detail, privacy: .public)"
                 )
                 Self.recordDrillUIError(
-                    recorder: self.observabilityRecorder, code: "load_failed", skill: skill.rawValue, detail: detail,
+                    recorder: self.observabilityRecorder, category: .database, operation: "load_review_drills",
+                    code: "load_failed", skill: skill.rawValue, detail: detail, error: error,
+                    trace: loadSpan?.context,
                     extra: ["target_table": target.targetType, "target_id": "\(target.recordId)"]
                 )
                 self.phase = .loadError(detail)
@@ -604,7 +608,9 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                 for invalid in payload.invalidDrillErrors {
                     ObsLog.drills.error("Invalid review drill payload: \(invalid, privacy: .public)")
                     Self.recordDrillUIError(
-                        recorder: self.observabilityRecorder, code: "invalid_payload", skill: skill.rawValue, detail: invalid,
+                        recorder: self.observabilityRecorder, category: .validation, operation: "parse_review_drill_payload",
+                        code: "invalid_payload", skill: skill.rawValue, detail: invalid,
+                        trace: loadSpan?.context,
                         extra: ["target_table": target.targetType, "target_id": "\(target.recordId)"]
                     )
                 }
@@ -748,9 +754,10 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         let key = "listening-drill:\(drill.id)"
         if let prevError = audioController.loadErrorMessage, !prevError.isEmpty {
             audioController.recordRetry(previousError: prevError, trigger: trigger)
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .audio, source: "drill_audio", code: "audio_retry",
-                message: prevError, recovery: .retry, trace: sessionTraceSpan?.context,
+            observabilityRecorder?.recordRecovery(
+                category: .audio, source: "drill_audio", action: .retry,
+                operation: "replay_listening_slice", code: "audio_retry",
+                message: prevError, trace: sessionTraceSpan?.context,
                 extra: ["skill": "listening", "drill_id": "\(drill.id)"]
             )
         }
@@ -950,9 +957,10 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             persistPerfSample: true, minPersistMs: 0
         )
         if isRetry {
-            recorder?.recordErrorAndRecovery(
-                category: .storage, source: "review_drills", code: "submit_spoken_failed",
-                message: prevPersistenceError ?? "retry_save", recovery: .retry,
+            recorder?.recordRecovery(
+                category: .storage, source: "review_drills", action: .retry,
+                operation: "submit_spoken_review_drill", code: "submit_spoken_failed",
+                message: prevPersistenceError ?? "retry_save",
                 trace: saveSpan?.context, extra: ["drill_id": "\(drillId)", "speaking_turn_id": "\(turnId)"]
             )
         }
@@ -1114,7 +1122,9 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                     "submitSpokenReviewDrillRecording failed (drill_id=\(drillId), turn_id=\(turnId)): \(detail, privacy: .public)"
                 )
                 Self.recordDrillUIError(
-                    recorder: recorder, code: "submit_spoken_failed", skill: "speaking", detail: detail,
+                    recorder: recorder, category: .storage, operation: "submit_spoken_review_drill",
+                    code: "submit_spoken_failed", skill: "speaking", detail: detail, error: error,
+                    trace: saveSpan?.context,
                     extra: ["drill_id": "\(drillId)", "speaking_turn_id": "\(turnId)"]
                 )
                 notifyNotice?("保存口语录音失败：\(detail)", .error)
@@ -1464,7 +1474,9 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                     "recordReviewDrillAttempt failed (skill=\(skillRaw, privacy: .public), drill_id=\(drillId), passed=\(passed ? 1 : 0)): \(detail, privacy: .public)"
                 )
                 Self.recordDrillUIError(
-                    recorder: recorder, code: "record_attempt_failed", skill: skillRaw, detail: detail,
+                    recorder: recorder, category: .database, operation: "record_review_drill_attempt",
+                    code: "record_attempt_failed", skill: skillRaw, detail: detail, error: error,
+                    trace: submitSpan?.context,
                     extra: ["drill_id": "\(drillId)", "passed": passed ? "1" : "0"]
                 )
                 notifyNotice?("保存验收进度失败：\(detail)", .error)
@@ -1488,14 +1500,16 @@ public final class ReviewVerificationSessionModel: ObservableObject {
     }
 
     private nonisolated static func recordDrillUIError(
-        recorder: ObservabilityRecorder?, code: String, skill: String, detail: String, extra: [String: String]
+        recorder: ObservabilityRecorder?, category: ObsErrorCategory, operation: String,
+        code: String, skill: String, detail: String, error: Error? = nil,
+        trace: ObsTraceContext? = nil, extra: [String: String]
     ) {
         var meta = extra
-        meta["source"] = "review_drills"
-        meta["code"] = code
         meta["skill"] = skill
-        meta["message"] = detail
-        recorder?.recordUIEvent(type: .uiError, entityType: "review_drills", entityId: code, meta: meta)
+        recorder?.recordError(
+            category: category, source: "review_drills", operation: operation,
+            code: code, error: error, message: detail, trace: trace, extra: meta
+        )
     }
 
     private func wireAudioRecorderIfNeeded() {
@@ -1686,8 +1700,12 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             ObsLog.audioRecorder.error(
                 "Local audio recording telemetry error (stage=\(event.stage.rawValue, privacy: .public), drill_id=\(drillId), turn_id=\(turnId), code=\(errCode, privacy: .public)): \(errDetail, privacy: .public)"
             )
-            observabilityRecorder?.recordRecentError(
-                source: "local_audio_recorder", code: errCode, message: "drill#\(drillId) \(event.stage.rawValue): \(errDetail)"
+            observabilityRecorder?.recordError(
+                category: .audio, source: "local_audio_recorder",
+                operation: "record_spoken_drill_\(event.stage.rawValue)", code: errCode,
+                message: "drill#\(drillId) \(event.stage.rawValue): \(errDetail)",
+                trace: recordingTrace,
+                extra: ["drill_id": "\(drillId)", "speaking_turn_id": "\(turnId)", "stage": event.stage.rawValue]
             )
         case .authRequest:
             ObsLog.audioRecorder.info(

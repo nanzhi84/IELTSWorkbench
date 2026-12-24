@@ -782,9 +782,10 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                         DSEmptyState(
                             skill == .listening ? "加载听力复盘失败" : "加载阅读复盘失败", actionTitle: "重试"
                         ) {
-                            observabilityRecorder?.recordErrorAndRecovery(
-                                category: .database, source: "review_attempt", code: "attempt_load_failed",
-                                message: "retry_\(skill.rawValue)", recovery: .retry,
+                            observabilityRecorder?.recordRecovery(
+                                category: .database, source: "review_attempt", action: .retry,
+                                operation: "retry_review_attempt_load", code: "attempt_load_failed",
+                                message: "retry_\(skill.rawValue)",
                                 extra: ["skill": skill.rawValue, "log_id": "\(log.id)"]
                             )
                             requestLoad(resetSelection: true, extraFlag: true)
@@ -1011,18 +1012,20 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
             if hasErrorFilter {
                 let label = ErrorTypeMenuBuilder.shortLabel(skill: skill, code: activeErrorCode)
                 DSEmptyState("「\(label)」下暂无匹配题目", actionTitle: "清除错因筛选") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .validation, source: "review_filter", code: "empty_filter",
-                        message: "clear_error_filter", recovery: .resetFilter,
+                    observabilityRecorder?.recordRecovery(
+                        category: .validation, source: "review_filter", action: .resetFilter,
+                        operation: "clear_error_filter", code: "empty_filter",
+                        message: "clear_error_filter",
                         extra: ["skill": skill.rawValue, "error_type": activeErrorCode]
                     )
                     selectedErrorType = nil
                 }
             } else {
                 DSEmptyState("本套全对，暂无错题", actionTitle: "查看全部题目") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .validation, source: "review_filter", code: "empty_filter",
-                        message: "show_all_questions", recovery: .resetFilter,
+                    observabilityRecorder?.recordRecovery(
+                        category: .validation, source: "review_filter", action: .resetFilter,
+                        operation: "show_all_questions", code: "empty_filter",
+                        message: "show_all_questions",
                         extra: ["skill": skill.rawValue]
                     )
                     onlyWrong = false

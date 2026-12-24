@@ -235,23 +235,26 @@ public final class SelectionClipHostController: ObservableObject {
                 if !saved.inserted { self?.showStatus("已更新") }
             case .failure(let error):
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.error(
-                    "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
-                )
                 recorder?.recordOptimisticUpdate(
                     action: "clip_save", entityType: "study_clip", entityId: "clip_save_failed",
                     outcome: .rolledBack, durationMs: elapsedMs,
                     errorCategory: .database, errorMessage: detail,
                     extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
                 )
-                recorder?.recordUIEvent(
-                    type: .uiError, entityType: "selection_clip", entityId: "clip_save_failed",
-                    meta: [
-                        "source_module": "selection_clip", "source": "selection_clip",
-                        "code": "clip_save_failed", "skill": draft.skill.rawValue,
-                        "trigger": effectiveTrigger, "message": detail,
-                    ]
-                )
+                if let recorder {
+                    recorder.recordError(
+                        category: .database, source: "selection_clip", operation: "save_study_clip",
+                        code: "clip_save_failed", error: error, message: detail,
+                        extra: [
+                            "source_module": "selection_clip", "skill": draft.skill.rawValue,
+                            "trigger": effectiveTrigger,
+                        ]
+                    )
+                } else {
+                    ObsLog.ui.error(
+                        "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                    )
+                }
                 if !wasSaved {
                     self?.sessionSavedKeys.remove(key)
                     self?.sessionSavedKeys.remove(resolvedKey)
@@ -352,23 +355,26 @@ public final class SelectionClipHostController: ObservableObject {
                 onRemoved?()
             case .failure(let error):
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.error(
-                    "[SelectionClipHost] clip remove failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
-                )
                 recorder?.recordOptimisticUpdate(
                     action: "clip_remove", entityType: "study_clip", entityId: "clip_remove_failed",
                     outcome: .rolledBack, durationMs: elapsedMs,
                     errorCategory: .database, errorMessage: detail,
                     extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
                 )
-                recorder?.recordUIEvent(
-                    type: .uiError, entityType: "selection_clip", entityId: "clip_remove_failed",
-                    meta: [
-                        "source_module": "selection_clip", "source": "selection_clip",
-                        "code": "clip_remove_failed", "skill": draft.skill.rawValue,
-                        "trigger": effectiveTrigger, "message": detail,
-                    ]
-                )
+                if let recorder {
+                    recorder.recordError(
+                        category: .database, source: "selection_clip", operation: "remove_study_clip",
+                        code: "clip_remove_failed", error: error, message: detail,
+                        extra: [
+                            "source_module": "selection_clip", "skill": draft.skill.rawValue,
+                            "trigger": effectiveTrigger,
+                        ]
+                    )
+                } else {
+                    ObsLog.ui.error(
+                        "[SelectionClipHost] clip remove failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                    )
+                }
                 if wasSaved {
                     self?.sessionSavedKeys.insert(key)
                     self?.sessionSavedKeys.insert(resolvedKey)
@@ -392,14 +398,14 @@ public final class SelectionClipHostController: ObservableObject {
     private func showErrorInternal(_ message: String, recordTelemetry: Bool) {
         if recordTelemetry, let trimmed = message.dsNonEmpty {
             let detail = ObsSanitizer.sanitizeText(trimmed, maxLength: 256)
-            ObsLog.ui.error("[SelectionClipHost] \(detail, privacy: .public)")
-            observabilityRecorder?.recordUIEvent(
-                type: .uiError, entityType: "selection_clip", entityId: "clip_host_error",
-                meta: [
-                    "source_module": "selection_clip", "source": "selection_clip",
-                    "code": "clip_host_error", "message": detail,
-                ]
-            )
+            if let observabilityRecorder {
+                observabilityRecorder.recordError(
+                    category: .unknown, source: "selection_clip", operation: "clip_host_feedback",
+                    code: "clip_host_error", message: detail, extra: ["source_module": "selection_clip"]
+                )
+            } else {
+                ObsLog.ui.error("[SelectionClipHost] \(detail, privacy: .public)")
+            }
         }
         showFeedback(message, isError: true, durationNs: 4_000_000_000)
     }

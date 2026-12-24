@@ -30,7 +30,10 @@ public enum KoolearnMediaDownloader {
         func emitGateEvent(entityId: String, meta: [String: String], errorMessage: String) {
             let recorder = lock.withLock { recorderStorage }
             recorder?.recordUIEvent(type: .mediaGate, entityType: "media_gate", entityId: entityId, meta: meta)
-            recorder?.recordRecentError(source: "media_gate", code: entityId, message: errorMessage)
+            recorder?.recordError(
+                category: .media, source: "media_gate", operation: "media_download_gate",
+                code: entityId, message: errorMessage, extra: meta
+            )
         }
     }
 
@@ -314,12 +317,18 @@ public enum KoolearnMediaDownloader {
                     )
                 }
                 if tally.failed > 0 {
-                    recorder.recordErrorAndRecovery(
-                        category: .media, source: "KoolearnMediaDownloader",
-                        code: outcome.failures.first?.errorCode ?? "media_download_failed",
-                        message: diag ?? "Media cache failed for \(tally.failed) asset(s)",
-                        recovery: .fallback, trace: trace,
-                        extra: ["failed_count": "\(tally.failed)", "cached_count": "\(outcome.cachedCount)", "page_kind": pageKind]
+                    let failureCode = outcome.failures.first?.errorCode ?? "media_download_failed"
+                    let failureExtra = ["failed_count": "\(tally.failed)", "cached_count": "\(outcome.cachedCount)", "page_kind": pageKind]
+                    recorder.recordError(
+                        category: .media, source: "KoolearnMediaDownloader", operation: "cache_media_assets",
+                        code: failureCode, message: diag ?? "Media cache failed for \(tally.failed) asset(s)",
+                        trace: trace, extra: failureExtra
+                    )
+                    recorder.recordRecovery(
+                        category: .media, source: "KoolearnMediaDownloader", action: .fallback,
+                        operation: "cache_media_assets_fallback", code: failureCode,
+                        message: "Fallback after media cache failure for \(tally.failed) asset(s)",
+                        trace: trace, extra: failureExtra
                     )
                 }
             }

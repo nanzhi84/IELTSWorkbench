@@ -446,8 +446,9 @@ public struct SettingsView: View {
             let previousBinding = preferences.binding(for: action).displayText
             let attemptedCombo = WindowKeyDownMonitor.normalizedKeyCombo(for: event)
             recordingAction = nil
-            resolvedRecorder?.recordErrorAndRecovery(
-                category: .validation, source: "settings_shortcut", code: "shortcut_rejected", message: message
+            resolvedRecorder?.recordError(
+                category: .validation, source: "settings_shortcut", operation: "record_shortcut_binding",
+                code: "shortcut_rejected", message: message
             )
             resolvedRecorder?.recordInputEvent(
                 surface: "settings", fieldName: "shortcut_binding", action: "rejected",

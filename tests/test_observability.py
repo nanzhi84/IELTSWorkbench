@@ -1739,9 +1739,13 @@ struct UXTelemetryProbe {{
         )
         recorder.recordEdgeState(kind: .emptyDB, screen: "dashboard", detail: "first_launch")
         recorder.recordEdgeState(kind: .permissionDenied, screen: "spoken_drill", detail: "mic_denied")
-        recorder.recordErrorAndRecovery(
-            category: .media, source: "audio_player", code: "file_missing",
-            message: "Audio file missing", recovery: .fallback
+        recorder.recordError(
+            category: .media, source: "audio_player", operation: "load_audio", code: "file_missing",
+            message: "Audio file missing"
+        )
+        recorder.recordRecovery(
+            category: .media, source: "audio_player", action: .fallback, operation: "load_audio",
+            code: "file_missing", message: "Audio file missing"
         )
         recorder.recordUIEvent(type: .settingsChange, entityType: "settings", entityId: "target_overall")
         _ = await recorder.flushNow()

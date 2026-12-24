@@ -105,7 +105,11 @@ public enum AdBlockRules {
         guard let rulesJSON = encodedRules.json else {
             let desc = encodedRules.error ?? "unknown_encode_error"
             recordHealth("adblock_encode_failed", "adblock_encode_failed", extra: ["error_detail": desc])
-            recorder?.recordRecentError(source: "adblock", code: "encode_failed", message: "Failed to encode AdBlock rule list: \(desc)")
+            recorder?.recordError(
+                category: .network, source: "adblock", operation: "encode_rule_list",
+                code: "encode_failed", message: "Failed to encode AdBlock rule list: \(desc)",
+                extra: ["rule_id": identifier]
+            )
             return nil
         }
         guard let store = WKContentRuleListStore.default() else {
@@ -145,7 +149,12 @@ public enum AdBlockRules {
                 lookupErrMeta["error_code"] = "\(ns.code)"
                 lookupErrMeta["error_detail"] = desc
                 recordHealth("adblock_compile_failed", "adblock_compile_failed", extra: lookupErrMeta)
-                recorder?.recordRecentError(source: "adblock", code: "\(ns.domain):\(ns.code)", message: "Failed to compile AdBlock rule list \(identifier): \(desc)")
+                recorder?.recordError(
+                    category: .network, source: "adblock", operation: "compile_rule_list",
+                    code: "\(ns.domain):\(ns.code)", error: err,
+                    message: "Failed to compile AdBlock rule list \(identifier): \(desc)",
+                    extra: lookupErrMeta
+                )
             } else if compiled.list == nil {
                 logger.error("AdBlock rule list compile returned nil without error (rule_id=\(identifier, privacy: .public))")
                 recordHealth("adblock_compile_nil", "adblock_compile_nil", extra: lookupErrMeta)

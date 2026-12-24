@@ -912,7 +912,17 @@ private func persistCLIObsEvent(
         durationMs: max(0, durationMs), metaJSON: metaJSON
     )
     do { _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event])) }
-    catch { ObsLog.drills.warning("Failed to persist \(warningLabel, privacy: .public) telemetry event: \(error.localizedDescription, privacy: .public)") }
+    catch {
+        let errEvent = ObsErrorEvent.from(
+            category: .database, source: "ielts_cli", operation: "persist_\(warningLabel)_telemetry",
+            error: error
+        )
+        let sanitized = ObsSanitizer.sanitizeText(errEvent.message, maxLength: 256)
+        let sqliteTag = errEvent.sqliteExtendedCode.map { " sqlite=\($0)" } ?? ""
+        errEvent.category.logger.error(
+            "[ielts_cli] [\(errEvent.category.rawValue, privacy: .public)] [\(errEvent.operation, privacy: .public)]\(sqliteTag, privacy: .public) \(sanitized, privacy: .public)"
+        )
+    }
 }
 
 private func recordDrillSyncTelemetry(

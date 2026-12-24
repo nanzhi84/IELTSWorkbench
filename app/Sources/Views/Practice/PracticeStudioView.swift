@@ -99,9 +99,10 @@ public struct PracticeStudioView: View {
                             entityType: "capture_recovery",
                             entityId: failureEvent.reason
                         )
-                        resolvedObservabilityRecorder?.recordErrorAndRecovery(
-                            category: .capture, source: "practice_auto_capture", code: failureEvent.reason,
-                            message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason, recovery: .dismiss
+                        resolvedObservabilityRecorder?.recordRecovery(
+                            category: .capture, source: "practice_auto_capture", action: .dismiss,
+                            operation: "dismiss_capture_recovery", code: failureEvent.reason,
+                            message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason
                         )
                         captureRecoveryEvent = nil
                     }
@@ -391,9 +392,10 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func handleRetryFailedAutoCapture(_ event: AutoCaptureFailureEvent) {
-        resolvedObservabilityRecorder?.recordErrorAndRecovery(
-            category: .capture, source: "practice_auto_capture", code: event.reason,
-            message: event.detail.dsNonEmpty ?? event.reason, recovery: .retry
+        resolvedObservabilityRecorder?.recordRecovery(
+            category: .capture, source: "practice_auto_capture", action: .retry,
+            operation: "retry_failed_auto_capture", code: event.reason,
+            message: event.detail.dsNonEmpty ?? event.reason
         )
         captureRecoveryEvent = nil
         let retryRouteKey = PracticeAutoCaptureSession.normalizedRouteKey(from: event.url)
@@ -410,9 +412,10 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func saveDiagnosticSnapshotFromRecoveryBar(for failureEvent: AutoCaptureFailureEvent) async {
-        resolvedObservabilityRecorder?.recordErrorAndRecovery(
-            category: .capture, source: "practice_auto_capture", code: failureEvent.reason,
-            message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason, recovery: .fallback
+        resolvedObservabilityRecorder?.recordRecovery(
+            category: .capture, source: "practice_auto_capture", action: .fallback,
+            operation: "save_diagnostic_snapshot", code: failureEvent.reason,
+            message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason
         )
         await runManualCapture(setBusy: { isSavingDiagnosticSnapshot = $0 }, errorPrefix: "保存诊断快照失败") { draft, ctx in
             guard case .snapshot(let snapshot) = draft else { return presentManualDraft(draft, runContext: ctx) }
@@ -529,17 +532,18 @@ public struct PracticeStudioView: View {
     private func emitErrorNotice(_ message: String) {
         guard let trimmed = message.dsNonEmpty else { return }
         let sanitized = ObsSanitizer.sanitizeText(trimmed, maxLength: 256)
-        ObsLog.ui.error("[PracticeStudio] \(sanitized, privacy: .public)")
         if let onShowNotice {
+            ObsLog.ui.error("[PracticeStudio] \(sanitized, privacy: .public)")
             onShowNotice(trimmed, .error)
         } else {
-            resolvedObservabilityRecorder?.recordUIEvent(
-                type: .uiError, entityType: "practice_studio", entityId: "inline_error",
-                meta: [
-                    "source_module": "practice_studio", "source": "practice_studio",
-                    "code": "inline_error", "message": sanitized,
-                ]
-            )
+            if let recorder = resolvedObservabilityRecorder {
+                recorder.recordError(
+                    category: .unknown, source: "practice_studio", operation: "inline_error_notice",
+                    code: "inline_error", message: sanitized, extra: ["source_module": "practice_studio"]
+                )
+            } else {
+                ObsLog.ui.error("[PracticeStudio] \(sanitized, privacy: .public)")
+            }
             showInlineNotice(trimmed, kind: .error, dismissible: true, durationNs: 6_000_000_000)
         }
     }
@@ -1692,17 +1696,19 @@ private struct PracticeLoginNoticeBar: View {
             if shouldShowLogin && !isDismissed {
                 DSInlineBanner("未登录新东方账号，登录后即可做题并自动收录练习记录", icon: .infoCircle3) {
                     DSTextButton("去登录", tooltip: "打开新东方登录页") {
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .auth, source: "practice_auth", code: "auth_required",
-                            message: "Koolearn login required", recovery: .reauth
+                        observabilityRecorder?.recordRecovery(
+                            category: .auth, source: "practice_auth", action: .reauth,
+                            operation: "trigger_koolearn_login", code: "auth_required",
+                            message: "Koolearn login required"
                         )
                         controller.triggerLogin()
                     }
                     .obsControlId("practice_login_notice_cta")
                     DSIconButton(.xmark, label: "暂时隐藏登录提示", tooltip: "隐藏", layout: .flushSlot) {
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .auth, source: "practice_auth", code: "auth_required",
-                            message: "Koolearn login notice dismissed", recovery: .dismiss
+                        observabilityRecorder?.recordRecovery(
+                            category: .auth, source: "practice_auth", action: .dismiss,
+                            operation: "dismiss_login_notice", code: "auth_required",
+                            message: "Koolearn login notice dismissed"
                         )
                         isDismissed = true
                     }
@@ -1765,9 +1771,10 @@ private struct PracticeOfflineFallbackHost: View {
                     icon: .warning,
                     actionTitle: "重新加载"
                 ) {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .network, source: "practice_web", code: "koolearn_unreachable",
-                        message: "Koolearn unreachable", recovery: .reloadWeb
+                    observabilityRecorder?.recordRecovery(
+                        category: .network, source: "practice_web", action: .reloadWeb,
+                        operation: "reload_unreachable_koolearn", code: "koolearn_unreachable",
+                        message: "Koolearn unreachable"
                     )
                     controller.reload()
                 }
@@ -1864,9 +1871,10 @@ private struct PracticeWebProcessRecoveryBar: View {
             if needsManualReload {
                 DSInlineBanner("页面进程已重置：网页渲染进程多次中断，点击重新加载即可恢复当前练习页", icon: .warning) {
                     DSTextButton("重新加载", flushRail: .trailing) {
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .network, source: "practice_web", code: "web_process_terminated",
-                            message: "Web process terminated", recovery: .reloadWeb
+                        observabilityRecorder?.recordRecovery(
+                            category: .network, source: "practice_web", action: .reloadWeb,
+                            operation: "recover_web_process_terminated", code: "web_process_terminated",
+                            message: "Web process terminated"
                         )
                         controller.recoverFromWebProcessTermination()
                     }

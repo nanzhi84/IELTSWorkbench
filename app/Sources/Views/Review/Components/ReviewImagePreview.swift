@@ -111,9 +111,11 @@ struct ReviewImageTile: View {
                 ReviewImageSkeletonPlaceholder()
             } else {
                 DSMediaPlaceholder(message: "题图暂不可用") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .media, source: "review_image", code: "image_decode_failed",
-                        message: URL(fileURLWithPath: resolvedPath).lastPathComponent, recovery: .retry
+                    observabilityRecorder?.recordRecovery(
+                        category: .media, source: "review_image", action: .retry,
+                        operation: "retry_image_load", code: "image_decode_failed",
+                        message: "User retried review image load",
+                        extra: ["file": URL(fileURLWithPath: resolvedPath).lastPathComponent]
                     )
                     didAttemptLoad = false
                     reloadNonce &+= 1
@@ -143,16 +145,16 @@ struct ReviewImageTile: View {
             let loadMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
             let fileName = URL(fileURLWithPath: targetPath).lastPathComponent
             if fresh == nil {
-                ObsLog.ui.warning("Review image decode failed (\(fileName, privacy: .public), elapsed=\(String(format: "%.1f", loadMs), privacy: .public)ms)")
-                observabilityRecorder?.recordUIEvent(
-                    type: .uiError, entityType: "review_image", entityId: "image_decode_failed",
-                    durationMs: Int(loadMs.rounded()),
-                    meta: [
-                        "source_module": "review_image", "source": "review_image",
-                        "code": "image_decode_failed", "file": fileName,
-                        "message": "Review image decode failed: \(fileName)",
-                    ]
-                )
+                if let observabilityRecorder {
+                    observabilityRecorder.recordError(
+                        category: .media, source: "review_image", operation: "decode_image",
+                        code: "image_decode_failed", message: "Review image decode failed",
+                        durationMs: Int(loadMs.rounded()),
+                        extra: ["source_module": "review_image", "file": fileName]
+                    )
+                } else {
+                    ObsLog.ui.warning("Review image decode failed (\(fileName, privacy: .public), elapsed=\(String(format: "%.1f", loadMs), privacy: .public)ms)")
+                }
                 observabilityRecorder?.recordEdgeState(
                     kind: .mediaMissing, screen: "review.image", detail: "image_decode_failed",
                     extra: ["file": fileName]

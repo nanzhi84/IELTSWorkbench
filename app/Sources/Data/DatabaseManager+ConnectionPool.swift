@@ -140,9 +140,7 @@ extension DatabaseManager {
         } catch {
             if Self.shouldDiscardConnection(for: error) {
                 shouldDiscard = true
-                ObsLog.database.error(
-                    "Evicting pooled read connection after SQLite error: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
-                )
+                recordDatabaseError(operation: "evict_pooled_read_connection", error: error)
             }
             throw error
         }
@@ -260,9 +258,20 @@ extension DatabaseManager {
         invalidating domains: CacheDomain, invalidateAttachments: Bool, isObservability: Bool = false,
         _ body: (SQLiteConnection) throws -> (value: T, didMutate: Bool)
     ) throws -> T {
-        if isReadOnly { throw DatabaseError.readOnlyDatabase }
+        if isReadOnly {
+            let err = DatabaseError.readOnlyDatabase
+            if !isObservability { recordDatabaseError(operation: "write_readonly", error: err) }
+            throw err
+        }
         return try writeQueue.sync {
-            guard let conn = writeConn else { throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.") }
+            guard let conn = writeConn else {
+                let err = DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+                if !isObservability { recordDatabaseError(operation: "write_closed_handle", error: err) }
+                throw err
+            }
+            let prevSuppress = conn.suppressErrorReporting
+            conn.suppressErrorReporting = isObservability
+            defer { conn.suppressErrorReporting = prevSuppress }
             if !isInMemoryDatabase {
                 _ = refreshExternalDataVersionIfNeeded(onlyIfProbeOpen: true)
             }
@@ -357,15 +366,13 @@ extension DatabaseManager {
             versionCheckConn = opened
             return opened
         } catch {
-            ObsLog.database.error(
-                "Failed opening version probe connection: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
-            )
+            recordDatabaseError(operation: "open_version_probe", error: error)
             return nil
         }
     }
 
     internal func handleVersionProbeErrorLocked(_ error: Error, probeConn: SQLiteConnection, label: String) {
-        ObsLog.database.error("\(label, privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)")
+        recordDatabaseError(operation: label, error: error)
         cachedFileStamp = nil
         if Self.shouldDiscardConnection(for: error) {
             probeConn.close()
@@ -500,13 +507,19 @@ extension DatabaseManager {
                 return cacheLock.withLock { "me:\(mutationEpoch)|ext:\(externalChangeEpoch)" }
             }
             guard let probeConn = ensureVersionProbeLocked() else {
-                ObsLog.error("databaseChangeToken could not acquire version probe connection.", category: "Database")
+                recordDatabaseError(
+                    operation: "database_change_token",
+                    error: DatabaseError.invalidData("databaseChangeToken could not acquire version probe connection.")
+                )
                 return cacheLock.withLock { "me:\(mutationEpoch)|ext:fallback" }
             }
             do {
                 let stampBefore = probeExternalFileStampLocked()
                 guard let dv = try probeConn.queryDataVersion() else {
-                    ObsLog.error("databaseChangeToken received nil PRAGMA data_version.", category: "Database")
+                    recordDatabaseError(
+                        operation: "database_change_token",
+                        error: DatabaseError.invalidData("databaseChangeToken received nil PRAGMA data_version.")
+                    )
                     cachedFileStamp = nil
                     return cacheLock.withLock { "me:\(mutationEpoch)|ext:fallback" }
                 }

@@ -783,7 +783,8 @@ struct SkillJumpProbe {{
             "recordNavigationLatency(",
             "recordFunnelTransition(",
             "startTrace(",
-            "recordErrorAndRecovery(",
+            "recordError(",
+            "recordRecovery(",
             "sampleDatabaseStorage(",
             "recordWALCheckpoint(",
             "recordViewRender(",
@@ -791,7 +792,7 @@ struct SkillJumpProbe {{
             assert tok in ctrl_raw, f"WorkbenchController missing Stage 2 observability hook: {tok}"
         for tok in ("recordEdgeState(", "recordViewRender(", "UnobservedBox(Set<String>())", ".emptyDB", ".untestedSkill", ".zeroPendingReview", ".allGoalsMet"):
             assert tok in dv_raw, f"DashboardView missing Stage 2 observability hook: {tok}"
-        for tok in ("recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", "recordCaptureDedup(", ".authRequired", ".offlineOrNetwork"):
+        for tok in ("recordOptimisticUpdate(", "recordEdgeState(", "recordError(", "recordRecovery(", "recordCaptureDedup(", ".authRequired", ".offlineOrNetwork"):
             assert tok in practice_raw, f"PracticeStudioView missing Stage 2 observability hook: {tok}"
-        for tok in ("startTrace(", "recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", ".capturePartial", ".captureDuplicate"):
+        for tok in ("startTrace(", "recordOptimisticUpdate(", "recordEdgeState(", "recordError(", "recordRecovery(", ".capturePartial", ".captureDuplicate"):
             assert tok in capture_raw, f"CaptureSheetView missing Stage 2 observability hook: {tok}"

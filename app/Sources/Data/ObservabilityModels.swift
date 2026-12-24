@@ -215,6 +215,23 @@ public enum ObsSanitizer {
         }
         return out ?? meta
     }
+
+    public static func sanitizeErrorMetadata(_ meta: [String: String]?) -> [String: String]? {
+        guard let meta, !meta.isEmpty else { return nil }
+        var out: [String: String] = [:]
+        out.reserveCapacity(meta.count)
+        for (k, v) in meta {
+            let lower = k.lowercased()
+            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") {
+                out[k] = sanitizeURL(v)
+            } else if isSensitiveParameterName(k) {
+                out[k] = redactedPlaceholder
+            } else {
+                out[k] = sanitizeText(v, maxLength: 512)
+            }
+        }
+        return out
+    }
 }
 
 public enum ObsTimestamp {
@@ -520,6 +537,114 @@ public enum ObsEdgeStateKind: String, Codable, CaseIterable, Hashable, Sendable 
 public enum ObsErrorCategory: String, Codable, CaseIterable, Hashable, Sendable {
     case database, capture, network, auth, media, audio, permission, validation, render, storage, unknown
     case optimisticRollback = "optimistic_rollback"
+
+    public var logCategory: String {
+        switch self {
+        case .database: return "Database"
+        case .capture: return "Capture"
+        case .network, .auth: return "Web"
+        case .media, .storage: return "Attachments"
+        case .audio: return "LocalAudioRecorder"
+        case .permission, .validation, .render, .optimisticRollback, .unknown: return "UI"
+        }
+    }
+
+    public var logger: Logger {
+        switch self {
+        case .database: return ObsLog.database
+        case .capture: return ObsLog.capture
+        case .network, .auth: return ObsLog.web
+        case .media, .storage: return ObsLog.attachments
+        case .audio: return ObsLog.audioRecorder
+        case .permission, .validation, .render, .optimisticRollback, .unknown: return ObsLog.ui
+        }
+    }
+}
+
+public struct ObsErrorEvent: Codable, Equatable, Hashable, Sendable {
+    public let category: ObsErrorCategory
+    public let source: String
+    public let operation: String
+    public let code: String?
+    public let errorDomain: String?
+    public let errorCode: Int?
+    public let sqliteExtendedCode: Int32?
+    public let message: String
+    public let trace: ObsTraceContext?
+    public let extra: [String: String]?
+    public let durationMs: Int?
+    public let ts: String?
+
+    public init(
+        category: ObsErrorCategory,
+        source: String,
+        operation: String,
+        code: String? = nil,
+        errorDomain: String? = nil,
+        errorCode: Int? = nil,
+        sqliteExtendedCode: Int32? = nil,
+        message: String,
+        trace: ObsTraceContext? = nil,
+        extra: [String: String]? = nil,
+        durationMs: Int? = nil,
+        ts: String? = nil
+    ) {
+        self.category = category
+        self.source = source
+        self.operation = operation
+        self.code = DataDomainUtil.nonEmpty(code)
+        self.errorDomain = DataDomainUtil.nonEmpty(errorDomain)
+        self.errorCode = errorCode
+        self.sqliteExtendedCode = sqliteExtendedCode
+        self.message = message
+        self.trace = trace
+        self.extra = extra?.isEmpty == true ? nil : extra
+        self.durationMs = durationMs
+        self.ts = DataDomainUtil.nonEmpty(ts)
+    }
+
+    public static func from(
+        category: ObsErrorCategory,
+        source: String,
+        operation: String,
+        code: String? = nil,
+        error: Error? = nil,
+        message: String? = nil,
+        trace: ObsTraceContext? = nil,
+        extra: [String: String]? = nil,
+        durationMs: Int? = nil,
+        ts: String? = nil
+    ) -> ObsErrorEvent {
+        var resolvedDomain: String?
+        var resolvedCode: Int?
+        var resolvedSQLiteCode: Int32?
+        if let error {
+            let ns = error as NSError
+            resolvedDomain = DataDomainUtil.nonEmpty(ns.domain)
+            resolvedCode = ns.code
+            if let dbError = error as? DatabaseError {
+                resolvedSQLiteCode = dbError.sqliteExtendedCode
+            }
+        }
+        let resolvedMessage = DataDomainUtil.nonEmpty(message)
+            ?? DataDomainUtil.nonEmpty(error?.localizedDescription)
+            ?? DataDomainUtil.nonEmpty(code)
+            ?? operation
+        return ObsErrorEvent(
+            category: category,
+            source: source,
+            operation: operation,
+            code: code,
+            errorDomain: resolvedDomain,
+            errorCode: resolvedCode,
+            sqliteExtendedCode: resolvedSQLiteCode,
+            message: resolvedMessage,
+            trace: trace,
+            extra: extra,
+            durationMs: durationMs,
+            ts: ts
+        )
+    }
 }
 
 public enum ObsRecoveryAction: String, Codable, CaseIterable, Hashable, Sendable {

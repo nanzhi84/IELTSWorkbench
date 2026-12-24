@@ -347,9 +347,10 @@ public struct CaptureSheetView: View {
             case .failure(let error):
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
                 Self.logger.warning("Objective guessed-map hydration failed: \(detail, privacy: .public)")
-                observabilityRecorder?.recordUIEvent(
-                    type: .uiError, entityType: "capture_sheet", entityId: "hydrate_guessed_map_failed",
-                    meta: ["source_module": "capture_sheet", "source": "capture_sheet", "message": detail]
+                observabilityRecorder?.recordError(
+                    category: .database, source: "capture_sheet", operation: "hydrate_guessed_map",
+                    code: "hydrate_guessed_map_failed", error: error, message: detail,
+                    trace: runContext?.traceContext, extra: ["source_module": "capture_sheet"]
                 )
                 hydrationWarningMessage = "未能读取已有蒙对记录，将按本次页面结果保存"
                 hasHydratedInitialState = false
@@ -948,9 +949,10 @@ public struct CaptureSheetView: View {
                 outcome: .superseded, extra: ["was_saving": isSaving ? "1" : "0"]
             )
             if let err = saveErrorMessage {
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .database, source: "capture_sheet", code: "capture_save_failed",
-                    message: err, recovery: .dismiss
+                observabilityRecorder?.recordRecovery(
+                    category: .database, source: "capture_sheet", action: .dismiss,
+                    operation: "dismiss_capture_save_error", code: "capture_save_failed",
+                    message: err, trace: runContext?.traceContext
                 )
             }
             saveTask?.cancel()
@@ -995,9 +997,10 @@ public struct CaptureSheetView: View {
             attributes: ["page_kind": pageKind, "updating": wasUpdating ? "1" : "0"], persistPerfSample: true
         )
         if let priorError {
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .database, source: "capture_sheet", code: "capture_save_failed",
-                message: priorError, recovery: .retry, trace: traceSpan?.context
+            observabilityRecorder?.recordRecovery(
+                category: .database, source: "capture_sheet", action: .retry,
+                operation: "retry_capture_save", code: "capture_save_failed",
+                message: priorError, trace: traceSpan?.context
             )
         }
         isSaving = true

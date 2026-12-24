@@ -1137,13 +1137,27 @@ public final class WorkbenchController: ObservableObject {
         }
     }
 
+    private static func errorCategory(forSourceModule sourceModule: String) -> ObsErrorCategory {
+        let lower = sourceModule.lowercased()
+        if lower.contains("database") || lower.contains("db") || lower.contains("clip") || lower.contains("drill") {
+            return .database
+        }
+        if lower.contains("capture") || lower.contains("parser") { return .capture }
+        if lower.contains("audio") { return .audio }
+        if lower.contains("media") || lower.contains("image") { return .media }
+        if lower.contains("auth") || lower.contains("login") { return .auth }
+        if lower.contains("web") || lower.contains("network") { return .network }
+        return .unknown
+    }
+
     private func showRetryableRefreshError(_ prefix: String, error: String, sourceModule: String) {
-        observabilityRecorder?.recordErrorAndRecovery(
-            category: .database, source: sourceModule, code: "refresh_failed", message: error
+        observabilityRecorder?.recordError(
+            category: .database, source: sourceModule, operation: "refresh_database", code: "refresh_failed", message: error
         )
         showNotice("\(prefix)：\(error)", kind: .error, sourceModule: sourceModule, actionTitle: "重试") { [weak self] in
-            self?.observabilityRecorder?.recordErrorAndRecovery(
-                category: .database, source: sourceModule, code: "refresh_failed", message: error, recovery: .retry
+            self?.observabilityRecorder?.recordRecovery(
+                category: .database, source: sourceModule, action: .retry, operation: "refresh_database",
+                code: "refresh_failed", message: error
             )
             self?.refreshActiveSurface()
         }
@@ -1157,8 +1171,9 @@ public final class WorkbenchController: ObservableObject {
     public func retryDatabaseInitialization() {
         guard !isDatabaseLoading else { return }
         if let err = dbInitError {
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .database, source: "database_init", code: "db_open_failed", message: err, recovery: .retry
+            observabilityRecorder?.recordRecovery(
+                category: .database, source: "database_init", action: .retry, operation: "db_open",
+                code: "db_open_failed", message: err
             )
         }
         setDatabaseLifecycle(manager: databaseManager, error: nil, isLoading: true)
@@ -1167,8 +1182,9 @@ public final class WorkbenchController: ObservableObject {
 
     func revealDataDirectoryInFinder() {
         if let err = dbInitError {
-            observabilityRecorder?.recordErrorAndRecovery(
-                category: .database, source: "database_init", code: "db_open_failed", message: err, recovery: .manualInspect
+            observabilityRecorder?.recordRecovery(
+                category: .database, source: "database_init", action: .manualInspect, operation: "db_open",
+                code: "db_open_failed", message: err
             )
         }
         let dbURL = URL(fileURLWithPath: databasePath)
@@ -1205,8 +1221,9 @@ public final class WorkbenchController: ObservableObject {
                     await MainActor.run { [weak self] in
                         if let self, !Task.isCancelled {
                             self.recordFallbackError(source: "database_init", code: "db_open_failed", message: sanitized, ts: ObsTimestamp.nowISO8601())
-                            self.observabilityRecorder?.recordErrorAndRecovery(
-                                category: .database, source: "database_init", code: "db_open_failed", message: sanitized
+                            self.observabilityRecorder?.recordError(
+                                category: .database, source: "database_init", operation: "db_open",
+                                code: "db_open_failed", error: error, message: sanitized
                             )
                             self.observabilityRecorder?.recordEdgeState(
                                 kind: .emptyDB, screen: "database_init_error", detail: "db_open_failed"
@@ -1254,11 +1271,23 @@ public final class WorkbenchController: ObservableObject {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         if kind == .error, !trimmed.isEmpty {
             let sanitized = ObsSanitizer.sanitizeText(trimmed, maxLength: 256)
-            ObsLog.ui.error("[\(sourceModule, privacy: .public)] \(sanitized, privacy: .public)")
-            recordUI(
-                .uiError, entityType: sourceModule, entityId: "notice_error",
-                meta: ["source_module": sourceModule, "source": sourceModule, "code": "notice_error", "message": sanitized]
-            )
+            let category = Self.errorCategory(forSourceModule: sourceModule)
+            if let recorder = observabilityRecorder {
+                recorder.recordError(
+                    category: category, source: sourceModule, operation: "show_notice",
+                    code: "notice_error", message: sanitized, extra: ["source_module": sourceModule]
+                )
+            } else {
+                category.logger.error("[\(sourceModule, privacy: .public)] \(sanitized, privacy: .public)")
+                recordUI(
+                    .uiError, entityType: sourceModule, entityId: "notice_error",
+                    meta: [
+                        "category": category.rawValue, "operation": "show_notice",
+                        "source_module": sourceModule, "source": sourceModule,
+                        "code": "notice_error", "message": sanitized,
+                    ]
+                )
+            }
         }
         toastStore.showNotice(message, kind: kind, actionTitle: actionTitle, onAction: onAction)
     }

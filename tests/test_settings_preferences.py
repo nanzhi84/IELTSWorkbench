@@ -403,7 +403,7 @@ class TestSettingsAndShortcutContracts:
             "minWidth: 96",
             "accentTooltip",
             "recordOptimisticUpdate(",
-            "recordErrorAndRecovery(",
+            "recordError(",
             ".settingsChange",
         ):
             assert tok in settings_raw, f"SettingsView missing Stage 1/2 UX or observability token: {tok}"

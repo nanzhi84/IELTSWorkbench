@@ -32,6 +32,8 @@ public actor ObservabilityRecorder {
     private static let slowOperationThresholdMs = 50.0, slowFlushThresholdMs = 25.0
     private static let maxBackoffSeconds: TimeInterval = 60.0, baseBackoffSeconds: TimeInterval = 2.0
     private static let eagerInputFlushBytesThreshold = 64_000
+    private static let errorDedupWindowNs: UInt64 = 2_000_000_000
+    private static let maxErrorDedupEntries = 128
 
     private final class StagingBox: @unchecked Sendable {
         var batch = ObsBatch()
@@ -41,6 +43,7 @@ public actor ObservabilityRecorder {
         var schedulePending = false, immediateFlushPending = false
         var nextRetryAllowedNs: UInt64 = 0
         var recentErrors: [ObsRecentErrorEvent] = [], recentSpans: [ObsCompletedSpan] = [], recentSlowOperations: [ObsCompletedSpan] = []
+        var recentErrorSignatures: [String: UInt64] = [:]
 
         func recomputeStagedInputBytes() {
             stagedInputBytes = batch.inputEvents.reduce(0) { acc, item in
@@ -486,17 +489,158 @@ public actor ObservabilityRecorder {
                       meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
     }
 
+    private nonisolated func shouldSuppressDuplicateError(signature: String) -> Bool {
+        let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        return stagingLock.withLock {
+            if let lastNs = staging.recentErrorSignatures[signature],
+               nowNs >= lastNs,
+               (nowNs - lastNs) < Self.errorDedupWindowNs
+            {
+                return true
+            }
+            if staging.recentErrorSignatures.count >= Self.maxErrorDedupEntries {
+                staging.recentErrorSignatures = staging.recentErrorSignatures.filter { _, tsNs in
+                    nowNs >= tsNs && (nowNs - tsNs) < Self.errorDedupWindowNs
+                }
+                if staging.recentErrorSignatures.count >= Self.maxErrorDedupEntries {
+                    staging.recentErrorSignatures.removeAll(keepingCapacity: true)
+                }
+            }
+            staging.recentErrorSignatures[signature] = nowNs
+            return false
+        }
+    }
+
+    public nonisolated func recordError(_ event: ObsErrorEvent) {
+        let sanitizedSource = DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText(event.source, maxLength: 64)) ?? "unknown"
+        let sanitizedOperation = DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText(event.operation, maxLength: 128)) ?? "unknown"
+        let sanitizedCode = event.code.flatMap { DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText($0, maxLength: 64)) }
+        let sanitizedDomain = event.errorDomain.flatMap { DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText($0, maxLength: 128)) }
+        let sanitizedMessage = DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText(event.message, maxLength: 256))
+            ?? sanitizedCode
+            ?? sanitizedOperation
+        let signature = [
+            event.category.rawValue,
+            sanitizedSource,
+            sanitizedOperation,
+            sanitizedCode ?? "",
+            sanitizedDomain ?? "",
+            event.errorCode.map(String.init) ?? "",
+            event.sqliteExtendedCode.map(String.init) ?? "",
+            sanitizedMessage,
+        ].joined(separator: "|")
+        if shouldSuppressDuplicateError(signature: signature) { return }
+
+        var base: [String: String] = [
+            "category": event.category.rawValue,
+            "source": sanitizedSource,
+            "operation": sanitizedOperation,
+            "message": sanitizedMessage,
+        ]
+        if let sanitizedCode { base["code"] = sanitizedCode }
+        if let sanitizedDomain { base["error_domain"] = sanitizedDomain }
+        if let errorCode = event.errorCode { base["error_code"] = "\(errorCode)" }
+        if let sqliteExtendedCode = event.sqliteExtendedCode {
+            base["sqlite_extended_code"] = "\(sqliteExtendedCode)"
+        }
+        let sanitizedExtra = ObsSanitizer.sanitizeErrorMetadata(event.extra)
+        var merged = ObsCompactJSON.mergingMeta(sanitizedExtra, trace: event.trace, extra: base) ?? base
+        merged["category"] = event.category.rawValue
+
+        event.category.logger.error(
+            "[\(sanitizedSource, privacy: .public)] [\(event.category.rawValue, privacy: .public)] [\(sanitizedOperation, privacy: .public)] \(sanitizedMessage, privacy: .public)"
+        )
+        recordUIEvent(
+            type: .uiError,
+            entityType: sanitizedSource,
+            entityId: sanitizedCode ?? sanitizedOperation,
+            durationMs: event.durationMs,
+            meta: merged,
+            ts: event.ts,
+            traceId: event.trace?.traceId
+        )
+    }
+
+    public nonisolated func recordError(
+        category: ObsErrorCategory,
+        source: String,
+        operation: String,
+        code: String? = nil,
+        error: Error? = nil,
+        message: String? = nil,
+        durationMs: Int? = nil,
+        trace: ObsTraceContext? = nil,
+        extra: [String: String]? = nil,
+        ts: String? = nil
+    ) {
+        recordError(ObsErrorEvent.from(
+            category: category,
+            source: source,
+            operation: operation,
+            code: code,
+            error: error,
+            message: message,
+            trace: trace,
+            extra: extra,
+            durationMs: durationMs,
+            ts: ts
+        ))
+    }
+
+    public nonisolated func recordRecovery(
+        category: ObsErrorCategory,
+        source: String,
+        action: ObsRecoveryAction,
+        operation: String,
+        code: String? = nil,
+        message: String? = nil,
+        trace: ObsTraceContext? = nil,
+        extra: [String: String]? = nil,
+        ts: String? = nil
+    ) {
+        let sanitizedSource = DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText(source, maxLength: 64)) ?? "unknown"
+        let sanitizedOperation = DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText(operation, maxLength: 128)) ?? action.rawValue
+        let sanitizedCode = code.flatMap { DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText($0, maxLength: 64)) }
+        let sanitizedMessage = message.flatMap { DataDomainUtil.nonEmpty(ObsSanitizer.sanitizeText($0, maxLength: 256)) }
+        var base: [String: String] = [
+            "category": category.rawValue,
+            "source": sanitizedSource,
+            "operation": sanitizedOperation,
+            "recovery": action.rawValue,
+        ]
+        if let sanitizedCode { base["code"] = sanitizedCode }
+        if let sanitizedMessage { base["message"] = sanitizedMessage }
+        let sanitizedExtra = ObsSanitizer.sanitizeErrorMetadata(extra)
+        var merged = ObsCompactJSON.mergingMeta(sanitizedExtra, trace: trace, extra: base) ?? base
+        merged["category"] = category.rawValue
+        merged["recovery"] = action.rawValue
+
+        recordUIEvent(
+            type: .errorRecovery,
+            entityType: sanitizedSource,
+            entityId: sanitizedCode ?? sanitizedOperation,
+            meta: merged,
+            ts: ts,
+            traceId: trace?.traceId
+        )
+    }
+
+    @available(*, deprecated, message: "Use recordError(_:) or recordRecovery(...) instead.")
     public nonisolated func recordErrorAndRecovery(
         category: ObsErrorCategory, source: String, code: String? = nil, message: String,
         recovery: ObsRecoveryAction? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
-        var base = ["category": category.rawValue, "source": source, "message": message]
-        if let code, !code.isEmpty { base["code"] = code }
-        if let recovery { base["recovery"] = recovery.rawValue }
-        recordUIEvent(type: recovery != nil ? .errorRecovery : .uiError, entityType: source, entityId: code ?? category.rawValue,
-                      meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
-        if recovery == nil {
-            ObsLog.ui.error("[\(source, privacy: .public)] [\(category.rawValue, privacy: .public)] \(ObsSanitizer.sanitizeText(message, maxLength: 256), privacy: .public)")
+        let operation = DataDomainUtil.nonEmpty(code) ?? category.rawValue
+        if let recovery {
+            recordRecovery(
+                category: category, source: source, action: recovery, operation: operation,
+                code: code, message: message, trace: trace, extra: extra
+            )
+        } else {
+            recordError(
+                category: category, source: source, operation: operation,
+                code: code, message: message, trace: trace, extra: extra
+            )
         }
     }
 

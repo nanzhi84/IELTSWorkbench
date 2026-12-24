@@ -258,12 +258,10 @@ struct ListeningReviewView: View {
         }
         audioController.onAudioError = { code, message in
             let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
-            recorder?.recordUIEvent(
-                type: .uiError, entityType: "listening_audio", entityId: code,
-                meta: [
-                    "source_module": "listening_audio", "source": "listening_audio",
-                    "code": code, "log_id": "\(resolvedLogId ?? 0)", "message": sanitized,
-                ]
+            recorder?.recordError(
+                category: .audio, source: "listening_audio", operation: "audio_playback",
+                code: code, message: sanitized,
+                extra: ["source_module": "listening_audio", "log_id": "\(resolvedLogId ?? 0)"]
             )
             recorder?.recordEdgeState(
                 kind: .mediaMissing, screen: "review.listening", detail: code,
@@ -271,9 +269,10 @@ struct ListeningReviewView: View {
             )
         }
         audioController.onAudioRetry = { prevMessage in
-            recorder?.recordErrorAndRecovery(
-                category: .audio, source: "listening_audio", code: "audio_retry",
-                message: prevMessage, recovery: .retry,
+            recorder?.recordRecovery(
+                category: .audio, source: "listening_audio", action: .retry,
+                operation: "retry_audio_track", code: "audio_retry",
+                message: prevMessage,
                 extra: ["skill": "listening", "log_id": "\(resolvedLogId ?? 0)"]
             )
         }

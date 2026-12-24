@@ -1222,10 +1222,11 @@ extension DatabaseManager {
             case ObsUIEventType.edgeState.rawValue:
                 edgeStates[meta?.str("kind") ?? entityId, default: 0] += 1
             case ObsUIEventType.errorRecovery.rawValue:
-                errorByCategory[meta?.str("category") ?? "unknown", default: 0] += 1
                 if let action = meta?.str("recovery") { recoveryByAction[action, default: 0] += 1 }
             case ObsUIEventType.uiError.rawValue:
-                errorByCategory[meta?.str("category") ?? DataDomainUtil.nonEmpty(r.optStr(1)) ?? "unknown", default: 0] += 1
+                let rawCategory = meta?.str("category")?.lowercased()
+                let normalizedCategory = rawCategory.flatMap { ObsErrorCategory(rawValue: $0)?.rawValue } ?? ObsErrorCategory.unknown.rawValue
+                errorByCategory[normalizedCategory, default: 0] += 1
             case ObsUIEventType.captureDedup.rawValue:
                 captureDedupByOutcome[meta?.str("outcome") ?? entityId, default: 0] += 1
             case ObsUIEventType.settingsChange.rawValue:

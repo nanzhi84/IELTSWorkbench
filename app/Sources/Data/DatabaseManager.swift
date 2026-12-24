@@ -317,6 +317,7 @@ public final class DatabaseManager: @unchecked Sendable {
         let databasePath: String
         weak var owner: DatabaseManager?
         var transactionDepth = 0
+        var suppressErrorReporting = false
 
         private var statementCache: [String: CachedStatement] = [:]
         private var useTick: UInt64 = 0
@@ -350,6 +351,12 @@ public final class DatabaseManager: @unchecked Sendable {
 
         func lastErrorMessage() -> String { isClosed ? "Database closed" : String(cString: sqlite3_errmsg(handle)) }
         func lastExtendedErrorCode() -> Int32 { isClosed ? 0 : sqlite3_extended_errcode(handle) }
+        private func reportAndThrow(_ error: DatabaseError, operation: String) throws -> Never {
+            if !suppressErrorReporting {
+                owner?.recordDatabaseError(operation: operation, error: error)
+            }
+            throw error
+        }
         func beginDeferred() throws { _ = try runControl(0, sql: "BEGIN DEFERRED;") }
         func beginImmediate() throws { _ = try runControl(1, sql: "BEGIN IMMEDIATE;") }
         func commitTransaction() throws { _ = try runControl(2, sql: "COMMIT;") }
@@ -369,7 +376,10 @@ public final class DatabaseManager: @unchecked Sendable {
             let rc = DatabaseManager.stepWithRetry(stmt, resetOnRetry: true, owner: owner, sql: sql)
             if rc == SQLITE_ROW { return sqlite3_column_int64(stmt, 0) }
             if rc == SQLITE_DONE { return nil }
-            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
+            try reportAndThrow(
+                DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()),
+                operation: DatabaseManager.abbreviatedSQL(sql)
+            )
         }
 
         func withStatement<T>(_ sql: String, cacheable: Bool = true, _ body: (OpaquePointer) throws -> T) throws -> T {
@@ -435,7 +445,10 @@ public final class DatabaseManager: @unchecked Sendable {
         @inline(__always)
         func stepDone(_ stmt: OpaquePointer, sql: String) throws {
             guard DatabaseManager.stepWithRetry(stmt, owner: owner, sql: sql) == SQLITE_DONE else {
-                throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
+                try reportAndThrow(
+                    DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()),
+                    operation: DatabaseManager.abbreviatedSQL(sql)
+                )
             }
         }
 
@@ -470,7 +483,10 @@ public final class DatabaseManager: @unchecked Sendable {
                 let rc = DatabaseManager.stepWithRetry(stmt, owner: owner, sql: sql)
                 if rc == SQLITE_ROW { return try map(SQLiteRow(stmt: stmt)) }
                 if rc == SQLITE_DONE { return nil }
-                throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
+                try reportAndThrow(
+                    DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()),
+                    operation: DatabaseManager.abbreviatedSQL(sql)
+                )
             }
         }
 
@@ -498,8 +514,11 @@ public final class DatabaseManager: @unchecked Sendable {
                     if rc == SQLITE_ROW { try row(r) }
                     else if rc == SQLITE_DONE { break }
                     else {
-                        throw DatabaseError.executionFailed(
-                            sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()
+                        try reportAndThrow(
+                            DatabaseError.executionFailed(
+                                sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()
+                            ),
+                            operation: DatabaseManager.abbreviatedSQL(sql)
                         )
                     }
                 }
@@ -532,7 +551,10 @@ public final class DatabaseManager: @unchecked Sendable {
                     attempt += 1
                     continue
                 }
-                throw DatabaseError.prepareFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
+                try reportAndThrow(
+                    DatabaseError.prepareFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()),
+                    operation: DatabaseManager.abbreviatedSQL(sql)
+                )
             }
         }
     }
@@ -841,6 +863,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private var maxQueryMsValue: Double = 0
     private var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
     private var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+    private var errorCallback: (@Sendable (_ operation: String, _ error: Error) -> Void)?
 
     public var onSlowQuery: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)? {
         get { runtimeMetricsLock.withLock { slowQueryCallback } }
@@ -850,6 +873,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public var onBusyRetry: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)? {
         get { runtimeMetricsLock.withLock { busyRetryCallback } }
         set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
+    }
+
+    public var onError: (@Sendable (_ operation: String, _ error: Error) -> Void)? {
+        get { runtimeMetricsLock.withLock { errorCallback } }
+        set { runtimeMetricsLock.withLock { errorCallback = newValue } }
     }
 
     internal static let currentSchemaVersionString = "14.0"
@@ -889,6 +917,7 @@ public final class DatabaseManager: @unchecked Sendable {
         guard let recorder else {
             onSlowQuery = nil
             onBusyRetry = nil
+            onError = nil
             return
         }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
@@ -896,6 +925,25 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         onBusyRetry = { [weak recorder] rc, attempt, context in
             recorder?.recordBusyRetrySample(rc: rc, attempt: attempt, operation: Self.abbreviatedSQL(context))
+        }
+        onError = { [weak recorder] operation, error in
+            recorder?.recordError(
+                category: .database,
+                source: "database_manager",
+                operation: operation,
+                error: error
+            )
+        }
+    }
+
+    internal func recordDatabaseError(operation: String, error: Error) {
+        let cb: (@Sendable (String, Error) -> Void)? = runtimeMetricsLock.withLock { errorCallback }
+        if let cb {
+            cb(operation, error)
+        } else {
+            let op = ObsSanitizer.sanitizeText(operation, maxLength: 128)
+            let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.database.error("[\(op, privacy: .public)] \(desc, privacy: .public)")
         }
     }
 

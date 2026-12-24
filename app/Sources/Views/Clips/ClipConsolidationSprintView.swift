@@ -359,9 +359,10 @@ struct ClipConsolidationSprintView: View {
                 icon: .warning, title: "巩固队列加载失败", subtitle: message.dsNonEmpty,
                 secondary: backAction, secondaryControlId: "clips_sprint_back",
                 primary: SprintStateAction("重试") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .database, source: "clips_sprint", code: "sprint_load_failed",
-                        message: message, recovery: .retry
+                    observabilityRecorder?.recordRecovery(
+                        category: .database, source: "clips_sprint", action: .retry,
+                        operation: "load_sprint_queue", code: "sprint_load_failed",
+                        message: message
                     )
                     startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown)
                 },
@@ -422,9 +423,10 @@ struct ClipConsolidationSprintView: View {
                             errorMessage,
                             dismissControlId: "clips_sprint_error_dismiss"
                         ) {
-                            observabilityRecorder?.recordErrorAndRecovery(
-                                category: .optimisticRollback, source: "clips_sprint", code: "sprint_judgment",
-                                message: errorMessage, recovery: .dismiss
+                            observabilityRecorder?.recordRecovery(
+                                category: .optimisticRollback, source: "clips_sprint", action: .dismiss,
+                                operation: "sprint_judgment", code: "sprint_judgment",
+                                message: errorMessage
                             )
                             sprintInlineError = nil
                         }
@@ -486,9 +488,14 @@ struct ClipConsolidationSprintView: View {
                     DSInlineBanner("系统英文语音暂不可用，可借助提示或揭晓继续巩固", icon: .infoCircle3, style: .compact) {
                         if card.hintLevel < 2 {
                             DSTextButton("显示提示", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
-                                observabilityRecorder?.recordErrorAndRecovery(
-                                    category: .audio, source: "clips_sprint", code: "speech_voice_unavailable",
-                                    message: "系统英文语音暂不可用", recovery: .fallback
+                                observabilityRecorder?.recordError(
+                                    category: .audio, source: "clips_sprint", operation: "speech_tts_prompt",
+                                    code: "speech_voice_unavailable", message: "System English TTS voice unavailable"
+                                )
+                                observabilityRecorder?.recordRecovery(
+                                    category: .audio, source: "clips_sprint", action: .fallback,
+                                    operation: "speech_tts_prompt", code: "speech_voice_unavailable",
+                                    message: "Fallback to visual hint"
                                 )
                                 advanceHint()
                             }
@@ -767,16 +774,18 @@ struct ClipConsolidationSprintView: View {
                         retryControlId: "clips_sprint_note_error_retry",
                         dismissControlId: "clips_sprint_note_error_dismiss",
                         onRetry: {
-                            observabilityRecorder?.recordErrorAndRecovery(
-                                category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
-                                message: noteErr, recovery: .retry
+                            observabilityRecorder?.recordRecovery(
+                                category: .database, source: "clips_sprint_note", action: .retry,
+                                operation: "update_sprint_quick_note", code: "sprint_quick_note",
+                                message: noteErr
                             )
                             commitQuickNoteEdit(trigger: "retry")
                         },
                         onDismiss: {
-                            observabilityRecorder?.recordErrorAndRecovery(
-                                category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
-                                message: noteErr, recovery: .dismiss
+                            observabilityRecorder?.recordRecovery(
+                                category: .database, source: "clips_sprint_note", action: .dismiss,
+                                operation: "update_sprint_quick_note", code: "sprint_quick_note",
+                                message: noteErr
                             )
                             card.quickNoteError = nil
                         }
@@ -956,8 +965,9 @@ struct ClipConsolidationSprintView: View {
             } catch {
                 guard !Task.isCancelled, !isTornDown, generation == loadGeneration else { return }
                 (cardRenderCache, phase) = (nil, .loadError(error.localizedDescription))
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .database, source: "clips_sprint", code: "sprint_load_failed", message: error.localizedDescription
+                observabilityRecorder?.recordError(
+                    category: .database, source: "clips_sprint", operation: "load_sprint_queue",
+                    code: "sprint_load_failed", error: error, message: error.localizedDescription
                 )
                 onShowNotice?("巩固队列加载失败：\(error.localizedDescription)", .error)
             }
@@ -1167,9 +1177,13 @@ struct ClipConsolidationSprintView: View {
                     action: actionName, entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
                     durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
                 )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_sprint", code: actionName,
-                    message: error.localizedDescription, recovery: .rollback
+                observabilityRecorder?.recordError(
+                    category: .optimisticRollback, source: "clips_sprint", operation: actionName,
+                    code: actionName, error: error, message: error.localizedDescription
+                )
+                observabilityRecorder?.recordRecovery(
+                    category: .optimisticRollback, source: "clips_sprint", action: .rollback,
+                    operation: actionName, code: actionName, message: error.localizedDescription
                 )
             }
             guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
@@ -1317,9 +1331,14 @@ struct ClipConsolidationSprintView: View {
                     action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
                     durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
                 )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_sprint_note", code: "sprint_quick_note",
-                    message: error.localizedDescription, recovery: .rollback
+                observabilityRecorder?.recordError(
+                    category: .optimisticRollback, source: "clips_sprint_note", operation: "update_sprint_quick_note",
+                    code: "sprint_quick_note", error: error, message: error.localizedDescription
+                )
+                observabilityRecorder?.recordRecovery(
+                    category: .optimisticRollback, source: "clips_sprint_note", action: .rollback,
+                    operation: "update_sprint_quick_note", code: "sprint_quick_note",
+                    message: error.localizedDescription
                 )
                 observabilityRecorder?.recordInputEvent(
                     surface: "clips.sprint",

@@ -108,8 +108,14 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                 }
                 let recorded = appendDiagnostic("crash", "metrickit_crash_diagnostic", .stability, 1, "count", crash.callStackTree, extra)
                 let msg = recorded["termination_reason"] ?? "MetricKit crash (signal=\(recorded["signal"] ?? "?"), exc=\(recorded["exception_type"] ?? "?"))"
-                ObsLog.performance.error("MetricKit crash diagnostic received: \(msg, privacy: .public)")
-                activeRecorder?.recordRecentError(source: "metrickit_crash", code: recorded["signal"] ?? recorded["exception_type"], message: msg, ts: end)
+                if let activeRecorder {
+                    activeRecorder.recordError(
+                        category: .unknown, source: "metrickit_crash", operation: "metrickit_crash_diagnostic",
+                        code: recorded["signal"] ?? recorded["exception_type"], message: msg, extra: recorded, ts: end
+                    )
+                } else {
+                    ObsLog.performance.error("MetricKit crash diagnostic received: \(msg, privacy: .public)")
+                }
             }
             for hang in hangs {
                 let ms = hang.hangDuration.converted(to: .milliseconds).value

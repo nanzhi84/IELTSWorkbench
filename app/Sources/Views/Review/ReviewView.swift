@@ -874,9 +874,10 @@ public struct ReviewView: View {
                 content()
             } else if failedSegments.contains(segment) {
                 DSEmptyState("加载\(segment.title)记录列表失败", actionTitle: "重试") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .database, source: "review_list", code: "segment_load_failed",
-                        message: "retry_\(segment.rawValue)", recovery: .retry, extra: ["skill": segment.rawValue]
+                    observabilityRecorder?.recordRecovery(
+                        category: .database, source: "review_list", action: .retry,
+                        operation: "reload_review_segment", code: "segment_load_failed",
+                        message: "retry_\(segment.rawValue)", extra: ["skill": segment.rawValue]
                     )
                     reloadSegmentDataAsync(segment, autoFocusErrorFilter: true)
                 }
@@ -1045,19 +1046,17 @@ public struct ReviewView: View {
                 drillProgressBySegment[segment] = map
             case .failure(let error):
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.drills.error(
-                    "Failed to load review drill progress map (skill=\(skill.rawValue, privacy: .public)): \(detail, privacy: .public)"
-                )
-                recorder?.recordUIEvent(
-                    type: .uiError,
-                    entityType: "review_drills",
-                    entityId: "progress_map_load_failed",
-                    meta: [
-                        "source": "review_drills",
-                        "skill": skill.rawValue,
-                        "message": detail,
-                    ]
-                )
+                if let recorder {
+                    recorder.recordError(
+                        category: .database, source: "review_drills", operation: "fetch_drill_progress_map",
+                        code: "progress_map_load_failed", error: error, message: detail,
+                        extra: ["skill": skill.rawValue]
+                    )
+                } else {
+                    ObsLog.drills.error(
+                        "Failed to load review drill progress map (skill=\(skill.rawValue, privacy: .public)): \(detail, privacy: .public)"
+                    )
+                }
                 onShowNotice?("加载\(segment.title)验收进度失败：\(detail)", .error)
             }
         }
