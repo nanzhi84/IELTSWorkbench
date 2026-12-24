@@ -5210,33 +5210,28 @@
     loginOverlayCache.dirty = true;
   }
 
-  function isLoginOverlayPortalObserverActive() {
-    return Boolean(
-      typeof MutationObserver === "function" &&
-      sharedMutationObserver &&
-      bodyPortalSubscribers.has("activity_login_overlay") &&
-      doc()?.body
-    );
-  }
+  const isLoginOverlayCandidate = (n) => isConnectedEl(n) && (
+    elementClassString(n).includes("dxlogin") ||
+    strVal(n?.getAttribute?.("class")).includes("dxlogin")
+  );
 
   function isLoginOverlayPresent() {
     if (loginRoute.dxPortalOpen) return true;
     const now = tryRun(() => Date.now(), 0);
     if (!loginOverlayCache.dirty) {
-      const observerActive = isLoginOverlayPortalObserverActive();
       const ttlFresh = loginOverlayCache.checkedAt > 0 && now >= loginOverlayCache.checkedAt && (now - loginOverlayCache.checkedAt) < LOGIN_OVERLAY_CACHE_TTL_MS;
       if (loginOverlayCache.nodes.length > 0) {
-        const connected = loginOverlayCache.nodes.filter(isConnectedEl);
-        loginOverlayCache.nodes = connected;
-        if (connected.length > 0) {
-          const visible = connected.some((n) => !isElementHiddenBySite(n));
+        const candidates = loginOverlayCache.nodes.filter(isLoginOverlayCandidate);
+        loginOverlayCache.nodes = candidates;
+        if (candidates.length > 0) {
+          const visible = candidates.some((n) => !isElementHiddenBySite(n));
           loginOverlayCache.present = visible;
-          if (visible || observerActive || ttlFresh) return visible;
+          if (visible || ttlFresh) return visible;
         } else {
           loginOverlayCache.present = false;
-          if (observerActive || ttlFresh) return false;
+          if (ttlFresh) return false;
         }
-      } else if (observerActive || ttlFresh) {
+      } else if (ttlFresh) {
         return loginOverlayCache.present;
       }
     }

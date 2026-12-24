@@ -331,7 +331,8 @@ function runScenario({ withMutationObserver }) {
   const installScans = dxloginQsaCalls.length;
   dxloginQsaCalls.length = 0;
 
-  // 10 repeated keystrokes across textarea + input and 5 clicks (spaced >150ms for click coalescing).
+  // 10 repeated keystrokes across textarea + input (200ms total, within 500ms TTL -> 0 QSA scans)
+  // followed by 5 clicks spaced 200ms apart (1200ms total -> at most 2 bounded TTL refreshes).
   for (let i = 0; i < 10; i += 1) {
     nowMs += 20;
     textareaEl.value = `Essay text iteration ${i} with enough words.`;
@@ -341,6 +342,7 @@ function runScenario({ withMutationObserver }) {
   }
   win.dispatchEvent({ type: "change", target: inputEl, isTrusted: true });
   win.dispatchEvent({ type: "blur", target: textareaEl, isTrusted: true });
+  const burstHotpathScans = dxloginQsaCalls.length;
   for (let i = 0; i < 5; i += 1) {
     nowMs += 200;
     win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
@@ -348,7 +350,7 @@ function runScenario({ withMutationObserver }) {
   const hotpathScans = dxloginQsaCalls.length;
   const eventsBeforeOverlay = countEvents();
 
-  // Mount .dxlogin-root
+  // Mount .dxlogin-root as direct body child
   const dxNode = {
     nodeType: 1, tagName: "DIV", isConnected: true, className: "dxlogin-root", id: "",
     parentElement: bodyEl, style: { display: "block" }, hidden: false,
@@ -401,10 +403,56 @@ function runScenario({ withMutationObserver }) {
   win.dispatchEvent({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
   win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const steadyPostUnmountScans = dxloginQsaCalls.length;
+  const eventsBeforeNested = countEvents();
+
+  // Nested .dxlogin mount inside #__next (no direct document.body childList mutation):
+  // bounded 500ms TTL must expire and refresh even when bodyPortalSubscribers is active.
+  const nextRoot = {
+    nodeType: 1, tagName: "DIV", isConnected: true, id: "__next", className: "",
+    parentElement: bodyEl, getAttribute: (k) => (k === "id" ? "__next" : null),
+  };
+  const nestedDxNode = {
+    nodeType: 1, tagName: "DIV", isConnected: true, className: "dxlogin-root", id: "",
+    parentElement: nextRoot, style: { display: "block" }, hidden: false,
+    getAttribute: (k) => (k === "class" ? nestedDxNode.className : null),
+  };
+  mountedDxNodes = [nestedDxNode];
+  nowMs += 600;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  win.dispatchEvent({ type: "input", target: inputEl, isTrusted: true, isComposing: false });
+  const eventsDuringNestedOverlay = countEvents() - eventsBeforeNested;
+
+  // Unmount nested overlay and verify capture resumes after TTL.
+  nestedDxNode.isConnected = false;
+  mountedDxNodes = [];
+  nowMs += 600;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const eventsAfterNestedUnmount = countEvents() - eventsBeforeNested - eventsDuringNestedOverlay;
+
+  // Class attribute toggle on an existing element (no body childList mutation):
+  // adding dxlogin class must block after TTL, and removing it must unblock immediately.
+  const toggleModal = {
+    nodeType: 1, tagName: "DIV", isConnected: true, className: "modal-shell", id: "appModal",
+    parentElement: nextRoot, style: { display: "block" }, hidden: false,
+    getAttribute: (k) => (k === "class" ? toggleModal.className : k === "id" ? "appModal" : null),
+  };
+  const eventsBeforeClassToggle = countEvents();
+  toggleModal.className = "modal-shell dxlogin-modal";
+  mountedDxNodes = [toggleModal];
+  nowMs += 600;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const eventsDuringClassToggle = countEvents() - eventsBeforeClassToggle;
+
+  toggleModal.className = "modal-shell";
+  mountedDxNodes = [];
+  nowMs += 200;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const eventsAfterClassUntoggle = countEvents() - eventsBeforeClassToggle - eventsDuringClassToggle;
 
   const stats = win.__ieltsWorkbenchDomObserver?.getStats?.() || null;
   return {
     installScans,
+    burstHotpathScans,
     hotpathScans,
     eventsBeforeOverlay,
     scansWhileOverlayMounted,
@@ -413,6 +461,10 @@ function runScenario({ withMutationObserver }) {
     eventsAfterCssHide,
     firstPostUnmountScans,
     steadyPostUnmountScans,
+    eventsDuringNestedOverlay,
+    eventsAfterNestedUnmount,
+    eventsDuringClassToggle,
+    eventsAfterClassUntoggle,
     stats,
   };
 }
@@ -428,7 +480,9 @@ process.stdout.write(JSON.stringify({
 
         with_obs = out["withObserver"]
         assert with_obs["installScans"] == 1
-        assert with_obs["hotpathScans"] == 0, f"Per-event .dxlogin QSA scan regressed: {with_obs}"
+        assert with_obs["burstHotpathScans"] == 0, f"Per-event .dxlogin QSA scan regressed within TTL: {with_obs}"
+        # 10*20ms + 5*200ms = 1200ms spans at most 2 bounded TTL refreshes (500ms each), far below 27 events.
+        assert with_obs["hotpathScans"] <= 3, f"Bounded TTL scan count unexpectedly high: {with_obs}"
         assert with_obs["eventsBeforeOverlay"] >= 6
         assert with_obs["scansWhileOverlayMounted"] == 1
         assert with_obs["eventsDuringOverlay"] == 0
@@ -436,11 +490,16 @@ process.stdout.write(JSON.stringify({
         assert with_obs["eventsAfterCssHide"] == 1
         assert with_obs["firstPostUnmountScans"] == 1
         assert with_obs["steadyPostUnmountScans"] == 0
+        assert with_obs["eventsDuringNestedOverlay"] == 0, f"Nested #__next .dxlogin overlay failed to block: {with_obs}"
+        assert with_obs["eventsAfterNestedUnmount"] == 1
+        assert with_obs["eventsDuringClassToggle"] == 0, f"Class-toggled .dxlogin overlay failed to block: {with_obs}"
+        assert with_obs["eventsAfterClassUntoggle"] == 1, f"Untoggled .dxlogin class stayed stuck blocking: {with_obs}"
         assert with_obs["stats"]["bodySubtreeSubscribers"] == 0
         assert with_obs["stats"]["bodyPortalSubscribers"] == 1
 
         without_obs = out["withoutObserver"]
         assert without_obs["installScans"] == 1
+        assert without_obs["burstHotpathScans"] == 0
         # Without MutationObserver, 10*20ms + 5*200ms = 1200ms spans at most 2 TTL refreshes (500ms each), far below 27 events.
         assert without_obs["hotpathScans"] <= 3
         assert without_obs["scansWhileOverlayMounted"] == 1
@@ -448,6 +507,10 @@ process.stdout.write(JSON.stringify({
         assert without_obs["scansOnCssHide"] == 0
         assert without_obs["eventsAfterCssHide"] == 1
         assert without_obs["steadyPostUnmountScans"] == 0
+        assert without_obs["eventsDuringNestedOverlay"] == 0
+        assert without_obs["eventsAfterNestedUnmount"] == 1
+        assert without_obs["eventsDuringClassToggle"] == 0
+        assert without_obs["eventsAfterClassUntoggle"] == 1
 
     def test_sensitive_ancestors_types_attributes_and_getter_trap_never_read_secrets(self) -> None:
         html = (
