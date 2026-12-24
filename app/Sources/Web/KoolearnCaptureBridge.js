@@ -1508,7 +1508,7 @@
     };
   }
 
-  function computePayloadStructuralHash(fingerprint, payload) {
+  function computePayloadStructuralHash(fingerprint, payload, precomputedCov) {
     if (!isObj(payload)) return "";
     return tryRun(() => {
       const dom = isObj(payload.dom) ? payload.dom : {};
@@ -1520,7 +1520,7 @@
         String(w?.prompt_text || "").length, String(w?.essay_text || "").length,
         w?.essay_text ? fnv1aHex(normalizeWritingEssayForFingerprint(w.essay_text)) : "", apiWHash, w?.word_count || 0, w?.image_url || "",
       ].join(":") : "";
-      const cov = computeLoadedQuestionCoverage(payload);
+      const cov = isObj(precomputedCov) ? precomputedCov : computeLoadedQuestionCoverage(payload);
       const net = asArr(payload.network_cache);
       const pinned = asArr(payload.pinned_cache);
       const fmt = (list) =>
@@ -1537,8 +1537,37 @@
     }, "", "payload_hash");
   }
 
-  function postAutoCaptureMessage(handler, fingerprint, payload, telemetryMeta) {
-    const structuralHash = computePayloadStructuralHash(fingerprint, payload);
+  function serializePayloadBounded(payload) {
+    if (!isObj(payload) || !isObj(payload.dom)) return JSON.stringify(payload);
+    const parts = [];
+    let domPartIndex = -1;
+    for (const key of Object.keys(payload)) {
+      if (key === "dom") {
+        domPartIndex = parts.length;
+        parts.push("");
+        continue;
+      }
+      const valJson = JSON.stringify(payload[key]);
+      if (valJson !== undefined) parts.push(`${JSON.stringify(key)}:${valJson}`);
+    }
+    const assemble = (domObj) => {
+      const domJson = JSON.stringify(domObj);
+      if (domPartIndex >= 0) parts[domPartIndex] = domJson !== undefined ? `"dom":${domJson}` : "";
+      return `{${parts.filter(Boolean).join(",")}}`;
+    };
+    let payloadJson = assemble(payload.dom);
+    if (payloadJson.length > MAX_POST_MESSAGE_BYTES) {
+      recordTrimmedExcerpt();
+      payloadJson = assemble({
+        ...payload.dom,
+        text_excerpt: String(payload.dom.text_excerpt || "").slice(0, 8000),
+      });
+    }
+    return payloadJson;
+  }
+
+  function postAutoCaptureMessage(handler, fingerprint, payload, telemetryMeta, precomputedCov) {
+    const structuralHash = computePayloadStructuralHash(fingerprint, payload, precomputedCov);
     if (structuralHash && lastPostedSnapshotHashByFp.get(fingerprint) === structuralHash) return "deduped";
     const baseCaptureMs = Math.max(0, Number(telemetryMeta?.js_capture_ms ?? payload?.bridge_telemetry?.js_capture_ms ?? 0));
     const stringifyStartMs = safePerfNow();
@@ -1554,11 +1583,7 @@
       return "posted";
     };
     try {
-      let payloadJson = JSON.stringify(payload);
-      if (payloadJson.length > MAX_POST_MESSAGE_BYTES && payload?.dom) {
-        recordTrimmedExcerpt();
-        payloadJson = JSON.stringify({ ...payload, dom: { ...payload.dom, text_excerpt: String(payload.dom.text_excerpt || "").slice(0, 8000) } });
-      }
+      const payloadJson = serializePayloadBounded(payload);
       return send(`{"source_fingerprint":${JSON.stringify(fingerprint)},"bridge_telemetry":${JSON.stringify(buildTel(payloadJson.length))},"payload":${payloadJson}}`);
     } catch (err) {
       recordBridgeError("ipc_serialize_or_post", err);
@@ -1665,7 +1690,7 @@
       const currentUrl = safeHref();
       if ((!route.ready && !isAutoCaptureResultRoute(currentUrl)) || isEndSummaryRoute(currentUrl) || isSummaryHubRoute(currentUrl)) return stopResultDomObserver(true);
       if (!(route.ready || hasCachedResultResponse(route.enteredSeq)) && !isManual && !hasQuickStructuredDomReadinessHint()) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
-      const captureStartMs = safePerfNow(), payload = capture(), captureExecMs = Math.max(0, safePerfNow() - captureStartMs), dom = payload.dom;
+      const captureStartMs = safePerfNow(), captured = captureWithMetrics(), payload = captured.payload, captureExecMs = Math.max(0, safePerfNow() - captureStartMs), dom = payload.dom;
       const domReady = isObj(dom) && (domHasFullObjectiveRows(dom) || Boolean(dom.writing?.prompt_text && dom.writing?.essay_text));
       const ready = route.ready || hasCachedResultResponse(route.enteredSeq) || Boolean(isAutoCaptureResultRoute(payload.source_url) && (domReady || extractCurrentNextDataResult(payload.source_url)));
       if (!ready) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
@@ -1673,7 +1698,7 @@
       if (!fp) return clearTimer("autoCapture");
       const aliasKey = canonicalAliasKeyFromFp(fp);
       if (isManual) { clearFpState(fp); clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]); }
-      const tier = Math.max(1, computeCompletenessTier(payload)), cov = computeLoadedQuestionCoverage(payload);
+      const tier = Math.max(1, captured.tier), cov = captured.cov;
       const essayHash = extractNormalizedWritingEssayHash(payload), spkSig = extractSpeakingRecordingSig(payload);
       const prevFpTier = dispatchedTierByFp.get(fp) || 0, prevAliasTier = aliasKey ? dispatchedTierByAlias.get(aliasKey) || 0 : 0;
       const prevTier = Math.max(prevFpTier, prevAliasTier);
@@ -1711,7 +1736,7 @@
       touchDispatchedTierCov(fp, aliasKey, nextTier, nextCov);
       if (isManual || improved) lastPostedSnapshotHashByFp.delete(fp);
       const jsRetries = Math.max(retryIdx, incompleteRetryCountByFp.get(fp) || 0);
-      const st = postAutoCaptureMessage(handler, fp, payload, { js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier, js_capture_ms: captureExecMs });
+      const st = postAutoCaptureMessage(handler, fp, payload, { js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier, js_capture_ms: captureExecMs }, cov);
       if (st === "error") {
         route.dispatchedFp = "";
         restoreMapEntry(dispatchedTierByFp, fp, prevFpTier > 0 ? prevFpTier : undefined);
@@ -6318,7 +6343,7 @@
     };
   }
 
-  function capture() {
+  function captureWithMetrics() {
     const captureStartMs = safePerfNow();
     const sourceUrl = safeHref();
     const pageTitle = tryRun(() => cleanText(doc()?.title || ""), "", "capture_page_title");
@@ -6368,7 +6393,11 @@
       completeness_tier: tier,
       js_capture_ms: roundMs(safePerfNow() - captureStartMs),
     });
-    return payload;
+    return { payload, cov, tier };
+  }
+
+  function capture() {
+    return captureWithMetrics().payload;
   }
 
   if (isKoolearnOrigin) {

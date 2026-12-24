@@ -878,7 +878,13 @@ Object.assign(globalThis, {
   getSelection: () => currentSelection,
   getComputedStyle: fakeGetComputedStyle,
   performance: {
-    now: () => (typeof config.perfNow === "number" ? config.perfNow : nowMs - startMs),
+    now: () => (
+      typeof config.perfNow === "number"
+        ? config.perfNow
+        : config.useRealPerfNow
+          ? hrMsSince(loadStartNs)
+          : nowMs - startMs
+    ),
     getEntriesByType: (t) => (t === "resource" ? resourceEntries : []),
   },
   addEventListener: (type, fn, opts) => addListener(windowListeners, type, fn, opts),
@@ -888,8 +894,83 @@ Object.assign(globalThis, {
 documentObj.getSelection = () => currentSelection;
 if (config.nextData !== undefined) globalThis.__NEXT_DATA__ = config.nextData;
 
+const captureMetricCounts = { computeLoadedQuestionCoverage: 0, computeCompletenessTier: 0 };
+const jsonStringifyStats = {
+  totalCalls: 0,
+  networkCacheSerializations: 0,
+  pinnedCacheSerializations: 0,
+  domSerializations: 0,
+  fullPayloadSerializations: 0,
+};
+globalThis.__ieltsHarnessMetricCounts = captureMetricCounts;
+
+const origJsonStringify = JSON.stringify;
+if (config.instrumentJsonStringify || config.throwOnPayloadStringify) {
+  let inStringify = false;
+  JSON.stringify = function instrumentedStringify(value, replacer, space) {
+    if (!inStringify) {
+      inStringify = true;
+      try {
+        if (
+          config.throwOnPayloadStringify &&
+          value &&
+          typeof value === "object" &&
+          (Object.prototype.hasOwnProperty.call(value, "network_cache") ||
+            Object.prototype.hasOwnProperty.call(value, "text_excerpt"))
+        ) {
+          throw new TypeError("Simulated JSON.stringify failure");
+        }
+        if (config.instrumentJsonStringify) {
+          jsonStringifyStats.totalCalls += 1;
+          if (value && typeof value === "object") {
+            if (Array.isArray(value)) {
+              if (
+                value.length > 0 &&
+                value.every((e) => e && typeof e === "object" && typeof e.url === "string" && typeof e.method === "string")
+              ) {
+                if (value.some((e) => String(e.url || "").includes("pinned=1") || e.method === "SSR")) {
+                  jsonStringifyStats.pinnedCacheSerializations += 1;
+                } else {
+                  jsonStringifyStats.networkCacheSerializations += 1;
+                }
+              }
+            } else {
+              if (Object.prototype.hasOwnProperty.call(value, "network_cache") && Array.isArray(value.network_cache)) {
+                jsonStringifyStats.fullPayloadSerializations += 1;
+                if (value.network_cache.length > 0) jsonStringifyStats.networkCacheSerializations += 1;
+              }
+              if (Object.prototype.hasOwnProperty.call(value, "pinned_cache") && Array.isArray(value.pinned_cache)) {
+                if (value.pinned_cache.length > 0) jsonStringifyStats.pinnedCacheSerializations += 1;
+              }
+              if (Object.prototype.hasOwnProperty.call(value, "text_excerpt")) {
+                jsonStringifyStats.domSerializations += 1;
+              } else if (value.dom && typeof value.dom === "object" && Object.prototype.hasOwnProperty.call(value.dom, "text_excerpt")) {
+                jsonStringifyStats.domSerializations += 1;
+              }
+            }
+          }
+        }
+        return origJsonStringify.call(JSON, value, replacer, space);
+      } finally {
+        inStringify = false;
+      }
+    }
+    return origJsonStringify.call(JSON, value, replacer, space);
+  };
+}
+
 const loadStartNs = process.hrtime.bigint();
-const bridgeSource = fs.readFileSync(bridgePath, "utf8");
+let bridgeSource = fs.readFileSync(bridgePath, "utf8");
+if (config.instrumentCaptureMetrics) {
+  const covPat = "function computeLoadedQuestionCoverage(payload) {";
+  const tierPat = "function computeCompletenessTier(payload) {";
+  if (!bridgeSource.includes(covPat) || !bridgeSource.includes(tierPat)) {
+    throw new Error("Failed to locate computeLoadedQuestionCoverage or computeCompletenessTier for instrumentation");
+  }
+  bridgeSource = bridgeSource
+    .replace(covPat, `${covPat} globalThis.__ieltsHarnessMetricCounts.computeLoadedQuestionCoverage += 1;`)
+    .replace(tierPat, `${tierPat} globalThis.__ieltsHarnessMetricCounts.computeCompletenessTier += 1;`);
+}
 vm.runInThisContext(bridgeSource, { filename: bridgePath });
 const bridgeInitWallMs = hrMsSince(loadStartNs);
 const statsAfterLoad = { ...transportStats };
@@ -1266,6 +1347,8 @@ async function runTimeline() {
         transportStats: { ...transportStats },
         domObserverStats: window.__ieltsWorkbenchDomObserver ? window.__ieltsWorkbenchDomObserver.getStats() : null,
         cacheStats: bridge && typeof bridge.getCacheStats === "function" ? bridge.getCacheStats() : null,
+        ...(config.instrumentCaptureMetrics ? { captureMetricCounts: { ...captureMetricCounts } } : {}),
+        ...(config.instrumentJsonStringify ? { jsonStringifyStats: { ...jsonStringifyStats } } : {}),
         ...(config.enableLoginHandler ? {
           detect: bridge.detectLoginState(),
           lastMessage: loginMessages.length ? loginMessages[loginMessages.length - 1].message : null,
@@ -1321,6 +1404,8 @@ async function runTimeline() {
       uncaughtErrors,
       finalDiagnostics,
       finalUrl: locationObj.href,
+      ...(config.instrumentCaptureMetrics ? { captureMetricCounts: { ...captureMetricCounts } } : {}),
+      ...(config.instrumentJsonStringify ? { jsonStringifyStats: { ...jsonStringifyStats } } : {}),
       hasSyncRouteFromHost: Boolean(bridge && typeof bridge.syncRouteFromHost === "function"),
       cachedUrls: bridge && typeof bridge.getCachedResponses === "function" ? bridge.getCachedResponses().map((e) => e.url) : [],
       pinnedUrls: bridge && typeof bridge.getPinnedResponses === "function" ? bridge.getPinnedResponses().map((e) => e.url) : [],
