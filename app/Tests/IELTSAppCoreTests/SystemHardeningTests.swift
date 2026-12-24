@@ -562,6 +562,115 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertFalse(auth.gateInCooldownAfterSuccess, "Recovered auth refresh must not trip proactive cooldown")
     }
 
+    private func makeSilentWAVData(durationSeconds: Double, sampleRate: UInt32 = 8000) -> Data {
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let bytesPerSample = UInt32(bitsPerSample / 8)
+        let numSamples = UInt32((Double(sampleRate) * durationSeconds).rounded())
+        let dataSize = numSamples * UInt32(numChannels) * bytesPerSample
+        let byteRate = sampleRate * UInt32(numChannels) * bytesPerSample
+        let blockAlign = numChannels * UInt16(bytesPerSample)
+        var data = Data(capacity: 44 + Int(dataSize))
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: Array("RIFF".utf8))
+        appendLE(UInt32(36) + dataSize)
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8))
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(numChannels)
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: Array("data".utf8))
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }
+
+    func testKoolearnMediaDownloaderParallelSpeakingDurationProbingAndEquivalence() async throws {
+        let benchStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("speaking_probe_bench.db").path)
+        let bench = await KoolearnMediaDownloader.verifyParallelSpeakingDurationProbing(attachmentStore: benchStore)
+        XCTAssertEqual(bench.uniqueProbeCalls, 12, "Duration probing must deduplicate by local relative path and skip pre-populated durations")
+        XCTAssertEqual(bench.maxPerPathProbeCalls, 1, "Each unique local audio path must be probed at most once")
+        XCTAssertGreaterThanOrEqual(bench.peakConcurrency, 2, "Speaking duration probing must run concurrently and fail if reverted to sequential execution")
+        XCTAssertLessThanOrEqual(bench.peakConcurrency, bench.concurrencyCap, "Speaking duration probing must stay bounded by its concurrency cap")
+        XCTAssertLessThan(
+            bench.elapsedMs,
+            bench.sequentialFloorMs * 0.75,
+            "Parallel duration probing elapsed (\(bench.elapsedMs) ms) must beat sequential floor (\(bench.sequentialFloorMs) ms)"
+        )
+        XCTAssertTrue(bench.allDurationsMatched, "Probed durations must be applied back to every matching prompt and user slot")
+        XCTAssertTrue(bench.preservedExistingDurations, "Pre-existing speaking audio durations must remain unchanged")
+
+        let realStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("speaking_probe_real.db").path)
+        let rel05 = try realStore.saveAttachment(data: makeSilentWAVData(durationSeconds: 0.5), kind: .audio, preferredExtension: "wav")
+        let rel10 = try realStore.saveAttachment(data: makeSilentWAVData(durationSeconds: 1.0), kind: .audio, preferredExtension: "wav")
+        let remote15URL = "https://chuguo-cos.koocdn.com/ielts/speaking_real_15.wav"
+        let rel15 = try realStore.saveAndRecordCachedMedia(
+            data: makeSilentWAVData(durationSeconds: 1.5),
+            kind: .audio,
+            preferredExtension: "wav",
+            remoteURL: remote15URL
+        )
+
+        let draft = CapturedSpeakingDraft(
+            topicTitle: "Speaking Real WAV Probe",
+            partScope: "Part 1-3",
+            questions: [
+                CapturedSpeakingQuestionDraft(part: 1, turnOrder: 1, questionAudioLocalPath: rel05, userAudioLocalPath: rel10),
+                CapturedSpeakingQuestionDraft(part: 2, turnOrder: 2, questionAudioLocalPath: rel05, userAudioUrl: remote15URL),
+                CapturedSpeakingQuestionDraft(
+                    part: 3, turnOrder: 3,
+                    questionAudioLocalPath: rel10, questionAudioDurationSec: 9.99,
+                    userAudioLocalPath: rel15
+                ),
+            ],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speaking/result/?id=9910"
+        )
+
+        let outcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(for: .speaking(draft), attachmentStore: realStore)
+        XCTAssertEqual(outcome.cacheHitCount, 1)
+        XCTAssertEqual(outcome.downloadedCount, 0)
+        XCTAssertEqual(outcome.failedCount, 0)
+        guard case .speaking(let updated) = outcome.draft else {
+            XCTFail("Expected speaking draft from cacheMediaIfNeeded")
+            return
+        }
+        XCTAssertEqual(updated.questions.count, 3)
+        XCTAssertEqual(updated.questions[0].questionAudioLocalPath, rel05)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[0].questionAudioDurationSec), 0.5, accuracy: 0.05)
+        XCTAssertEqual(updated.questions[0].userAudioLocalPath, rel10)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[0].userAudioDurationSec), 1.0, accuracy: 0.05)
+
+        XCTAssertEqual(updated.questions[1].questionAudioLocalPath, rel05)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[1].questionAudioDurationSec), 0.5, accuracy: 0.05)
+        XCTAssertEqual(updated.questions[1].userAudioLocalPath, rel15)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[1].userAudioDurationSec), 1.5, accuracy: 0.05)
+
+        XCTAssertEqual(updated.questions[2].questionAudioLocalPath, rel10)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[2].questionAudioDurationSec), 9.99, accuracy: 0.001)
+        XCTAssertEqual(updated.questions[2].userAudioLocalPath, rel15)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[2].userAudioDurationSec), 1.5, accuracy: 0.05)
+    }
+
+    func testKoolearnMediaDownloaderPrefetchPoolSingleLookupAndStopConditions() async {
+        let res = await KoolearnMediaDownloader.verifyPrefetchPoolSingleCacheLookupAndStopConditions()
+        XCTAssertEqual(res.maxCacheLookupPerUniqueURL, 1, "prefetchMedia must perform at most one cachedRelativePath lookup per unique URL")
+        XCTAssertEqual(res.dispatchedUncachedCount, 6, "prefetchMedia must dispatch only unique uncached URLs")
+        XCTAssertEqual(res.poolPeakConcurrency, 2, "prefetchMedia must use the bounded worker pool with maxConcurrency = 2")
+        XCTAssertTrue(res.stoppedOnProactivePaused, "prefetchMedia must immediately stop and cancel remaining jobs on proactivePaused cooldown")
+        XCTAssertTrue(res.stoppedOnBudgetExhausted, "prefetchMedia must immediately stop and cancel remaining jobs on proactiveBudgetExhausted")
+        XCTAssertTrue(res.stoppedOnHTTP401, "prefetchMedia must immediately stop and cancel remaining jobs on HTTP 401")
+        XCTAssertTrue(res.stoppedOnHTTP429, "prefetchMedia must immediately stop and cancel remaining jobs on HTTP 429")
+        XCTAssertTrue(res.stoppedOnCancellation, "prefetchMedia must immediately stop and cancel remaining jobs on CancellationError")
+        XCTAssertTrue(res.continuedOnNonFatalError, "prefetchMedia must continue remaining jobs after non-fatal errors")
+    }
+
     func testObsSanitizerPreservesDomainKeysAndRedactsSecretsOnly() {
         let meta: [String: String] = [
             "drill_session_id": "ds-101",
