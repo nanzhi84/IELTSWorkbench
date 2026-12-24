@@ -526,4 +526,296 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
         XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
     }
+
+    func testAttachmentStoreConcurrentCachedRelativePathReadsAreRaceFree() throws {
+        let dbURL = tempDir.appendingPathComponent("concurrent_reads_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let now = Date()
+
+        var expected: [(url: String, relPath: String)] = []
+        for idx in 0..<32 {
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/concurrent_read_\(idx).mp3"
+            let relPath = try store.saveAndRecordCachedMedia(
+                data: Data("concurrent-media-payload-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3",
+                remoteURL: remoteURL
+            )
+            try store.recordCachedMedia(remoteURL: remoteURL, relativePath: relPath, now: now)
+            expected.append((url: remoteURL, relPath: relPath))
+        }
+
+        // Exercise both cold-cache (after purge) and warm-cache concurrent readers under the reader-writer lock.
+        let errorLock = NSLock()
+        var mismatches: [String] = []
+        for round in 0..<2 {
+            if round == 0 {
+                AttachmentStore.purgeAllMemoryCaches()
+            }
+            DispatchQueue.concurrentPerform(iterations: 8) { worker in
+                for step in 0..<64 {
+                    let item = expected[(worker * 7 + step) % expected.count]
+                    let actual = store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600)
+                    if actual != item.relPath {
+                        errorLock.withLock {
+                            mismatches.append("round=\(round) worker=\(worker) expected=\(item.relPath) got=\(String(describing: actual))")
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(mismatches.isEmpty, "Concurrent cachedRelativePath reads had mismatches: \(mismatches.prefix(5))")
+
+        // Verify concurrent readers encountering a corrupt media_url_index.json fail closed without dictionary races.
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        try Data("{corrupt-json".utf8).write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        var corruptHits = 0
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            let item = expected[worker % expected.count]
+            if store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600) != nil {
+                errorLock.withLock { corruptHits += 1 }
+            }
+        }
+        XCTAssertEqual(corruptHits, 0, "Corrupt media_url_index.json must return nil across all concurrent readers")
+
+        let filesInAttachDir = try FileManager.default.contentsOfDirectory(
+            at: store.attachmentsDirectoryURL,
+            includingPropertiesForKeys: nil
+        )
+        let backups = filesInAttachDir.filter { $0.lastPathComponent.hasPrefix("media_url_index.json.corrupt.") }
+        XCTAssertFalse(backups.isEmpty, "Corrupt index read must create at least one .corrupt backup file")
+    }
+
+    func testAttachmentStoreBatchedOrphanPrunePreservesProtectionAgeCorruptFailClosedAndCancellation() throws {
+        let dbURL = tempDir.appendingPathComponent("batched_prune_test.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let now = Date()
+        let oldTime = now.addingTimeInterval(-(AttachmentStore.defaultStalePrefetchTTL + 3600))
+        let recentTime = now.addingTimeInterval(-10)
+
+        let explicitRel = try store.saveAttachment(
+            data: Data("explicit-referenced-audio".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        let remoteRefURL = "https://chuguo-cos.koocdn.com/ielts/adr0005_protected.mp3"
+        let remoteRefRel = try store.saveAttachment(
+            data: Data("adr0005-remote-protected-audio".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        try store.recordCachedMedia(remoteURL: remoteRefURL, relativePath: remoteRefRel, now: oldTime)
+
+        let freshPrefetchURL = "https://chuguo-cos.koocdn.com/ielts/fresh_within_ttl.mp3"
+        let freshPrefetchRel = try store.saveAttachment(
+            data: Data("fresh-prefetch-within-ttl".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        try store.recordCachedMedia(remoteURL: freshPrefetchURL, relativePath: freshPrefetchRel, now: now)
+
+        let recentOrphanRel = try store.saveAttachment(
+            data: Data("recent-orphan-under-min-age".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+
+        // Create 75 old orphan files so deletion spans multiple 64-file batches (64 + 11).
+        var oldOrphans: [String] = []
+        for idx in 0..<75 {
+            let rel = try store.saveAttachment(
+                data: Data("batched-old-orphan-\(idx)".utf8),
+                kind: idx.isMultiple(of: 2) ? .audio : .image,
+                preferredExtension: idx.isMultiple(of: 2) ? "mp3" : "png"
+            )
+            oldOrphans.append(rel)
+        }
+
+        let fm = FileManager.default
+        for rel in [explicitRel, remoteRefRel] + oldOrphans {
+            if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+        }
+        if let recentURL = store.resolveAbsoluteURL(forRelativePath: recentOrphanRel) {
+            try fm.setAttributes([.modificationDate: recentTime], ofItemAtPath: recentURL.path)
+        }
+
+        let pruned = store.pruneOrphanAttachments(
+            referencedPaths: [explicitRel],
+            referencedRemoteURLs: [remoteRefURL],
+            minimumAgeSeconds: 60,
+            stalePrefetchTTL: AttachmentStore.defaultStalePrefetchTTL,
+            now: now
+        )
+        XCTAssertEqual(pruned, 75, "All 75 old unreferenced orphans across multiple batches must be deleted")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: explicitRel), "Explicitly referenced file must survive")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: remoteRefRel), "ADR-0005 remote-referenced file must survive")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: freshPrefetchRel), "Fresh prefetch within TTL must survive")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: recentOrphanRel), "Recent file younger than minimumAgeSeconds must survive")
+        for orphan in oldOrphans {
+            XCTAssertNil(store.existingFileURL(forRelativePath: orphan), "Old orphan \(orphan) must be pruned")
+        }
+
+        // Fail-closed behavior on corrupt media_url_index.json.
+        var corruptOrphans: [String] = []
+        for idx in 0..<5 {
+            let rel = try store.saveAttachment(
+                data: Data("corrupt-fail-closed-orphan-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+            corruptOrphans.append(rel)
+        }
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        try Data("{not-valid-json".utf8).write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        let prunedWhenCorrupt = store.pruneOrphanAttachments(
+            referencedPaths: [],
+            minimumAgeSeconds: 60,
+            now: now
+        )
+        XCTAssertEqual(prunedWhenCorrupt, 0, "Corrupt media_url_index.json must fail closed and delete zero files")
+        for rel in corruptOrphans {
+            XCTAssertNotNil(store.existingFileURL(forRelativePath: rel), "Orphan must survive when media index is corrupted")
+        }
+
+        // Mid-chunk cancellation via shouldContinue().
+        let cancelDB = tempDir.appendingPathComponent("batched_cancel_test.db")
+        let cancelStore = AttachmentStore(databasePath: cancelDB.path)
+        var cancelOrphans: [String] = []
+        for idx in 0..<20 {
+            let rel = try cancelStore.saveAttachment(
+                data: Data("cancel-mid-chunk-orphan-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            if let url = cancelStore.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+            cancelOrphans.append(rel)
+        }
+
+        var checkCalls = 0
+        // Calls 1..4 cover entry guard, 2 kind scans, and chunk start; calls 5..7 allow 3 unlinks; call 8 cancels mid-chunk.
+        let prunedBeforeCancel = cancelStore.pruneOrphanAttachments(
+            referencedPaths: [],
+            minimumAgeSeconds: 60,
+            now: now,
+            shouldContinue: {
+                checkCalls += 1
+                return checkCalls <= 7
+            }
+        )
+        XCTAssertGreaterThan(prunedBeforeCancel, 0, "Expected at least one orphan pruned before cancellation")
+        XCTAssertLessThan(prunedBeforeCancel, cancelOrphans.count, "shouldContinue() must cancel pruning mid-chunk")
+        let survivingCount = cancelOrphans.filter { cancelStore.existingFileURL(forRelativePath: $0) != nil }.count
+        XCTAssertEqual(survivingCount, cancelOrphans.count - prunedBeforeCancel)
+    }
+
+    func testAttachmentStoreBatchedPruneAndConcurrentReadBenchmark() throws {
+        let indexedCount = 500
+        let orphanCount = 200
+        let chunkSize = 64
+
+        let dbURL = tempDir.appendingPathComponent("bench_attachments.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let now = Date()
+        let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
+        let oldTime = now.addingTimeInterval(-3600)
+        let fm = FileManager.default
+
+        var indexedEntries: [(url: String, relPath: String)] = []
+        indexedEntries.reserveCapacity(indexedCount)
+        var indexPayload: [String: [String: Any]] = [:]
+        indexPayload.reserveCapacity(indexedCount)
+
+        for idx in 0..<indexedCount {
+            let rel = try store.saveAttachment(
+                data: Data("bench-indexed-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/bench_indexed_\(idx).mp3"
+            let key = try XCTUnwrap(AttachmentStore.canonicalRemoteURLKey(remoteURL))
+            indexPayload[key] = ["path": rel, "last_accessed_at": nowEpoch]
+            indexedEntries.append((url: remoteURL, relPath: rel))
+        }
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        let indexData = try JSONSerialization.data(withJSONObject: indexPayload, options: [.sortedKeys])
+        try indexData.write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        var orphanPaths: [String] = []
+        orphanPaths.reserveCapacity(orphanCount)
+        for idx in 0..<orphanCount {
+            let rel = try store.saveAttachment(
+                data: Data("bench-orphan-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+            }
+            orphanPaths.append(rel)
+        }
+
+        // Before baseline: per-orphan full index verification (1 initial scan + O per-orphan scans = O(O * M)).
+        let baselineStart = ProcessInfo.processInfo.systemUptime
+        var baselineScanCount = 0
+        for _ in 0..<(1 + orphanCount) {
+            let protected = store.protectedRelativePaths()
+            XCTAssertEqual(protected.count, indexedCount)
+            baselineScanCount += 1
+        }
+        let baselineSeconds = ProcessInfo.processInfo.systemUptime - baselineStart
+
+        // After batched prune: 1 initial scan + ceil(O / 64) chunk scans = O(O + M).
+        let batchedStart = ProcessInfo.processInfo.systemUptime
+        let pruned = store.pruneOrphanAttachments(
+            referencedPaths: [],
+            minimumAgeSeconds: 60,
+            now: now
+        )
+        let batchedSeconds = ProcessInfo.processInfo.systemUptime - batchedStart
+        let batchedScanCount = 1 + ((orphanCount + chunkSize - 1) / chunkSize)
+
+        XCTAssertEqual(pruned, orphanCount, "All \(orphanCount) orphans must be deleted")
+        XCTAssertEqual(store.protectedRelativePaths().count, indexedCount, "All \(indexedCount) indexed entries must remain intact")
+        XCTAssertLessThan(batchedScanCount, baselineScanCount, "Batched scan count (\(batchedScanCount)) must be far lower than per-orphan baseline (\(baselineScanCount))")
+        XCTAssertLessThan(batchedSeconds, baselineSeconds, "Batched prune (\(batchedSeconds)s) must outperform O(O * M) per-orphan index scanning (\(baselineSeconds)s)")
+
+        // Measure concurrent cachedRelativePath reads across 8 threads under the reader-writer lock.
+        let readLock = NSLock()
+        var readHits = 0
+        let readStart = ProcessInfo.processInfo.systemUptime
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            var localHits = 0
+            for idx in stride(from: worker, to: indexedEntries.count, by: 8) {
+                let item = indexedEntries[idx]
+                if store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600) == item.relPath {
+                    localHits += 1
+                }
+            }
+            readLock.withLock { readHits += localHits }
+        }
+        let concurrentReadSeconds = ProcessInfo.processInfo.systemUptime - readStart
+        XCTAssertEqual(readHits, indexedCount, "All \(indexedCount) concurrent cachedRelativePath lookups must hit")
+
+        print(
+            String(
+                format: "[AttachmentStoreBench] M=%d O=%d baselineScans=%d (%.1fms) batchedScans=%d (%.1fms) concurrentReads=%d (%.1fms)",
+                indexedCount, orphanCount,
+                baselineScanCount, baselineSeconds * 1000.0,
+                batchedScanCount, batchedSeconds * 1000.0,
+                indexedCount, concurrentReadSeconds * 1000.0
+            )
+        )
+    }
 }
