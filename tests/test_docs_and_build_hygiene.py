@@ -34,6 +34,7 @@ BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 
 BUILD_AND_VERIFY_DOC = REPO_ROOT / "docs" / "runbooks" / "build-and-verify.md"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
+ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-dual-layer-passive-js-capture-snapshot-fallback.md"
 ADR_0003_DOC = REPO_ROOT / "docs" / "adr" / "0003-black-box-core-cli-verification.md"
 REF_INDEX_DOC = REPO_ROOT / "docs" / "reference" / "INDEX.md"
 SCHEMA_V13_DOC = REPO_ROOT / "docs" / "reference" / "schema-v13-canonical-identity-supplement.md"
@@ -136,6 +137,11 @@ class TestSchemaAndDocsAlignment:
         assert ".testTarget" in adr3_text
         assert "app/Tests/" in adr3_text
         assert "swift test --package-path app" in adr3_text
+
+        # User explicitly rejected revising ADR-0002; ensure it remains untouched
+        assert ADR_0002_DOC.is_file()
+        adr2_text = ADR_0002_DOC.read_text(encoding="utf-8")
+        assert "Amendment" not in adr2_text and "演进修订" not in adr2_text
 
 
 class TestBuildAndCodesignHygiene:
