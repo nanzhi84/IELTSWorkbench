@@ -1318,4 +1318,26 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: backupsDir.appendingPathComponent(name).path))
         }
     }
+
+    func testDatabaseManagerCloseRejectsSubsequentReadsAndWritesIdempotently() throws {
+        let dbURL = tempDir.appendingPathComponent("closed_guard_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        _ = try db.fetchSettings()
+
+        db.close()
+        db.close() // idempotent
+
+        XCTAssertThrowsError(try db.fetchSettings()) { error in
+            guard case DatabaseError.openFailed(_, let message, _) = error else {
+                return XCTFail("Expected DatabaseError.openFailed after close(), got \(error)")
+            }
+            XCTAssertTrue(message.contains("closed"), "Expected closed-handle message, got: \(message)")
+        }
+        XCTAssertThrowsError(try db.updateSetting(key: "closed_guard_probe", value: "1")) { error in
+            guard case DatabaseError.openFailed(_, let message, _) = error else {
+                return XCTFail("Expected DatabaseError.openFailed on write after close(), got \(error)")
+            }
+            XCTAssertTrue(message.contains("closed"), "Expected closed-handle message, got: \(message)")
+        }
+    }
 }

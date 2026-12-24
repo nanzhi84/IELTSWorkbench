@@ -812,6 +812,9 @@ public final class DatabaseManager: @unchecked Sendable {
     internal let readSemaphore = DispatchSemaphore(value: DatabaseManager.readPoolCapacity)
     internal let readPoolLock = OSAllocatedUnfairLock<Void>()
     internal var idleReadConnections: [SQLiteConnection] = []
+    internal var isReadPoolClosed: Bool = false
+    private let closedStateLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    internal var isDatabaseClosed: Bool { closedStateLock.withLock { $0 } }
 
     internal struct ExternalFileStamp: Equatable {
         let walIno: ino_t
@@ -1099,7 +1102,9 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func closeUnlocked() {
+        closedStateLock.withLock { $0 = true }
         readPoolLock.withLock {
+            isReadPoolClosed = true
             for conn in idleReadConnections { conn.close() }
             idleReadConnections.removeAll(keepingCapacity: false)
         }

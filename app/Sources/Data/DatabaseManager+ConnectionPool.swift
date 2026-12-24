@@ -57,6 +57,9 @@ extension DatabaseManager {
     }
 
     internal func openReadOnlyConnection(pragmasSQL: String) throws -> SQLiteConnection {
+        guard !isDatabaseClosed else {
+            throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+        }
         let baseFlags = SQLITE_OPEN_READONLY | (isReadOnly ? SQLITE_OPEN_FULLMUTEX : SQLITE_OPEN_NOMUTEX)
         func openAndInit(flags: Int32, pathOverride: String? = nil) throws -> SQLiteConnection {
             let handle = try openSQLiteHandle(flags: flags, pathOverride: pathOverride)
@@ -65,6 +68,10 @@ extension DatabaseManager {
                 try executeRaw(pragmasSQL, on: conn)
                 if isReadOnly {
                     _ = try conn.queryInt64("SELECT 1 FROM sqlite_master LIMIT 1;", cacheable: false)
+                }
+                if isDatabaseClosed {
+                    conn.close()
+                    throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
                 }
                 return conn
             } catch {
@@ -112,8 +119,16 @@ extension DatabaseManager {
     internal typealias ReadPoolSlot = UnsafeSendableBox<SQLiteConnection?>
 
     private func tryAcquireReadSlot() -> ReadPoolSlot? {
-        guard !isInMemoryDatabase, readSemaphore.wait(timeout: .now()) == .success else { return nil }
-        return ReadPoolSlot(readPoolLock.withLock { idleReadConnections.popLast() })
+        guard !isDatabaseClosed, !isInMemoryDatabase, readSemaphore.wait(timeout: .now()) == .success else { return nil }
+        let popped: (closed: Bool, conn: SQLiteConnection?) = readPoolLock.withLock {
+            if isReadPoolClosed { return (true, nil) }
+            return (false, idleReadConnections.popLast())
+        }
+        if popped.closed {
+            readSemaphore.signal()
+            return nil
+        }
+        return ReadPoolSlot(popped.conn)
     }
 
     internal func acquireExtraReadSlots(maxExtra: Int) -> [ReadPoolSlot] {
@@ -161,7 +176,17 @@ extension DatabaseManager {
             } else if conn.isClosed {
                 shouldDiscard = true
             }
-            if shouldDiscard { conn.close() } else { readPoolLock.withLock { idleReadConnections.append(conn) } }
+            let returnedToPool: Bool
+            if shouldDiscard {
+                returnedToPool = false
+            } else {
+                returnedToPool = readPoolLock.withLock {
+                    if isReadPoolClosed { return false }
+                    idleReadConnections.append(conn)
+                    return true
+                }
+            }
+            if !returnedToPool { conn.close() }
         }
         do {
             return try body(conn)
@@ -230,6 +255,9 @@ extension DatabaseManager {
 
     @inline(__always)
     internal func performRead<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
+        guard !isDatabaseClosed else {
+            throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+        }
         if isInMemoryDatabase {
             return try writeQueue.sync {
                 guard let conn = writeConn else {
@@ -239,7 +267,15 @@ extension DatabaseManager {
             }
         }
         readSemaphore.wait()
-        return try runOnReadSlot(ReadPoolSlot(readPoolLock.withLock { idleReadConnections.popLast() }), body)
+        let popped: (closed: Bool, conn: SQLiteConnection?) = readPoolLock.withLock {
+            if isReadPoolClosed { return (true, nil) }
+            return (false, idleReadConnections.popLast())
+        }
+        if popped.closed {
+            readSemaphore.signal()
+            throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.")
+        }
+        return try runOnReadSlot(ReadPoolSlot(popped.conn), body)
     }
 
     internal func performReadTx<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
@@ -391,6 +427,7 @@ extension DatabaseManager {
     // MARK: - Decoupled Version Probe (guarded by versionProbeLock, NEVER cacheLock)
 
     internal func ensureVersionProbeLocked() -> SQLiteConnection? {
+        if isDatabaseClosed { return nil }
         if let existing = versionCheckConn { return existing }
         guard !isInMemoryDatabase else { return nil }
         do {
