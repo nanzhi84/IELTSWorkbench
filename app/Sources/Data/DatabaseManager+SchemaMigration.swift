@@ -17,7 +17,21 @@ extension DatabaseManager {
             self.writeConn = conn
             do {
                 try executeRaw(Self.writeSessionPragmasSQL, on: conn)
-                let probe = isInMemoryDatabase ? nil : (try? queryColdOpenProbeUnlocked(on: conn))
+                let probe: ColdOpenProbe?
+                if isInMemoryDatabase {
+                    probe = nil
+                } else {
+                    do {
+                        probe = try queryColdOpenProbeUnlocked(on: conn)
+                    } catch {
+                        probe = nil
+                        recordNonFatalDatabaseError(
+                            code: "cold_open_probe_failed",
+                            context: "Cold-open SQLite probe failed; falling back to direct schema checks",
+                            error: error
+                        )
+                    }
+                }
                 if let probe {
                     if probe.userVersion > Self.currentUserVersion {
                         throw DatabaseError.unsupportedFutureSchema(found: probe.userVersion, supported: Self.currentUserVersion)
@@ -32,16 +46,40 @@ extension DatabaseManager {
                     }
                 }
                 if !isInMemoryDatabase && (probe == nil || probe?.userVersion == 0) {
-                    let pageCount = (try? conn.queryInt64("PRAGMA page_count;", cacheable: false)) ?? 0
-                    if pageCount == 0 {
-                        try? executeRaw(Self.autoVacuumIncrementalPragmaSQL, on: conn)
+                    do {
+                        let pageCount = try conn.queryInt64("PRAGMA page_count;", cacheable: false) ?? 0
+                        if pageCount == 0 {
+                            do {
+                                try executeRaw(Self.autoVacuumIncrementalPragmaSQL, on: conn)
+                            } catch {
+                                recordNonFatalDatabaseError(
+                                    code: "auto_vacuum_pragma_failed",
+                                    context: "Failed setting PRAGMA auto_vacuum = INCREMENTAL",
+                                    error: error
+                                )
+                            }
+                        }
+                    } catch {
+                        recordNonFatalDatabaseError(
+                            code: "page_count_probe_failed",
+                            context: "Failed querying PRAGMA page_count during open",
+                            error: error
+                        )
                     }
                 }
                 if probe?.isWAL != true { try executeRaw(Self.journalModeWALPragmaSQL, on: conn) }
                 try ensureSchemaUnlocked(on: conn, knownUserVersion: probe?.userVersion, knownSchemaReady: probe?.schemaReady)
-                if let writerDV = try? conn.queryDataVersion() {
-                    self.lastWriteConnDataVersion = writerDV
-                    self.hasWriteConnDataVersion = true
+                do {
+                    if let writerDV = try conn.queryDataVersion() {
+                        self.lastWriteConnDataVersion = writerDV
+                        self.hasWriteConnDataVersion = true
+                    }
+                } catch {
+                    recordNonFatalDatabaseError(
+                        code: "data_version_probe_failed",
+                        context: "Failed querying initial writer PRAGMA data_version",
+                        error: error
+                    )
                 }
             } catch {
                 conn.close()
@@ -90,10 +128,24 @@ extension DatabaseManager {
         }
     }
 
+    public func verifySchemaProbeErrorPropagation() throws {
+        let closedConn = try openReadOnlyConnection(pragmasSQL: Self.readSessionPragmasSQL)
+        closedConn.close()
+        try ensureSchemaUnlocked(on: closedConn)
+    }
+
     internal func ensureSchemaUnlocked(
         on conn: SQLiteConnection, knownUserVersion: Int64? = nil, knownSchemaReady: Bool? = nil
     ) throws {
-        let uv = knownUserVersion ?? (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+        let uv: Int64
+        if let knownUserVersion {
+            uv = knownUserVersion
+        } else {
+            guard let queriedUV = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
+                throw DatabaseError.invalidData("PRAGMA user_version returned no rows.")
+            }
+            uv = queriedUV
+        }
         if uv > Self.currentUserVersion {
             throw DatabaseError.unsupportedFutureSchema(found: uv, supported: Self.currentUserVersion)
         }
@@ -101,7 +153,12 @@ extension DatabaseManager {
             throw DatabaseError.unsupportedLegacySchema(found: uv, minimum: Self.minimumSupportedUserVersion)
         }
         if uv == Self.currentUserVersion {
-            let ready = knownSchemaReady ?? (((try? conn.queryInt64(Self.fastSchemaReadySQL, cacheable: false)) ?? 0) == 1)
+            let ready: Bool
+            if let knownSchemaReady {
+                ready = knownSchemaReady
+            } else {
+                ready = (try conn.queryInt64(Self.fastSchemaReadySQL, cacheable: false) ?? 0) == 1
+            }
             if ready { return }
         }
 
@@ -118,7 +175,9 @@ extension DatabaseManager {
         }
 
         try inTransaction(on: conn) {
-            let txUV = (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+            guard let txUV = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
+                throw DatabaseError.invalidData("PRAGMA user_version returned no rows inside migration transaction.")
+            }
             if txUV > Self.currentUserVersion {
                 throw DatabaseError.unsupportedFutureSchema(found: txUV, supported: Self.currentUserVersion)
             }
@@ -170,7 +229,7 @@ extension DatabaseManager {
                 addedAnyColumn = true
             }
         }
-        let hasUniqueIndexes = ((try? conn.queryInt64(
+        let hasUniqueIndexes = (try conn.queryInt64(
             """
             SELECT CASE WHEN COUNT(*) = 4 THEN 1 ELSE 0 END FROM sqlite_master
             WHERE type = 'index' AND name IN (
@@ -178,7 +237,7 @@ extension DatabaseManager {
                 'idx_speaking_active_canonical', 'idx_sturns_session_qkey_uniq'
             );
             """, cacheable: false
-        )) ?? 0) == 1
+        ) ?? 0) == 1
         guard uv < 1300 || addedAnyColumn || !hasUniqueIndexes else { return }
 
         // Normalize any legacy untrimmed source_test values so idx_clips_skill_source hits cleanly without TRIM()

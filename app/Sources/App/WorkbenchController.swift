@@ -604,10 +604,19 @@ public final class WorkbenchController: ObservableObject {
             var st = Darwin.stat()
             if stat(walPath, &st) == 0, st.st_size > 2_097_152 {
                 let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                if let r = try? db.checkpointWALPassive() {
+                do {
+                    let r = try db.checkpointWALPassive()
                     let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
                     recorder?.recordWALCheckpoint(result: r, durationMs: ms)
                     ObsLog.database.info("Resign-active WAL passive checkpoint completed: frames=\(r.checkpointed_frames)/\(r.log_frames), wal_bytes=\(r.wal_bytes_before)->\(r.wal_bytes_after)")
+                } catch {
+                    let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                    ObsLog.database.error("Resign-active WAL passive checkpoint failed: \(detail, privacy: .public)")
+                    recorder?.recordRecentError(
+                        source: "database",
+                        code: "wal_checkpoint_failed",
+                        message: "Resign-active WAL passive checkpoint failed: \(detail)"
+                    )
                 }
             }
         }

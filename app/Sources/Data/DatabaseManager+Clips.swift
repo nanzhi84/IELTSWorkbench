@@ -61,7 +61,21 @@ extension DatabaseManager {
         if studyClipDedupCache != nil && resetEpoch == studyClipDedupBuiltResetEpoch && fileStampUnchanged {
             return true
         }
-        let writerDV: Int64? = isInMemoryDatabase ? nil : (try? conn.queryDataVersion())
+        let writerDV: Int64?
+        if isInMemoryDatabase {
+            writerDV = nil
+        } else {
+            do {
+                writerDV = try conn.queryDataVersion()
+            } catch {
+                writerDV = nil
+                recordNonFatalDatabaseError(
+                    code: "clips_data_version_probe_failed",
+                    context: "Study clip dedup cache PRAGMA data_version probe failed",
+                    error: error
+                )
+            }
+        }
         if studyClipDedupCache != nil {
             if resetEpoch == studyClipDedupBuiltResetEpoch
                 && (isInMemoryDatabase || (writerDV != nil && writerDV == studyClipDedupBuiltWriterDV)) { return true }

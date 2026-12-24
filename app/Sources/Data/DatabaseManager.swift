@@ -322,7 +322,7 @@ public final class DatabaseManager: @unchecked Sendable {
         private var statementCache: [String: CachedStatement] = [:]
         private var useTick: UInt64 = 0
         private var controlStmts: [OpaquePointer?] = Array(repeating: nil, count: 5)
-        private var isClosed = false
+        private(set) var isClosed = false
 
         init(handle: OpaquePointer, isReadOnly: Bool, databasePath: String, owner: DatabaseManager? = nil) {
             self.handle = handle
@@ -844,6 +844,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var maxQueryMsValue: Double = 0
         var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
         var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
+        var databaseErrorCallback: (@Sendable (_ code: String, _ message: String) -> Void)?
     }
 
     private let runtimeMetricsLock = OSAllocatedUnfairLock<RuntimeMetricsState>(initialState: RuntimeMetricsState())
@@ -856,6 +857,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public var onBusyRetry: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)? {
         get { runtimeMetricsLock.withLock { $0.busyRetryCallback } }
         set { runtimeMetricsLock.withLock { $0.busyRetryCallback = newValue } }
+    }
+
+    public var onDatabaseError: (@Sendable (_ code: String, _ message: String) -> Void)? {
+        get { runtimeMetricsLock.withLock { $0.databaseErrorCallback } }
+        set { runtimeMetricsLock.withLock { $0.databaseErrorCallback = newValue } }
     }
 
     internal static let currentSchemaVersionString = "14.0"
@@ -895,6 +901,7 @@ public final class DatabaseManager: @unchecked Sendable {
         guard let recorder else {
             onSlowQuery = nil
             onBusyRetry = nil
+            onDatabaseError = nil
             return
         }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
@@ -903,6 +910,30 @@ public final class DatabaseManager: @unchecked Sendable {
         onBusyRetry = { [weak recorder] rc, attempt, context in
             recorder?.recordBusyRetrySample(rc: rc, attempt: attempt, operation: Self.abbreviatedSQL(context))
         }
+        onDatabaseError = { [weak recorder] code, message in
+            recorder?.recordRecentError(source: "database", code: code, message: message)
+        }
+    }
+
+    internal func notifyDatabaseErrorCallback(code: String, message: String) {
+        let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
+        let cb = runtimeMetricsLock.withLock { $0.databaseErrorCallback }
+        cb?(code, sanitized)
+    }
+
+    internal func recordNonFatalDatabaseError(code: String, message: String) {
+        let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
+        ObsLog.database.error("\(sanitized, privacy: .public)")
+        let cb = runtimeMetricsLock.withLock { $0.databaseErrorCallback }
+        cb?(code, sanitized)
+    }
+
+    internal func recordNonFatalDatabaseError(code: String, context: String, error: Error) {
+        let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+        let message = ObsSanitizer.sanitizeText("\(context): \(detail)", maxLength: 256)
+        ObsLog.database.error("\(context, privacy: .public): \(detail, privacy: .public)")
+        let cb = runtimeMetricsLock.withLock { $0.databaseErrorCallback }
+        cb?(code, message)
     }
 
     internal func recordBusyRetry(rc: Int32, attempt: Int, context: String) {
@@ -1061,7 +1092,13 @@ public final class DatabaseManager: @unchecked Sendable {
         self.isReadyForQueryTelemetry = true
     }
 
-    deinit {
+    public func close() {
+        writeQueue.sync {
+            closeUnlocked()
+        }
+    }
+
+    private func closeUnlocked() {
         readPoolLock.withLock {
             for conn in idleReadConnections { conn.close() }
             idleReadConnections.removeAll(keepingCapacity: false)
@@ -1070,7 +1107,7 @@ public final class DatabaseManager: @unchecked Sendable {
             versionCheckConn?.close()
             versionCheckConn = nil
             if walStatFd >= 0 {
-                close(walStatFd)
+                Darwin.close(walStatFd)
                 walStatFd = -1
             }
             cachedFileStamp = nil
@@ -1080,6 +1117,10 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         writeConn?.close()
         writeConn = nil
+    }
+
+    deinit {
+        closeUnlocked()
     }
 
     internal static func logWarning(_ message: String) {
