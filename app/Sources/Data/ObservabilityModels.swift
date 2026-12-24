@@ -829,18 +829,17 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
 
         for shardLock in shards {
-            shardLock.withLock { shard in
-                totalQueries += shard.totalQueries
-                totalQueryMs += shard.totalQueryMs
-                slowQueryCount += shard.slowQueryCount
-                if shard.maxQueryMs > maxQueryMs { maxQueryMs = shard.maxQueryMs }
-                totalTransactions += shard.totalTransactions
-                slowTransactionCount += shard.slowTransactionCount
-                if shard.maxTransactionMs > maxTransactionMs { maxTransactionMs = shard.maxTransactionMs }
-                preparedStmtCache.merge(shard.preparedStmtCache)
-                readCache.merge(shard.readCache)
-                mediaCache.merge(shard.mediaCache)
-            }
+            let shard = shardLock.withLock { $0 }
+            totalQueries += shard.totalQueries
+            totalQueryMs += shard.totalQueryMs
+            slowQueryCount += shard.slowQueryCount
+            if shard.maxQueryMs > maxQueryMs { maxQueryMs = shard.maxQueryMs }
+            totalTransactions += shard.totalTransactions
+            slowTransactionCount += shard.slowTransactionCount
+            if shard.maxTransactionMs > maxTransactionMs { maxTransactionMs = shard.maxTransactionMs }
+            preparedStmtCache.merge(shard.preparedStmtCache)
+            readCache.merge(shard.readCache)
+            mediaCache.merge(shard.mediaCache)
         }
         let slowSnapshot = coldLock.withLock { $0 }
 
