@@ -171,6 +171,11 @@ class TestBuildAndCodesignHygiene:
         assert "extendedKeyUsage" in setup_text and "codeSigning" in setup_text
         assert "keyUsage" in setup_text and "digitalSignature" in setup_text
         assert "-T /usr/bin/codesign" in setup_text
+        assert '-passout "pass:' not in setup_text
+        assert '-P "$P12_PASS"' not in setup_text
+        assert '-k "$KC_PASS"' not in setup_text
+        assert '-passout "file:' in setup_text
+        assert "security -i" in setup_text
 
         res = subprocess.run(["bash", "-n", str(SETUP_CODESIGN_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"bash -n setup_local_codesign.sh failed:\n{res.stderr}"
