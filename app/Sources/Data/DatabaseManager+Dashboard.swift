@@ -1973,23 +1973,61 @@ extension DatabaseManager {
     @discardableResult
     public func pruneOrphanAttachments(minimumAgeSeconds: TimeInterval = 60) throws -> Int {
         if isReadOnly { throw DatabaseError.readOnlyDatabase }
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        var totalCandidates = 0
         var totalDeleted = 0
+        var totalReclaimedBytes: Int64 = 0
+        var totalSkippedByAge = 0
+        var totalStaleTempRemoved = 0
+        var totalStaleTempReclaimedBytes: Int64 = 0
+        var retryCount = 0
+        var abortCount = 0
+        var finalAbortReason: String?
+
         for attempt in 0..<2 {
+            if attempt > 0 { retryCount += 1 }
             let dvBefore = queryVersionProbeDataVersion()
             let epochBefore = cacheLock.withLock { attachmentWriteEpoch }
             let referenced = try performReadTx { try collectReferencedAttachmentPathsUnlocked(on: $0) }
             let outcome = pruneOrphanAttachmentsGuarded(
                 referenced: referenced, writeEpoch: epochBefore, dataVersion: dvBefore, minimumAgeSeconds: minimumAgeSeconds
             )
-            totalDeleted += outcome.deleted
+            totalCandidates += outcome.report.candidateCount
+            totalDeleted += outcome.report.deletedCount
+            totalReclaimedBytes += outcome.report.reclaimedBytes
+            totalSkippedByAge += outcome.report.skippedByAgeCount
+            totalStaleTempRemoved += outcome.report.staleTempRemovedCount
+            totalStaleTempReclaimedBytes += outcome.report.staleTempReclaimedBytes
+            if outcome.report.abortReason != nil {
+                abortCount += 1
+            }
+            finalAbortReason = outcome.report.abortReason
             if !outcome.aborted || attempt == 1 { break }
         }
+
+        let totalDurationMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        let aggregated = AttachmentPruneReport(
+            candidateCount: totalCandidates,
+            deletedCount: totalDeleted,
+            reclaimedBytes: totalReclaimedBytes,
+            skippedByAgeCount: totalSkippedByAge,
+            staleTempRemovedCount: totalStaleTempRemoved,
+            staleTempReclaimedBytes: totalStaleTempReclaimedBytes,
+            durationMs: totalDurationMs,
+            abortReason: finalAbortReason
+        )
+        attachedObservabilityRecorder?.recordAttachmentOrphanPrune(
+            aggregated,
+            retryCount: retryCount,
+            abortCount: abortCount,
+            source: "database"
+        )
         return totalDeleted
     }
 
     private func pruneOrphanAttachmentsGuarded(
         referenced: Set<String>, writeEpoch: UInt64, dataVersion: Int64?, minimumAgeSeconds: TimeInterval
-    ) -> (deleted: Int, aborted: Bool) {
+    ) -> (report: AttachmentPruneReport, aborted: Bool) {
         func hasConcurrentAttachmentWrite() -> Bool {
             let localBusyOrMutated = cacheLock.withLock {
                 inFlightWrites > 0 || attachmentWriteEpoch != writeEpoch
@@ -2002,9 +2040,11 @@ extension DatabaseManager {
             }
             return false
         }
-        if hasConcurrentAttachmentWrite() { return (0, true) }
+        if hasConcurrentAttachmentWrite() {
+            return (AttachmentPruneReport(abortReason: "concurrent_write"), true)
+        }
         var aborted = false
-        let deleted = attachmentStore.pruneOrphanAttachments(
+        let rawReport = attachmentStore.pruneOrphanAttachmentsDetailed(
             referencedPaths: referenced, minimumAgeSeconds: minimumAgeSeconds,
             shouldContinue: {
                 if hasConcurrentAttachmentWrite() {
@@ -2014,7 +2054,22 @@ extension DatabaseManager {
                 return true
             }
         )
-        return (deleted, aborted)
+        let report: AttachmentPruneReport
+        if aborted && rawReport.abortReason == "cancelled" {
+            report = AttachmentPruneReport(
+                candidateCount: rawReport.candidateCount,
+                deletedCount: rawReport.deletedCount,
+                reclaimedBytes: rawReport.reclaimedBytes,
+                skippedByAgeCount: rawReport.skippedByAgeCount,
+                staleTempRemovedCount: rawReport.staleTempRemovedCount,
+                staleTempReclaimedBytes: rawReport.staleTempReclaimedBytes,
+                durationMs: rawReport.durationMs,
+                abortReason: "concurrent_write"
+            )
+        } else {
+            report = rawReport
+        }
+        return (report, aborted)
     }
 
     private func collectReferencedAttachmentPathsUnlocked(on conn: SQLiteConnection) throws -> Set<String> {

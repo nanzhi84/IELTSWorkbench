@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -46,7 +47,88 @@ public struct DecodedAttachmentBitmap: @unchecked Sendable {
 }
 #endif
 
+public struct AttachmentTempSweepReport: Equatable, Hashable, Sendable {
+    public let removedCount: Int
+    public let reclaimedBytes: Int64
+    public let failedCount: Int
+    public let durationMs: Double
+
+    public init(removedCount: Int = 0, reclaimedBytes: Int64 = 0, failedCount: Int = 0, durationMs: Double = 0) {
+        self.removedCount = max(0, removedCount)
+        self.reclaimedBytes = max(0, reclaimedBytes)
+        self.failedCount = max(0, failedCount)
+        self.durationMs = durationMs.isFinite ? max(0, durationMs) : 0
+    }
+}
+
+public struct AttachmentPruneReport: Equatable, Hashable, Sendable {
+    public let candidateCount: Int
+    public let deletedCount: Int
+    public let reclaimedBytes: Int64
+    public let skippedByAgeCount: Int
+    public let staleTempRemovedCount: Int
+    public let staleTempReclaimedBytes: Int64
+    public let durationMs: Double
+    public let abortReason: String?
+
+    public init(
+        candidateCount: Int = 0,
+        deletedCount: Int = 0,
+        reclaimedBytes: Int64 = 0,
+        skippedByAgeCount: Int = 0,
+        staleTempRemovedCount: Int = 0,
+        staleTempReclaimedBytes: Int64 = 0,
+        durationMs: Double = 0,
+        abortReason: String? = nil
+    ) {
+        self.candidateCount = max(0, candidateCount)
+        self.deletedCount = max(0, deletedCount)
+        self.reclaimedBytes = max(0, reclaimedBytes)
+        self.skippedByAgeCount = max(0, skippedByAgeCount)
+        self.staleTempRemovedCount = max(0, staleTempRemovedCount)
+        self.staleTempReclaimedBytes = max(0, staleTempReclaimedBytes)
+        self.durationMs = durationMs.isFinite ? max(0, durationMs) : 0
+        self.abortReason = abortReason
+    }
+}
+
 public struct AttachmentStore: Sendable {
+    private final class ObservabilityRecorderBox: @unchecked Sendable {
+        private struct State {
+            weak var recorder: ObservabilityRecorder?
+        }
+
+        private let lock = OSAllocatedUnfairLock<State>(initialState: State())
+
+        func currentRecorder() -> ObservabilityRecorder? {
+            lock.withLock { $0.recorder }
+        }
+
+        func setRecorder(_ recorder: ObservabilityRecorder?) {
+            lock.withLock { $0.recorder = recorder }
+        }
+
+        @discardableResult
+        func replaceRecorder(_ recorder: ObservabilityRecorder?) -> ObservabilityRecorder? {
+            lock.withLock { state in
+                let previous = state.recorder
+                state.recorder = recorder
+                return previous
+            }
+        }
+
+        func clearRecorder(ifMatching previous: ObservabilityRecorder?) {
+            lock.withLock { state in
+                guard let previous else {
+                    state.recorder = nil
+                    return
+                }
+                if state.recorder === previous {
+                    state.recorder = nil
+                }
+            }
+        }
+    }
     private final class ReadWriteLock: @unchecked Sendable {
         private let lock: UnsafeMutablePointer<pthread_rwlock_t>
 
@@ -148,12 +230,53 @@ public struct AttachmentStore: Sendable {
     private static var mutationEpochValue: UInt64 = 1
     public static var currentMutationEpoch: UInt64 { imageKeyLock.withLock { mutationEpochValue } }
 
+    private static let sharedRecorderBox = ObservabilityRecorderBox()
+
     #if canImport(AppKit)
+    private final class ImageCacheMetricsTracker: NSObject, NSCacheDelegate, @unchecked Sendable {
+        private struct State {
+            var hits: Int64 = 0
+            var misses: Int64 = 0
+            var evictions: Int64 = 0
+        }
+
+        private let lock = OSAllocatedUnfairLock<State>(initialState: State())
+
+        func recordHit() {
+            lock.withLock { $0.hits += 1 }
+        }
+
+        func recordMiss() {
+            lock.withLock { $0.misses += 1 }
+        }
+
+        func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
+            lock.withLock { $0.evictions += 1 }
+        }
+
+        func snapshot() -> ObsCacheTelemetrySnapshot {
+            let s = lock.withLock { $0 }
+            return ObsCacheTelemetrySnapshot(
+                cache_name: "image_cache",
+                hits: s.hits,
+                misses: s.misses,
+                evictions: s.evictions
+            )
+        }
+
+        func reset() {
+            lock.withLock { $0 = State() }
+        }
+    }
+
+    private static let imageCacheMetrics = ImageCacheMetricsTracker()
+
     private static let imageCache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
         c.name = "com.ieltsworkbench.attachment.imageCache"
         c.countLimit = 96
         c.totalCostLimit = 64 * 1024 * 1024
+        c.delegate = imageCacheMetrics
         return c
     }()
 
@@ -167,6 +290,59 @@ public struct AttachmentStore: Sendable {
     public let tempDirectoryURL: URL
     private let mediaIndexURL: URL
     private let mediaIndexLockURL: URL
+    private let recorderBox = ObservabilityRecorderBox()
+
+    public func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+        let previous = recorderBox.replaceRecorder(recorder)
+        if let recorder {
+            Self.sharedRecorderBox.setRecorder(recorder)
+        } else {
+            Self.sharedRecorderBox.clearRecorder(ifMatching: previous)
+        }
+    }
+
+    public static func attachSharedObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+        sharedRecorderBox.setRecorder(recorder)
+    }
+
+    private func currentRecorder() -> ObservabilityRecorder? {
+        recorderBox.currentRecorder()
+    }
+
+    public static func imageCacheTelemetrySnapshot() -> ObsCacheTelemetrySnapshot {
+        #if canImport(AppKit)
+        return imageCacheMetrics.snapshot()
+        #else
+        return ObsCacheTelemetrySnapshot(cache_name: "image_cache", hits: 0, misses: 0, evictions: 0)
+        #endif
+    }
+
+    public static func recordImageCacheHitRateSnapshot(to recorder: ObservabilityRecorder? = nil) {
+        guard let target = recorder ?? sharedRecorderBox.currentRecorder() else { return }
+        let snap = imageCacheTelemetrySnapshot()
+        guard snap.hits + snap.misses > 0 else { return }
+        target.recordCacheHitRate(
+            cacheName: snap.cache_name,
+            hits: snap.hits,
+            misses: snap.misses,
+            evictions: snap.evictions
+        )
+    }
+
+    public static func resetImageCacheTelemetryCounters() {
+        #if canImport(AppKit)
+        imageCacheMetrics.reset()
+        #endif
+    }
+
+    private static func sanitizedPathForTelemetry(_ raw: String, maxLength: Int = 160) -> String {
+        var text = raw
+        let home = NSHomeDirectory()
+        if !home.isEmpty, text.hasPrefix(home) {
+            text = "<home>" + String(text.dropFirst(home.count))
+        }
+        return ObsSanitizer.sanitizeText(text, maxLength: maxLength)
+    }
 
     public static func defaultDirectoryURL(
         databasePath: String? = nil,
@@ -415,10 +591,18 @@ public struct AttachmentStore: Sendable {
 
     @discardableResult
     public func sweepStaleTempFiles(olderThan ageSeconds: TimeInterval = 3600, now: Date = Date()) -> Int {
+        sweepStaleTempFilesDetailed(olderThan: ageSeconds, now: now).removedCount
+    }
+
+    @discardableResult
+    public func sweepStaleTempFilesDetailed(olderThan ageSeconds: TimeInterval = 3600, now: Date = Date()) -> AttachmentTempSweepReport {
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let fm = FileManager.default
-        let keySet: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        let keySet: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
         let keys = Array(keySet)
         var removed = 0
+        var reclaimedBytes: Int64 = 0
+        var failed = 0
 
         func sweepDirectory(_ dir: URL, match: (String) -> Bool) {
             guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
@@ -430,10 +614,17 @@ public struct AttachmentStore: Sendable {
                 if ageSeconds > 0 {
                     guard let mtime = rv?.contentModificationDate, now.timeIntervalSince(mtime) >= ageSeconds else { continue }
                 }
+                let fileBytes: Int64 = if let size = rv?.fileSize {
+                    Int64(max(0, size))
+                } else {
+                    max(0, Self.statStamp(forPath: fileURL.path)?.size ?? 0)
+                }
                 do {
                     try fm.removeItem(at: fileURL)
                     removed += 1
+                    reclaimedBytes += fileBytes
                 } catch {
+                    failed += 1
                     ObsLog.attachments.warning("Failed removing stale temp file \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
@@ -444,7 +635,13 @@ public struct AttachmentStore: Sendable {
             sweepDirectory(directoryURL(for: kind)) { $0.hasSuffix(".tmp") }
         }
         sweepDirectory(attachmentsDirectoryURL) { $0.hasPrefix(".media_url_index-") && $0.hasSuffix(".tmp") }
-        return removed
+        let durationMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        return AttachmentTempSweepReport(
+            removedCount: removed,
+            reclaimedBytes: reclaimedBytes,
+            failedCount: failed,
+            durationMs: durationMs
+        )
     }
 
     private func saveData(_ data: Data, kind: AttachmentKind, ext: String?, remoteKey: String?) throws -> String {
@@ -976,14 +1173,28 @@ public struct AttachmentStore: Sendable {
 
     private static func canonicalResolvedPath(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
 
+    private func recordPathConfinementRejection(reason: String, rawPath: String) {
+        let sanitized = Self.sanitizedPathForTelemetry(rawPath, maxLength: 160)
+        ObsLog.attachments.warning(
+            "Rejected attachment path (\(reason, privacy: .public)): \(sanitized, privacy: .public)"
+        )
+        currentRecorder()?.recordAttachmentPathRejection(reason: reason, sanitizedPath: sanitized)
+    }
+
     private func resolveCanonical(
         for relativePath: String, resolvedRootPrefix: String? = nil
     ) -> (absPath: String, canonicalRelative: String?)? {
         guard let trimmed = DataDomainUtil.nonEmpty(relativePath) else { return nil }
         if DataDomainUtil.isRemoteURL(trimmed) || trimmed.lowercased().hasPrefix("file://") { return nil }
         let normalized = trimmed.utf8.contains(0x5C) ? trimmed.replacingOccurrences(of: "\\", with: "/") : trimmed
-        if normalized.hasPrefix("~") { return nil }
-        if normalized.contains("..") && normalized.split(separator: "/").contains("..") { return nil }
+        if normalized.hasPrefix("~") {
+            recordPathConfinementRejection(reason: "tilde_prefix", rawPath: trimmed)
+            return nil
+        }
+        if normalized.contains("..") && normalized.split(separator: "/").contains("..") {
+            recordPathConfinementRejection(reason: "parent_traversal", rawPath: trimmed)
+            return nil
+        }
         let candidate: URL
         if normalized.hasPrefix("/") {
             candidate = URL(fileURLWithPath: normalized).standardizedFileURL
@@ -1002,9 +1213,15 @@ public struct AttachmentStore: Sendable {
         let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
         let candidatePath = Self.canonicalResolvedPath(candidate)
         let requiredPrefix = rootPrefix == "/" ? "/" : (rootPrefix + "/")
-        guard candidatePath.hasPrefix(requiredPrefix) else { return nil }
+        guard candidatePath.hasPrefix(requiredPrefix) else {
+            recordPathConfinementRejection(reason: "outside_root", rawPath: trimmed)
+            return nil
+        }
         let suffix = candidatePath.dropFirst(requiredPrefix.count)
-        guard !suffix.isEmpty else { return nil }
+        guard !suffix.isEmpty else {
+            recordPathConfinementRejection(reason: "outside_root", rawPath: trimmed)
+            return nil
+        }
         return (candidatePath, "attachments/\(suffix)")
     }
 
@@ -1033,7 +1250,49 @@ public struct AttachmentStore: Sendable {
         now: Date = Date(),
         shouldContinue: () -> Bool = { true }
     ) -> Int {
-        guard shouldContinue() else { return 0 }
+        pruneOrphanAttachmentsDetailed(
+            referencedPaths: referencedPaths,
+            referencedRemoteURLs: referencedRemoteURLs,
+            minimumAgeSeconds: minimumAgeSeconds,
+            stalePrefetchTTL: stalePrefetchTTL,
+            now: now,
+            shouldContinue: shouldContinue
+        ).deletedCount
+    }
+
+    @discardableResult
+    public func pruneOrphanAttachmentsDetailed(
+        referencedPaths: Set<String>,
+        referencedRemoteURLs: Set<String>? = nil,
+        minimumAgeSeconds: TimeInterval = 60,
+        stalePrefetchTTL: TimeInterval = AttachmentStore.defaultStalePrefetchTTL,
+        now: Date = Date(),
+        shouldContinue: () -> Bool = { true }
+    ) -> AttachmentPruneReport {
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        var candidateCount = 0
+        var deletedCount = 0
+        var reclaimedBytes: Int64 = 0
+        var skippedByAgeCount = 0
+
+        func makeReport(
+            abortReason: String? = nil,
+            staleTemp: AttachmentTempSweepReport = AttachmentTempSweepReport()
+        ) -> AttachmentPruneReport {
+            let durationMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            return AttachmentPruneReport(
+                candidateCount: candidateCount,
+                deletedCount: deletedCount,
+                reclaimedBytes: reclaimedBytes,
+                skippedByAgeCount: skippedByAgeCount,
+                staleTempRemovedCount: staleTemp.removedCount,
+                staleTempReclaimedBytes: staleTemp.reclaimedBytes,
+                durationMs: durationMs,
+                abortReason: abortReason
+            )
+        }
+
+        guard shouldContinue() else { return makeReport(abortReason: "cancelled") }
         let rootPrefix = Self.canonicalResolvedPath(attachmentsDirectoryURL)
         var canonicalExplicitPaths = Set<String>()
         for raw in referencedPaths {
@@ -1051,14 +1310,14 @@ public struct AttachmentStore: Sendable {
                     }
                 }
                 do {
-                    let result = try withMediaIndexLock(shared: false) { () -> (paths: Set<String>, aborted: Bool) in
-                        guard shouldContinue() else { return ([], true) }
+                    let result = try withMediaIndexLock(shared: false) { () -> (paths: Set<String>, abortReason: String?) in
+                        guard shouldContinue() else { return ([], "cancelled") }
                         switch loadMediaIndexUnlocked(isExclusive: false) {
                         case .missing:
-                            return ([], false)
+                            return ([], nil)
                         case .corrupted:
                             ObsLog.attachments.error("Aborting orphan attachment prune because media_url_index.json is corrupted.")
-                            return ([], true)
+                            return ([], "corrupted_media_index")
                         case .loaded(var index):
                             var mutated = false
                             let nowEpoch = now.timeIntervalSince1970
@@ -1090,7 +1349,7 @@ public struct AttachmentStore: Sendable {
                                     try saveMediaIndexUnlocked(index)
                                 } catch {
                                     ObsLog.attachments.error("Aborting orphan prune: failed persisting evicted media index: \(error.localizedDescription, privacy: .public)")
-                                    return ([], true)
+                                    return ([], "media_index_save_failed")
                                 }
                             }
                             let remainingProtected = Set(index.values.compactMap { entry -> String? in
@@ -1100,14 +1359,14 @@ public struct AttachmentStore: Sendable {
                                 else { return nil }
                                 return canonical
                             })
-                            return (remainingProtected, false)
+                            return (remainingProtected, nil)
                         }
                     }
-                    if result.aborted { return 0 }
+                    if let abortReason = result.abortReason { return makeReport(abortReason: abortReason) }
                     canonicalReferenced = result.paths
                 } catch {
                     ObsLog.attachments.error("Aborting orphan attachment prune due to lock failure: \(error.localizedDescription, privacy: .public)")
-                    return 0
+                    return makeReport(abortReason: "media_index_lock_failed")
                 }
             } else {
                 do {
@@ -1116,12 +1375,12 @@ public struct AttachmentStore: Sendable {
                     }
                     if protected.indexCorrupted {
                         ObsLog.attachments.error("Aborting orphan attachment prune because media_url_index.json is corrupted.")
-                        return 0
+                        return makeReport(abortReason: "corrupted_media_index")
                     }
                     canonicalReferenced = protected.paths
                 } catch {
                     ObsLog.attachments.error("Aborting orphan attachment prune due to lock failure: \(error.localizedDescription, privacy: .public)")
-                    return 0
+                    return makeReport(abortReason: "media_index_lock_failed")
                 }
             }
         } else {
@@ -1136,7 +1395,7 @@ public struct AttachmentStore: Sendable {
 
         var candidates: [(fileURL: URL, relativePath: String)] = []
         for kind in AttachmentKind.allCases {
-            guard shouldContinue() else { return 0 }
+            guard shouldContinue() else { return makeReport(abortReason: "cancelled") }
             let dir = directoryURL(for: kind)
             let files: [URL]
             do {
@@ -1157,45 +1416,53 @@ public struct AttachmentStore: Sendable {
                 let rel = "attachments/\(kind.subdirectoryName)/\(name)"
                 if canonicalReferenced.contains(rel) { continue }
                 if minimumAgeSeconds > 0, let mtime = rv?.contentModificationDate,
-                   now.timeIntervalSince(mtime) < minimumAgeSeconds { continue }
+                   now.timeIntervalSince(mtime) < minimumAgeSeconds {
+                    skippedByAgeCount += 1
+                    continue
+                }
                 candidates.append((fileURL: fileURL, relativePath: rel))
             }
         }
+        candidateCount = candidates.count
 
-        var deletedCount = 0
         if !candidates.isEmpty {
             let chunkSize = 64
             let nowEpoch = now.timeIntervalSince1970
             var offset = 0
             while offset < candidates.count {
-                guard shouldContinue() else { return deletedCount }
+                guard shouldContinue() else { return makeReport(abortReason: "cancelled") }
                 let end = min(offset + chunkSize, candidates.count)
                 let chunk = candidates[offset..<end]
                 offset = end
 
-                var chunkDeleted: [(absPath: String, relativePath: String)] = []
-                var aborted = false
+                var chunkDeleted: [(absPath: String, relativePath: String, bytes: Int64)] = []
+                var abortReason: String?
                 do {
                     try withMediaIndexLock(createDirectory: true, shared: false) {
                         let currentProtected = protectedRelativePathsUnlocked(resolvedRootPrefix: rootPrefix)
                         if currentProtected.indexCorrupted {
                             ObsLog.attachments.error("Aborting orphan attachment prune because media_url_index.json is corrupted.")
-                            aborted = true
+                            abortReason = "corrupted_media_index"
                             return
                         }
                         for candidate in chunk {
                             guard shouldContinue() else {
-                                aborted = true
+                                abortReason = "cancelled"
                                 return
                             }
                             if currentProtected.paths.contains(candidate.relativePath) { continue }
+                            var fileBytes: Int64 = 0
                             if let st = Self.statStamp(forPath: candidate.fileURL.path) {
                                 let age = nowEpoch - (TimeInterval(st.mtimeSec) + TimeInterval(st.mtimeNsec) / 1_000_000_000.0)
-                                if minimumAgeSeconds > 0 ? (age < minimumAgeSeconds) : (age < 0) { continue }
+                                if minimumAgeSeconds > 0 ? (age < minimumAgeSeconds) : (age < 0) {
+                                    skippedByAgeCount += 1
+                                    continue
+                                }
+                                fileBytes = max(0, st.size)
                             }
                             do {
                                 try fm.removeItem(at: candidate.fileURL)
-                                chunkDeleted.append((absPath: candidate.fileURL.path, relativePath: candidate.relativePath))
+                                chunkDeleted.append((absPath: candidate.fileURL.path, relativePath: candidate.relativePath, bytes: fileBytes))
                             } catch {
                                 ObsLog.attachments.warning("Failed deleting orphan attachment \(candidate.fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
                             }
@@ -1207,15 +1474,16 @@ public struct AttachmentStore: Sendable {
 
                 for deleted in chunkDeleted {
                     deletedCount += 1
+                    reclaimedBytes += deleted.bytes
                     invalidateCachedImageKeys(forAbsolutePath: deleted.absPath, relativePath: deleted.relativePath)
                 }
-                if aborted {
-                    return deletedCount
+                if let abortReason {
+                    return makeReport(abortReason: abortReason)
                 }
             }
         }
-        _ = sweepStaleTempFiles(olderThan: staleTempAge, now: now)
-        return deletedCount
+        let tempSweep = sweepStaleTempFilesDetailed(olderThan: staleTempAge, now: now)
+        return makeReport(abortReason: nil, staleTemp: tempSweep)
     }
 
     private func invalidateCachedImageKeys(forAbsolutePath absPath: String, relativePath: String?) {
@@ -1282,7 +1550,13 @@ public struct AttachmentStore: Sendable {
             pathVersionCache[rawPath]
                 ?? ((rawPath.hasPrefix("/var/") || rawPath.hasPrefix("/tmp/")) ? pathVersionCache["/private" + rawPath] : nil)
         }
-        return prefix.flatMap { imageCache.object(forKey: "\($0)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString) }
+        let hit = prefix.flatMap { imageCache.object(forKey: "\($0)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString) }
+        if hit != nil {
+            imageCacheMetrics.recordHit()
+        } else {
+            imageCacheMetrics.recordMiss()
+        }
+        return hit
     }
 
     public func cachedImage(forRelativePath relativePath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
@@ -1292,9 +1566,16 @@ public struct AttachmentStore: Sendable {
             return Self.imageKeyLock.withLock({ Self.relativeVersionCache[key] })
                 .flatMap { Self.imageCache.object(forKey: "\($0)|\(suffix)" as NSString) }
         }
-        if let hit = lookupRel(relativePath) { return hit }
-        guard let resolved = resolveCanonical(for: relativePath) else { return nil }
+        if let hit = lookupRel(relativePath) {
+            Self.imageCacheMetrics.recordHit()
+            return hit
+        }
+        guard let resolved = resolveCanonical(for: relativePath) else {
+            Self.imageCacheMetrics.recordMiss()
+            return nil
+        }
         if let canonical = resolved.canonicalRelative, canonical != relativePath, let hit = lookupRel(canonical) {
+            Self.imageCacheMetrics.recordHit()
             return hit
         }
         return Self.cachedImage(atPath: resolved.absPath, maxPixelSize: maxPixelSize)
@@ -1306,32 +1587,65 @@ public struct AttachmentStore: Sendable {
 
     public func loadImage(forRelativePath relativePath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
         existingFileURL(forRelativePath: relativePath).flatMap {
-            Self.loadImageInternal(at: $0, maxPixelSize: maxPixelSize, relativeLookupKey: "\(baseDirectoryURL.path)|\(relativePath)")
+            Self.loadImageInternal(
+                at: $0,
+                maxPixelSize: maxPixelSize,
+                relativeLookupKey: "\(baseDirectoryURL.path)|\(relativePath)",
+                recorder: currentRecorder()
+            )
         }
     }
 
     public static func loadImage(atPath path: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        loadImageInternal(at: URL(fileURLWithPath: path), maxPixelSize: maxPixelSize, relativeLookupKey: nil)
+        loadImageInternal(
+            at: URL(fileURLWithPath: path),
+            maxPixelSize: maxPixelSize,
+            relativeLookupKey: nil,
+            recorder: sharedRecorderBox.currentRecorder()
+        )
     }
 
-    private static func loadImageInternal(at fileURL: URL, maxPixelSize: CGFloat?, relativeLookupKey: String?) -> NSImage? {
+    private static func loadImageInternal(
+        at fileURL: URL,
+        maxPixelSize: CGFloat?,
+        relativeLookupKey: String?,
+        recorder: ObservabilityRecorder?
+    ) -> NSImage? {
         let prefix = computeAndRecordVersionPrefix(for: fileURL, relativeLookupKey: relativeLookupKey)
         let key = "\(prefix)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString
-        if let cached = imageCache.object(forKey: key) { return cached }
-        guard let bitmap = decodeBitmap(atPath: fileURL.path, maxPixelSize: maxPixelSize) else { return nil }
+        if let cached = imageCache.object(forKey: key) {
+            imageCacheMetrics.recordHit()
+            return cached
+        }
+        imageCacheMetrics.recordMiss()
+        guard let bitmap = decodeBitmapInternal(atPath: fileURL.path, maxPixelSize: maxPixelSize, recorder: recorder) else { return nil }
         let image = NSImage(cgImage: bitmap.cgImage, size: bitmap.logicalSize)
         imageCache.setObject(image, forKey: key, cost: bitmap.byteCost)
         return image
     }
 
     public static func decodeBitmap(atPath path: String, maxPixelSize: CGFloat? = nil) -> DecodedAttachmentBitmap? {
+        decodeBitmapInternal(atPath: path, maxPixelSize: maxPixelSize, recorder: sharedRecorderBox.currentRecorder())
+    }
+
+    private static func decodeBitmapInternal(
+        atPath path: String,
+        maxPixelSize: CGFloat? = nil,
+        recorder: ObservabilityRecorder?
+    ) -> DecodedAttachmentBitmap? {
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let fileURL = URL(fileURLWithPath: path)
         let cap = positive(maxPixelSize)
-        func make(_ cg: CGImage, size: CGSize? = nil) -> DecodedAttachmentBitmap {
-            DecodedAttachmentBitmap(
+        func elapsedMs() -> Double {
+            Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        }
+        func make(_ cg: CGImage, size: CGSize? = nil, downsampled: Bool) -> DecodedAttachmentBitmap {
+            let bitmap = DecodedAttachmentBitmap(
                 cgImage: cg, logicalSize: size ?? CGSize(width: cg.width, height: cg.height),
                 byteCost: max(1, cg.bytesPerRow * cg.height)
             )
+            recorder?.recordImageDecode(durationMs: elapsedMs(), byteCost: bitmap.byteCost, downsampled: downsampled)
+            return bitmap
         }
         #if canImport(ImageIO)
         if let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
@@ -1349,17 +1663,29 @@ public struct AttachmentStore: Sendable {
             } ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
             if let cgImage {
                 let logical = (!downsample && pw > 0 && ph > 0) ? CGSize(width: pw / (dpiW / 72), height: ph / (dpiH / 72)) : nil
-                return make(cgImage, size: logical)
+                return make(cgImage, size: logical, downsampled: downsample)
             }
         }
         #endif
         guard let fallback = NSImage(contentsOf: fileURL),
               let cgImage = fallback.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            ObsLog.attachments.warning("Failed to decode attachment image at \(path, privacy: .public)")
+            let sanitizedPath = sanitizedPathForTelemetry(path, maxLength: 256)
+            ObsLog.attachments.warning("Failed to decode attachment image at \(sanitizedPath, privacy: .public)")
+            recorder?.recordErrorAndRecovery(
+                category: .media,
+                source: "AttachmentStore",
+                code: "image_decode_failed",
+                message: "Failed to decode attachment image",
+                recovery: .fallback,
+                extra: [
+                    "path": sanitizedPath,
+                    "duration_ms": String(format: "%.3f", elapsedMs()),
+                ]
+            )
             return nil
         }
         let logical = (positive(fallback.size.width) != nil && positive(fallback.size.height) != nil) ? fallback.size : nil
-        return make(cgImage, size: logical)
+        return make(cgImage, size: logical, downsampled: false)
     }
     #endif
 }

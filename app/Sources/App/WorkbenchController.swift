@@ -539,8 +539,15 @@ public final class WorkbenchController: ObservableObject {
             DatabaseManager.purgeSharedMemoryCaches()
         }
         let store = databaseManager?.attachmentStore ?? AttachmentStore(databasePath: databasePath)
+        let sweepRecorder = isCaptureBatchMode ? nil : observabilityRecorder
         Task.detached(priority: .utility) {
-            _ = store.sweepStaleTempFiles()
+            let sweep = store.sweepStaleTempFilesDetailed()
+            sweepRecorder?.recordAttachmentTempSweep(sweep, trigger: "memory_pressure")
+            if sweep.removedCount > 0 || sweep.failedCount > 0 {
+                ObsLog.attachments.info(
+                    "Memory pressure stale temp attachment sweep completed: removed=\(sweep.removedCount), reclaimed_bytes=\(sweep.reclaimedBytes), failed=\(sweep.failedCount)"
+                )
+            }
         }
         let purgeReport = ViewsMemoryCacheRegistry.shared.purgeAll()
         let afterBytes = Self.currentPhysFootprintBytes()
@@ -1001,8 +1008,9 @@ public final class WorkbenchController: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             runStep("Startup stale temp attachment sweep", onSuccess: { ObsLog.attachments.info("\($0, privacy: .public)") }, onError: { ObsLog.attachments.error("\($0, privacy: .public)") }) {
-                let removed = db.attachmentStore.sweepStaleTempFiles()
-                return "removed=\(removed)"
+                let sweep = db.attachmentStore.sweepStaleTempFilesDetailed()
+                recorder?.recordAttachmentTempSweep(sweep, trigger: "startup")
+                return "removed=\(sweep.removedCount), reclaimed_bytes=\(sweep.reclaimedBytes), failed=\(sweep.failedCount)"
             }
             guard !Task.isCancelled else { return }
             runStep("Startup WAL passive checkpoint", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {

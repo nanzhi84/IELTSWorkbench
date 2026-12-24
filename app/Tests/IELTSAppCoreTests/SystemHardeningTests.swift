@@ -1996,4 +1996,219 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(vals.allSatisfy { !$0 }, "metaProvider must run off the main thread, got: \(vals)")
         XCTAssertGreaterThanOrEqual(observer.fluidityStats().hang_count, 1)
     }
+
+    private func fetchPerfSamples(
+        at dbPath: String,
+        sessionId: String
+    ) throws -> [(sampleKind: String, metricName: String, value: Double, unit: String, metaJSON: String?)] {
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let sql = "SELECT sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE session_id = ? ORDER BY id ASC;"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+        var rows: [(sampleKind: String, metricName: String, value: Double, unit: String, metaJSON: String?)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let kind = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            let name = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+            let val = sqlite3_column_double(stmt, 2)
+            let unit = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
+            let meta = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
+            rows.append((sampleKind: kind, metricName: name, value: val, unit: unit, metaJSON: meta))
+        }
+        return rows
+    }
+
+    func testAttachmentStoreImageCacheAndDecodeTelemetry() throws {
+        #if canImport(AppKit)
+        let dbURL = tempDir.appendingPathComponent("attach_cache_telemetry.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-attach-cache-telemetry"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        defer {
+            db.attachObservabilityRecorder(nil)
+            AttachmentStore.purgeAllMemoryCaches()
+            AttachmentStore.resetImageCacheTelemetryCounters()
+        }
+
+        AttachmentStore.purgeAllMemoryCaches()
+        AttachmentStore.resetImageCacheTelemetryCounters()
+
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        let pngData = try XCTUnwrap(Data(base64Encoded: pngBase64))
+        let relPath = try db.attachmentStore.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+
+        XCTAssertNil(db.attachmentStore.cachedImage(forRelativePath: relPath), "Cache lookup before load must miss")
+        XCTAssertNotNil(db.attachmentStore.loadImage(forRelativePath: relPath), "First load must decode and cache valid PNG")
+        XCTAssertNotNil(db.attachmentStore.cachedImage(forRelativePath: relPath), "Cache lookup after load must hit")
+        XCTAssertNotNil(db.attachmentStore.loadImage(forRelativePath: relPath), "Second load must hit imageCache")
+
+        AttachmentStore.purgeAllMemoryCaches()
+        let snap = AttachmentStore.imageCacheTelemetrySnapshot()
+        XCTAssertEqual(snap.cache_name, "image_cache")
+        XCTAssertEqual(snap.hits, 2)
+        XCTAssertEqual(snap.misses, 2)
+        XCTAssertGreaterThanOrEqual(snap.evictions, 1, "NSCacheDelegate must record eviction on purgeAllMemoryCaches")
+        XCTAssertEqual(snap.hit_rate, 0.5, accuracy: 0.0001)
+
+        let corruptImageURL = tempDir.appendingPathComponent("corrupt_image.png")
+        try Data("not-a-valid-png-payload".utf8).write(to: corruptImageURL)
+        XCTAssertNil(AttachmentStore.decodeBitmap(atPath: corruptImageURL.path), "Corrupt image must return nil")
+
+        let flushed = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: true)
+        XCTAssertGreaterThan(flushed, 0)
+
+        let samples = try fetchPerfSamples(at: dbURL.path, sessionId: sessionId)
+        let cacheRateSample = try XCTUnwrap(samples.first {
+            $0.sampleKind == ObsPerfSampleKind.cache.rawValue && $0.metricName == ObsPerfMetricName.imageCacheHitRate
+        })
+        XCTAssertEqual(cacheRateSample.value, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(cacheRateSample.unit, "ratio")
+        XCTAssertTrue(cacheRateSample.metaJSON?.contains(#""hits":"2""#) == true)
+        XCTAssertTrue(cacheRateSample.metaJSON?.contains(#""misses":"2""#) == true)
+        XCTAssertTrue(cacheRateSample.metaJSON?.contains(#""evictions":"#) == true)
+
+        let decodeSample = try XCTUnwrap(samples.first {
+            $0.sampleKind == ObsPerfSampleKind.cache.rawValue && $0.metricName == ObsPerfMetricName.imageDecodeMs
+        })
+        XCTAssertGreaterThanOrEqual(decodeSample.value, 0)
+        XCTAssertEqual(decodeSample.unit, "ms")
+        XCTAssertTrue(decodeSample.metaJSON?.contains(#""byte_cost":"#) == true)
+
+        let events = try db.fetchObservabilityEvents(sessionID: sessionId)
+        XCTAssertTrue(
+            events.contains {
+                $0.event_type == ObsUIEventType.errorRecovery.rawValue
+                    && $0.entity_type == "AttachmentStore"
+                    && $0.entity_id == "image_decode_failed"
+            },
+            "decodeBitmap failure must record an errorRecovery event"
+        )
+        #endif
+    }
+
+    func testAttachmentStorePruneTempSweepAndConfinementTelemetry() async throws {
+        let dbURL = tempDir.appendingPathComponent("attach_prune_telemetry.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-attach-prune-telemetry"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        defer { db.attachObservabilityRecorder(nil) }
+
+        // Benign empty strings and remote/file URLs must return nil silently without rejection telemetry.
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: ""))
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: "   "))
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: "https://ielts.koolearn.com/media/a.png"))
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: "file:///tmp/test.png"))
+
+        // Confinement rejections must return nil and emit sanitized stability telemetry.
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: "~/private/secret?token=abc123456.png"))
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: "attachments/images/../../etc/passwd"))
+        XCTAssertNil(db.attachmentStore.resolveAbsoluteURL(forRelativePath: "/etc/hosts"))
+
+        // Temp sweep detailed report + existing Int wrapper contract.
+        let fm = FileManager.default
+        try fm.createDirectory(at: db.attachmentStore.tempDirectoryURL, withIntermediateDirectories: true)
+        let staleDate = Date().addingTimeInterval(-7200)
+        let tmp1 = db.attachmentStore.tempDirectoryURL.appendingPathComponent("stale-1.tmp")
+        let tmp1Payload = Data(repeating: 0x41, count: 128)
+        try tmp1Payload.write(to: tmp1)
+        try fm.setAttributes([.modificationDate: staleDate], ofItemAtPath: tmp1.path)
+
+        let sweepReport = db.attachmentStore.sweepStaleTempFilesDetailed(olderThan: 3600)
+        XCTAssertEqual(sweepReport.removedCount, 1)
+        XCTAssertEqual(sweepReport.reclaimedBytes, 128)
+        XCTAssertEqual(sweepReport.failedCount, 0)
+        XCTAssertGreaterThanOrEqual(sweepReport.durationMs, 0)
+        recorder.recordAttachmentTempSweep(sweepReport, trigger: "startup")
+
+        let tmp2 = db.attachmentStore.tempDirectoryURL.appendingPathComponent("stale-2.tmp")
+        try Data("stale-two".utf8).write(to: tmp2)
+        try fm.setAttributes([.modificationDate: staleDate], ofItemAtPath: tmp2.path)
+        XCTAssertEqual(db.attachmentStore.sweepStaleTempFiles(olderThan: 3600), 1)
+
+        // Orphan prune: one old orphan (deleted), one fresh orphan (skipped by age).
+        let oldOrphanPayload = Data(repeating: 0x42, count: 256)
+        let oldRel = try db.attachmentStore.saveAttachment(data: oldOrphanPayload, kind: .audio, preferredExtension: "mp3")
+        let freshRel = try db.attachmentStore.saveAttachment(data: Data("fresh-orphan".utf8), kind: .audio, preferredExtension: "mp3")
+        let oldURL = try XCTUnwrap(db.attachmentStore.resolveAbsoluteURL(forRelativePath: oldRel))
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-300)], ofItemAtPath: oldURL.path)
+
+        let abortedReport = db.attachmentStore.pruneOrphanAttachmentsDetailed(
+            referencedPaths: [], minimumAgeSeconds: 60, shouldContinue: { false }
+        )
+        XCTAssertEqual(abortedReport.deletedCount, 0)
+        XCTAssertEqual(abortedReport.abortReason, "cancelled")
+
+        let prunedCount = try db.pruneOrphanAttachments(minimumAgeSeconds: 60)
+        XCTAssertEqual(prunedCount, 1, "DatabaseManager.pruneOrphanAttachments must preserve Int return value")
+        XCTAssertNil(db.attachmentStore.existingFileURL(forRelativePath: oldRel))
+        XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: freshRel))
+
+        _ = await recorder.flushNow()
+        let samples = try fetchPerfSamples(at: dbURL.path, sessionId: sessionId)
+
+        let rejections = samples.filter {
+            $0.sampleKind == ObsPerfSampleKind.stability.rawValue
+                && $0.metricName == ObsPerfMetricName.attachmentPathRejectionCount
+        }
+        XCTAssertEqual(rejections.count, 3, "Expected exactly 3 path confinement rejection samples")
+        XCTAssertTrue(rejections.contains { $0.metaJSON?.contains(#""reason":"tilde_prefix""#) == true })
+        XCTAssertTrue(rejections.contains { $0.metaJSON?.contains(#""reason":"parent_traversal""#) == true })
+        XCTAssertTrue(rejections.contains { $0.metaJSON?.contains(#""reason":"outside_root""#) == true })
+        XCTAssertFalse(
+            rejections.contains { $0.metaJSON?.contains("abc123456") == true },
+            "Rejected path telemetry must sanitize sensitive tokens"
+        )
+
+        let tempSweepMs = try XCTUnwrap(samples.first {
+            $0.sampleKind == ObsPerfSampleKind.disk.rawValue
+                && $0.metricName == ObsPerfMetricName.attachmentTempSweepMs
+        })
+        XCTAssertGreaterThanOrEqual(tempSweepMs.value, 0)
+        XCTAssertTrue(tempSweepMs.metaJSON?.contains(#""trigger":"startup""#) == true)
+        XCTAssertTrue(tempSweepMs.metaJSON?.contains(#""removed":"1""#) == true)
+
+        let tempSweepBytes = try XCTUnwrap(samples.first {
+            $0.sampleKind == ObsPerfSampleKind.disk.rawValue
+                && $0.metricName == ObsPerfMetricName.attachmentTempSweepReclaimedBytes
+        })
+        XCTAssertEqual(tempSweepBytes.value, 128)
+        XCTAssertEqual(tempSweepBytes.unit, "bytes")
+
+        let pruneMs = try XCTUnwrap(samples.first {
+            $0.sampleKind == ObsPerfSampleKind.disk.rawValue
+                && $0.metricName == ObsPerfMetricName.attachmentPruneMs
+        })
+        XCTAssertGreaterThanOrEqual(pruneMs.value, 0)
+        XCTAssertTrue(pruneMs.metaJSON?.contains(#""deleted":"1""#) == true)
+        XCTAssertTrue(pruneMs.metaJSON?.contains(#""skipped_by_age":"1""#) == true)
+        XCTAssertTrue(pruneMs.metaJSON?.contains(#""candidates":"1""#) == true)
+        XCTAssertTrue(pruneMs.metaJSON?.contains(#""retries":"0""#) == true)
+
+        let pruneBytes = try XCTUnwrap(samples.first {
+            $0.sampleKind == ObsPerfSampleKind.disk.rawValue
+                && $0.metricName == ObsPerfMetricName.attachmentPruneReclaimedBytes
+        })
+        XCTAssertEqual(pruneBytes.value, 256)
+        XCTAssertEqual(pruneBytes.unit, "bytes")
+
+        // Nil-recorder safety: detached / standalone store must remain a safe no-op.
+        db.attachObservabilityRecorder(nil)
+        let standaloneStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("standalone.db").path)
+        XCTAssertNil(standaloneStore.resolveAbsoluteURL(forRelativePath: "../escape.png"))
+        XCTAssertEqual(standaloneStore.sweepStaleTempFiles(olderThan: 0), 0)
+        XCTAssertEqual(standaloneStore.pruneOrphanAttachments(referencedPaths: []), 0)
+        #if canImport(AppKit)
+        XCTAssertNil(AttachmentStore.decodeBitmap(atPath: tempDir.appendingPathComponent("missing.png").path))
+        #endif
+        let flushedAfterDetach = await recorder.flushNow()
+        XCTAssertEqual(flushedAfterDetach, 0, "Detached recorder must not receive telemetry from nil-recorder calls")
+    }
 }

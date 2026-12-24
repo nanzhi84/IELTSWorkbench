@@ -856,9 +856,14 @@ public final class DatabaseManager: @unchecked Sendable {
         var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
         var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
         var databaseErrorCallback: (@Sendable (_ code: String, _ message: String) -> Void)?
+        weak var observabilityRecorder: ObservabilityRecorder?
     }
 
     private let runtimeMetricsLock = OSAllocatedUnfairLock<RuntimeMetricsState>(initialState: RuntimeMetricsState())
+
+    internal var attachedObservabilityRecorder: ObservabilityRecorder? {
+        runtimeMetricsLock.withLock { $0.observabilityRecorder }
+    }
 
     public var onSlowQuery: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)? {
         get { runtimeMetricsLock.withLock { $0.slowQueryCallback } }
@@ -909,6 +914,8 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     public func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+        runtimeMetricsLock.withLock { $0.observabilityRecorder = recorder }
+        attachmentStore.attachObservabilityRecorder(recorder)
         guard let recorder else {
             onSlowQuery = nil
             onBusyRetry = nil

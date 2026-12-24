@@ -613,6 +613,7 @@ public actor ObservabilityRecorder {
         for cache in snap.caches where cache.cache_name == "prepared_statement" || cache.cache_name == "read_cache" {
             recordCacheHitRate(cacheName: cache.cache_name, hits: cache.hits, misses: cache.misses, evictions: cache.evictions)
         }
+        AttachmentStore.recordImageCacheHitRateSnapshot(to: self)
     }
 
     public nonisolated func recordCacheHitRate(cacheName: String, hits: Int64, misses: Int64, evictions: Int64 = 0) {
@@ -623,11 +624,113 @@ public actor ObservabilityRecorder {
         case "prepared_statement": ObsPerfMetricName.preparedStmtHitRate
         case "read_cache": ObsPerfMetricName.readCacheHitRate
         case "media_cache": ObsPerfMetricName.mediaCacheHitRate
+        case "image_cache": ObsPerfMetricName.imageCacheHitRate
         default: "\(cacheName)_hit_rate"
         }
         var meta = ["hits": "\(clampedHits)", "misses": "\(clampedMisses)"]
         if evictions > 0 { meta["evictions"] = "\(evictions)" }
         recordPerfSample(kind: .cache, metricName: metric, value: rate, unit: "ratio", meta: meta)
+    }
+
+    public nonisolated func recordImageDecode(durationMs: Double, byteCost: Int, downsampled: Bool) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        recordPerfSample(
+            kind: .cache,
+            metricName: ObsPerfMetricName.imageDecodeMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: [
+                "byte_cost": "\(max(0, byteCost))",
+                "downsampled": downsampled ? "1" : "0",
+            ]
+        )
+    }
+
+    public nonisolated func recordAttachmentOrphanPrune(
+        _ report: AttachmentPruneReport,
+        retryCount: Int = 0,
+        abortCount: Int = 0,
+        source: String = "database"
+    ) {
+        guard report.durationMs.isFinite, report.durationMs >= 0 else { return }
+        let clampedRetries = max(0, retryCount)
+        let clampedAborts = max(0, abortCount)
+        let totalReclaimed = report.reclaimedBytes + report.staleTempReclaimedBytes
+        var meta: [String: String] = [
+            "source": source,
+            "candidates": "\(report.candidateCount)",
+            "deleted": "\(report.deletedCount)",
+            "reclaimed_bytes": "\(report.reclaimedBytes)",
+            "skipped_by_age": "\(report.skippedByAgeCount)",
+            "stale_temp_removed": "\(report.staleTempRemovedCount)",
+            "stale_temp_reclaimed_bytes": "\(report.staleTempReclaimedBytes)",
+            "retries": "\(clampedRetries)",
+            "abort_count": "\(clampedAborts)",
+        ]
+        if let abortReason = report.abortReason, !abortReason.isEmpty {
+            meta["abort_reason"] = abortReason
+        }
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.attachmentPruneMs,
+            value: Self.roundMs(report.durationMs),
+            unit: "ms",
+            meta: meta
+        )
+        var bytesMeta: [String: String] = [
+            "source": source,
+            "deleted": "\(report.deletedCount)",
+            "stale_temp_removed": "\(report.staleTempRemovedCount)",
+        ]
+        if let abortReason = report.abortReason, !abortReason.isEmpty {
+            bytesMeta["abort_reason"] = abortReason
+        }
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.attachmentPruneReclaimedBytes,
+            value: Double(max(0, totalReclaimed)),
+            unit: "bytes",
+            meta: bytesMeta
+        )
+    }
+
+    public nonisolated func recordAttachmentTempSweep(_ report: AttachmentTempSweepReport, trigger: String) {
+        guard report.durationMs.isFinite, report.durationMs >= 0 else { return }
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.attachmentTempSweepMs,
+            value: Self.roundMs(report.durationMs),
+            unit: "ms",
+            meta: [
+                "trigger": trigger,
+                "removed": "\(report.removedCount)",
+                "reclaimed_bytes": "\(report.reclaimedBytes)",
+                "failed": "\(report.failedCount)",
+            ]
+        )
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.attachmentTempSweepReclaimedBytes,
+            value: Double(max(0, report.reclaimedBytes)),
+            unit: "bytes",
+            meta: [
+                "trigger": trigger,
+                "removed": "\(report.removedCount)",
+            ]
+        )
+    }
+
+    public nonisolated func recordAttachmentPathRejection(reason: String, sanitizedPath: String) {
+        recordPerfSample(
+            kind: .stability,
+            metricName: ObsPerfMetricName.attachmentPathRejectionCount,
+            value: 1,
+            unit: "count",
+            meta: [
+                "reason": reason,
+                "path": sanitizedPath,
+            ]
+        )
     }
 
     public nonisolated func recordWALCheckpoint(result: WALCheckpointResult, durationMs: Double) {
