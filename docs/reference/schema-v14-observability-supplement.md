@@ -6,9 +6,9 @@
 
 ---
 
-## 1. Schema v14.0 基线变更（18 张表 / 57 条显式索引）
+## 1. Schema v14.0 基线变更（18 张表 / 58 条显式索引）
 
-全库由 v13.0 的 15 张表扩展为 **18 张表**（11 张业务与轨迹主表 + 7 张 `obs_*` 观测表），显式索引由 v13.0 的 44 条增至 **57 条显式索引**（净增 13 条）。支持从 `user_version >= 1200`（v12 / v13）幂等平滑升级至 `1400`，迁移前自动在 `backups/` 生成 WAL 安全单文件快照。
+全库由 v13.0 的 15 张表扩展为 **18 张表**（11 张业务与轨迹主表 + 7 张 `obs_*` 观测表），显式索引由 v13.0 的 44 条增至 **58 条显式索引**（净增 14 条）。支持从 `user_version >= 1200`（v12 / v13）幂等平滑升级至 `1400`，迁移前自动在 `backups/` 生成 WAL 安全单文件快照。
 
 ### 1.1 新增 3 张表（15 → 18）
 
@@ -48,6 +48,8 @@
    - `idx_speaking_audio_takes_turn`：`speaking_audio_takes(speaking_turn_id, take_index)`
    - `idx_speaking_audio_takes_drill`：`speaking_audio_takes(review_drill_id, take_index)`
    - `idx_speaking_audio_takes_session`：`speaking_audio_takes(speaking_session_id, created_at)`
+5. **`obs_perf_samples`（+1，共 3 索引）**：
+   - `idx_obs_perf_samples_session_ts`：`obs_perf_samples(session_id, ts)`（加速 `obs_sessions` 过期清理中的 `NOT EXISTS` 校验与按会话筛选的性能报告查询）
 
 ---
 

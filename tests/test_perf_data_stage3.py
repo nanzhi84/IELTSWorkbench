@@ -373,6 +373,16 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "idx_obs_perf_samples_ts",
             ),
             (
+                "SELECT sample_kind, metric_name, value, unit, ts FROM obs_perf_samples "
+                "WHERE session_id = 'sess-1' ORDER BY ts ASC, id ASC;",
+                "idx_obs_perf_samples_session_ts",
+            ),
+            (
+                "SELECT sample_kind, metric_name, value, unit, ts FROM obs_perf_samples "
+                "WHERE session_id = 'sess-1' AND ts >= '2026-12-01T00:00:00.000Z' ORDER BY ts ASC, id ASC;",
+                "idx_obs_perf_samples_session_ts",
+            ),
+            (
                 "SELECT id, ts, entity_id, duration_ms FROM obs_ui_events "
                 "WHERE event_type = 'question_click' AND ts >= '2026-12-01T00:00:00.000Z' ORDER BY ts ASC;",
                 "idx_obs_ui_events_type_ts",
@@ -412,6 +422,21 @@ class TestSchemaIndexPruningAndQueryPlans:
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
+
+            prune_sessions_sql = (
+                "DELETE FROM obs_sessions "
+                "WHERE started_at < '2026-12-01T00:00:00.000Z' "
+                "AND NOT EXISTS (SELECT 1 FROM obs_ui_events e WHERE e.session_id = obs_sessions.session_id) "
+                "AND NOT EXISTS (SELECT 1 FROM obs_input_events ie WHERE ie.session_id = obs_sessions.session_id) "
+                "AND NOT EXISTS (SELECT 1 FROM obs_perf_samples p WHERE p.session_id = obs_sessions.session_id) "
+                "AND NOT EXISTS (SELECT 1 FROM obs_audio_play_spans a WHERE a.session_id = obs_sessions.session_id) "
+                "AND NOT EXISTS (SELECT 1 FROM obs_audio_events ae WHERE ae.session_id = obs_sessions.session_id) "
+                "AND NOT EXISTS (SELECT 1 FROM obs_capture_runs c WHERE c.session_id = obs_sessions.session_id);"
+            )
+            prune_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + prune_sessions_sql).fetchall())
+            assert "COVERING INDEX idx_obs_perf_samples_session_ts" in prune_plan, (
+                f"DELETE FROM obs_sessions did not use covering index idx_obs_perf_samples_session_ts:\n{prune_plan}"
+            )
 
             for agg_sql in (
                 "SELECT entity_id, COUNT(*) FROM obs_ui_events "

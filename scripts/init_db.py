@@ -391,6 +391,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_capture_runs_group", "obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL", False),
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", False),
     ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", False),
+    ("idx_obs_perf_samples_session_ts", "obs_perf_samples(session_id, ts)", False),
     ("idx_review_drills_log", "review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL", False),
     ("idx_review_drills_writing", "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL", False),
     ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", False),

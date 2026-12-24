@@ -134,7 +134,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
+    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_session_ts",
     "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
     "idx_review_drills_qitem", "idx_review_drills_sturn",
 }
@@ -181,7 +181,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 57
+            assert len(EXPECTED_INDEXES) == 58
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -247,6 +247,41 @@ class TestDatabaseInitialization:
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
         assert snap_py[2] == 1400 and snap_py[3] == "14.0"
+
+    def test_existing_v14_database_recreates_obs_perf_samples_session_ts_index_in_python(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v14_missing_idx_py.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.execute("DROP INDEX idx_obs_perf_samples_session_ts;")
+            conn.commit()
+            assert "idx_obs_perf_samples_session_ts" not in db_indexes(conn)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+
+        init_db(db_path)
+        with _open(db_path) as conn:
+            indexes = db_indexes(conn)
+            assert "idx_obs_perf_samples_session_ts" in indexes
+            assert indexes == EXPECTED_INDEXES
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+        assert not (tmp_path / "backups").exists()
+
+    def test_existing_v14_database_recreates_obs_perf_samples_session_ts_index_in_swift(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v14_missing_idx_sw.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.execute("DROP INDEX idx_obs_perf_samples_session_ts;")
+            conn.commit()
+            assert "idx_obs_perf_samples_session_ts" not in db_indexes(conn)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+
+        res = run_cli_raw("obs-prune", raw_input="", db_path=db_path)
+        assert res.returncode == 0, f"Swift v14 index repair failed: {res.stdout}\n{res.stderr}"
+        with _open(db_path) as conn:
+            indexes = db_indexes(conn)
+            assert "idx_obs_perf_samples_session_ts" in indexes
+            assert indexes == EXPECTED_INDEXES
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+        assert not (tmp_path / "backups").exists()
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
