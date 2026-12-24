@@ -37,9 +37,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-pytest-9.2.0-${{ hashFiles('tests/conftest.py') }}
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
-            uv-${{ runner.os }}-${{ runner.arch }}-pytest-9.2.0-
             uv-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache SwiftPM build and pytest Swift probe cache
@@ -66,7 +65,7 @@ jobs:
       - name: Run pytest suite
         env:
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-        run: uv run --with "pytest==9.2.0" python -m pytest tests/ -v
+        run: uv run --frozen pytest tests/ -v
 
   package-app:
     name: Package & Verify macOS App
