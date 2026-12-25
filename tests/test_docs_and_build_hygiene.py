@@ -550,3 +550,304 @@ class TestBlackBoxImportBoundaries:
                         violations.append(f"{rel}:{line_no}: @testable in Python test")
 
         assert not violations, "Black-box import boundary violations in tests/:\n" + "\n".join(violations)
+
+
+HARNESS_JSON = REPO_ROOT / ".agents" / "harness.json"
+BASELINE_ROOT_ENTRIES = frozenset(
+    {
+        ".agents",
+        ".gitignore",
+        "AGENTS.md",
+        "LICENSE",
+        "README.md",
+        "docs",
+        "pyproject.toml",
+        "tests",
+        "uv.lock",
+    }
+)
+EXCLUDED_LOCAL_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".pytest_cache",
+        "__pycache__",
+        ".build",
+        ".swiftpm",
+    }
+)
+
+
+def _load_harness_config(repo_root: Path = REPO_ROOT) -> dict[str, object]:
+    harness_path = repo_root / ".agents" / "harness.json"
+    return json.loads(harness_path.read_text(encoding="utf-8"))
+
+
+def _git_tracked_root_entries(repo_root: Path) -> set[str]:
+    res = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode == 0, f"git ls-files failed:\n{res.stderr}"
+    return {
+        entry.split("/", 1)[0]
+        for entry in res.stdout.split("\0")
+        if entry
+    }
+
+
+def _git_ignored_root_entries(repo_root: Path, candidates: list[Path]) -> set[str]:
+    if not candidates:
+        return set()
+    probes = [f"{p.name}/" if p.is_dir() else p.name for p in candidates]
+    res = subprocess.run(
+        ["git", "check-ignore", "--stdin", "-z"],
+        cwd=str(repo_root),
+        input="\0".join(probes) + "\0",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode in (0, 1), f"git check-ignore failed:\n{res.stderr}"
+    return {
+        entry.rstrip("/")
+        for entry in res.stdout.split("\0")
+        if entry
+    }
+
+
+def _find_root_allowlist_violations(repo_root: Path, harness_cfg: dict[str, object]) -> list[str]:
+    raw_allowlist = harness_cfg.get("rootAllowlist")
+    assert isinstance(raw_allowlist, list), "Missing or invalid rootAllowlist in .agents/harness.json"
+    allowed = {str(item).rstrip("/") for item in raw_allowlist} | BASELINE_ROOT_ENTRIES
+
+    disk_entries = [p for p in sorted(repo_root.iterdir()) if p.name not in EXCLUDED_LOCAL_DIRS]
+    if (repo_root / ".git").exists():
+        tracked_roots = _git_tracked_root_entries(repo_root)
+        untracked_entries = [p for p in disk_entries if p.name not in tracked_roots]
+        ignored_names = _git_ignored_root_entries(repo_root, untracked_entries)
+        candidate_names = sorted((tracked_roots | {p.name for p in disk_entries}) - EXCLUDED_LOCAL_DIRS - ignored_names)
+    else:
+        candidate_names = sorted(p.name for p in disk_entries)
+
+    return [
+        f"{name}: unauthorized root entry (violates .agents/harness.json rootAllowlist)"
+        for name in candidate_names
+        if name not in allowed
+    ]
+
+
+def _is_binary_bytes(raw: bytes) -> bool:
+    return b"\x00" in raw[:8192]
+
+
+def _iter_scannable_files(target: Path) -> list[Path]:
+    if target.is_file():
+        return [target]
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_LOCAL_DIRS)
+        for filename in sorted(filenames):
+            files.append(Path(dirpath) / filename)
+    return files
+
+
+def _find_core_cleanliness_violations(
+    repo_root: Path,
+    harness_cfg: dict[str, object],
+    *,
+    require_existing_paths: bool = False,
+) -> list[str]:
+    arch = harness_cfg.get("architecture")
+    assert isinstance(arch, dict), "Missing architecture section in .agents/harness.json"
+    cleanliness = arch.get("coreCleanliness")
+    assert isinstance(cleanliness, list), "Missing architecture.coreCleanliness in .agents/harness.json"
+
+    violations: list[str] = []
+    for entry in cleanliness:
+        if not isinstance(entry, dict):
+            continue
+        raw_paths = entry.get("paths") or []
+        paths = [
+            str(p)
+            for p in raw_paths
+            if str(p).rstrip("/") != "tests" and not str(p).startswith("tests/")
+        ]
+        if not paths:
+            continue
+        raw_patterns = entry.get("forbiddenPatterns") or []
+        compiled = [(str(pat), re.compile(str(pat))) for pat in raw_patterns]
+
+        for rel_path_str in paths:
+            target = repo_root / rel_path_str
+            if not target.exists():
+                if require_existing_paths:
+                    violations.append(
+                        f"{rel_path_str}:0: configured architecture.coreCleanliness path does not exist"
+                    )
+                continue
+
+            for file_path in _iter_scannable_files(target):
+                raw = file_path.read_bytes()
+                if _is_binary_bytes(raw):
+                    continue
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+
+                rel_file = file_path.relative_to(repo_root).as_posix()
+                for line_no, line in enumerate(text.splitlines(), start=1):
+                    for pat_str, rx in compiled:
+                        if rx.search(line):
+                            violations.append(
+                                f"{rel_file}:{line_no}: matched architecture.coreCleanliness "
+                                f"(paths={paths}) forbiddenPattern /{pat_str}/"
+                            )
+    return violations
+
+
+class TestHarnessArchitectureRules:
+    def test_repo_root_entries_comply_with_harness_root_allowlist(self) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+        assert cfg.get("rootAllowlist"), "Expected non-empty rootAllowlist in .agents/harness.json"
+
+        violations = _find_root_allowlist_violations(REPO_ROOT, cfg)
+        assert not violations, (
+            "Repository root violates .agents/harness.json rootAllowlist:\n" + "\n".join(violations)
+        )
+
+    def test_production_sources_comply_with_harness_core_cleanliness_rules(self) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+        cleanliness = (cfg.get("architecture") or {}).get("coreCleanliness") or []
+        configured_paths = {
+            str(p)
+            for entry in cleanliness
+            for p in (entry.get("paths") or [])
+            if str(p).rstrip("/") != "tests" and not str(p).startswith("tests/")
+        }
+        assert {"app/Sources/Data", "app/Sources", "scripts"}.issubset(configured_paths)
+
+        violations = _find_core_cleanliness_violations(REPO_ROOT, cfg, require_existing_paths=True)
+        assert not violations, (
+            "Production sources violate .agents/harness.json architecture.coreCleanliness:\n"
+            + "\n".join(violations)
+        )
+
+    def test_root_allowlist_detector_catches_unauthorized_entries_and_ignores_caches(self, tmp_path: Path) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+
+        # Populate allowed baseline entries, rootAllowlist dirs, and excluded local caches
+        for name in BASELINE_ROOT_ENTRIES:
+            target = tmp_path / name
+            if name in {".agents", "docs", "tests"}:
+                target.mkdir()
+            else:
+                target.write_text("", encoding="utf-8")
+        for allowed_dir in cfg["rootAllowlist"]:
+            (tmp_path / str(allowed_dir)).mkdir(exist_ok=True)
+        for cache_dir in (".git", ".venv", ".pytest_cache", "__pycache__"):
+            (tmp_path / cache_dir).mkdir(exist_ok=True)
+
+        # Initialize a real git repo to exercise git ls-files + git check-ignore paths
+        (tmp_path / ".git").rmdir()
+        subprocess.run(["git", "init"], cwd=str(tmp_path), check=True, capture_output=True, text=True, timeout=15)
+        (tmp_path / ".gitignore").write_text("work/\nartifacts/\n.env\n", encoding="utf-8")
+        (tmp_path / "work").mkdir()
+        (tmp_path / "artifacts").mkdir()
+
+        assert _find_root_allowlist_violations(tmp_path, cfg) == []
+
+        # Unauthorized untracked file & directory + force-tracked ignored file must all be caught
+        (tmp_path / ".swiftlint.yml").write_text("disabled_rules: []\n", encoding="utf-8")
+        (tmp_path / "unauthorized_dir").mkdir()
+        (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-f", ".env"], cwd=str(tmp_path), check=True, capture_output=True, text=True, timeout=15)
+
+        violations = _find_root_allowlist_violations(tmp_path, cfg)
+        assert any(".swiftlint.yml" in v and "rootAllowlist" in v for v in violations), violations
+        assert any("unauthorized_dir" in v and "rootAllowlist" in v for v in violations), violations
+        assert any(".env" in v and "rootAllowlist" in v for v in violations), violations
+        assert not any(v.startswith(("work:", "artifacts:", ".venv:", ".pytest_cache:", "__pycache__:")) for v in violations)
+
+        # Updating rootAllowlist in harness config takes effect immediately without code changes
+        updated_cfg = dict(cfg)
+        updated_cfg["rootAllowlist"] = [*cfg["rootAllowlist"], "unauthorized_dir"]
+        updated_violations = _find_root_allowlist_violations(tmp_path, updated_cfg)
+        assert not any("unauthorized_dir" in v for v in updated_violations)
+        assert any(".swiftlint.yml" in v for v in updated_violations)
+
+    def test_core_cleanliness_detector_catches_data_layer_web_and_koolearn_patterns(self, tmp_path: Path) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+
+        data_dir = tmp_path / "app" / "Sources" / "Data"
+        data_dir.mkdir(parents=True)
+        (data_dir / "CleanModel.swift").write_text("public struct CleanModel {}\n", encoding="utf-8")
+        (data_dir / "BadData.swift").write_text(
+            "import Foundation\n"
+            "let host = \"https://ielts.koolearn.com/test\"\n"
+            "let dom = \"document.querySelector('#q')\"\n"
+            "let viewType = \"WKWebView\"\n",
+            encoding="utf-8",
+        )
+        # Binary file and cache dir must not crash or trigger false positives
+        (data_dir / "font.ttf").write_bytes(b"\x00\x01\x00\x00WKWebView\xff\xfe")
+        cache_dir = data_dir / "__pycache__"
+        cache_dir.mkdir()
+        (cache_dir / "cached.py").write_text("WKWebView koolearn.com\n", encoding="utf-8")
+
+        violations = _find_core_cleanliness_violations(tmp_path, cfg)
+        assert any("app/Sources/Data/BadData.swift:2:" in v and "koolearn" in v for v in violations), violations
+        assert any("app/Sources/Data/BadData.swift:3:" in v and "document\\.querySelector" in v for v in violations), violations
+        assert any("app/Sources/Data/BadData.swift:4:" in v and "WKWebView" in v for v in violations), violations
+        assert not any("CleanModel.swift" in v or "font.ttf" in v or "__pycache__" in v for v in violations)
+
+    def test_core_cleanliness_detector_catches_agy_cli_and_external_llm_api_urls(self, tmp_path: Path) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+
+        app_dir = tmp_path / "app" / "Sources" / "App"
+        scripts_dir = tmp_path / "scripts"
+        app_dir.mkdir(parents=True)
+        scripts_dir.mkdir(parents=True)
+
+        (app_dir / "BadAI.swift").write_text(
+            "let ok = true\n"
+            "let cmd = \"agy -p review\"\n"
+            "let url = \"https://api.openai.com/v1/chat/completions\"\n",
+            encoding="utf-8",
+        )
+        (scripts_dir / "bad_helper.py").write_text(
+            "ANTHROPIC = 'https://api.anthropic.com/v1/messages'\n"
+            "GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models'\n",
+            encoding="utf-8",
+        )
+
+        violations = _find_core_cleanliness_violations(tmp_path, cfg)
+        assert any("app/Sources/App/BadAI.swift:2:" in v and "agy" in v for v in violations), violations
+        assert any("app/Sources/App/BadAI.swift:3:" in v and "api\\.openai\\.com" in v for v in violations), violations
+        assert any("scripts/bad_helper.py:1:" in v and "api\\.anthropic\\.com" in v for v in violations), violations
+        assert any(
+            "scripts/bad_helper.py:2:" in v and "generativelanguage\\.googleapis\\.com" in v
+            for v in violations
+        ), violations
+
+        # Custom pattern added to harness config takes effect immediately
+        custom_cfg = {
+            "architecture": {
+                "coreCleanliness": [
+                    {
+                        "paths": ["scripts"],
+                        "forbiddenPatterns": ["FORBIDDEN_CUSTOM_TOKEN"],
+                    }
+                ]
+            }
+        }
+        (scripts_dir / "custom.py").write_text("x = 'FORBIDDEN_CUSTOM_TOKEN'\n", encoding="utf-8")
+        custom_violations = _find_core_cleanliness_violations(tmp_path, custom_cfg)
+        assert len(custom_violations) == 1
+        assert "scripts/custom.py:1:" in custom_violations[0]
+        assert "FORBIDDEN_CUSTOM_TOKEN" in custom_violations[0]
+

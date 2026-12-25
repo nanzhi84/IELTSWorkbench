@@ -1,5 +1,4 @@
 import IELTSData
-import SwiftUI
 
 public enum ErrorTypeMenuBuilder {
     private typealias Entry = (raw: String, short: String, display: String, isLucky: Bool)

@@ -562,6 +562,115 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertFalse(auth.gateInCooldownAfterSuccess, "Recovered auth refresh must not trip proactive cooldown")
     }
 
+    private func makeSilentWAVData(durationSeconds: Double, sampleRate: UInt32 = 8000) -> Data {
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let bytesPerSample = UInt32(bitsPerSample / 8)
+        let numSamples = UInt32((Double(sampleRate) * durationSeconds).rounded())
+        let dataSize = numSamples * UInt32(numChannels) * bytesPerSample
+        let byteRate = sampleRate * UInt32(numChannels) * bytesPerSample
+        let blockAlign = numChannels * UInt16(bytesPerSample)
+        var data = Data(capacity: 44 + Int(dataSize))
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: Array("RIFF".utf8))
+        appendLE(UInt32(36) + dataSize)
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8))
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(numChannels)
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: Array("data".utf8))
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }
+
+    func testKoolearnMediaDownloaderParallelSpeakingDurationProbingAndEquivalence() async throws {
+        let benchStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("speaking_probe_bench.db").path)
+        let bench = await KoolearnMediaDownloader.verifyParallelSpeakingDurationProbing(attachmentStore: benchStore)
+        XCTAssertEqual(bench.uniqueProbeCalls, 12, "Duration probing must deduplicate by local relative path and skip pre-populated durations")
+        XCTAssertEqual(bench.maxPerPathProbeCalls, 1, "Each unique local audio path must be probed at most once")
+        XCTAssertGreaterThanOrEqual(bench.peakConcurrency, 2, "Speaking duration probing must run concurrently and fail if reverted to sequential execution")
+        XCTAssertLessThanOrEqual(bench.peakConcurrency, bench.concurrencyCap, "Speaking duration probing must stay bounded by its concurrency cap")
+        XCTAssertLessThan(
+            bench.elapsedMs,
+            bench.sequentialFloorMs * 0.75,
+            "Parallel duration probing elapsed (\(bench.elapsedMs) ms) must beat sequential floor (\(bench.sequentialFloorMs) ms)"
+        )
+        XCTAssertTrue(bench.allDurationsMatched, "Probed durations must be applied back to every matching prompt and user slot")
+        XCTAssertTrue(bench.preservedExistingDurations, "Pre-existing speaking audio durations must remain unchanged")
+
+        let realStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("speaking_probe_real.db").path)
+        let rel05 = try realStore.saveAttachment(data: makeSilentWAVData(durationSeconds: 0.5), kind: .audio, preferredExtension: "wav")
+        let rel10 = try realStore.saveAttachment(data: makeSilentWAVData(durationSeconds: 1.0), kind: .audio, preferredExtension: "wav")
+        let remote15URL = "https://chuguo-cos.koocdn.com/ielts/speaking_real_15.wav"
+        let rel15 = try realStore.saveAndRecordCachedMedia(
+            data: makeSilentWAVData(durationSeconds: 1.5),
+            kind: .audio,
+            preferredExtension: "wav",
+            remoteURL: remote15URL
+        )
+
+        let draft = CapturedSpeakingDraft(
+            topicTitle: "Speaking Real WAV Probe",
+            partScope: "Part 1-3",
+            questions: [
+                CapturedSpeakingQuestionDraft(part: 1, turnOrder: 1, questionAudioLocalPath: rel05, userAudioLocalPath: rel10),
+                CapturedSpeakingQuestionDraft(part: 2, turnOrder: 2, questionAudioLocalPath: rel05, userAudioUrl: remote15URL),
+                CapturedSpeakingQuestionDraft(
+                    part: 3, turnOrder: 3,
+                    questionAudioLocalPath: rel10, questionAudioDurationSec: 9.99,
+                    userAudioLocalPath: rel15
+                ),
+            ],
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speaking/result/?id=9910"
+        )
+
+        let outcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(for: .speaking(draft), attachmentStore: realStore)
+        XCTAssertEqual(outcome.cacheHitCount, 1)
+        XCTAssertEqual(outcome.downloadedCount, 0)
+        XCTAssertEqual(outcome.failedCount, 0)
+        guard case .speaking(let updated) = outcome.draft else {
+            XCTFail("Expected speaking draft from cacheMediaIfNeeded")
+            return
+        }
+        XCTAssertEqual(updated.questions.count, 3)
+        XCTAssertEqual(updated.questions[0].questionAudioLocalPath, rel05)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[0].questionAudioDurationSec), 0.5, accuracy: 0.05)
+        XCTAssertEqual(updated.questions[0].userAudioLocalPath, rel10)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[0].userAudioDurationSec), 1.0, accuracy: 0.05)
+
+        XCTAssertEqual(updated.questions[1].questionAudioLocalPath, rel05)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[1].questionAudioDurationSec), 0.5, accuracy: 0.05)
+        XCTAssertEqual(updated.questions[1].userAudioLocalPath, rel15)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[1].userAudioDurationSec), 1.5, accuracy: 0.05)
+
+        XCTAssertEqual(updated.questions[2].questionAudioLocalPath, rel10)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[2].questionAudioDurationSec), 9.99, accuracy: 0.001)
+        XCTAssertEqual(updated.questions[2].userAudioLocalPath, rel15)
+        XCTAssertEqual(try XCTUnwrap(updated.questions[2].userAudioDurationSec), 1.5, accuracy: 0.05)
+    }
+
+    func testKoolearnMediaDownloaderPrefetchPoolSingleLookupAndStopConditions() async {
+        let res = await KoolearnMediaDownloader.verifyPrefetchPoolSingleCacheLookupAndStopConditions()
+        XCTAssertEqual(res.maxCacheLookupPerUniqueURL, 1, "prefetchMedia must perform at most one cachedRelativePath lookup per unique URL")
+        XCTAssertEqual(res.dispatchedUncachedCount, 6, "prefetchMedia must dispatch only unique uncached URLs")
+        XCTAssertEqual(res.poolPeakConcurrency, 2, "prefetchMedia must use the bounded worker pool with maxConcurrency = 2")
+        XCTAssertTrue(res.stoppedOnProactivePaused, "prefetchMedia must immediately stop and cancel remaining jobs on proactivePaused cooldown")
+        XCTAssertTrue(res.stoppedOnBudgetExhausted, "prefetchMedia must immediately stop and cancel remaining jobs on proactiveBudgetExhausted")
+        XCTAssertTrue(res.stoppedOnHTTP401, "prefetchMedia must immediately stop and cancel remaining jobs on HTTP 401")
+        XCTAssertTrue(res.stoppedOnHTTP429, "prefetchMedia must immediately stop and cancel remaining jobs on HTTP 429")
+        XCTAssertTrue(res.stoppedOnCancellation, "prefetchMedia must immediately stop and cancel remaining jobs on CancellationError")
+        XCTAssertTrue(res.continuedOnNonFatalError, "prefetchMedia must continue remaining jobs after non-fatal errors")
+    }
+
     func testObsSanitizerPreservesDomainKeysAndRedactsSecretsOnly() {
         let meta: [String: String] = [
             "drill_session_id": "ds-101",
@@ -876,6 +985,191 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertTrue(meta.contains("token=REDACTED"), "Persisted \(sid) missing REDACTED token")
             XCTAssertTrue(meta.contains("[REDACTED_EMAIL]"), "Persisted \(sid) missing REDACTED_EMAIL")
         }
+    }
+
+    func testObsSanitizerStructuredJSONArrayKeysAndQuoteSafeKVRedaction() async throws {
+        // 1. 5 and 10 realistic MediaCacheFailureDetail items through sanitizeMetaDictionary and sanitizeMetaJSON.
+        let allFailures: [KoolearnMediaDownloader.MediaCacheFailureDetail] = (1...12).map { idx in
+            KoolearnMediaDownloader.MediaCacheFailureDetail(
+                kind: idx % 2 == 0 ? "image" : "audio",
+                host: "chuguo-cos.koocdn.com",
+                path: "/ielts/cambridge19/test4/part\(idx)/asset_\(idx).mp3",
+                errorCode: idx % 3 == 0 ? "http_503" : "timeout",
+                httpStatus: idx % 3 == 0 ? 503 : 504,
+                retries: 2,
+                detail: "fetch failed for https://chuguo-cos.koocdn.com/p\(idx).mp3?token=MEDIA_TOK_\(idx)&id=\(idx) api_key=MEDIA_KEY_\(idx) contact=ops\(idx)@example.invalid"
+            )
+        }
+
+        for count in [5, 10] {
+            let encodedFailures = try XCTUnwrap(ObsCompactJSON.encode(Array(allFailures.prefix(count))))
+            XCTAssertGreaterThan(encodedFailures.count, 512, "Test payload with \(count) media failures must exceed 512 chars")
+
+            let sanitizedDict = ObsSanitizer.sanitizeMetaDictionary([
+                "media_failed_count": "\(count)",
+                "media_failures": encodedFailures,
+            ]) ?? [:]
+            let cleanFromDict = try XCTUnwrap(sanitizedDict["media_failures"])
+            XCTAssertFalse(cleanFromDict.hasSuffix("…"), "media_failures (\(count) items) must not be ellipsis-truncated in sanitizeMetaDictionary")
+            let parsedFromDict = try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: Data(cleanFromDict.utf8)) as? [[String: Any]]
+            )
+            XCTAssertEqual(parsedFromDict.count, count)
+            XCTAssertFalse(cleanFromDict.contains("MEDIA_TOK_"))
+            XCTAssertFalse(cleanFromDict.contains("MEDIA_KEY_"))
+            XCTAssertFalse(cleanFromDict.contains("example.invalid"))
+            XCTAssertTrue(cleanFromDict.contains("token=REDACTED"))
+            XCTAssertTrue(cleanFromDict.contains("api_key=REDACTED"))
+            XCTAssertTrue(cleanFromDict.contains("[REDACTED_EMAIL]"))
+
+            let wrappedMetaJSON = try XCTUnwrap(ObsCompactJSON.encodeDictionary([
+                "media_failed_count": "\(count)",
+                "media_failures": encodedFailures,
+            ]))
+            let sanitizedMetaJSON = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(wrappedMetaJSON))
+            let outerDict = try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: Data(sanitizedMetaJSON.utf8)) as? [String: Any]
+            )
+            let cleanFromJSON = try XCTUnwrap(outerDict["media_failures"] as? String)
+            XCTAssertFalse(cleanFromJSON.hasSuffix("…"), "media_failures (\(count) items) must not be ellipsis-truncated in sanitizeMetaJSON")
+            let parsedFromJSON = try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: Data(cleanFromJSON.utf8)) as? [[String: Any]]
+            )
+            XCTAssertEqual(parsedFromJSON.count, count)
+            XCTAssertFalse(cleanFromJSON.contains("MEDIA_TOK_"))
+            XCTAssertFalse(cleanFromJSON.contains("MEDIA_KEY_"))
+            XCTAssertFalse(cleanFromJSON.contains("example.invalid"))
+        }
+
+        // 2. 5 and 8 realistic CaptureBridgeRecentError items through sanitizeMetaJSON and ObservabilityRecorder.recordCaptureRun.
+        let bridgeErrors: [CaptureBridgeRecentError] = (1...8).map { idx in
+            CaptureBridgeRecentError(
+                stage: "auto_capture_stage_\(idx)",
+                name: "BridgeExtractError_\(idx)",
+                msg: "DOM extract failed on https://liuxue.koolearn.com/api?id=\(idx)&token=BRIDGE_TOK_\(idx) Bearer BRIDGE_BEARER_\(idx) owner=bridge\(idx)@example.invalid"
+            )
+        }
+        let fiveBridgeMeta = try XCTUnwrap(
+            CaptureRunContext(
+                sourceUrl: "https://liuxue.koolearn.com/ielts/read/result/?id=9001",
+                pageKind: "reading_result",
+                recentBridgeErrors: Array(bridgeErrors.prefix(5))
+            ).makeMetaJSON()
+        )
+        let sanitizedFiveBridgeJSON = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(fiveBridgeMeta))
+        let parsedFiveOuter = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(sanitizedFiveBridgeJSON.utf8)) as? [String: Any]
+        )
+        let fiveBridgeArrStr = try XCTUnwrap(parsedFiveOuter["recent_bridge_errors"] as? String)
+        XCTAssertFalse(fiveBridgeArrStr.hasSuffix("…"))
+        let fiveBridgeArr = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(fiveBridgeArrStr.utf8)) as? [[String: Any]]
+        )
+        XCTAssertEqual(fiveBridgeArr.count, 5)
+        XCTAssertFalse(fiveBridgeArrStr.contains("BRIDGE_TOK_"))
+        XCTAssertFalse(fiveBridgeArrStr.contains("BRIDGE_BEARER_"))
+        XCTAssertFalse(fiveBridgeArrStr.contains("example.invalid"))
+        XCTAssertTrue(fiveBridgeArrStr.contains("token=REDACTED"))
+        XCTAssertTrue(fiveBridgeArrStr.contains("Bearer REDACTED"))
+        XCTAssertTrue(fiveBridgeArrStr.contains("[REDACTED_EMAIL]"))
+
+        let dbURL = tempDir.appendingPathComponent("obs_structured_json_arrays.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-structured-json", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        let eightBridgeMeta = try XCTUnwrap(
+            CaptureRunContext(
+                sourceUrl: "https://liuxue.koolearn.com/ielts/read/result/?id=9002",
+                pageKind: "reading_result",
+                recentBridgeErrors: bridgeErrors
+            ).makeMetaJSON()
+        )
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            sessionId: "sess-structured-json",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/read/result/?id=9002",
+            pageKind: "reading_result",
+            outcome: .parseError,
+            metaJSON: eightBridgeMeta
+        ))
+        _ = await recorder.flushNow()
+
+        let captureRows = try db.fetchObservabilityRuns(sessionID: "sess-structured-json")
+        XCTAssertEqual(captureRows.count, 1)
+        let persistedMeta = try XCTUnwrap(captureRows[0].meta_json)
+        let persistedOuter = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(persistedMeta.utf8)) as? [String: Any]
+        )
+        let persistedBridgeStr = try XCTUnwrap(persistedOuter["recent_bridge_errors"] as? String)
+        XCTAssertFalse(persistedBridgeStr.hasSuffix("…"))
+        let persistedBridgeArr = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(persistedBridgeStr.utf8)) as? [[String: Any]]
+        )
+        XCTAssertEqual(persistedBridgeArr.count, 8)
+        XCTAssertFalse(persistedBridgeStr.contains("BRIDGE_TOK_"))
+        XCTAssertFalse(persistedBridgeStr.contains("BRIDGE_BEARER_"))
+        XCTAssertFalse(persistedBridgeStr.contains("example.invalid"))
+
+        // 3. Item-count cap (>10) and total serialized byte-budget trimming (>4096 bytes) drop trailing complete elements.
+        let twelveCompactFailures = try XCTUnwrap(ObsCompactJSON.encode((1...12).map { idx in
+            KoolearnMediaDownloader.MediaCacheFailureDetail(
+                kind: "audio", host: "cdn.koocdn.com", path: "/p\(idx).mp3", errorCode: "timeout", retries: 1
+            )
+        }))
+        let cappedCountStr = try XCTUnwrap(ObsSanitizer.sanitizeMetaDictionary(["media_failures": twelveCompactFailures])?["media_failures"])
+        let cappedCountArr = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(cappedCountStr.utf8)) as? [[String: Any]]
+        )
+        XCTAssertEqual(cappedCountArr.count, 10, "Structured array must be capped at 10 complete items")
+
+        let oversizedFailures = try XCTUnwrap(ObsCompactJSON.encode((1...10).map { idx in
+            KoolearnMediaDownloader.MediaCacheFailureDetail(
+                kind: "audio",
+                host: "chuguo-cos.koocdn.com",
+                path: "/ielts/oversized/part\(idx).mp3",
+                errorCode: "http_503",
+                httpStatus: 503,
+                retries: 2,
+                detail: "entry-\(idx) " + String(repeating: "d", count: 480)
+            )
+        }))
+        XCTAssertGreaterThan(oversizedFailures.utf8.count, 4096)
+        let trimmedBudgetStr = try XCTUnwrap(ObsSanitizer.sanitizeMetaDictionary(["media_failures": oversizedFailures])?["media_failures"])
+        XCTAssertLessThanOrEqual(trimmedBudgetStr.utf8.count, 4096)
+        XCTAssertFalse(trimmedBudgetStr.hasSuffix("…"))
+        let trimmedBudgetArr = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(trimmedBudgetStr.utf8)) as? [[String: Any]]
+        )
+        XCTAssertGreaterThan(trimmedBudgetArr.count, 0)
+        XCTAssertLessThan(trimmedBudgetArr.count, 10)
+        XCTAssertEqual(trimmedBudgetArr.first?["path"] as? String, "/ielts/oversized/part1.mp3")
+
+        // 4. Non-JSON text in a recognized key falls back to sanitizeText with 512-char limit; ordinary keys stay capped at 512.
+        let nonJSONPayload = "not-json token=FALLBACK_TOK " + String(repeating: "z", count: 600)
+        let nonJSONSanitized = try XCTUnwrap(ObsSanitizer.sanitizeMetaDictionary([
+            "media_failures": nonJSONPayload,
+            "ordinary_note": String(repeating: "n", count: 600),
+        ]))
+        let fallbackVal = try XCTUnwrap(nonJSONSanitized["media_failures"])
+        XCTAssertEqual(fallbackVal.count, 512)
+        XCTAssertTrue(fallbackVal.hasSuffix("…"))
+        XCTAssertFalse(fallbackVal.contains("FALLBACK_TOK"))
+        XCTAssertTrue(fallbackVal.contains("token=REDACTED"))
+        let ordinaryVal = try XCTUnwrap(nonJSONSanitized["ordinary_note"])
+        XCTAssertEqual(ordinaryVal.count, 512)
+        XCTAssertTrue(ordinaryVal.hasSuffix("…"))
+
+        // 5. kvSecretRegex preserves closing double and single quotes when redacting key=value at end of quoted string.
+        let jsonEndingWithSecret = #"{"msg":"failed token=SECRET_TAIL_VAL"}"#
+        let sanitizedJSONText = ObsSanitizer.sanitizeText(jsonEndingWithSecret, maxLength: 512)
+        XCTAssertEqual(sanitizedJSONText, #"{"msg":"failed token=REDACTED"}"#)
+        let reparsedJSONText = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(sanitizedJSONText.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(reparsedJSONText["msg"] as? String, "failed token=REDACTED")
+
+        let singleQuotedSecret = "msg='failed api_key=SECRET_SINGLE_VAL'"
+        XCTAssertEqual(ObsSanitizer.sanitizeText(singleQuotedSecret, maxLength: 512), "msg='failed api_key=REDACTED'")
     }
 
     func testObservabilityRecorderPerfFirstEvictionAndEagerInputFlush() async throws {

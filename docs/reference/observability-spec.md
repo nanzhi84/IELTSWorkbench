@@ -300,9 +300,9 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 | `render_ms` | `ms` | 视图渲染模型构建（`buildRenderModel`）或总览数据模型装配超过 `50ms` 阈值时按需落盘的耗时。 |
 | `audio_load_ms` | `ms` | 本地音频从发起加载至 `readyToPlay` 的耗时（慢路径采样，含验收切片音频 `> 50ms` 采样）。 |
 | `image_load_ms` | `ms` | 作文图表与题目大图解码加载耗时（慢路径采样）。 |
-| `drill_eval_ms` | `ms` | **v9.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：本地确定性判分器（`ReviewVerificationEngine.evaluateCloze`）单次填空判分耗时（对应 `ObsSignposter.drills` 区间 `evaluateCloze`）。 |
-| `recording_start_ms` | `ms` | **v11.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：`LocalAudioRecorder` 初始化 `AVAudioEngine`、`LocalAudioFileWriter`（`.m4a` AAC 编码器）并启动本地麦克风采集的耗时（`LocalAudioRecorder` Signpost `start` 区间）。 |
-| `recording_stop_ms` | `ms` | **v11.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：自调用 `finishRecording()` 至停麦、冲刷并同步关闭 `AVAudioFile`（确保 `.m4a` `moov` 原子完整落盘）的收口耗时（`LocalAudioRecorder` Signpost `stop` 区间）。 |
+| `drill_eval_ms` | `ms` | **v9.0 新增**：本地确定性判分器（`ReviewVerificationEngine.evaluateCloze`）单次填空判分耗时（对应 `ObsSignposter.drills` 区间 `evaluateCloze`）。 |
+| `recording_start_ms` | `ms` | **v11.0 新增**：`LocalAudioRecorder` 初始化 `AVAudioEngine`、`LocalAudioFileWriter`（`.m4a` AAC 编码器）并启动本地麦克风采集的耗时（`LocalAudioRecorder` Signpost `start` 区间）。 |
+| `recording_stop_ms` | `ms` | **v11.0 新增**：自调用 `finishRecording()` 至停麦、冲刷并同步关闭 `AVAudioFile`（确保 `.m4a` `moov` 原子完整落盘）的收口耗时（`LocalAudioRecorder` Signpost `stop` 区间）。 |
 
 #### C. 内存与缓存回收（`sample_kind = 'memory'`）
 

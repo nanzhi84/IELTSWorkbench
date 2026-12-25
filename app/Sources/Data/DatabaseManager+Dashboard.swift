@@ -1702,10 +1702,15 @@ extension DatabaseManager {
 
     private static func questionGroupsRichness(_ groups: [QuestionGroup]) -> Int {
         guard !groups.isEmpty else { return 0 }
-        return groups.reduce(groups.count * 100) {
-            $0 + $1.options.count * 25 + ($1.imageLocalPaths?.count ?? 0) * 200
-                + ($1.imageUrls?.count ?? 0) * 80 + $1.instruction.trimmed.count + $1.sharedStem.trimmed.count
+        var score = groups.count * 100
+        for group in groups {
+            score += group.options.count * 25
+            score += (group.imageLocalPaths?.count ?? 0) * 200
+            score += (group.imageUrls?.count ?? 0) * 80
+            score += group.instruction.trimmed.count
+            score += group.sharedStem.trimmed.count
         }
+        return score
     }
 
     private static func mergeQuestionGroupsPreservingRichness(

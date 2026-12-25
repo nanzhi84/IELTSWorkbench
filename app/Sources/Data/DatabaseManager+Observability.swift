@@ -521,53 +521,113 @@ extension DatabaseManager {
     }
 
     public func pruneOldCleanRawCaptures(olderThanDays: Int = 14, keepLatestClean: Int = 20) throws -> RawCapturePruneResult {
+        if isReadOnly { throw DatabaseError.readOnlyDatabase }
+
         let clampedDays = max(0, olderThanDays)
         let clampedKeep = max(0, keepLatestClean)
         let tombstone = Self.prunedRawPayloadTombstone
         let tombstoneBytes = tombstone.utf8.count
+        let protectedSQL = """
+        SELECT DISTINCT raw_capture_id FROM obs_capture_runs WHERE raw_capture_id IS NOT NULL AND \(Self.obsIssuePredicateSQL);
+        """
+        let inspectSQL = """
+        SELECT LENGTH(CAST(payload_json AS BLOB))
+        FROM raw_captures
+        WHERE id = ? AND status = 'parsed' AND payload_json != ?;
+        """
+
+        let discovery = try performReadTx { conn -> (toPrune: [Int64], preserved: Int, keptClean: Int) in
+            var protectedIds = Set<Int64>()
+            try conn.forEachRow(protectedSQL) { protectedIds.insert($0.i64(0)) }
+
+            var preserved = Int(try conn.queryInt64("SELECT COUNT(*) FROM raw_captures WHERE status = 'failed';") ?? 0)
+            if !protectedIds.isEmpty {
+                try conn.forEachRow("SELECT id FROM raw_captures WHERE status = 'pending';") { r in
+                    if protectedIds.contains(r.i64(0)) { preserved += 1 }
+                }
+            }
+
+            let isOldExpr = clampedDays > 0
+                ? "CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END" : "1"
+            let parsedMetaSQL = """
+            SELECT id, \(isOldExpr)
+            FROM raw_captures
+            WHERE status = 'parsed'
+            ORDER BY created_at DESC, id DESC;
+            """
+
+            var keptClean = 0
+            var cleanSeen = 0
+            var oldCandidateIds: [Int64] = []
+            try conn.forEachRow(parsedMetaSQL, optBind(clampedDays > 0 ? "-\(clampedDays) days" : nil)) { r in
+                let id = r.i64(0)
+                if protectedIds.contains(id) {
+                    preserved += 1
+                } else {
+                    cleanSeen += 1
+                    if cleanSeen <= clampedKeep {
+                        keptClean += 1
+                    } else if r.bool(1) {
+                        oldCandidateIds.append(id)
+                    }
+                }
+            }
+
+            var toPrune: [Int64] = []
+            if !oldCandidateIds.isEmpty {
+                toPrune.reserveCapacity(oldCandidateIds.count)
+                for id in oldCandidateIds {
+                    if try conn.queryOne(inspectSQL, id, tombstone, map: { $0.i(0) }) != nil {
+                        toPrune.append(id)
+                    }
+                }
+            }
+            return (toPrune, preserved, keptClean)
+        }
+
+        if discovery.toPrune.isEmpty {
+            return RawCapturePruneResult(
+                pruned_count: 0,
+                reclaimed_bytes: 0,
+                preserved_anomalous_count: discovery.preserved,
+                kept_latest_clean_count: discovery.keptClean
+            )
+        }
 
         return try performRawCaptureRetentionWrite { conn in
             try inTransaction(on: conn) {
-                var protectedIds = Set<Int64>()
-                let protectedSQL = """
-                SELECT DISTINCT raw_capture_id FROM obs_capture_runs WHERE raw_capture_id IS NOT NULL AND \(Self.obsIssuePredicateSQL);
-                """
-                try conn.forEachRow(protectedSQL) { protectedIds.insert($0.i64(0)) }
+                var writeProtectedIds = Set<Int64>()
+                try conn.forEachRow(protectedSQL) { writeProtectedIds.insert($0.i64(0)) }
 
-                let isOldExpr = clampedDays > 0
-                    ? "CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END" : "1"
-                let scanSQL = """
-                SELECT id, status, LENGTH(CAST(payload_json AS BLOB)),
-                       CASE WHEN payload_json = ? THEN 1 ELSE 0 END, \(isOldExpr)
-                FROM raw_captures ORDER BY created_at DESC, id DESC;
-                """
-                var toPrune: [(id: Int64, bytes: Int)] = []
-                var preserved = 0
-                var keptClean = 0
-                var cleanSeen = 0
-                try conn.forEachRow(scanSQL, tombstone, optBind(clampedDays > 0 ? "-\(clampedDays) days" : nil)) { r in
-                    let id = r.i64(0)
-                    let status = r.str(1)
-                    if status == "failed" || protectedIds.contains(id) {
-                        preserved += 1
-                    } else if status == "parsed" {
-                        cleanSeen += 1
-                        if cleanSeen <= clampedKeep { keptClean += 1 }
-                        else if r.bool(4) && !r.bool(3) { toPrune.append((id, r.i(2))) }
+                var confirmedToPrune: [(id: Int64, bytes: Int)] = []
+                confirmedToPrune.reserveCapacity(discovery.toPrune.count)
+                var newlyProtected = 0
+                for id in discovery.toPrune {
+                    if writeProtectedIds.contains(id) {
+                        newlyProtected += 1
+                        continue
+                    }
+                    if let currentBytes = try conn.queryOne(inspectSQL, id, tombstone, map: { $0.i(0) }) {
+                        confirmedToPrune.append((id: id, bytes: currentBytes))
                     }
                 }
 
                 var reclaimed = 0
-                if !toPrune.isEmpty {
-                    try conn.execBatch("UPDATE raw_captures SET payload_json = ? WHERE id = ?;", items: toPrune) { stmt, item in
-                        bindParams(stmt, tombstone, item.id)
+                if !confirmedToPrune.isEmpty {
+                    try conn.execBatch(
+                        "UPDATE raw_captures SET payload_json = ? WHERE id = ? AND status = 'parsed' AND payload_json != ?;",
+                        items: confirmedToPrune
+                    ) { stmt, item in
+                        bindParams(stmt, tombstone, item.id, tombstone)
                         reclaimed += max(0, item.bytes - tombstoneBytes)
                     }
                 }
                 return (RawCapturePruneResult(
-                    pruned_count: toPrune.count, reclaimed_bytes: reclaimed,
-                    preserved_anomalous_count: preserved, kept_latest_clean_count: keptClean
-                ), !toPrune.isEmpty)
+                    pruned_count: confirmedToPrune.count,
+                    reclaimed_bytes: reclaimed,
+                    preserved_anomalous_count: discovery.preserved + newlyProtected,
+                    kept_latest_clean_count: discovery.keptClean
+                ), !confirmedToPrune.isEmpty)
             }
         }
     }

@@ -6,9 +6,9 @@
 
 ---
 
-## 1. Schema v14.0 基线变更（18 张表 / 57 条显式索引）
+## 1. Schema v14.0 基线变更（18 张表 / 58 条显式索引）
 
-全库由 v13.0 的 15 张表扩展为 **18 张表**（11 张业务与轨迹主表 + 7 张 `obs_*` 观测表），显式索引由 v13.0 的 44 条增至 **57 条显式索引**（净增 13 条）。支持从 `user_version >= 1200`（v12 / v13）幂等平滑升级至 `1400`，迁移前自动在 `backups/` 生成 WAL 安全单文件快照。
+全库由 v13.0 的 15 张表扩展为 **18 张表**（11 张业务与轨迹主表 + 7 张 `obs_*` 观测表），显式索引由 v13.0 的 44 条增至 **58 条显式索引**（净增 14 条）。支持从 `user_version >= 1200`（v12 / v13）幂等平滑升级至 `1400`，迁移前自动在 `backups/` 生成 WAL 安全单文件快照。
 
 ### 1.1 新增 3 张表（15 → 18）
 
@@ -23,7 +23,7 @@
 1. **`obs_ui_events`（+4 列）**：
    - 新增 `source TEXT NOT NULL DEFAULT 'native'`、`surface TEXT NOT NULL DEFAULT ''`、`control_id TEXT NOT NULL DEFAULT ''`、`trace_id TEXT`。
    - 迁移时从存量 `meta_json` 自动回填 `trace_id`，支持 `obs-events` / `obs-trace` 走索引检索。
-   - `ObsUIEventType` 增至 **42 项**，新增：`ui_click`、`menu_action`、`web_click`、`web_route`、`web_submit`。
+   - `ObsUIEventType` 增至 **41 项**，新增：`ui_click`、`menu_action`、`web_click`、`web_route`、`web_submit`。
 2. **`obs_audio_play_spans`（+14 列）**：
    - 新增 `skill`、`entity_type`、`entity_id`、`speaking_turn_id`、`review_drill_id`、`bar_surface`、`track_kind`、`audio_take_id`、`audio_local_path`、`play_session_id`、`track_duration_sec`、`wall_listened_ms`、`end_reason`、`coverage_ratio`。
    - 迁移时按 `trigger LIKE 'speaking:%'` 与否回填存量行的 `skill` / `entity_type` / `entity_id`，并固定听力热区统计仅关联 `skill = 'listening'` 记录；最短入库片段阈值调整为 `0.05s`。

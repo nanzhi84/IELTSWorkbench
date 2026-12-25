@@ -74,11 +74,17 @@ public enum ErrorClassifier {
     private static let optionalParentheticalRegex = DataDomainUtil.rx(#"\(([^()]{1,24})\)"#)
     private static let maxEditDistanceLength = 256
 
-    private static let asciiTrimLowMask: UInt64 =
-        (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13)
-        | (1 << 32) | (1 << 33) | (1 << 34) | (1 << 35) | (1 << 37) | (1 << 38) | (1 << 39)
-        | (1 << 40) | (1 << 41) | (1 << 42) | (1 << 44) | (1 << 45) | (1 << 46) | (1 << 47)
-        | (1 << 58) | (1 << 59) | (1 << 63)
+    private static let asciiTrimLowMask: UInt64 = {
+        let bytes: [UInt8] = [
+            9, 10, 11, 12, 13,
+            32, 33, 34, 35, 37, 38, 39,
+            40, 41, 42, 44, 45, 46, 47,
+            58, 59, 63,
+        ]
+        return bytes.reduce(UInt64(0)) { mask, byte in
+            mask | (UInt64(1) << UInt64(byte))
+        }
+    }()
     private static let asciiTrimHighMask: UInt64 =
         (1 << 0) | (1 << (91 - 64)) | (1 << (92 - 64)) | (1 << (93 - 64))
         | (1 << (95 - 64)) | (1 << (123 - 64)) | (1 << (125 - 64))

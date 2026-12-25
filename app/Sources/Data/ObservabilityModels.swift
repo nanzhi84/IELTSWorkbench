@@ -59,7 +59,7 @@ public enum ObsSanitizer {
     )
 
     private static let kvSecretRegex = DataDomainUtil.rx(
-        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]&#]+)"#
+        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]&#"']+)"#
     )
 
     private static let emailRegex = DataDomainUtil.rx(
@@ -213,6 +213,12 @@ public enum ObsSanitizer {
     }
 
     private static let callStackMaxLength = 8192
+    private static let structuredJSONArrayMetaKeys: Set<String> = [
+        "media_failures",
+        "recent_bridge_errors",
+    ]
+    private static let structuredJSONArrayMaxItems = 10
+    private static let structuredJSONArrayMaxLength = 4096
 
     private static let fastPathSensitiveMarkers: [String] = [
         "pass", "pwd", "token", "ticket", "cookie", "auth", "secret",
@@ -257,6 +263,7 @@ public enum ObsSanitizer {
             let replacement: String
             if isURLMetaKey(lower) { replacement = sanitizeURL(v) }
             else if isSensitiveParameterName(k) { replacement = redactedPlaceholder }
+            else if isStructuredJSONArrayMetaKey(lower) { replacement = sanitizeStructuredJSONArrayString(v, keyLower: lower) }
             else { replacement = sanitizeText(v, maxLength: maxTextLength(forMetaKeyLower: lower)) }
             if replacement != v {
                 if out == nil { out = meta }
@@ -270,7 +277,48 @@ public enum ObsSanitizer {
         lowerKey == "url" || lowerKey == "source_url" || lowerKey.hasSuffix("_url")
     }
 
-    private static func sanitizeJSONDictionary(_ dict: [String: Any]) -> [String: Any] {
+    private static func isStructuredJSONArrayMetaKey(_ lowerKey: String) -> Bool {
+        structuredJSONArrayMetaKeys.contains(lowerKey)
+    }
+
+    private static func encodeCompactJSONArray(_ array: [Any]) -> (data: Data, string: String)? {
+        guard JSONSerialization.isValidJSONObject(array),
+              let data = try? JSONSerialization.data(
+                  withJSONObject: array, options: [.sortedKeys, .withoutEscapingSlashes]
+              ),
+              let encoded = String(data: data, encoding: .utf8)
+        else { return nil }
+        return (data, encoded)
+    }
+
+    private static func sanitizeStructuredJSONArrayString(_ raw: String, keyLower: String) -> String {
+        let trimmed = DataDomainUtil.trimWS(raw)
+        guard trimmed.first == "[", trimmed.last == "]",
+              let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data),
+              let rawArray = parsed as? [Any]
+        else {
+            return sanitizeText(raw, maxLength: 512)
+        }
+        let boundedRaw = rawArray.count > structuredJSONArrayMaxItems
+            ? Array(rawArray.prefix(structuredJSONArrayMaxItems))
+            : rawArray
+        var sanitized = sanitizeJSONArray(boundedRaw, keyLower: keyLower, allowStructuredArrayStrings: false)
+        if let encoded = encodeCompactJSONArray(sanitized), encoded.data.count <= structuredJSONArrayMaxLength {
+            return encoded.string
+        }
+        while !sanitized.isEmpty {
+            sanitized.removeLast()
+            if let encoded = encodeCompactJSONArray(sanitized), encoded.data.count <= structuredJSONArrayMaxLength {
+                return encoded.string
+            }
+        }
+        return "[]"
+    }
+
+    private static func sanitizeJSONDictionary(
+        _ dict: [String: Any], allowStructuredArrayStrings: Bool = true
+    ) -> [String: Any] {
         var out = dict
         for (k, v) in dict {
             let lower = k.lowercased()
@@ -284,28 +332,35 @@ public enum ObsSanitizer {
                     out[k] = redactedPlaceholder
                 }
             } else if let str = v as? String {
-                let replacement = sanitizeText(str, maxLength: maxTextLength(forMetaKeyLower: lower))
+                let replacement: String
+                if allowStructuredArrayStrings && isStructuredJSONArrayMetaKey(lower) {
+                    replacement = sanitizeStructuredJSONArrayString(str, keyLower: lower)
+                } else {
+                    replacement = sanitizeText(str, maxLength: maxTextLength(forMetaKeyLower: lower))
+                }
                 if replacement != str {
                     out[k] = replacement
                 }
             } else if let nestedDict = v as? [String: Any] {
-                out[k] = sanitizeJSONDictionary(nestedDict)
+                out[k] = sanitizeJSONDictionary(nestedDict, allowStructuredArrayStrings: allowStructuredArrayStrings)
             } else if let nestedArray = v as? [Any] {
-                out[k] = sanitizeJSONArray(nestedArray, keyLower: lower)
+                out[k] = sanitizeJSONArray(nestedArray, keyLower: lower, allowStructuredArrayStrings: allowStructuredArrayStrings)
             }
         }
         return out
     }
 
-    private static func sanitizeJSONArray(_ array: [Any], keyLower: String) -> [Any] {
+    private static func sanitizeJSONArray(
+        _ array: [Any], keyLower: String, allowStructuredArrayStrings: Bool = true
+    ) -> [Any] {
         let treatAsURL = isURLMetaKey(keyLower) || keyLower == "urls" || keyLower.hasSuffix("_urls")
         return array.map { elem in
             if let str = elem as? String {
                 return treatAsURL ? sanitizeURL(str) : sanitizeText(str, maxLength: 512)
             } else if let nestedDict = elem as? [String: Any] {
-                return sanitizeJSONDictionary(nestedDict)
+                return sanitizeJSONDictionary(nestedDict, allowStructuredArrayStrings: allowStructuredArrayStrings)
             } else if let nestedArray = elem as? [Any] {
-                return sanitizeJSONArray(nestedArray, keyLower: keyLower)
+                return sanitizeJSONArray(nestedArray, keyLower: keyLower, allowStructuredArrayStrings: allowStructuredArrayStrings)
             }
             return elem
         }
@@ -475,7 +530,7 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case drillSync = "drill_sync", drillGrade = "drill_grade"
     case screenImpression = "screen_impression", funnelTransition = "funnel_transition"
     case optimisticUpdate = "optimistic_update", edgeState = "edge_state", errorRecovery = "error_recovery"
-    case captureDedup = "capture_dedup", spanEvent = "span_event", settingsChange = "settings_change"
+    case captureDedup = "capture_dedup", settingsChange = "settings_change"
     case uiClick = "ui_click", menuAction = "menu_action"
     case webClick = "web_click", webRoute = "web_route", webSubmit = "web_submit"
 }
@@ -530,12 +585,10 @@ public enum ObsPerfMetricName {
     public static let dedupCheckMs = "dedup_check_ms", dbCommitMs = "db_commit_ms", captureTotalMs = "capture_total_ms"
     public static let captureDupSuppressedCount = "capture_dup_suppressed_count", captureUpgradeCount = "capture_upgrade_count"
     public static let obsDroppedOverflow = "obs_dropped_overflow", obsFailedFlush = "obs_failed_flush"
-    public static let obsFlushMs = "obs_flush_ms", obsQueueDepth = "obs_queue_depth", obsBackpressureCount = "obs_backpressure_count"
+    public static let obsFlushMs = "obs_flush_ms", obsBackpressureCount = "obs_backpressure_count"
     public static let spanDurationMs = "span_duration_ms", renderMs = "render_ms"
     public static let audioLoadMs = "audio_load_ms", imageLoadMs = "image_load_ms", purgeReclaimedBytes = "purge_reclaimed_bytes"
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
-
-    public static let reviewDrillMetrics = [drillEvalMs, recordingStartMs, recordingStopMs]
 }
 
 public enum ObsTraceID {
@@ -594,7 +647,6 @@ public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
     case navigation
     case viewRender = "view_render"
     case dbQuery = "db_query"
-    case dbTransaction = "db_transaction"
     case captureStage = "capture_stage"
     case media, audio, drill
     case optimisticUpdate = "optimistic_update"
@@ -604,7 +656,7 @@ public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
         switch self {
         case .uiAction, .navigation, .viewRender, .audio, .optimisticUpdate:
             return .fluidity
-        case .dbQuery, .dbTransaction:
+        case .dbQuery:
             return .database
         case .captureStage, .media:
             return .capture
@@ -653,7 +705,7 @@ public enum ObsEdgeStateKind: String, Codable, CaseIterable, Hashable, Sendable 
 }
 
 public enum ObsErrorCategory: String, Codable, CaseIterable, Hashable, Sendable {
-    case database, capture, network, auth, media, audio, permission, validation, render, storage, unknown
+    case database, capture, network, auth, media, audio, permission, validation, storage, unknown
     case optimisticRollback = "optimistic_rollback"
 }
 
@@ -684,7 +736,7 @@ public enum ObsCaptureStage: String, Codable, CaseIterable, Hashable, Sendable {
 
 public enum ObsDedupOutcome: String, Codable, CaseIterable, Hashable, Sendable {
     case newRecord = "new_record", skippedDuplicate = "skipped_duplicate", upgradedInPlace = "upgraded_in_place"
-    case rejectedLowerQuality = "rejected_lower_quality", retakeDistinct = "retake_distinct"
+    case rejectedLowerQuality = "rejected_lower_quality"
 }
 
 public struct ObsSlowQueryRecord: Codable, Equatable, Hashable, Sendable {

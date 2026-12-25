@@ -31,10 +31,10 @@ struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overlay: View
                     overlay(record)
                 }
                 .background(DS.Color.canvas)
-                .background(
+                .background {
                     WindowKeyDownMonitor(isActive: isKeyDownActive, ignoreWhenTextInputFocused: true, handler: onKeyDown)
                         .frame(width: 0, height: 0)
-                )
+                }
             } else {
                 DSEmptyState(emptyMessage).background(DS.Color.canvas)
             }

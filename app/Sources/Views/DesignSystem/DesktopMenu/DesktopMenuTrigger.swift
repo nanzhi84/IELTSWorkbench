@@ -24,7 +24,7 @@ private struct DesktopMenuTrigger<Label: View>: View {
         let hit = hitOutsets ?? anchorOutsets
         DSPressableButton(action: { openMenu(toggleIfOpen: true, openTrigger: "click") }) { isPressed in
             label(isOpen, isPressed)
-                .background(MenuTriggerAnchorRepresentable(box: anchorBox))
+                .background { MenuTriggerAnchorRepresentable(box: anchorBox) }
                 .contentShape(DSOutsetRoundedRectShape(
                     cornerRadius: DS.Radius.r8, leadingOutset: hit.left,
                     trailingOutset: hit.right, verticalOutset: max(hit.top, hit.bottom)

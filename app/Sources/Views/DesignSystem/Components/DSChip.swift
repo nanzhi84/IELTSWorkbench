@@ -25,6 +25,6 @@ public struct DSChip: View, Equatable {
         let bg = backgroundOverride ?? (tone == .accent ? DS.Color.accentTint : DS.Color.fillHover)
         Text(title).font(DS.Font.body).foregroundStyle(fg).lineLimit(1).truncationMode(.tail)
             .padding(.horizontal, DS.Space.s2).frame(height: size.height)
-            .background(RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(bg))
+            .background { RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(bg) }
     }
 }

@@ -9,6 +9,7 @@ public enum KoolearnMediaDownloader {
     private static let requestTimeoutSeconds: TimeInterval = 30
     private static let resourceTimeoutSeconds: TimeInterval = 180
     private static let maxConcurrency: Int = 2
+    private static let maxDurationProbeConcurrency: Int = 4
     private static let transientRetryDelaysNs: [UInt64] = [350_000_000, 900_000_000]
     private static let transientRetryDelayNs: UInt64 = 450_000_000
     private static let allowedHostSuffixes = [
@@ -220,17 +221,101 @@ public enum KoolearnMediaDownloader {
         }
     }
 
+    private struct PrefetchJob: Sendable {
+        let url: URL
+        let kind: AttachmentKind
+    }
+
+    private struct PrefetchJobOutcome: Sendable {
+        let url: URL
+        let kind: AttachmentKind
+        let error: Error?
+    }
+
+    private static func shouldStopProactiveBatch(for error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let unwrapped = (error as? DownloadFailure)?.error ?? (error as? DownloadError)
+        switch unwrapped {
+        case .proactivePaused, .proactiveBudgetExhausted, .cancelled:
+            return true
+        case .httpStatus(let code, _) where code == 429 || code == 401:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func runBoundedWorkerPool<Job: Sendable, Output: Sendable>(
+        _ jobs: [Job],
+        maxConcurrency: Int = maxConcurrency,
+        operation: @escaping @Sendable (Job) async -> Output,
+        onResult: (Output) -> Bool
+    ) async {
+        guard !jobs.isEmpty, !Task.isCancelled else { return }
+        let limit = max(1, min(maxConcurrency, jobs.count))
+        await withTaskGroup(of: Output.self) { group in
+            var nextIdx = 0
+            func enqueueNext() {
+                let job = jobs[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    await operation(job)
+                }
+            }
+            while nextIdx < limit { enqueueNext() }
+            var shouldStop = false
+            while let output = await group.next() {
+                if !shouldStop {
+                    if !onResult(output) {
+                        shouldStop = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if nextIdx < jobs.count && !Task.isCancelled {
+                        enqueueNext()
+                    }
+                }
+            }
+        }
+    }
+
     public static func prefetchMedia(
         urls: [(url: String, kind: AttachmentKind)], sourceUrl: String = "", attachmentStore: AttachmentStore,
         observabilityRecorder: ObservabilityRecorder? = nil
     ) async {
         if let observabilityRecorder { observabilityBox.setRecorder(observabilityRecorder) }
+        await prefetchMediaInternal(
+            urls: urls,
+            sourceUrl: sourceUrl,
+            observabilityRecorder: observabilityRecorder,
+            cachedPathLookup: { attachmentStore.cachedRelativePath(forRemoteURL: $0) },
+            shouldSkipBatch: { await downloadGate.shouldSkipProactiveBatch() },
+            makeJobRunner: {
+                let cookies = await fetchWebKitCookies()
+                guard !Task.isCancelled else { return nil }
+                let ctx: DownloadContext = (resolveReferer(from: sourceUrl), cookies, attachmentStore, { await fetchWebKitCookies() })
+                return { url, kind in
+                    _ = try await resolveOrDownloadSingle(url: url, kind: kind, context: ctx, mode: .proactivePrefetch)
+                }
+            }
+        )
+    }
+
+    private static func prefetchMediaInternal(
+        urls: [(url: String, kind: AttachmentKind)],
+        sourceUrl: String = "",
+        maxConcurrency: Int = maxConcurrency,
+        observabilityRecorder: ObservabilityRecorder? = nil,
+        cachedPathLookup: (String) -> String?,
+        shouldSkipBatch: () async -> Bool,
+        makeJobRunner: () async -> (@Sendable (URL, AttachmentKind) async throws -> Void)?
+    ) async {
         guard !urls.isEmpty, !Task.isCancelled else { return }
         var seen = Set<String>()
         var rejectedCount = 0
         var failedCount = 0
         var failures: [MediaCacheFailureDetail] = []
-        var uniqueJobs: [(url: URL, kind: AttachmentKind)] = []
+        var uniqueJobs: [PrefetchJob] = []
 
         func emitBatchTelemetry() {
             guard rejectedCount > 0 || failedCount > 0 else { return }
@@ -275,60 +360,66 @@ public enum KoolearnMediaDownloader {
             }
             if entry.kind == .audio && isExcludedSpeakingAudioURL(url) { continue }
             guard seen.insert("\(entry.kind.rawValue):\(canonicalMediaLookupKey(for: url))").inserted else { continue }
-            if attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) != nil {
+            if cachedPathLookup(url.absoluteString) != nil {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
                 continue
             }
-            uniqueJobs.append((url, entry.kind))
+            uniqueJobs.append(PrefetchJob(url: url, kind: entry.kind))
         }
-        guard !uniqueJobs.isEmpty, !(await downloadGate.shouldSkipProactiveBatch()) else { return }
-        let cookies = await fetchWebKitCookies()
-        guard !Task.isCancelled else { return }
-        let ctx: DownloadContext = (resolveReferer(from: sourceUrl), cookies, attachmentStore, { await fetchWebKitCookies() })
-        for job in uniqueJobs where !Task.isCancelled && attachmentStore.cachedRelativePath(forRemoteURL: job.url.absoluteString) == nil {
-            do { _ = try await resolveOrDownloadSingle(url: job.url, kind: job.kind, context: ctx, mode: .proactivePrefetch) }
-            catch is CancellationError { return }
-            catch {
+        guard !uniqueJobs.isEmpty, !(await shouldSkipBatch()) else { return }
+        guard let performJob = await makeJobRunner(), !Task.isCancelled else { return }
+        await runBoundedWorkerPool(
+            uniqueJobs,
+            maxConcurrency: maxConcurrency,
+            operation: { job in
+                do {
+                    try await performJob(job.url, job.kind)
+                    return PrefetchJobOutcome(url: job.url, kind: job.kind, error: nil)
+                } catch {
+                    return PrefetchJobOutcome(url: job.url, kind: job.kind, error: error)
+                }
+            },
+            onResult: { outcome in
+                guard let error = outcome.error else { return true }
+                if error is CancellationError { return false }
                 let failure = mapDownloadFailure(error)
                 let unwrapped = failure.error
                 let desc = ObsSanitizer.sanitizeText(unwrapped.localizedDescription, maxLength: 200)
-                logger.debug("Proactive clone skipped (\(job.kind.rawValue, privacy: .public)): \(desc, privacy: .public)")
+                logger.debug("Proactive clone skipped (\(outcome.kind.rawValue, privacy: .public)): \(desc, privacy: .public)")
                 switch unwrapped {
                 case .proactivePaused, .proactiveBudgetExhausted, .cancelled:
-                    return
+                    break
                 case .hostNotAllowed(let blockedHost):
                     rejectedCount += 1
-                    let hp = sanitizedHostAndPath(from: job.url)
+                    let hp = sanitizedHostAndPath(from: outcome.url)
                     let safeBlockedHost = ObsSanitizer.sanitizeText(blockedHost.webLowerTrimmed, maxLength: 128)
                     let resolvedHost = safeBlockedHost.isEmpty ? hp.host : safeBlockedHost
                     logger.notice("Proactive prefetch redirect rejected by media host allowlist (host=\(resolvedHost, privacy: .public), path=\(hp.path, privacy: .public))")
                     failures.append(MediaCacheFailureDetail(
-                        kind: job.kind.rawValue, host: resolvedHost, path: hp.path,
+                        kind: outcome.kind.rawValue, host: resolvedHost, path: hp.path,
                         errorCode: unwrapped.errorCode, httpStatus: unwrapped.httpStatusCode,
                         retries: failure.retries, detail: desc
                     ))
-                    continue
                 case .httpStatus(let code, _) where code == 429 || code == 401:
                     failedCount += 1
-                    let hp = sanitizedHostAndPath(from: job.url)
+                    let hp = sanitizedHostAndPath(from: outcome.url)
                     failures.append(MediaCacheFailureDetail(
-                        kind: job.kind.rawValue, host: hp.host, path: hp.path,
+                        kind: outcome.kind.rawValue, host: hp.host, path: hp.path,
                         errorCode: unwrapped.errorCode, httpStatus: code,
                         retries: failure.retries, detail: desc
                     ))
-                    return
                 default:
                     failedCount += 1
-                    let hp = sanitizedHostAndPath(from: job.url)
+                    let hp = sanitizedHostAndPath(from: outcome.url)
                     failures.append(MediaCacheFailureDetail(
-                        kind: job.kind.rawValue, host: hp.host, path: hp.path,
+                        kind: outcome.kind.rawValue, host: hp.host, path: hp.path,
                         errorCode: unwrapped.errorCode, httpStatus: unwrapped.httpStatusCode,
                         retries: failure.retries, detail: desc
                     ))
-                    continue
                 }
+                return !shouldStopProactiveBatch(for: error)
             }
-        }
+        )
     }
 
     static func prefetchMediaFromDraft(
@@ -362,7 +453,7 @@ public enum KoolearnMediaDownloader {
 
     private typealias SpeakingDraftQ = CapturedSpeakingQuestionDraft
 
-    private enum SpeakingAudioSlot: CaseIterable {
+    private enum SpeakingAudioSlot: CaseIterable, Sendable {
         case prompt, user
         var role: String { self == .user ? "user" : "prompt" }
         var url: KeyPath<SpeakingDraftQ, String> { self == .user ? \.userAudioUrl : \.questionAudioUrl }
@@ -386,7 +477,73 @@ public enum KoolearnMediaDownloader {
         trace: ObsTraceContext? = nil,
         runId: String? = nil
     ) async -> MediaCacheOutcome {
+        await cacheMediaIfNeededInternal(
+            for: draft,
+            attachmentStore: attachmentStore,
+            observabilityRecorder: observabilityRecorder,
+            trace: trace,
+            runId: runId
+        )
+    }
+
+    private struct SpeakingDurationTarget: Sendable {
+        let idx: Int
+        let slot: SpeakingAudioSlot
+        let path: String
+    }
+
+    private struct DurationProbeOutcome: Sendable {
+        let path: String
+        let duration: Double?
+    }
+
+    private static func probeAudioDurations(
+        for paths: [String],
+        maxConcurrency: Int = maxDurationProbeConcurrency,
+        probe: @escaping @Sendable (String) async -> Double?
+    ) async -> [String: Double] {
+        var seen = Set<String>()
+        let uniquePaths = paths.compactMap { raw -> String? in
+            let trimmed = raw.webTrimmed
+            return (!trimmed.isEmpty && seen.insert(trimmed).inserted) ? trimmed : nil
+        }
+        guard !uniquePaths.isEmpty else { return [:] }
+        var durationsByPath: [String: Double] = [:]
+        durationsByPath.reserveCapacity(uniquePaths.count)
+        await runBoundedWorkerPool(
+            uniquePaths,
+            maxConcurrency: maxConcurrency,
+            operation: { path in
+                DurationProbeOutcome(path: path, duration: await probe(path))
+            },
+            onResult: { outcome in
+                if let duration = outcome.duration {
+                    durationsByPath[outcome.path] = duration
+                }
+                return true
+            }
+        )
+        return durationsByPath
+    }
+
+    private static func cacheMediaIfNeededInternal(
+        for draft: CaptureDraft, attachmentStore: AttachmentStore,
+        observabilityRecorder: ObservabilityRecorder? = nil,
+        trace: ObsTraceContext? = nil,
+        runId: String? = nil,
+        durationProbeConcurrency: Int = maxDurationProbeConcurrency,
+        durationProber: (@Sendable (String, AttachmentStore) async -> Double?)? = nil
+    ) async -> MediaCacheOutcome {
         if let observabilityRecorder { observabilityBox.setRecorder(observabilityRecorder) }
+        let resolveDuration: @Sendable (String) async -> Double? = { path in
+            if let durationProber {
+                return await durationProber(path, attachmentStore)
+            }
+            return await probeLocalAudioDurationSeconds(
+                relativePath: path, attachmentStore: attachmentStore,
+                observabilityRecorder: observabilityRecorder, trace: trace
+            )
+        }
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         struct Tally { var hits = 0, downloaded = 0, failed = 0, rejected = 0; var failures: [MediaCacheFailureDetail] = [] }
         var tally = Tally()
@@ -472,19 +629,19 @@ public enum KoolearnMediaDownloader {
 
         func runAndTallyBatch<Tag: Sendable>(
             _ jobs: [BatchJob<Tag>], sourceUrl: String, tally: inout Tally,
-            onSuccess: (Tag, String) async -> Void, onFailure: (Tag, DownloadError) -> String
+            onSuccess: (Tag, String) -> Void, onFailure: (Tag, DownloadError) -> String
         ) async {
             guard !jobs.isEmpty else { return }
             var seenKeys = Set<String>()
-            let uniqueJobs: [(key: String, url: URL, kind: AttachmentKind)] = jobs.compactMap { job in
+            let uniqueJobs: [UniqueDownloadJob] = jobs.compactMap { job in
                 let key = "\(job.kind.rawValue):\(canonicalMediaLookupKey(for: job.url))"
-                return seenKeys.insert(key).inserted ? (key, job.url, job.kind) : nil
+                return seenKeys.insert(key).inserted ? UniqueDownloadJob(key: key, url: job.url, kind: job.kind) : nil
             }
             let results = await downloadUnique(uniqueJobs, sourceUrl: sourceUrl, attachmentStore: attachmentStore)
             for job in jobs {
                 switch results["\(job.kind.rawValue):\(canonicalMediaLookupKey(for: job.url))"] ?? .failure(DownloadFailure(error: .cancelled, retries: 0)) {
                 case .success(let resolved):
-                    await onSuccess(job.tag, resolved.path)
+                    onSuccess(job.tag, resolved.path)
                     if resolved.fromCache { tally.hits += 1 } else { tally.downloaded += 1 }
                 case .failure(let failure):
                     tally.failed += 1
@@ -626,14 +783,7 @@ public enum KoolearnMediaDownloader {
 
         case .speaking(var speaking):
             var jobs: [BatchJob<(Int, SpeakingAudioSlot)>] = []
-            func probeDurationIfNeeded(idx: Int, slot: SpeakingAudioSlot, path: String) async {
-                guard speaking.questions[idx][keyPath: slot.duration] == nil else { return }
-                speaking.questions[idx][keyPath: slot.duration] =
-                    await probeLocalAudioDurationSeconds(
-                        relativePath: path, attachmentStore: attachmentStore,
-                        observabilityRecorder: observabilityRecorder, trace: trace
-                    )
-            }
+            var cachedDurationTargets: [SpeakingDurationTarget] = []
             for idx in speaking.questions.indices {
                 for slot in SpeakingAudioSlot.allCases {
                     if let localPath = enqueueSlot(
@@ -641,13 +791,49 @@ public enum KoolearnMediaDownloader {
                         sourceUrl: speaking.sourceUrl, kind: .audio, tag: (idx, slot),
                         rejectNotice: "Speaking \(slot.role) audio URL rejected by media host allowlist", jobs: &jobs, tally: &tally,
                         onCacheHit: { speaking.questions[idx][keyPath: slot.local] = $0 }
-                    ) { await probeDurationIfNeeded(idx: idx, slot: slot, path: localPath) }
+                    ), speaking.questions[idx][keyPath: slot.duration] == nil {
+                        let trimmedPath = localPath.webTrimmed
+                        if !trimmedPath.isEmpty {
+                            cachedDurationTargets.append(SpeakingDurationTarget(idx: idx, slot: slot, path: trimmedPath))
+                        }
+                    }
                 }
             }
+            let cachedProbePaths = cachedDurationTargets.map(\.path)
+            let probedCachedPathSet = Set(cachedProbePaths)
+            async let cachedDurationsTask = probeAudioDurations(
+                for: cachedProbePaths,
+                maxConcurrency: durationProbeConcurrency,
+                probe: resolveDuration
+            )
+            var downloadedDurationTargets: [SpeakingDurationTarget] = []
             await runAndTallyBatch(jobs, sourceUrl: speaking.sourceUrl, tally: &tally, onSuccess: { tag, path in
                 speaking.questions[tag.0][keyPath: tag.1.local] = path
-                await probeDurationIfNeeded(idx: tag.0, slot: tag.1, path: path)
+                if speaking.questions[tag.0][keyPath: tag.1.duration] == nil {
+                    let trimmedPath = path.webTrimmed
+                    if !trimmedPath.isEmpty {
+                        downloadedDurationTargets.append(SpeakingDurationTarget(idx: tag.0, slot: tag.1, path: trimmedPath))
+                    }
+                }
             }, onFailure: { tag, err in "Speaking \(tag.1.role) audio skipped: \(err.localizedDescription)" })
+            var durationsByPath = await cachedDurationsTask
+            let remainingDownloadPaths = downloadedDurationTargets.map(\.path).filter { !probedCachedPathSet.contains($0) }
+            if !remainingDownloadPaths.isEmpty {
+                let downloadedDurations = await probeAudioDurations(
+                    for: remainingDownloadPaths,
+                    maxConcurrency: durationProbeConcurrency,
+                    probe: resolveDuration
+                )
+                for (path, duration) in downloadedDurations {
+                    durationsByPath[path] = duration
+                }
+            }
+            for target in cachedDurationTargets + downloadedDurationTargets {
+                if speaking.questions[target.idx][keyPath: target.slot.duration] == nil,
+                   let duration = durationsByPath[target.path] {
+                    speaking.questions[target.idx][keyPath: target.slot.duration] = duration
+                }
+            }
             let speakingDiag: String?
             if tally.failed > 0 {
                 speakingDiag = "部分口语音频未能本地缓存（\(tally.failed) 份），作答记录已完整保留。"
@@ -1096,27 +1282,39 @@ public enum KoolearnMediaDownloader {
         }
     }
 
+    private struct UniqueDownloadJob: Sendable {
+        let key: String
+        let url: URL
+        let kind: AttachmentKind
+    }
+
+    private struct UniqueDownloadOutcome: Sendable {
+        let key: String
+        let result: Result<MediaResolveResult, DownloadFailure>
+    }
+
     private static func downloadUnique(
-        _ uniqueJobs: [(key: String, url: URL, kind: AttachmentKind)],
+        _ uniqueJobs: [UniqueDownloadJob],
         sourceUrl: String, attachmentStore: AttachmentStore
     ) async -> [String: Result<MediaResolveResult, DownloadFailure>] {
         let ctx: DownloadContext = (resolveReferer(from: sourceUrl), await fetchWebKitCookies(), attachmentStore, { await fetchWebKitCookies() })
         var resultByKey: [String: Result<MediaResolveResult, DownloadFailure>] = [:]
-        await withTaskGroup(of: (String, Result<MediaResolveResult, DownloadFailure>).self) { group in
-            var nextIdx = 0
-            func enqueueNext() {
-                let item = uniqueJobs[nextIdx]; nextIdx += 1
-                group.addTask {
-                    do { return (item.key, .success(try await resolveOrDownloadSingle(url: item.url, kind: item.kind, context: ctx, mode: .userSave))) }
-                    catch { return (item.key, .failure(mapDownloadFailure(error))) }
+        await runBoundedWorkerPool(
+            uniqueJobs,
+            maxConcurrency: maxConcurrency,
+            operation: { item in
+                do {
+                    let resolved = try await resolveOrDownloadSingle(url: item.url, kind: item.kind, context: ctx, mode: .userSave)
+                    return UniqueDownloadOutcome(key: item.key, result: .success(resolved))
+                } catch {
+                    return UniqueDownloadOutcome(key: item.key, result: .failure(mapDownloadFailure(error)))
                 }
+            },
+            onResult: { outcome in
+                resultByKey[outcome.key] = outcome.result
+                return true
             }
-            while nextIdx < min(maxConcurrency, uniqueJobs.count) { enqueueNext() }
-            while let (key, res) = await group.next() {
-                resultByKey[key] = res
-                if nextIdx < uniqueJobs.count && !Task.isCancelled { enqueueNext() }
-            }
-        }
+        )
         return resultByKey
     }
 
@@ -1275,6 +1473,244 @@ public enum KoolearnMediaDownloader {
             }
         )) != nil
         return (succeeded, await counter.value)
+    }
+
+    public static func verifyParallelSpeakingDurationProbing(
+        attachmentStore: AttachmentStore
+    ) async -> (
+        uniqueProbeCalls: Int,
+        maxPerPathProbeCalls: Int,
+        peakConcurrency: Int,
+        concurrencyCap: Int,
+        elapsedMs: Double,
+        sequentialFloorMs: Double,
+        allDurationsMatched: Bool,
+        preservedExistingDurations: Bool
+    ) {
+        var savedPaths: [String] = []
+        for idx in 0..<12 {
+            let payload = Data("speaking-probe-sample-\(idx)-\(UUID().uuidString)".utf8)
+            guard let rel = try? attachmentStore.saveAttachment(data: payload, kind: .audio, preferredExtension: "mp3") else {
+                return (0, 0, 0, maxDurationProbeConcurrency, 0, 0, false, false)
+            }
+            savedPaths.append(rel)
+        }
+        var expectedByPath: [String: Double] = [:]
+        for (idx, path) in savedPaths.enumerated() {
+            expectedByPath[path] = Double(idx + 1) + 0.25
+        }
+        let questions: [CapturedSpeakingQuestionDraft] = [
+            CapturedSpeakingQuestionDraft(part: 1, turnOrder: 1, questionAudioLocalPath: savedPaths[0], userAudioLocalPath: savedPaths[1]),
+            CapturedSpeakingQuestionDraft(part: 1, turnOrder: 2, questionAudioLocalPath: savedPaths[2], userAudioLocalPath: savedPaths[3]),
+            CapturedSpeakingQuestionDraft(part: 1, turnOrder: 3, questionAudioLocalPath: savedPaths[4], userAudioLocalPath: savedPaths[5]),
+            CapturedSpeakingQuestionDraft(part: 2, turnOrder: 4, questionAudioLocalPath: savedPaths[6], userAudioLocalPath: savedPaths[7]),
+            CapturedSpeakingQuestionDraft(part: 2, turnOrder: 5, questionAudioLocalPath: savedPaths[8], userAudioLocalPath: savedPaths[9]),
+            CapturedSpeakingQuestionDraft(part: 3, turnOrder: 6, questionAudioLocalPath: savedPaths[10], userAudioLocalPath: savedPaths[11]),
+            CapturedSpeakingQuestionDraft(part: 3, turnOrder: 7, questionAudioLocalPath: savedPaths[0], userAudioLocalPath: savedPaths[1]),
+            CapturedSpeakingQuestionDraft(
+                part: 3, turnOrder: 8,
+                questionAudioLocalPath: savedPaths[2], questionAudioDurationSec: 12.5,
+                userAudioLocalPath: savedPaths[3], userAudioDurationSec: 23.4
+            ),
+        ]
+        let draft = CapturedSpeakingDraft(
+            topicTitle: "Parallel Duration Probe Verification",
+            partScope: "Part 1-3",
+            questions: questions,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speaking/result/?id=9901"
+        )
+        actor ProbeTracker {
+            var totalCalls = 0
+            var perPathCounts: [String: Int] = [:]
+            var active = 0
+            var peak = 0
+            func begin(path: String) {
+                totalCalls += 1
+                perPathCounts[path, default: 0] += 1
+                active += 1
+                if active > peak { peak = active }
+            }
+            func end() {
+                active = max(0, active - 1)
+            }
+            func snapshot() -> (total: Int, maxPerPath: Int, peak: Int) {
+                (totalCalls, perPathCounts.values.max() ?? 0, peak)
+            }
+        }
+        let tracker = ProbeTracker()
+        let perProbeDelayNs: UInt64 = 45_000_000
+        let expectedMap = expectedByPath
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let outcome = await cacheMediaIfNeededInternal(
+            for: .speaking(draft),
+            attachmentStore: attachmentStore,
+            durationProbeConcurrency: maxDurationProbeConcurrency,
+            durationProber: { path, _ in
+                await tracker.begin(path: path)
+                try? await Task.sleep(nanoseconds: perProbeDelayNs)
+                await tracker.end()
+                return expectedMap[path]
+            }
+        )
+        let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        let stats = await tracker.snapshot()
+        let sequentialFloorMs = Double(savedPaths.count) * (Double(perProbeDelayNs) / 1_000_000.0)
+        guard case .speaking(let updated) = outcome.draft, updated.questions.count == questions.count else {
+            return (stats.total, stats.maxPerPath, stats.peak, maxDurationProbeConcurrency, elapsedMs, sequentialFloorMs, false, false)
+        }
+        var allMatched = true
+        for idx in 0..<7 {
+            let q = updated.questions[idx]
+            if q.questionAudioDurationSec != expectedByPath[q.questionAudioLocalPath] { allMatched = false }
+            if q.userAudioDurationSec != expectedByPath[q.userAudioLocalPath] { allMatched = false }
+        }
+        let preserved = updated.questions[7].questionAudioDurationSec == 12.5
+            && updated.questions[7].userAudioDurationSec == 23.4
+        return (stats.total, stats.maxPerPath, stats.peak, maxDurationProbeConcurrency, elapsedMs, sequentialFloorMs, allMatched, preserved)
+    }
+
+    public static func verifyPrefetchPoolSingleCacheLookupAndStopConditions() async -> (
+        maxCacheLookupPerUniqueURL: Int,
+        dispatchedUncachedCount: Int,
+        poolPeakConcurrency: Int,
+        stoppedOnProactivePaused: Bool,
+        stoppedOnBudgetExhausted: Bool,
+        stoppedOnHTTP401: Bool,
+        stoppedOnHTTP429: Bool,
+        stoppedOnCancellation: Bool,
+        continuedOnNonFatalError: Bool
+    ) {
+        let cachedURL = "https://chuguo-cos.koocdn.com/ielts/prefetch_cached.mp3"
+        let uncachedURLs = (0..<6).map { "https://chuguo-cos.koocdn.com/ielts/prefetch_uncached_\($0).mp3" }
+        let inputURLs: [(url: String, kind: AttachmentKind)] =
+            [(url: cachedURL, kind: .audio)]
+            + uncachedURLs.map { (url: $0, kind: .audio) }
+            + [(url: uncachedURLs[0], kind: .audio)]
+
+        var lookupCounts: [String: Int] = [:]
+        actor PoolTracker {
+            var dispatched = 0
+            var active = 0
+            var peak = 0
+            func begin() {
+                dispatched += 1
+                active += 1
+                if active > peak { peak = active }
+            }
+            func end() {
+                active = max(0, active - 1)
+            }
+            func snapshot() -> (dispatched: Int, peak: Int) { (dispatched, peak) }
+        }
+        let poolTracker = PoolTracker()
+        await prefetchMediaInternal(
+            urls: inputURLs,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speaking/result/?id=9902",
+            maxConcurrency: maxConcurrency,
+            cachedPathLookup: { url in
+                lookupCounts[url, default: 0] += 1
+                return url == cachedURL ? "attachments/audio/already_cached.mp3" : nil
+            },
+            shouldSkipBatch: { false },
+            makeJobRunner: {
+                { _, _ in
+                    await poolTracker.begin()
+                    try? await Task.sleep(nanoseconds: 35_000_000)
+                    await poolTracker.end()
+                }
+            }
+        )
+        let poolStats = await poolTracker.snapshot()
+        let maxLookup = lookupCounts.values.max() ?? 0
+
+        @Sendable func verifyStopTrigger(_ triggerError: Error) async -> Bool {
+            let triggerURLs: [(url: String, kind: AttachmentKind)] = (0..<6).map {
+                (url: "https://chuguo-cos.koocdn.com/ielts/stop_\(UUID().uuidString)_\($0).mp3", kind: .audio)
+            }
+            let firstURL = triggerURLs[0].url
+            let secondURL = triggerURLs[1].url
+            actor StopTracker {
+                var startedURLs: [String] = []
+                var peerCancelled = false
+                func recordStart(_ url: String) { startedURLs.append(url) }
+                func markPeerCancelled() { peerCancelled = true }
+                func snapshot() -> (started: [String], peerCancelled: Bool) { (startedURLs, peerCancelled) }
+            }
+            let stopTracker = StopTracker()
+            await prefetchMediaInternal(
+                urls: triggerURLs,
+                sourceUrl: "https://liuxue.koolearn.com/ielts/speaking/result/?id=9903",
+                maxConcurrency: maxConcurrency,
+                cachedPathLookup: { _ in nil },
+                shouldSkipBatch: { false },
+                makeJobRunner: {
+                    { url, _ in
+                        let raw = url.absoluteString
+                        await stopTracker.recordStart(raw)
+                        if raw == firstURL {
+                            try? await Task.sleep(nanoseconds: 15_000_000)
+                            throw triggerError
+                        }
+                        if raw == secondURL {
+                            do {
+                                try await Task.sleep(nanoseconds: 1_000_000_000)
+                            } catch is CancellationError {
+                                await stopTracker.markPeerCancelled()
+                                throw CancellationError()
+                            }
+                        }
+                    }
+                }
+            )
+            let snap = await stopTracker.snapshot()
+            let queuedNeverStarted = snap.started.allSatisfy { $0 == firstURL || $0 == secondURL }
+            return queuedNeverStarted && snap.started.count <= maxConcurrency && snap.peerCancelled
+        }
+
+        let stoppedOnPaused = await verifyStopTrigger(DownloadFailure(error: .proactivePaused, retries: 0))
+        let stoppedOnBudget = await verifyStopTrigger(DownloadFailure(error: .proactiveBudgetExhausted, retries: 0))
+        let stoppedOn401 = await verifyStopTrigger(DownloadFailure(error: .httpStatus(401, retryAfter: nil), retries: 0))
+        let stoppedOn429 = await verifyStopTrigger(DownloadFailure(error: .httpStatus(429, retryAfter: nil), retries: 0))
+        let stoppedOnCancel = await verifyStopTrigger(CancellationError())
+
+        let nonFatalURLs: [(url: String, kind: AttachmentKind)] = (0..<4).map {
+            (url: "https://chuguo-cos.koocdn.com/ielts/nonfatal_\($0).mp3", kind: .audio)
+        }
+        let failURL = nonFatalURLs[0].url
+        actor NonFatalTracker {
+            var started = 0
+            func record() { started += 1 }
+            func count() -> Int { started }
+        }
+        let nonFatalTracker = NonFatalTracker()
+        await prefetchMediaInternal(
+            urls: nonFatalURLs,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speaking/result/?id=9904",
+            maxConcurrency: maxConcurrency,
+            cachedPathLookup: { _ in nil },
+            shouldSkipBatch: { false },
+            makeJobRunner: {
+                { url, _ in
+                    await nonFatalTracker.record()
+                    if url.absoluteString == failURL {
+                        throw DownloadFailure(error: .httpStatus(404, retryAfter: nil), retries: 0)
+                    }
+                }
+            }
+        )
+        let continuedOnNonFatal = (await nonFatalTracker.count()) == nonFatalURLs.count
+
+        return (
+            maxLookup,
+            poolStats.dispatched,
+            poolStats.peak,
+            stoppedOnPaused,
+            stoppedOnBudget,
+            stoppedOn401,
+            stoppedOn429,
+            stoppedOnCancel,
+            continuedOnNonFatal
+        )
     }
 
     private static func resolveOrDownloadSingle(

@@ -29,12 +29,12 @@ private struct ObservedFocusQuestionRow: View {
             coordinatorRevealed: coordinator.shouldRevealControls(for: rowKey, isSelected: card.isSelected)
         )
         .equatable()
-        .background(
+        .background {
             ReviewScrollFocusRowReporter(
                 rowId: rowKey, coordinateSpaceName: card.context.scrollSpaceName,
                 viewportHeight: card.context.viewportHeight, coordinator: coordinator
             )
-        )
+        }
     }
 }
 

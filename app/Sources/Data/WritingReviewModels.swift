@@ -337,6 +337,7 @@ public enum WritingInlineDiffEngine {
         for sp in spans {
             let s: AttributedString.Index
             let e: AttributedString.Index
+            #if compiler(>=6.2)
             if useUTF8, #available(macOS 26, *) {
                 s = result.utf8.index(idx, offsetBy: sp.lo - off)
                 e = result.utf8.index(s, offsetBy: sp.hi - sp.lo)
@@ -344,6 +345,10 @@ public enum WritingInlineDiffEngine {
                 s = result.unicodeScalars.index(idx, offsetBy: sp.lo - off)
                 e = result.unicodeScalars.index(s, offsetBy: sp.hi - sp.lo)
             }
+            #else
+            s = result.unicodeScalars.index(idx, offsetBy: sp.lo - off)
+            e = result.unicodeScalars.index(s, offsetBy: sp.hi - sp.lo)
+            #endif
             idx = e
             off = sp.hi
             result[s..<e].setAttributes(sp.isRemoved ? removedAttrs : addedAttrs)
@@ -380,9 +385,13 @@ public enum WritingInlineDiffEngine {
         guard !spans.isEmpty else { return result }
         if allASCII {
             applySpans(to: &result, spans: spans)
-        } else if #available(macOS 26, *) {
-            applySpans(to: &result, spans: spans, useUTF8: true)
         } else {
+            #if compiler(>=6.2)
+            if #available(macOS 26, *) {
+                applySpans(to: &result, spans: spans, useUTF8: true)
+                return result
+            }
+            #endif
             for (r, isRem) in ranges {
                 if let s = AttributedString.Index(r.lowerBound, within: result),
                    let e = AttributedString.Index(r.upperBound, within: result)
