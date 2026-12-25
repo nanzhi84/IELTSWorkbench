@@ -257,10 +257,11 @@ public struct PracticeStudioView: View {
             },
             onMediaWarning: { onShowNotice?($0, .info) },
             onSaveFailed: { autoCapture.markActiveSheetSaveFailed(sheetId: item.id) },
-            onSaved: { savedDraft in
+            onSaved: { savedDraft, savedRichness in
                 let meta = PracticeDraftHelpers.draftMetadata(of: savedDraft)
                 autoCapture.handleSheetSaved(
-                    sheetId: item.id, draft: savedDraft, fingerprint: meta.fp, expectDismissCallback: dismissIfCurrent()
+                    sheetId: item.id, draft: savedDraft, fingerprint: meta.fp,
+                    richness: savedRichness, expectDismissCallback: dismissIfCurrent()
                 )
                 onCaptureSaved(meta.skill, meta.fp)
             },
@@ -782,6 +783,30 @@ public struct PracticeStudioView: View {
 public final class PracticeAutoCaptureCoordinator: ObservableObject {
     nonisolated private static let logger = ObsLog.logger(category: "PracticeAutoCaptureCoordinator")
 
+    public enum RichnessEvaluationSource: String, Equatable, Sendable {
+        case autoCaptureDetected
+        case activateSheet
+        case handleSheetSaved
+        case silentSpeakingSave
+        case recordSavedDraft
+    }
+
+    public struct RichnessEvaluationEvent: Equatable, Sendable {
+        public let source: RichnessEvaluationSource
+        public let evaluatedOffMainThread: Bool
+        public let score: CaptureRichnessScore
+    }
+
+    public var onRichnessEvaluatedForTesting: (@Sendable (RichnessEvaluationEvent) -> Void)?
+
+    private struct PendingRichnessEvaluation {
+        let fingerprint: String
+        let outerFingerprint: String?
+        let routeKey: String
+        let runContext: CaptureRunContext?
+        let task: Task<Void, Never>
+    }
+
     private struct AutoCaptureItem {
         let draft: CaptureDraft
         let fingerprint: String
@@ -801,7 +826,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let id: UUID
         let draft: CaptureDraft
         let runContext: CaptureRunContext?
-        let richness: CaptureRichnessScore
+        var richness: CaptureRichnessScore
         let canonicalKey: String
         let routeKey: String
         let resolvedFingerprint: String
@@ -834,6 +859,11 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     private var activeSheet: ActiveSheetMeta?
     private var nextLookupGeneration: UInt64 = 0
     private var inFlightLookupsByKey: [String: (generation: UInt64, item: AutoCaptureItem, task: Task<Void, Never>)] = [:]
+    private var nextRichnessEvalId: UInt64 = 0
+    private var pendingRichnessEvaluationsById: [UInt64: PendingRichnessEvaluation] = [:]
+    private var nextSavedEvalId: UInt64 = 0
+    private var pendingSavedRichnessTasksById: [UInt64: Task<Void, Never>] = [:]
+    private var activeSheetRichnessTask: Task<Void, Never>?
     private var speakingQueueByKey: [String: [AutoCaptureItem]] = [:]
     private var speakingTasksByKey: [String: Task<Void, Never>] = [:]
     private var checkingQueuedCandidate: AutoCaptureItem?
@@ -851,6 +881,9 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         drainTask?.cancel()
         queueCheckTask?.cancel()
         dismissalWatchdogTask?.cancel()
+        activeSheetRichnessTask?.cancel()
+        pendingRichnessEvaluationsById.values.forEach { $0.task.cancel() }
+        pendingSavedRichnessTasksById.values.forEach { $0.cancel() }
         inFlightLookupsByKey.values.forEach { $0.task.cancel() }
         speakingTasksByKey.values.forEach { $0.cancel() }
     }
@@ -895,11 +928,18 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             checkingQueuedCandidate = nil
             requeueAtFront(candidate)
         }
+        activeSheetRichnessTask?.cancel()
+        activeSheetRichnessTask = nil
+        pendingRichnessEvaluationsById.values.forEach { $0.task.cancel() }
+        pendingSavedRichnessTasksById.values.forEach { $0.cancel() }
         inFlightLookupsByKey.values.forEach { $0.task.cancel() }
         speakingTasksByKey.values.forEach { $0.cancel() }
-        let cancelled = inFlightLookupsByKey.values.map { ($0.item.fingerprint, $0.item.runContext) }
+        let cancelled = pendingRichnessEvaluationsById.values.map { ($0.fingerprint, $0.runContext) }
+            + inFlightLookupsByKey.values.map { ($0.item.fingerprint, $0.item.runContext) }
             + speakingQueueByKey.values.flatMap { items in items.map { ($0.fingerprint, $0.runContext) } }
         cancelled.forEach { recordCancelledRun(fingerprint: $0.0, runContext: $0.1, reason: "coordinator_cancelled") }
+        pendingRichnessEvaluationsById.removeAll()
+        pendingSavedRichnessTasksById.removeAll()
         inFlightLookupsByKey.removeAll()
         speakingTasksByKey.removeAll()
         speakingQueueByKey.removeAll()
@@ -916,6 +956,17 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             return
         }
         PracticeAutoCaptureSession.shared.clearDismissed(forRouteKey: routeKey)
+
+        let staleEvalIds = pendingRichnessEvaluationsById.compactMap { id, entry in
+            PracticeAutoCaptureSession.routeKeysMatch(entry.routeKey, routeKey) ? id : nil
+        }
+        for id in staleEvalIds {
+            if let entry = pendingRichnessEvaluationsById.removeValue(forKey: id) {
+                entry.task.cancel()
+                recordCancelledRun(fingerprint: entry.fingerprint, runContext: entry.runContext, reason: "route_explicit_reload")
+                ack(fingerprint: entry.fingerprint, outerFingerprint: entry.outerFingerprint, status: "incomplete")
+            }
+        }
 
         let staleLookupKeys = inFlightLookupsByKey.compactMap { key, entry in
             PracticeAutoCaptureSession.routeKeysMatch(entry.item.routeKey, routeKey) ? key : nil
@@ -970,12 +1021,16 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         if activeSheet?.id == sheetId { activeSheet?.hasTerminalFailure = true }
     }
 
-    public func handleSheetSaved(sheetId: UUID, draft: CaptureDraft, fingerprint: String, expectDismissCallback: Bool = true) {
+    public func handleSheetSaved(
+        sheetId: UUID, draft: CaptureDraft, fingerprint: String,
+        richness: CaptureRichnessScore? = nil, expectDismissCallback: Bool = true
+    ) {
         let isMatching = (activeSheet == nil || activeSheet?.id == sheetId)
         let matchingMeta = isMatching ? activeSheet : nil
         let effectiveFp = fingerprint.dsNonEmpty
             ?? PracticeDraftHelpers.resolvedFingerprint(draft: draft, fallback: matchingMeta?.resolvedFingerprint, runContext: matchingMeta?.runContext)
         let savedKey = Self.resolvedCanonicalKey(for: draft, fingerprint: effectiveFp)
+        let fallbackKey = matchingMeta?.canonicalKey ?? ""
 
         if let meta = matchingMeta {
             if let fp = meta.autoFingerprint {
@@ -991,7 +1046,6 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         if !savedKey.isEmpty {
             PracticeAutoCaptureSession.shared.clearDismissed(canonicalKey: savedKey)
         }
-        recordSavedDraft(draft, fingerprint: effectiveFp)
 
         if let meta = matchingMeta {
             ack(fingerprint: meta.resolvedFingerprint, outerFingerprint: meta.outerFingerprint, status: "accepted")
@@ -1002,10 +1056,29 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             ack(fingerprint: effectiveFp, status: "accepted")
         }
 
-        let evaluatedSaved = CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
-        pruneQueueAfterSave(canonicalKey: savedKey, fallbackKey: matchingMeta?.canonicalKey ?? "", savedDraft: draft, savedRichness: evaluatedSaved)
+        if let precomputed = richness {
+            recordSavedDraft(draft, fingerprint: effectiveFp, richness: precomputed)
+            pruneQueueAfterSave(canonicalKey: savedKey, fallbackKey: fallbackKey, savedDraft: draft, savedRichness: precomputed)
+        } else {
+            let store = databaseManager?.attachmentStore
+            let evalHook = onRichnessEvaluatedForTesting
+            nextSavedEvalId &+= 1
+            let evalId = nextSavedEvalId
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                let evaluated = Self.evaluateRichness(draft, attachmentStore: store, source: .handleSheetSaved, hook: evalHook)
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    guard self.pendingSavedRichnessTasksById.removeValue(forKey: evalId) != nil else { return }
+                    self.recordSavedDraft(draft, fingerprint: effectiveFp, richness: evaluated)
+                    self.pruneQueueAfterSave(canonicalKey: savedKey, fallbackKey: fallbackKey, savedDraft: draft, savedRichness: evaluated)
+                }
+            }
+            pendingSavedRichnessTasksById[evalId] = task
+        }
 
         guard isMatching else { return }
+        activeSheetRichnessTask?.cancel()
+        activeSheetRichnessTask = nil
         activeSheet = nil
         finishSheetTransition(sheetId: sheetId, expectDismissCallback: expectDismissCallback)
     }
@@ -1061,13 +1134,31 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
-    public func recordSavedDraft(_ draft: CaptureDraft, fingerprint: String) {
+    public func recordSavedDraft(_ draft: CaptureDraft, fingerprint: String, richness: CaptureRichnessScore? = nil) {
         let key = Self.resolvedCanonicalKey(for: draft, fingerprint: fingerprint)
         guard !key.isEmpty else { return }
-        let evaluated = CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        let evaluated = richness ?? Self.evaluateRichness(
+            draft, attachmentStore: databaseManager?.attachmentStore,
+            source: .recordSavedDraft, hook: onRichnessEvaluatedForTesting
+        )
         if lastSavedRichnessByKey[key].map({ PracticeStudioView.isRichnessStrictlyRicher(evaluated, than: $0) }) ?? true {
             lastSavedRichnessByKey[key] = evaluated
         }
+    }
+
+    nonisolated private static func evaluateRichness(
+        _ draft: CaptureDraft,
+        attachmentStore: AttachmentStore?,
+        source: RichnessEvaluationSource,
+        hook: (@Sendable (RichnessEvaluationEvent) -> Void)?
+    ) -> CaptureRichnessScore {
+        let score = CaptureRichnessScore.evaluate(draft, attachmentStore: attachmentStore)
+        hook?(RichnessEvaluationEvent(
+            source: source,
+            evaluatedOffMainThread: !Thread.isMainThread,
+            score: score
+        ))
+        return score
     }
 
     private static func resolvedCanonicalKey(for draft: CaptureDraft, fingerprint: String) -> String {
@@ -1092,7 +1183,32 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let outerFp = PracticeDraftHelpers.resolvedOuterFingerprint(runContext: runContext)
         let key = Self.resolvedCanonicalKey(for: draft, fingerprint: fp)
         let routeKey = Self.resolvedRouteKey(for: draft, runContext: runContext)
-        let score = CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        let store = databaseManager?.attachmentStore
+        let evalHook = onRichnessEvaluatedForTesting
+        nextRichnessEvalId &+= 1
+        let evalId = nextRichnessEvalId
+        let evalTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let score = Self.evaluateRichness(draft, attachmentStore: store, source: .autoCaptureDetected, hook: evalHook)
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                guard self.pendingRichnessEvaluationsById.removeValue(forKey: evalId) != nil else { return }
+                self.continueAutoCaptureDetected(
+                    draft: draft, fingerprint: fp, outerFingerprint: outerFp,
+                    canonicalKey: key, routeKey: routeKey, richness: score, runContext: runContext
+                )
+            }
+        }
+        pendingRichnessEvaluationsById[evalId] = PendingRichnessEvaluation(
+            fingerprint: fp, outerFingerprint: outerFp,
+            routeKey: routeKey, runContext: runContext, task: evalTask
+        )
+    }
+
+    private func continueAutoCaptureDetected(
+        draft: CaptureDraft, fingerprint fp: String, outerFingerprint outerFp: String?,
+        canonicalKey key: String, routeKey: String, richness score: CaptureRichnessScore,
+        runContext: CaptureRunContext?
+    ) {
         let item = AutoCaptureItem(
             draft: draft, fingerprint: fp, outerFingerprint: outerFp,
             canonicalKey: key, routeKey: routeKey, richness: score,
@@ -1318,7 +1434,9 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         richnessLookupMs: Double? = nil
     ) {
         clearDismissalWatchdog()
-        let score = richness ?? CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        activeSheetRichnessTask?.cancel()
+        activeSheetRichnessTask = nil
+        let score = richness ?? CaptureRichnessScore.evaluate(draft, attachmentStore: nil)
         let essayText: String? = {
             if case .writing(let w) = draft { return w.essayText.dsNonEmpty }
             return nil
@@ -1336,6 +1454,18 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             hasTerminalFailure: PracticeDraftHelpers.isTerminalParseFailure(runContext)
         )
         isPresentingSheet = true
+        if richness == nil, let store = databaseManager?.attachmentStore {
+            let evalHook = onRichnessEvaluatedForTesting
+            activeSheetRichnessTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let evaluated = Self.evaluateRichness(draft, attachmentStore: store, source: .activateSheet, hook: evalHook)
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    guard self.activeSheet?.id == id else { return }
+                    self.activeSheet?.richness = evaluated
+                    self.activeSheetRichnessTask = nil
+                }
+            }
+        }
         resolvedRecorder?.recordUIEvent(
             type: .captureSheetOpen, entityType: "capture", entityId: resolvedFp.dsNonEmpty,
             meta: baseCaptureUIMeta(draft: draft, runContext: runContext, extra: ["mode": mode])
@@ -1381,6 +1511,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     private func finalizeActiveSheetDismissal(trigger: String) {
         guard let meta = activeSheet else { return }
+        activeSheetRichnessTask?.cancel()
+        activeSheetRichnessTask = nil
         activeSheet = nil
         let isTerminal = meta.hasTerminalFailure || PracticeDraftHelpers.isTerminalParseFailure(meta.runContext)
         if let pendingFp = meta.autoFingerprint, !pendingFp.isEmpty {
@@ -1634,17 +1766,22 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             case .success(let sessionId):
                 let fallback: CapturedSpeakingDraft
                 if case .speaking(let s) = prepared { fallback = s } else { fallback = initialSpeaking }
-                let counts: (title: String, recorded: Int, total: Int) = await Task.detached(priority: .userInitiated) {
+                let evalHook = self.onRichnessEvaluatedForTesting
+                let postSave: (title: String, recorded: Int, total: Int, richness: CaptureRichnessScore) = await Task.detached(priority: .userInitiated) {
+                    let richness = Self.evaluateRichness(
+                        prepared, attachmentStore: db.attachmentStore,
+                        source: .silentSpeakingSave, hook: evalHook
+                    )
                     let title = (try? db.fetchSpeakingSession(id: sessionId))?.topicTitle ?? fallback.topicTitle
                     if let turns = try? db.fetchSpeakingTurns(sessionId: sessionId), !turns.isEmpty {
-                        return (title, turns.filter(\.hasUserAudio).count, turns.count)
+                        return (title, turns.filter(\.hasUserAudio).count, turns.count, richness)
                     }
-                    return (title, fallback.recordedQuestionCount, fallback.questions.count)
+                    return (title, fallback.recordedQuestionCount, fallback.questions.count, richness)
                 }.value
                 guard !Task.isCancelled else { return }
-                self.recordSavedDraft(prepared, fingerprint: fp)
+                self.recordSavedDraft(prepared, fingerprint: fp, richness: postSave.richness)
                 self.ackItem(item, status: "accepted")
-                self.onSpeakingAutoSaved?(counts.title, counts.recorded, counts.total, fp, media?.diagnosticMessage)
+                self.onSpeakingAutoSaved?(postSave.title, postSave.recorded, postSave.total, fp, media?.diagnosticMessage)
             case .failure(let error):
                 Self.logger.error("Silent speaking auto-save failed: \(error.localizedDescription, privacy: .public)")
                 self.ackItem(item, status: "incomplete")

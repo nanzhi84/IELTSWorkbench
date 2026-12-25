@@ -1,9 +1,26 @@
 import Foundation
 import XCTest
 import IELTSData
+import IELTSViews
 import IELTSWeb
 
 final class AutoCapturePipelineOffloadTests: XCTestCase {
+    private final class RichnessEventBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [PracticeAutoCaptureCoordinator.RichnessEvaluationEvent] = []
+
+        func append(_ event: PracticeAutoCaptureCoordinator.RichnessEvaluationEvent) {
+            lock.withLock { storage.append(event) }
+        }
+
+        func snapshot() -> [PracticeAutoCaptureCoordinator.RichnessEvaluationEvent] {
+            lock.withLock { storage }
+        }
+
+        func reset() {
+            lock.withLock { storage.removeAll() }
+        }
+    }
     @MainActor
     private func waitUntil(
         timeout: TimeInterval = 5.0,
@@ -194,5 +211,310 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         XCTAssertEqual(completedMetrics?.encodedOffMainThread, true)
         XCTAssertEqual(completedMetrics?.auditedOffMainThread, true)
         XCTAssertEqual(completedMetrics?.usedPrecomputedAudit, true)
+    }
+
+    private func makeListeningDraft(
+        resultId: Int,
+        questionCount: Int = 2,
+        audioLocalPath: String = "",
+        sourceUrl: String? = nil
+    ) -> CapturedObjectiveTestDraft {
+        let items = (1...questionCount).map { q in
+            CapturedQuestionDraft(
+                qNum: q, part: 1, questionType: "gap_fill",
+                questionText: "Question \(q)", userAnswer: "ans\(q)", correctAnswer: "ans\(q)", isCorrect: true
+            )
+        }
+        return CapturedObjectiveTestDraft(
+            skill: .listening,
+            testName: "剑18 Test \(resultId)",
+            practicedDate: "2026-12-24",
+            rawScore: questionCount,
+            bandScore: nil,
+            totalQuestions: questionCount,
+            partBreakdown: ["p1": questionCount],
+            items: items,
+            captureFingerprint: "koolearn:listening:result:\(resultId)",
+            sourceUrl: sourceUrl ?? "https://liuxue.koolearn.com/ielts/listen/result/?test=\(resultId)",
+            materials: [
+                PracticeMaterialDraft(
+                    part: 1,
+                    title: "Section 1",
+                    contentBlocks: [ContentBlock(id: "p1-b1", label: "A", text: "Listening transcript")],
+                    audioUrl: "https://daxue-oss.koocdn.com/audio_\(resultId).mp3",
+                    audioLocalPath: audioLocalPath
+                )
+            ]
+        )
+    }
+
+    @MainActor
+    func testCoordinatorOffloadsRichnessEvaluationInDetectionAndActivateSheet() async throws {
+        PracticeAutoCaptureSession.shared.clearAllDismissed()
+        defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coord-richness-offload-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
+        let audioRel = try db.attachmentStore.saveAttachment(
+            data: Data("ID3\u{03}\u{00}\u{00}audio".utf8), kind: .audio, preferredExtension: "mp3"
+        )
+        let cachedDraft = makeListeningDraft(resultId: 9101, questionCount: 2, audioLocalPath: audioRel)
+        let expectedCachedScore = CaptureRichnessScore.evaluate(.objectiveTest(cachedDraft), attachmentStore: db.attachmentStore)
+        XCTAssertEqual(expectedCachedScore.cachedMediaCount, 1)
+
+        let eventBox = RichnessEventBox()
+        var presented: [(UUID, CaptureDraft, CaptureRunContext?)] = []
+        let coord = PracticeAutoCaptureCoordinator()
+        coord.onRichnessEvaluatedForTesting = { eventBox.append($0) }
+        coord.configure(
+            webController: nil, databaseManager: db, observabilityRecorder: nil,
+            isActive: true, isPresentingSheet: false,
+            dismissalWatchdogNanoseconds: 100_000_000, postDismissDrainDelayNanoseconds: 10_000_000,
+            onPresentDraft: { presented.append(($0, $1, $2)) }
+        )
+
+        // 1. handleAutoCaptureDetected evaluates richness off MainActor before presenting
+        coord.handleAutoCaptureDetected(draft: .objectiveTest(cachedDraft), fingerprint: cachedDraft.captureFingerprint)
+        let didPresent = await waitUntil { presented.count == 1 }
+        XCTAssertTrue(didPresent, "Auto-capture draft should present after off-main richness evaluation")
+
+        let detectEvents = eventBox.snapshot().filter { $0.source == .autoCaptureDetected }
+        XCTAssertEqual(detectEvents.count, 1)
+        XCTAssertEqual(detectEvents.first?.evaluatedOffMainThread, true)
+        XCTAssertEqual(detectEvents.first?.score, expectedCachedScore)
+
+        coord.handleSheetCancelled(sheetId: presented[0].0, trigger: "cancel_button", expectDismissCallback: false)
+        PracticeAutoCaptureSession.shared.clearAllDismissed()
+        eventBox.reset()
+
+        // 2. activateSheet (via beginManualSheetPresentation) initializes with zero-I/O baseline
+        //    and refines activeSheet.richness off MainActor.
+        let missingAudioDraft = makeListeningDraft(
+            resultId: 9102, questionCount: 2, audioLocalPath: "attachments/audio/missing_9102.mp3"
+        )
+        let resolvedCachedDraft = makeListeningDraft(
+            resultId: 9102, questionCount: 2, audioLocalPath: audioRel
+        )
+        let manualSheetId = UUID()
+        coord.beginManualSheetPresentation(sheetId: manualSheetId, draft: .objectiveTest(missingAudioDraft), runContext: nil)
+        XCTAssertTrue(coord.isPresentingSheet)
+
+        let sheetEvalDone = await waitUntil {
+            eventBox.snapshot().contains { $0.source == .activateSheet }
+        }
+        XCTAssertTrue(sheetEvalDone, "activateSheet should evaluate richness off MainActor")
+        let sheetEvent = try XCTUnwrap(eventBox.snapshot().first { $0.source == .activateSheet })
+        XCTAssertTrue(sheetEvent.evaluatedOffMainThread)
+        XCTAssertEqual(sheetEvent.score.cachedMediaCount, 0)
+
+        // Because activeSheet.richness was updated to cachedMediaCount == 0,
+        // a same-identity draft with cachedMediaCount == 1 is strictly richer and gets enqueued rather than skipped.
+        coord.handleAutoCaptureDetected(
+            draft: .objectiveTest(resolvedCachedDraft), fingerprint: resolvedCachedDraft.captureFingerprint
+        )
+        let enqueuedRicher = await waitUntil { coord.pendingQueueCount == 1 }
+        XCTAssertTrue(enqueuedRicher, "Richer draft with cached audio should enqueue after activeSheet richness update")
+        coord.cancelPendingWork()
+    }
+
+    @MainActor
+    func testHandleSheetSavedEvaluatesOnceOffMainWhenNilAndZeroTimesWhenPrecomputed() async throws {
+        PracticeAutoCaptureSession.shared.clearAllDismissed()
+        defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coord-save-single-eval-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
+        let audioRel = try db.attachmentStore.saveAttachment(
+            data: Data("ID3\u{03}\u{00}\u{00}audio".utf8), kind: .audio, preferredExtension: "mp3"
+        )
+
+        let eventBox = RichnessEventBox()
+        let coord = PracticeAutoCaptureCoordinator()
+        coord.onRichnessEvaluatedForTesting = { eventBox.append($0) }
+        coord.configure(
+            webController: nil, databaseManager: db, observabilityRecorder: nil,
+            isActive: true, isPresentingSheet: false,
+            dismissalWatchdogNanoseconds: 250_000_000, postDismissDrainDelayNanoseconds: 100_000_000,
+            onPresentDraft: { _, _, _ in }
+        )
+
+        // Case A: handleSheetSaved with richness == nil evaluates once off MainActor and prunes queue.
+        let lowerA = makeListeningDraft(resultId: 9201, questionCount: 1, audioLocalPath: "")
+        let richerA = makeListeningDraft(resultId: 9201, questionCount: 2, audioLocalPath: audioRel)
+        let sheetA = UUID()
+        coord.beginManualSheetPresentation(sheetId: sheetA, draft: .objectiveTest(lowerA), runContext: nil)
+        let activateADone = await waitUntil { eventBox.snapshot().contains { $0.source == .activateSheet } }
+        XCTAssertTrue(activateADone)
+
+        coord.handleAutoCaptureDetected(draft: .objectiveTest(richerA), fingerprint: richerA.captureFingerprint)
+        let queuedA = await waitUntil { coord.pendingQueueCount == 1 }
+        XCTAssertTrue(queuedA)
+        eventBox.reset()
+
+        coord.handleSheetSaved(
+            sheetId: sheetA, draft: .objectiveTest(richerA), fingerprint: richerA.captureFingerprint,
+            richness: nil, expectDismissCallback: true
+        )
+        let prunedA = await waitUntil { coord.pendingQueueCount == 0 && !eventBox.snapshot().isEmpty }
+        XCTAssertTrue(prunedA, "Direct handleSheetSaved(richness: nil) should prune queue after off-main evaluation")
+        let saveEventsA = eventBox.snapshot()
+        XCTAssertEqual(saveEventsA.count, 1, "handleSheetSaved(richness: nil) must evaluate richness exactly once")
+        XCTAssertEqual(saveEventsA.first?.source, .handleSheetSaved)
+        XCTAssertEqual(saveEventsA.first?.evaluatedOffMainThread, true)
+        XCTAssertEqual(saveEventsA.first?.score.cachedMediaCount, 1)
+
+        coord.handleSheetDidFinishDismissing(trigger: "sheet_dismiss")
+        eventBox.reset()
+
+        // Case B: handleSheetSaved with precomputed richness performs 0 evaluations and prunes synchronously.
+        let lowerB = makeListeningDraft(resultId: 9202, questionCount: 1, audioLocalPath: "")
+        let richerB = makeListeningDraft(resultId: 9202, questionCount: 2, audioLocalPath: audioRel)
+        let sheetB = UUID()
+        coord.beginManualSheetPresentation(sheetId: sheetB, draft: .objectiveTest(lowerB), runContext: nil)
+        let activateBDone = await waitUntil { eventBox.snapshot().contains { $0.source == .activateSheet } }
+        XCTAssertTrue(activateBDone)
+
+        coord.handleAutoCaptureDetected(draft: .objectiveTest(richerB), fingerprint: richerB.captureFingerprint)
+        let queuedB = await waitUntil { coord.pendingQueueCount == 1 }
+        XCTAssertTrue(queuedB)
+
+        let precomputed = CaptureRichnessScore.evaluate(.objectiveTest(richerB), attachmentStore: db.attachmentStore)
+        eventBox.reset()
+
+        coord.handleSheetSaved(
+            sheetId: sheetB, draft: .objectiveTest(richerB), fingerprint: richerB.captureFingerprint,
+            richness: precomputed, expectDismissCallback: true
+        )
+        XCTAssertEqual(coord.pendingQueueCount, 0, "Precomputed richness should prune queue synchronously")
+        XCTAssertTrue(eventBox.snapshot().isEmpty, "Precomputed richness must trigger 0 evaluations in coordinator")
+        coord.cancelPendingWork()
+    }
+
+    @MainActor
+    func testPendingRichnessEvaluationCancelsOnCancelPendingWorkAndExplicitReload() async throws {
+        PracticeAutoCaptureSession.shared.clearAllDismissed()
+        defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coord-richness-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
+        var presented: [(UUID, CaptureDraft, CaptureRunContext?)] = []
+        let coord = PracticeAutoCaptureCoordinator()
+        coord.configure(
+            webController: nil, databaseManager: db, observabilityRecorder: nil,
+            isActive: true, isPresentingSheet: false,
+            onPresentDraft: { presented.append(($0, $1, $2)) }
+        )
+
+        // 1. cancelPendingWork cancels in-flight richness evaluation before presentation.
+        let draftCancel = makeListeningDraft(resultId: 9301)
+        coord.handleAutoCaptureDetected(draft: .objectiveTest(draftCancel), fingerprint: draftCancel.captureFingerprint)
+        coord.cancelPendingWork()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertTrue(presented.isEmpty, "Cancelled richness evaluation must not present a sheet")
+        XCTAssertEqual(coord.pendingQueueCount, 0)
+
+        // 2. handleExplicitReload cancels only matching route's in-flight richness evaluation.
+        let urlA = "https://liuxue.koolearn.com/ielts/listen/result/?test=9302"
+        let urlB = "https://liuxue.koolearn.com/ielts/listen/result/?test=9303"
+        let draftA = makeListeningDraft(resultId: 9302, sourceUrl: urlA)
+        let draftB = makeListeningDraft(resultId: 9303, sourceUrl: urlB)
+
+        coord.handleAutoCaptureDetected(draft: .objectiveTest(draftA), fingerprint: draftA.captureFingerprint)
+        coord.handleAutoCaptureDetected(draft: .objectiveTest(draftB), fingerprint: draftB.captureFingerprint)
+        coord.handleExplicitReload(routeURL: URL(string: urlA))
+
+        let presentedB = await waitUntil { presented.count == 1 }
+        XCTAssertTrue(presentedB, "Unrelated route B must still complete and present")
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(presented.count, 1, "Reloaded route A must stay cancelled and never present")
+        XCTAssertEqual(coord.pendingQueueCount, 0)
+        if case .objectiveTest(let obj) = presented[0].1 {
+            XCTAssertEqual(obj.captureFingerprint, draftB.captureFingerprint)
+        } else {
+            XCTFail("Expected objectiveTest draft for route B")
+        }
+        coord.cancelPendingWork()
+    }
+
+    @MainActor
+    func testThirtyTurnSpeakingDraftEvaluatesSixtyLocalAttachmentsOffMainThread() async throws {
+        PracticeAutoCaptureSession.shared.clearAllDismissed()
+        defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coord-speaking-30turns-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
+        var questions: [CapturedSpeakingQuestionDraft] = []
+        questions.reserveCapacity(30)
+        for i in 1...30 {
+            let qAudio = try db.attachmentStore.saveAttachment(
+                data: Data("ID3q\(i)-payload".utf8), kind: .audio, preferredExtension: "mp3"
+            )
+            let uAudio = try db.attachmentStore.saveAttachment(
+                data: Data("ID3u\(i)-payload".utf8), kind: .audio, preferredExtension: "mp3"
+            )
+            let part = i <= 10 ? 1 : (i <= 20 ? 2 : 3)
+            questions.append(
+                CapturedSpeakingQuestionDraft(
+                    part: part,
+                    turnOrder: i,
+                    sourceQuestionKey: "ielts--c18_ky_t1__\(i)",
+                    examinerQuestion: "Speaking question \(i)?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q_\(i).mp3",
+                    questionAudioLocalPath: qAudio,
+                    userAudioUrl: "https://daxue-oss.koocdn.com/u_\(i).mp3",
+                    userAudioLocalPath: uAudio
+                )
+            )
+        }
+
+        let speakingDraft = CapturedSpeakingDraft(
+            topicTitle: "剑18 Test 1 Speaking Full Mock",
+            partScope: "full",
+            practicedDate: "2026-12-24",
+            questions: questions,
+            captureFingerprint: "koolearn:speaking:result:9401",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/result/?test=9401"
+        )
+        let expectedScore = CaptureRichnessScore.evaluate(.speaking(speakingDraft), attachmentStore: db.attachmentStore)
+        XCTAssertEqual(expectedScore.itemCount, 30)
+        XCTAssertEqual(expectedScore.tier, 3)
+        XCTAssertEqual(expectedScore.cachedMediaCount, 60)
+
+        let eventBox = RichnessEventBox()
+        var savedCount = 0
+        let coord = PracticeAutoCaptureCoordinator()
+        coord.onRichnessEvaluatedForTesting = { eventBox.append($0) }
+        coord.configure(
+            webController: nil, databaseManager: db, observabilityRecorder: nil,
+            isActive: true, isPresentingSheet: false,
+            onPresentDraft: { _, _, _ in },
+            onSpeakingAutoSaved: { _, _, _, _, _ in savedCount += 1 }
+        )
+
+        coord.handleAutoCaptureDetected(draft: .speaking(speakingDraft), fingerprint: speakingDraft.captureFingerprint)
+        let saved = await waitUntil(timeout: 8.0) { savedCount == 1 }
+        XCTAssertTrue(saved, "30-turn speaking draft should complete silent auto-save")
+
+        let events = eventBox.snapshot()
+        XCTAssertEqual(events.map(\.source), [.autoCaptureDetected, .silentSpeakingSave])
+        XCTAssertTrue(events.allSatisfy(\.evaluatedOffMainThread), "All speaking richness evaluations must run off MainActor")
+        XCTAssertTrue(events.allSatisfy { $0.score == expectedScore })
+        coord.cancelPendingWork()
     }
 }

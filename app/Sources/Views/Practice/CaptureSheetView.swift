@@ -199,7 +199,7 @@ public struct CaptureSheetView: View {
     private let prepareMediaOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)?
     private let onMediaWarning: ((String) -> Void)?
     private let onSaveFailed: (() -> Void)?
-    private let onSaved: (CaptureDraft) -> Void
+    private let onSaved: (CaptureDraft, CaptureRichnessScore) -> Void
     private let onCancel: () -> Void
 
     @State private var draft: CaptureDraft
@@ -229,7 +229,7 @@ public struct CaptureSheetView: View {
         observabilityRecorder: ObservabilityRecorder? = nil, runContext: CaptureRunContext? = nil,
         prepareDraftForSaveWithOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)? = nil,
         onMediaWarning: ((String) -> Void)? = nil, onSaveFailed: (() -> Void)? = nil,
-        onSaved: @escaping (CaptureDraft) -> Void, onCancel: @escaping () -> Void
+        onSaved: @escaping (CaptureDraft, CaptureRichnessScore) -> Void, onCancel: @escaping () -> Void
     ) {
         self._draft = State(initialValue: draft)
         let needsHydration = if case .objectiveTest = draft { true } else { false }
@@ -246,6 +246,22 @@ public struct CaptureSheetView: View {
         self.onSaveFailed = onSaveFailed
         self.onSaved = onSaved
         self.onCancel = onCancel
+    }
+
+    public init(
+        draft: CaptureDraft, databaseManager: DatabaseManager,
+        observabilityRecorder: ObservabilityRecorder? = nil, runContext: CaptureRunContext? = nil,
+        prepareDraftForSaveWithOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)? = nil,
+        onMediaWarning: ((String) -> Void)? = nil, onSaveFailed: (() -> Void)? = nil,
+        onSaved: @escaping (CaptureDraft) -> Void, onCancel: @escaping () -> Void
+    ) {
+        self.init(
+            draft: draft, databaseManager: databaseManager,
+            observabilityRecorder: observabilityRecorder, runContext: runContext,
+            prepareDraftForSaveWithOutcome: prepareDraftForSaveWithOutcome,
+            onMediaWarning: onMediaWarning, onSaveFailed: onSaveFailed,
+            onSaved: { savedDraft, _ in onSaved(savedDraft) }, onCancel: onCancel
+        )
     }
 
     private var captureEntityId: String {
@@ -1045,6 +1061,9 @@ public struct CaptureSheetView: View {
             let actionName = wasUpdating ? "capture_update" : "capture_confirm"
             switch result {
             case .success:
+                let evaluatedRichness = await Task.detached(priority: .userInitiated) {
+                    CaptureRichnessScore.evaluate(finalDraft, attachmentStore: db.attachmentStore)
+                }.value
                 spanEnded = true
                 _ = traceSpan?.end(status: .ok)
                 observabilityRecorder?.recordOptimisticUpdate(
@@ -1052,7 +1071,7 @@ public struct CaptureSheetView: View {
                     outcome: .committed, durationMs: elapsedMs, trace: traceSpan?.context
                 )
                 if let warning = media?.diagnosticMessage?.dsNonEmpty { onMediaWarning?(warning) }
-                onSaved(finalDraft)
+                onSaved(finalDraft, evaluatedRichness)
             case .failure(let error):
                 spanEnded = true
                 _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
