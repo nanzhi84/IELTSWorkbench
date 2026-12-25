@@ -568,15 +568,18 @@ import IELTSData
 
 @main
 struct HangObserverProbe {{
-    static func main() async throws {{
+    static func main() throws {{
+        precondition(Thread.isMainThread, "HangObserverProbe must run on main thread to pump CFRunLoopGetMain")
         let db = try DatabaseManager(path: {json.dumps(str(db_path))})
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-hang-probe", flushBatchSize: 50, flushIntervalSeconds: 60.0
         )
+        let sem = DispatchSemaphore(value: 0)
         let observer = MainThreadHangObserver(
             hitchThresholdMs: 20.0, hangThresholdMs: 35.0, hitchCooldownSeconds: 1.0, recorder: recorder
         ) {{
-            ["tab": "review", "segment": "listening"]
+            sem.signal()
+            return ["tab": "review", "segment": "listening"]
         }}
         observer.start()
         let mainRL = CFRunLoopGetMain()
@@ -584,9 +587,17 @@ struct HangObserverProbe {{
             usleep(75_000)
         }}
         CFRunLoopWakeUp(mainRL)
-        _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.25, false)
+        precondition(sem.wait(timeout: .now() + 2.0) == .success, "Timed out waiting for fluidityQueue hang handler")
         observer.stop()
-        _ = await recorder.flushNow()
+        // Wait briefly for recordPerfSample right after metaProvider() on fluidityQueue, then flush synchronously.
+        var flushed = 0
+        for _ in 0..<50 {{
+            flushed += recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+            if flushed > 0 {{ break }}
+            usleep(10_000)
+        }}
+        precondition(flushed > 0, "Expected flushed hang sample after MainThreadHangObserver callback")
         print("OK")
     }}
 }}

@@ -164,7 +164,8 @@ struct ParserPerfParityProbe {{
         )
         assert stdout.strip().startswith("OK "), f"Unexpected output: {stdout}"
         m = re.search(r"per_parse_ms=([0-9.]+)", stdout)
-        assert m is not None and float(m.group(1)) < 10.0, f"In-process parser regression: {stdout}"
+        # Unoptimized Debug builds on virtualized macOS CI runners parse in ~10-15ms vs ~150ms+ subprocess overhead.
+        assert m is not None and float(m.group(1)) < 25.0, f"In-process parser regression: {stdout}"
 
     def test_wave2_capture_richness_wiring_practice_leave_trim_and_writing_hot_frame_contracts(self) -> None:
         practice = PRACTICE_VIEW_SWIFT.read_text(encoding="utf-8")
