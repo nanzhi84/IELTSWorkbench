@@ -187,7 +187,7 @@ public struct InlineClozeFlowLayout: Layout {
         self.minRowDescent = minRowDescent
     }
 
-    private struct MeasuredItem {
+    fileprivate struct MeasuredItem {
         let subviewIndex: Int
         let width: CGFloat
         let height: CGFloat
@@ -196,7 +196,7 @@ public struct InlineClozeFlowLayout: Layout {
         let x: CGFloat
     }
 
-    private struct MeasuredRow {
+    fileprivate struct MeasuredRow {
         var items: [MeasuredItem] = []
         var width: CGFloat = 0
         var ascent: CGFloat = 0
@@ -205,29 +205,77 @@ public struct InlineClozeFlowLayout: Layout {
         var height: CGFloat { ascent + descent }
     }
 
-    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
-        let maxWidth = (proposal.width?.isFinite == true && (proposal.width ?? 0) > 0)
-            ? (proposal.width ?? .greatestFiniteMagnitude)
-            : .greatestFiniteMagnitude
-        let rows = buildRows(subviews: subviews, maxWidth: maxWidth)
-        let contentWidth = rows.map(\.width).max() ?? 0
-        let totalHeight = rows.enumerated().reduce(CGFloat(0)) { partial, pair in
-            partial + pair.element.height + (pair.offset > 0 ? lineSpacing : 0)
+    public struct Cache {
+        fileprivate var subviewCount = 0
+        fileprivate var boundedWidth: CGFloat?
+        fileprivate var boundedResult: CGSize = .zero
+        fileprivate var boundedRows: [MeasuredRow] = []
+        fileprivate var unconstrainedResult: CGSize?
+        public fileprivate(set) var buildRowsCount = 0
+
+        fileprivate init(subviewCount: Int = 0) {
+            self.subviewCount = subviewCount
         }
-        let resolvedWidth: CGFloat
-        if let proposedWidth = proposal.width, proposedWidth.isFinite {
-            resolvedWidth = proposedWidth
-        } else {
-            resolvedWidth = contentWidth
-        }
-        return CGSize(width: resolvedWidth, height: totalHeight)
     }
 
-    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    public func makeCache(subviews: Subviews) -> Cache {
+        Cache(subviewCount: subviews.count)
+    }
+
+    public func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = makeCache(subviews: subviews)
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let count = subviews.count
+        guard count > 0 else { return .zero }
+        if cache.subviewCount != count {
+            cache = makeCache(subviews: subviews)
+        }
+        if let proposedWidth = proposal.width, proposedWidth.isFinite {
+            if proposedWidth > 0 {
+                if let cachedWidth = cache.boundedWidth, abs(cachedWidth - proposedWidth) < 0.001 {
+                    return cache.boundedResult
+                }
+                let rows = buildRows(subviews: subviews, maxWidth: proposedWidth, cache: &cache)
+                let result = CGSize(width: proposedWidth, height: totalHeight(for: rows))
+                cache.subviewCount = count
+                cache.boundedWidth = proposedWidth
+                cache.boundedResult = result
+                cache.boundedRows = rows
+                return result
+            } else {
+                let rows = buildRows(subviews: subviews, maxWidth: .greatestFiniteMagnitude, cache: &cache)
+                return CGSize(width: proposedWidth, height: totalHeight(for: rows))
+            }
+        }
+        if proposal.width == nil, let cached = cache.unconstrainedResult {
+            return cached
+        }
+        let rows = buildRows(subviews: subviews, maxWidth: .greatestFiniteMagnitude, cache: &cache)
+        let contentWidth = rows.map(\.width).max() ?? 0
+        let result = CGSize(width: contentWidth, height: totalHeight(for: rows))
+        if proposal.width == nil {
+            cache.subviewCount = count
+            cache.unconstrainedResult = result
+        }
+        return result
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard !subviews.isEmpty else { return }
-        let maxWidth = bounds.width.isFinite && bounds.width > 0 ? bounds.width : .greatestFiniteMagnitude
-        let rows = buildRows(subviews: subviews, maxWidth: maxWidth)
+        let isBoundedWidth = bounds.width.isFinite && bounds.width > 0
+        let maxWidth = isBoundedWidth ? bounds.width : .greatestFiniteMagnitude
+        let rows: [MeasuredRow]
+        if isBoundedWidth,
+           cache.subviewCount == subviews.count,
+           let cachedWidth = cache.boundedWidth,
+           abs(cachedWidth - maxWidth) < 0.001
+        {
+            rows = cache.boundedRows
+        } else {
+            rows = buildRows(subviews: subviews, maxWidth: maxWidth, cache: &cache)
+        }
         var y = bounds.minY
         for (rowIdx, row) in rows.enumerated() {
             if rowIdx > 0 { y += lineSpacing }
@@ -243,7 +291,14 @@ public struct InlineClozeFlowLayout: Layout {
         }
     }
 
-    private func buildRows(subviews: Subviews, maxWidth: CGFloat) -> [MeasuredRow] {
+    private func totalHeight(for rows: [MeasuredRow]) -> CGFloat {
+        rows.enumerated().reduce(CGFloat(0)) { partial, pair in
+            partial + pair.element.height + (pair.offset > 0 ? lineSpacing : 0)
+        }
+    }
+
+    private func buildRows(subviews: Subviews, maxWidth: CGFloat, cache: inout Cache) -> [MeasuredRow] {
+        cache.buildRowsCount += 1
         var rows: [MeasuredRow] = []
         var current = MeasuredRow(items: [], width: 0, ascent: minRowAscent, descent: minRowDescent)
         let subProposal = ProposedViewSize(width: maxWidth, height: nil)
