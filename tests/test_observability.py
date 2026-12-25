@@ -2458,7 +2458,8 @@ class TestObservabilityScanConsolidationAndHealthCaching:
         slo_end = obs_swift.index("private func fetchSLOSummaryInputsUnlocked(", slo_start)
         slo_body = obs_swift[slo_start:slo_end]
         assert "fetchDiagnosticsBundle" not in slo_body, "fetchSLOReport must be decoupled from fetchDiagnosticsBundle"
-        assert "includeDeepChecks: false" in slo_body
+        assert "allowCachedDeepChecks: true" in slo_body
+        assert "includeDeepChecks: true" in slo_body
         assert "fetchPerfReportUnlocked(" in slo_body
         assert "fetchCaptureAuditReportUnlocked(" in slo_body
 
@@ -2611,7 +2612,7 @@ class TestObservabilityScanConsolidationAndHealthCaching:
                 """,
                 (
                     log_id,
-                    json.dumps([{"id": "b1", "label": "S1", "text": "Welcome to the library orientation.", "startSec": 10, "endSec": 25}]),
+                    json.dumps([{"id": "b1", "label": "S1", "text": "Welcome to the library orientation.", "start_sec": 10, "end_sec": 25}]),
                 ),
             )
             conn.commit()
@@ -2669,14 +2670,17 @@ struct Probe {{
         precondition(bundle1.health.tables == bundle2.health.tables)
         precondition(directHealth.quick_check_ok && directHealth.tables.count == 18)
 
-        // Decoupled fetchSLOReport matches bundle SLO on all non-deep-health metrics without false critical alerts
+        // Decoupled fetchSLOReport matches bundle SLO including cached deep-health table stats and ratios
         precondition(sloDirect.overall_status == bundle1.slo.overall_status)
         precondition(sloDirect.error_rate == bundle1.slo.error_rate)
         precondition(sloDirect.optimistic_rollback_rate == bundle1.slo.optimistic_rollback_rate)
         precondition(sloDirect.capture_effective_success_rate == bundle1.slo.capture_effective_success_rate)
         precondition(sloDirect.capture_dedup_rate == bundle1.slo.capture_dedup_rate)
+        precondition(sloDirect.obs_row_ratio == bundle1.slo.obs_row_ratio)
+        precondition(sloDirect.obs_bytes_ratio == bundle1.slo.obs_bytes_ratio)
         let walCheck = sloDirect.checks.first(where: {{ $0.id == "sqlite_wal_health" }})
         precondition(walCheck?.status == .healthy)
+        precondition(walCheck?.sample_count == 18)
         print("OK")
     }}
 }}
@@ -2685,3 +2689,16 @@ struct Probe {{
             tmp_path, "obs_consolidation_probe", probe, modules=("IELTSData",), parse_as_library=True, run_timeout=30.0
         )
         assert out.strip() == "OK"
+
+        # Verify fetchSLOReport (obs-slo) surfaces real FK corruption as critical instead of masking it
+        with open_conn(db_path) as conn:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute(
+                "INSERT INTO practice_materials (log_id, part, title) VALUES (999999, 1, 'Orphan Material');"
+            )
+            conn.commit()
+        corrupt_slo = _obs("obs-slo", db_path)
+        wal_corrupt = next(c for c in corrupt_slo["checks"] if c["id"] == "sqlite_wal_health")
+        assert wal_corrupt["status"] == "critical", f"Expected critical SLO status on FK violation: {wal_corrupt}"
+        assert "FK 1" in wal_corrupt["observed_summary"], wal_corrupt
+        assert corrupt_slo["overall_status"] == "critical"

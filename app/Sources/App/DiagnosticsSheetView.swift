@@ -498,7 +498,7 @@ struct DiagnosticsSheetView: View {
                 HStack(spacing: DS.Space.s2) {
                     DSTextButton(
                         isLoading ? "校验中…" : "重新深度校验", icon: .rotateRight, muted: true,
-                        isDisabled: isLoading, flushRail: .leading,
+                        flushRail: .leading, isDisabled: isLoading,
                         tooltip: "跳过缓存，立即执行 SQLite quick_check、外键校验与各表体积统计"
                     ) {
                         controller.recordClick(controlId: "diagnostics.deep_health_recheck", surface: "diagnostics_sheet", meta: ["tab": selectedTab.rawValue])

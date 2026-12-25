@@ -1776,7 +1776,7 @@ extension DatabaseManager {
         sinceTS: String? = DatabaseManager.recentWindowSinceISO(), untilTS: String? = nil, sessionID: String? = nil
     ) throws -> ObsSLOReport {
         try performRead { conn in
-            let health = try fetchDatabaseHealthUnlocked(on: conn, includeDeepChecks: false)
+            let health = try fetchDatabaseHealthUnlocked(on: conn, includeDeepChecks: true, allowCachedDeepChecks: true)
             let perf = try fetchPerfReportUnlocked(
                 sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID,
                 sampleKind: nil, metricName: nil, liveSample: nil, on: conn
@@ -1975,13 +1975,23 @@ extension DatabaseManager {
         let trajectoryBytes = dbstatAvail ? trajectoryTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
         let perfBytes = dbstatAvail ? perfTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
         let obsBytesRatio: Double? = (dbstatAvail && totalTableBytes > 0) ? Self.roundScale(Double(obsTableBytes) / Double(totalTableBytes), scale: 10_000) : nil
-        let walStatus: ObsSLOStatus = (!health.quick_check_ok || health.foreign_key_violations > 0 || health.wal_file_bytes > 4_194_304) ? .critical
-            : ((health.wal_file_bytes > 2_097_152 || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .healthy)
+        let deepChecksSkipped = health.quick_check_messages == ["skipped"]
+        let walStatus: ObsSLOStatus
+        if deepChecksSkipped {
+            walStatus = health.wal_file_bytes > 4_194_304 ? .critical
+                : ((health.wal_file_bytes > 2_097_152 || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .noData)
+        } else {
+            walStatus = (!health.quick_check_ok || health.foreign_key_violations > 0 || health.wal_file_bytes > 4_194_304) ? .critical
+                : ((health.wal_file_bytes > 2_097_152 || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .healthy)
+        }
         let obsFootprintText = dbstatAvail
             ? "轨迹 \(fmtBytes(trajectoryBytes)) · 性能 \(fmtBytes(perfBytes))"
             : "轨迹 \(trajectoryTables.reduce(Int64(0)) { $0 + $1.row_count }) 行 · 性能 \(perfTables.reduce(Int64(0)) { $0 + $1.row_count }) 行"
+        let integritySummary = deepChecksSkipped
+            ? "完整性 未执行（跳过深度校验）"
+            : "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations)"
         addCheck("sqlite_wal_health", "SQLite 与 WAL 健康", walStatus,
-                 "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations) · WAL \(fmtBytes(health.wal_file_bytes)) · \(obsFootprintText)",
+                 "\(integritySummary) · WAL \(fmtBytes(health.wal_file_bytes)) · \(obsFootprintText)",
                  "quick_check OK · FK 0 · WAL ≤ 2 MB（异常 > 4 MB）· 无 TTL 全量留存", samples: health.tables.count, value: Double(health.wal_file_bytes))
 
         let cap = summary.capture_runs
