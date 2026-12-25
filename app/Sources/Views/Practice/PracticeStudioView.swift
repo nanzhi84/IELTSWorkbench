@@ -861,6 +861,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     private var inFlightLookupsByKey: [String: (generation: UInt64, item: AutoCaptureItem, task: Task<Void, Never>)] = [:]
     private var nextRichnessEvalId: UInt64 = 0
     private var pendingRichnessEvaluationsById: [UInt64: PendingRichnessEvaluation] = [:]
+    private var latestCompletedRichnessEvalByKey: [String: (evalId: UInt64, richness: CaptureRichnessScore)] = [:]
     private var nextSavedEvalId: UInt64 = 0
     private var pendingSavedRichnessTasksById: [UInt64: Task<Void, Never>] = [:]
     private var activeSheetRichnessTask: Task<Void, Never>?
@@ -939,6 +940,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             + speakingQueueByKey.values.flatMap { items in items.map { ($0.fingerprint, $0.runContext) } }
         cancelled.forEach { recordCancelledRun(fingerprint: $0.0, runContext: $0.1, reason: "coordinator_cancelled") }
         pendingRichnessEvaluationsById.removeAll()
+        latestCompletedRichnessEvalByKey.removeAll()
         pendingSavedRichnessTasksById.removeAll()
         inFlightLookupsByKey.removeAll()
         speakingTasksByKey.removeAll()
@@ -1071,6 +1073,9 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                     guard self.pendingSavedRichnessTasksById.removeValue(forKey: evalId) != nil else { return }
                     self.recordSavedDraft(draft, fingerprint: effectiveFp, richness: evaluated)
                     self.pruneQueueAfterSave(canonicalKey: savedKey, fallbackKey: fallbackKey, savedDraft: draft, savedRichness: evaluated)
+                    if self.pendingSavedRichnessTasksById.isEmpty {
+                        self.drainNextQueuedIfReady(delayNanoseconds: 0)
+                    }
                 }
             }
             pendingSavedRichnessTasksById[evalId] = task
@@ -1192,6 +1197,21 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 guard self.pendingRichnessEvaluationsById.removeValue(forKey: evalId) != nil else { return }
+                if let latest = self.latestCompletedRichnessEvalByKey[key],
+                   evalId < latest.evalId,
+                   !PracticeStudioView.isRichnessStrictlyRicher(score, than: latest.richness)
+                {
+                    self.recordCancelledRun(fingerprint: fp, runContext: runContext, reason: "superseded_out_of_order_richness")
+                    self.ack(fingerprint: fp, outerFingerprint: outerFp, status: "accepted")
+                    return
+                }
+                if let latest = self.latestCompletedRichnessEvalByKey[key] {
+                    if evalId > latest.evalId {
+                        self.latestCompletedRichnessEvalByKey[key] = (evalId, score)
+                    }
+                } else {
+                    self.latestCompletedRichnessEvalByKey[key] = (evalId, score)
+                }
                 self.continueAutoCaptureDetected(
                     draft: draft, fingerprint: fp, outerFingerprint: outerFp,
                     canonicalKey: key, routeKey: routeKey, richness: score, runContext: runContext
@@ -1256,7 +1276,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     public func drainNextQueuedIfReady(delayNanoseconds: UInt64) {
-        guard isActive, !isPresentingSheet, checkingQueuedCandidate == nil, !queue.isEmpty else { return }
+        guard isActive, !isPresentingSheet, checkingQueuedCandidate == nil, pendingSavedRichnessTasksById.isEmpty, !queue.isEmpty else { return }
         drainTask?.cancel()
         drainTask = Task { @MainActor [weak self] in
             if delayNanoseconds > 0 { try? await Task.sleep(nanoseconds: delayNanoseconds) }

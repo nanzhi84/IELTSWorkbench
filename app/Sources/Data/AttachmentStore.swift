@@ -976,7 +976,26 @@ public struct AttachmentStore: Sendable {
         return trimmed
     }
 
-    private static func canonicalResolvedPath(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+    private static func canonicalResolvedPath(_ url: URL) -> String {
+        let standardized = url.standardizedFileURL
+        let fm = FileManager.default
+        if fm.fileExists(atPath: standardized.path) {
+            return standardized.resolvingSymlinksInPath().path
+        }
+        var current = standardized
+        var trailingComponents: [String] = []
+        while current.path != "/" && !fm.fileExists(atPath: current.path) {
+            trailingComponents.append(current.lastPathComponent)
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            current = parent
+        }
+        var resolved = current.resolvingSymlinksInPath()
+        for component in trailingComponents.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
+    }
 
     private func resolveCanonical(
         for relativePath: String, resolvedRootPrefix: String? = nil
