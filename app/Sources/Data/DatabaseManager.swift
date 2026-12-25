@@ -1354,6 +1354,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_speaking_active_canonical ON speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active';
     CREATE INDEX IF NOT EXISTS idx_sturns_session ON speaking_turns(session_id, part, turn_order);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_sturns_session_qkey_uniq ON speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != '';
+    CREATE INDEX IF NOT EXISTS idx_sturns_closed_loop_cover ON speaking_turns(session_id, part, (CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END));
     CREATE UNIQUE INDEX IF NOT EXISTS idx_question_items_log_qnum ON question_items(log_id, q_num);
     CREATE INDEX IF NOT EXISTS idx_qitems_log_part_qnum ON question_items(log_id, part, q_num, is_correct);
     CREATE INDEX IF NOT EXISTS idx_qitems_wrong_or_guessed_cover ON question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1;

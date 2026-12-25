@@ -238,11 +238,14 @@ extension DatabaseManager {
     }
 
     private func fetchDashboardAuxUnlocked(now: Date, includeClipLoop: Bool, on conn: SQLiteConnection) throws -> DashboardAuxBundle {
-        DashboardAuxBundle(
+        let speakingTurnInfo = try fetchSpeakingTurnClosedLoopInfoUnlocked(on: conn)
+        return DashboardAuxBundle(
             settingsMap: try fetchSettingsUnlocked(on: conn),
             writing: try fetchWritingDiagnosticsAndRowsUnlocked(includeRows: true, on: conn),
-            speaking: try fetchSpeakingDiagnosticsAndRowsUnlocked(limit: 5, includeRows: true, on: conn),
-            speakingTurnInfo: try fetchSpeakingTurnClosedLoopInfoUnlocked(on: conn),
+            speaking: try fetchSpeakingDiagnosticsAndRowsUnlocked(
+                limit: 5, includeRows: true, precomputedTurnPartsBySession: speakingTurnInfo.turnPartsBySession, on: conn
+            ),
+            speakingTurnInfo: speakingTurnInfo,
             drillCounts: try fetchReviewDrillCountsByTargetUnlocked(on: conn),
             clipLoop: includeClipLoop ? try fetchDashboardClipLoopSummaryUnlocked(now: now, on: conn) : nil,
             pendingCount: try countPendingRawCapturesUnlocked(on: conn)
@@ -1277,20 +1280,25 @@ extension DatabaseManager {
     }
 
     private func fetchSpeakingDiagnosticsAndRowsUnlocked(
-        limit: Int, includeRows: Bool, on conn: SQLiteConnection
+        limit: Int, includeRows: Bool, precomputedTurnPartsBySession: [Int64: Set<Int>]? = nil, on conn: SQLiteConnection
     ) throws -> (
         criteria: SpeakingCriteriaAverage, recent: [SpeakingScorePoint],
         rows: [SpeakingClosedLoopRow], officialInputs: [SpeakingOfficialInput]
     ) {
+        let includeRowsCoveredPartsSQL = precomputedTurnPartsBySession != nil
+            ? "0"
+            : """
+              COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
+                             + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
+                             + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
+                        FROM speaking_turns st WHERE st.session_id = ss.id), 0)
+              """
         let sql = includeRows
             ? """
               SELECT ss.id, ss.practiced_date, ss.band_overall, ss.topic_title, ss.part_scope,
                      ss.fc_score, ss.lr_score, ss.gra_score, ss.p_score,
                      ss.status, CASE WHEN TRIM(ss.review_json) NOT IN ('', '{}') THEN 1 ELSE 0 END,
-                     COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                                    + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                                    + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-                               FROM speaking_turns st WHERE st.session_id = ss.id), 0),
+                     \(includeRowsCoveredPartsSQL),
                      ss.canonical_test_key, ss.canonical_unit_key, ss.source_entity_id, ss.source_url, ss.capture_fingerprint
               FROM speaking_sessions ss WHERE ss.attempt_status = 'active' ORDER BY ss.practiced_date DESC, ss.id DESC;
               """
@@ -1315,7 +1323,12 @@ extension DatabaseManager {
         try conn.forEachRow(sql) { r in
             let id = r.i64(0), practicedDate = r.str(1), topicTitle = r.str(3), partScope = r.str(4)
             let status: SpeakingStatus = includeRows ? (SpeakingStatus(rawValue: r.str(9)) ?? .graded) : .graded
-            let coveredParts = Set(Self.decodePartsMask(r.i(includeRows ? 11 : 9)))
+            let coveredParts: Set<Int>
+            if includeRows, let precomputed = precomputedTurnPartsBySession {
+                coveredParts = precomputed[id] ?? []
+            } else {
+                coveredParts = Set(Self.decodePartsMask(r.i(includeRows ? 11 : 9)))
+            }
             let canonTestKey = r.str(includeRows ? 12 : 10)
             let canonUnitKey = r.str(includeRows ? 13 : 11)
             let entityId = includeRows ? r.str(14) : ""
