@@ -724,3 +724,25 @@ class TestWritingModelHighlightsAndReusablePatterns:
             assert removed not in bench_src
             assert removed not in writing_models_src
         assert "resolvedModelHighlightMeta(" in speaking_prep_src
+
+    def test_shared_review_lead_bar_layout_consolidates_duplicate_layouts(self) -> None:
+        review_dir = VIEWS_DIR / "Review"
+        helpers_src = (review_dir / "ReviewHelpers.swift").read_text(encoding="utf-8")
+        table_src = (review_dir / "Components" / "ReviewComparisonTable.swift").read_text(encoding="utf-8")
+        bench_src = (review_dir / "Writing" / "WritingBenchmarkPaperView.swift").read_text(encoding="utf-8")
+
+        for tok in (
+            "struct ReviewLeadBarLayout: Layout",
+            "private static let offset = 2 + DS.Space.s3",
+            "guard subviews.count == 2 else { return .zero }",
+            "guard subviews.count == 2 else { return }",
+        ):
+            assert tok in helpers_src
+
+        assert "ReviewLeadBarLayout {" in table_src
+        assert "ReviewLeadBarLayout {" in bench_src
+
+        for removed in ("ParaphraseLeadBarLayout", "WritingPatternLeadBarLayout"):
+            assert removed not in table_src
+            assert removed not in bench_src
+            assert removed not in helpers_src
