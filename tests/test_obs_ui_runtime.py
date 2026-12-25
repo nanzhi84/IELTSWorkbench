@@ -748,36 +748,47 @@ import IELTSData
 
 @main
 struct HitchAndHangProbe {{
-    static func main() async throws {{
+    static func main() throws {{
+        precondition(Thread.isMainThread, "HitchAndHangProbe must run on main thread to pump CFRunLoopGetMain")
         let db = try DatabaseManager(path: {json.dumps(str(db_path))})
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-hitch-probe", flushBatchSize: 50, flushIntervalSeconds: 60.0
         )
+        let sem = DispatchSemaphore(value: 0)
         let observer = MainThreadHangObserver(
-            hitchThresholdMs: 25.0, hangThresholdMs: 80.0, hitchCooldownSeconds: 0.0, recorder: recorder
+            hitchThresholdMs: 25.0, hangThresholdMs: 140.0, hitchCooldownSeconds: 0.0, recorder: recorder
         ) {{
-            ["tab": "clips"]
+            sem.signal()
+            return ["tab": "clips"]
         }}
         observer.start()
         let mainRL = CFRunLoopGetMain()
         CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
-            usleep(40_000)
+            usleep(45_000)
         }}
         CFRunLoopWakeUp(mainRL)
         _ = CFRunLoopRunInMode(.defaultMode, 0.12, false)
+        precondition(sem.wait(timeout: .now() + 2.0) == .success, "Timed out waiting for fluidityQueue hitch callback")
 
         CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
-            usleep(100_000)
+            usleep(165_000)
         }}
         CFRunLoopWakeUp(mainRL)
-        _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.25, false)
+        precondition(sem.wait(timeout: .now() + 2.0) == .success, "Timed out waiting for fluidityQueue hang callback")
         observer.stop()
 
         let stats = observer.fluidityStats()
         precondition(stats.hitch_count >= 1, "Expected hitch_count >= 1, got \\(stats.hitch_count)")
         precondition(stats.hang_count >= 1, "Expected hang_count >= 1, got \\(stats.hang_count)")
-        precondition(stats.max_turn_ms >= 80.0)
-        _ = await recorder.flushNow()
+        precondition(stats.max_turn_ms >= 140.0, "Expected max_turn_ms >= 140.0, got \\(stats.max_turn_ms)")
+        var flushed = 0
+        for _ in 0..<50 {{
+            flushed += recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+            if flushed >= 2 {{ break }}
+            usleep(10_000)
+        }}
+        precondition(flushed >= 2, "Expected >= 2 flushed fluidity samples, got \\(flushed)")
         print("OK")
     }}
 }}

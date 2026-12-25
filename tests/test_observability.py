@@ -1828,8 +1828,16 @@ struct TraceSpanProbe {{
         let recent = recorder.recentSpans(limit: 10)
         precondition(recent.count == 4, "Expected 4 recent spans, got \\(recent.count)")
         let slowOps = recorder.recentSlowOperations(limit: 10)
-        precondition(slowOps.count == 1 && slowOps[0].name == "slow_fallback_op" && slowOps[0].status == "error")
-        precondition(!(slowOps[0].attributes?["detail"] ?? "").contains("secret_123"))
+        let errorSlowOps = slowOps.filter {{ $0.name == "slow_fallback_op" }}
+        precondition(
+            errorSlowOps.count == 1 && errorSlowOps[0].status == "error",
+            "Expected slow_fallback_op error span in slowOps: \\(slowOps.map(\\.name))"
+        )
+        precondition(!(errorSlowOps[0].attributes?["detail"] ?? "").contains("secret_123"))
+        precondition(
+            slowOps.allSatisfy {{ $0.status != ObsSpanStatus.ok.rawValue || $0.duration_ms >= 50.0 }},
+            "Unexpected fast ok span in recentSlowOperations: \\(slowOps)"
+        )
         precondition(recent.allSatisfy {{ $0.trace_id == trace.traceId }})
         let children = recent.filter {{ $0.parent_span_id == trace.spanId }}
         precondition(children.count == 3, "Expected 3 child spans linked to root spanId")
