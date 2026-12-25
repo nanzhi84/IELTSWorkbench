@@ -54,48 +54,49 @@ internal enum DesktopMenuBuilder {
     }
 }
 
-internal struct DesktopMenuRowModel: Identifiable {
-    enum Kind {
+public struct DesktopMenuRowModel: Identifiable {
+    public enum Kind {
         case action(() -> Void)
         case submenu([DesktopMenuNode])
     }
 
-    let id: String
-    let title: String
-    let flatIndex: Int
-    let trailingText: String?
-    let isChecked: Bool
-    let isDisabled: Bool
-    let kind: Kind
+    public let id: String
+    public let title: String
+    public let flatIndex: Int
+    public let trailingText: String?
+    public let isChecked: Bool
+    public let isDisabled: Bool
+    public let hasLeadingGroupGap: Bool
+    public let kind: Kind
 
-    var submenuChildren: [DesktopMenuNode]? { if case .submenu(let c) = kind { return c } else { return nil } }
-    var hasSubmenu: Bool { submenuChildren != nil }
+    public var submenuChildren: [DesktopMenuNode]? { if case .submenu(let c) = kind { return c } else { return nil } }
+    public var hasSubmenu: Bool { submenuChildren != nil }
 }
 
-internal struct DesktopMenuLevelModel {
-    static let outerPadding: CGFloat = DS.Space.s2
-    static let rowHeight: CGFloat = DS.Space.menuRowHeight
-    static let rowHorizontalPadding: CGFloat = DS.Space.s3
-    static let rowLeadingPaddingWithCheck: CGFloat = DS.Space.s2
-    static let groupGap: CGFloat = DS.Space.s2
-    static let checkGutterWidth: CGFloat = DS.Space.s4
-    static let compactMinWidth: CGFloat = 112
-    static let standardMinWidth: CGFloat = 168
-    static let maxWidth: CGFloat = 320
+public struct DesktopMenuLevelModel {
+    public static let outerPadding: CGFloat = DS.Space.s2
+    public static let rowHeight: CGFloat = DS.Space.menuRowHeight
+    public static let rowHorizontalPadding: CGFloat = DS.Space.s3
+    public static let rowLeadingPaddingWithCheck: CGFloat = DS.Space.s2
+    public static let groupGap: CGFloat = DS.Space.s2
+    public static let checkGutterWidth: CGFloat = DS.Space.s4
+    public static let compactMinWidth: CGFloat = 112
+    public static let standardMinWidth: CGFloat = 168
+    public static let maxWidth: CGFloat = 320
 
-    static func rowLeadingPadding(hasCheckGutter: Bool) -> CGFloat {
+    public static func rowLeadingPadding(hasCheckGutter: Bool) -> CGFloat {
         hasCheckGutter ? rowLeadingPaddingWithCheck : rowHorizontalPadding
     }
 
-    let groups: [[DesktopMenuRowModel]]
-    let flatRows: [DesktopMenuRowModel]
-    let needsCheckGutter: Bool
-    let isScrollable: Bool
-    let width: CGFloat
-    let panelHeight: CGFloat
-    let rowTopOffsets: [CGFloat]
+    public let groups: [[DesktopMenuRowModel]]
+    public let flatRows: [DesktopMenuRowModel]
+    public let needsCheckGutter: Bool
+    public let isScrollable: Bool
+    public let width: CGFloat
+    public let panelHeight: CGFloat
+    public let rowTopOffsets: [CGFloat]
 
-    init(nodes: [DesktopMenuNode]) {
+    public init(nodes: [DesktopMenuNode]) {
         var builtGroups: [[DesktopMenuRowModel]] = []
         var flat: [DesktopMenuRowModel] = []
         var offsets: [CGFloat] = []
@@ -105,17 +106,27 @@ internal struct DesktopMenuLevelModel {
         for groupNodes in Self.normalizeToGroups(nodes) {
             var rows: [DesktopMenuRowModel] = []
             for node in groupNodes {
+                let startsNewGroup = rows.isEmpty && !builtGroups.isEmpty
                 let row: DesktopMenuRowModel
                 switch node {
                 case .item(let id, let title, let tr, let sel, let dis, let act):
-                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: dis, kind: .action(act))
+                    row = .init(
+                        id: id, title: title, flatIndex: flat.count, trailingText: tr,
+                        isChecked: sel, isDisabled: dis, hasLeadingGroupGap: startsNewGroup, kind: .action(act)
+                    )
                 case .toggle(let id, let title, let on, let tr, let dis, let act):
-                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: on, isDisabled: dis, kind: .action(act))
+                    row = .init(
+                        id: id, title: title, flatIndex: flat.count, trailingText: tr,
+                        isChecked: on, isDisabled: dis, hasLeadingGroupGap: startsNewGroup, kind: .action(act)
+                    )
                 case .submenu(let id, let title, let tr, let sel, _, let ch):
-                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: false, kind: .submenu(ch))
+                    row = .init(
+                        id: id, title: title, flatIndex: flat.count, trailingText: tr,
+                        isChecked: sel, isDisabled: false, hasLeadingGroupGap: startsNewGroup, kind: .submenu(ch)
+                    )
                 case .group: continue
                 }
-                if rows.isEmpty && !builtGroups.isEmpty { y += Self.groupGap }
+                if startsNewGroup { y += Self.groupGap }
                 anyCheck = anyCheck || row.isChecked
                 rows.append(row)
                 flat.append(row)
@@ -135,7 +146,7 @@ internal struct DesktopMenuLevelModel {
         self.width = Self.computeWidth(rows: flat, hasCheckGutter: anyCheck)
     }
 
-    func rowScreenRect(at flatIndex: Int, in panelFrame: CGRect, scrollOffsetY: CGFloat = 0) -> CGRect {
+    public func rowScreenRect(at flatIndex: Int, in panelFrame: CGRect, scrollOffsetY: CGFloat = 0) -> CGRect {
         guard flatIndex >= 0 && flatIndex < rowTopOffsets.count else { return .zero }
         let topY = panelFrame.maxY - (rowTopOffsets[flatIndex] - scrollOffsetY)
         return CGRect(
@@ -144,10 +155,23 @@ internal struct DesktopMenuLevelModel {
         )
     }
 
-    func rowIndex(atScreenPoint point: CGPoint, in panelFrame: CGRect, scrollOffsetY: CGFloat = 0) -> Int? {
-        guard panelFrame.contains(point) else { return nil }
+    public func rowIndex(atScreenPoint point: CGPoint, in panelFrame: CGRect, scrollOffsetY: CGFloat = 0) -> Int? {
+        guard panelFrame.contains(point), !rowTopOffsets.isEmpty else { return nil }
         let y = (panelFrame.maxY - point.y) + scrollOffsetY
-        return rowTopOffsets.indices.first { y >= rowTopOffsets[$0] && y < rowTopOffsets[$0] + Self.rowHeight }
+        var low = 0
+        var high = rowTopOffsets.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if rowTopOffsets[mid] <= y {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let candidate = low - 1
+        guard candidate >= 0 else { return nil }
+        let top = rowTopOffsets[candidate]
+        return (y >= top && y < top + Self.rowHeight) ? candidate : nil
     }
 
     private static func normalizeToGroups(_ nodes: [DesktopMenuNode]) -> [[DesktopMenuNode]] {
@@ -166,22 +190,36 @@ internal struct DesktopMenuLevelModel {
         return result
     }
 
-    private static func computeWidth(rows: [DesktopMenuRowModel], hasCheckGutter: Bool) -> CGFloat {
+    public static func computeWidth(
+        rows: [DesktopMenuRowModel],
+        hasCheckGutter: Bool,
+        onMeasureRow: (() -> Void)? = nil
+    ) -> CGFloat {
         let titleAttrs: [NSAttributedString.Key: Any] = [.font: DS.Font.nsBody]
         let trailAttrs: [NSAttributedString.Key: Any] = [.font: DS.Font.nsBody(tabular: true)]
         let chevronW = Reicon.OpticalSize.chevron.frameSize
         let leadingPad = rowLeadingPadding(hasCheckGutter: hasCheckGutter)
         let base = outerPadding * 2 + leadingPad + rowHorizontalPadding + (hasCheckGutter ? checkGutterWidth + DS.Space.s1 : 0)
-        let hasRightColumn = rows.contains { $0.hasSubmenu || ($0.trailingText?.isEmpty == false) }
-        let floorWidth = hasRightColumn ? standardMinWidth : compactMinWidth
-        let widest = rows.reduce(floorWidth) { acc, row in
+        var hasRightColumn = false
+        var widest = compactMinWidth
+        for row in rows {
+            if !hasRightColumn && (row.hasSubmenu || (row.trailingText?.isEmpty == false)) {
+                hasRightColumn = true
+                if widest < standardMinWidth { widest = standardMinWidth }
+            }
+            onMeasureRow?()
             var w = base + ceil((row.title as NSString).size(withAttributes: titleAttrs).width)
+            if w >= maxWidth { return maxWidth }
             if let trailing = row.trailingText, !trailing.isEmpty {
                 w += DS.Space.s4 + ceil((trailing as NSString).size(withAttributes: trailAttrs).width)
                 if row.hasSubmenu { w += DS.Space.s1 + chevronW }
-            } else if row.hasSubmenu { w += DS.Space.s3 + chevronW }
-            return max(acc, w)
+            } else if row.hasSubmenu {
+                w += DS.Space.s3 + chevronW
+            }
+            if w > widest { widest = w }
+            if widest >= maxWidth { return maxWidth }
         }
+        let floorWidth = hasRightColumn ? standardMinWidth : compactMinWidth
         return min(maxWidth, max(floorWidth, ceil(widest / 4.0) * 4.0))
     }
 }

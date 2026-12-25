@@ -1119,9 +1119,13 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         assert "compactMinWidth" in menu_model_src
 
         menu_view_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuView.swift").read_text(encoding="utf-8")
-        row_body = extract_method_body(menu_view_src, r"private func rowView\s*\(\s*for\s+row\s*:\s*DesktopMenuRowModel\s*\)[^{]*\{")
-        assert "if state.model.needsCheckGutter {" in row_body
-        assert "DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: state.model.needsCheckGutter)" in row_body
+        row_wrapper_body = extract_method_body(menu_view_src, r"private func rowView\s*\(\s*for\s+row\s*:\s*DesktopMenuRowModel\s*\)[^{]*\{")
+        assert "needsCheckGutter: state.model.needsCheckGutter" in row_wrapper_body
+        row_view_start = menu_view_src.index("public struct DesktopMenuRowView: View, Equatable")
+        row_view_src = menu_view_src[row_view_start:]
+        row_body = extract_method_body(row_view_src, r"public var body\s*:\s*some\s+View\s*\{")
+        assert "if needsCheckGutter {" in row_body
+        assert "DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: needsCheckGutter)" in row_body
 
         swift_probe = r"""
 import AppKit
