@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 from conftest import (
-    BUILD_DIR,
     FIXTURES_DIR,
     INIT_DB_SCRIPT,
     REPO_ROOT,
