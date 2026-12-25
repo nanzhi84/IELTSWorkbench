@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 
 from conftest import (
@@ -192,6 +194,165 @@ struct ParserPerfParityProbe {{
             assert token in draft_paper
         assert "ReviewFlatMarkdownView" not in bench_paper
         assert not (APP_SOURCES / "Views" / "Review" / "Components" / "ReviewFlatMarkdownView.swift").exists()
+
+    def test_cache_prune_scripts_share_single_builder_and_preserve_telemetry_parity(self) -> None:
+        webview = WEBVIEW_SWIFT.read_text(encoding="utf-8")
+        builder_start = webview.index("private static func makeCachePruneScript(pruneBridgeCaches: Bool) -> String")
+        builder_end = webview.index("private static func isMockOrMultiPartPracticeURL(", builder_start)
+        builder_section = webview[builder_start:builder_end]
+
+        assert "private static let pruneTransientJSCachesScript = makeCachePruneScript(pruneBridgeCaches: true)" in builder_section
+        assert "private static let prunePurifierOnlyCachesScript = makeCachePruneScript(pruneBridgeCaches: false)" in builder_section
+        assert builder_section.count("__ieltsWorkbenchPrunePurifierCaches") == 1
+        assert builder_section.count("out.purifier =") == 1
+        assert builder_section.count("out.dom_observer =") == 1
+        assert builder_section.count("JSON.stringify(out)") == 1
+
+        def _dedent_swift_multiline(raw: str, closing_indent: int) -> str:
+            lines = raw.split("\n")
+            return "\n".join(line[closing_indent:] if len(line) >= closing_indent else line for line in lines)
+
+        blocks = [
+            _dedent_swift_multiline(m.group(1), len(m.group(2)))
+            for m in re.finditer(r'"""\n(.*?)\n([ \t]*)"""', builder_section, flags=re.S)
+        ]
+        assert len(blocks) == 3, f"Expected 3 multiline string literals in makeCachePruneScript, found {len(blocks)}"
+        full_bridge_block, purifier_only_bridge_block, shared_template = blocks
+        assert r"\(bridgeCacheBlock)" in shared_template
+
+        full_script = shared_template.replace(r"\(bridgeCacheBlock)", full_bridge_block)
+        purifier_only_script = shared_template.replace(r"\(bridgeCacheBlock)", purifier_only_bridge_block)
+
+        node_bin = shutil.which("node")
+        assert node_bin is not None, "node executable not found"
+
+        probe_js = r"""
+const vm = require("vm");
+const fullScript = process.argv[1];
+const purifierOnlyScript = process.argv[2];
+
+function runScenario(script, { throwBridge = false, throwPurifier = false, throwObserver = false } = {}) {
+  let pruneBridgeCalls = 0;
+  let prunePurifierCalls = 0;
+  globalThis.window = {
+    __ieltsWorkbenchBridge: {
+      getCacheStats() {
+        if (throwBridge) throw new Error("bridge boom");
+        return { ringCount: 12, pinnedEntryCount: 3, totalApproxBytes: 4096 };
+      },
+      pruneMemoryCaches() {
+        pruneBridgeCalls += 1;
+        if (throwBridge) throw new Error("bridge prune boom");
+        return { ringCount: 2, pinnedEntryCount: 3, totalApproxBytes: 512 };
+      },
+    },
+    __ieltsWorkbenchPrunePurifierCaches() {
+      prunePurifierCalls += 1;
+      if (throwPurifier) throw new Error("purifier boom");
+    },
+    __ieltsWorkbenchGetPurifierStats() {
+      return {
+        totalRuns: 7,
+        fullScans: 2,
+        incrementalScans: 5,
+        observerCallbacks: 19,
+        totalRunMs: 12.3456,
+        pausedSwipersCount: 1,
+        errors: 0,
+        lastError: "x".repeat(200),
+      };
+    },
+    __ieltsWorkbenchDomObserver: {
+      getStats() {
+        if (throwObserver) throw new Error("observer boom");
+        return { bodySubtreeSubscribers: 2, bodyPortalSubscribers: 1, containerTargets: 4 };
+      },
+    },
+  };
+  const raw = vm.runInThisContext(script);
+  return {
+    parsed: JSON.parse(raw),
+    pruneBridgeCalls,
+    prunePurifierCalls,
+  };
+}
+
+console.log(JSON.stringify({
+  full: runScenario(fullScript),
+  purifierOnly: runScenario(purifierOnlyScript),
+  fullBridgeErr: runScenario(fullScript, { throwBridge: true }),
+  purifierOnlyBridgeErr: runScenario(purifierOnlyScript, { throwBridge: true }),
+  fullPurifierErr: runScenario(fullScript, { throwPurifier: true }),
+  purifierOnlyPurifierErr: runScenario(purifierOnlyScript, { throwPurifier: true }),
+  fullObserverErr: runScenario(fullScript, { throwObserver: true }),
+  purifierOnlyObserverErr: runScenario(purifierOnlyScript, { throwObserver: true }),
+}));
+"""
+        res = subprocess.run(
+            [node_bin, "-e", probe_js, full_script, purifier_only_script],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        assert res.returncode == 0, f"Node probe failed: {res.stderr}"
+        data = json.loads(res.stdout)
+
+        full = data["full"]
+        purifier_only = data["purifierOnly"]
+        expected_purifier_keys = {
+            "totalRuns",
+            "fullScans",
+            "incrementalScans",
+            "observerCallbacks",
+            "totalRunMs",
+            "pausedSwipersCount",
+            "errors",
+            "lastError",
+        }
+
+        assert full["pruneBridgeCalls"] == 1
+        assert purifier_only["pruneBridgeCalls"] == 0
+        assert full["prunePurifierCalls"] == 1
+        assert purifier_only["prunePurifierCalls"] == 1
+
+        assert "skipped_bridge_cache_prune" not in full["parsed"]
+        assert purifier_only["parsed"]["skipped_bridge_cache_prune"] is True
+        assert set(purifier_only["parsed"].keys()) - {"skipped_bridge_cache_prune"} == set(full["parsed"].keys())
+
+        assert full["parsed"]["cache_before"] == {"ringCount": 12, "pinnedEntryCount": 3, "totalApproxBytes": 4096}
+        assert full["parsed"]["cache_after"] == {"ringCount": 2, "pinnedEntryCount": 3, "totalApproxBytes": 512}
+        assert purifier_only["parsed"]["cache_before"] == purifier_only["parsed"]["cache_after"] == {
+            "ringCount": 12,
+            "pinnedEntryCount": 3,
+            "totalApproxBytes": 4096,
+        }
+
+        assert set(full["parsed"]["purifier"].keys()) == expected_purifier_keys
+        assert full["parsed"]["purifier"] == purifier_only["parsed"]["purifier"]
+        assert full["parsed"]["purifier"]["totalRunMs"] == 12.35
+        assert len(full["parsed"]["purifier"]["lastError"]) == 120
+        assert full["parsed"]["dom_observer"] == purifier_only["parsed"]["dom_observer"] == {
+            "bodySubtreeSubscribers": 2,
+            "bodyPortalSubscribers": 1,
+            "containerTargets": 4,
+        }
+
+        for key in ("fullBridgeErr", "purifierOnlyBridgeErr"):
+            out = data[key]["parsed"]
+            assert "cache_before" not in out and "cache_after" not in out
+            assert set(out["purifier"].keys()) == expected_purifier_keys
+            assert out["dom_observer"]["containerTargets"] == 4
+        for key in ("fullPurifierErr", "purifierOnlyPurifierErr"):
+            out = data[key]["parsed"]
+            assert "purifier" not in out
+            assert "cache_before" in out and "cache_after" in out
+            assert out["dom_observer"]["containerTargets"] == 4
+        for key in ("fullObserverErr", "purifierOnlyObserverErr"):
+            out = data[key]["parsed"]
+            assert "dom_observer" not in out
+            assert "cache_before" in out and "cache_after" in out
+            assert set(out["purifier"].keys()) == expected_purifier_keys
 
     def test_practice_auto_capture_richness_upgrade_decisions_end_to_end(self, tmp_path: Path) -> None:
         db_path = tmp_path / "wave2_richness_e2e.db"

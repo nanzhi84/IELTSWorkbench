@@ -149,6 +149,9 @@ public struct ReviewDetailCache<Record: Identifiable & Sendable>: Sendable where
     public let capacity: Int
     private var storage: [Int64: Record] = [:]
     private var lruOrder: [Int64] = []
+    public private(set) var hits: Int64 = 0
+    public private(set) var misses: Int64 = 0
+    public private(set) var evictions: Int64 = 0
 
     public init(capacity: Int = 12) {
         self.capacity = max(1, capacity)
@@ -156,13 +159,21 @@ public struct ReviewDetailCache<Record: Identifiable & Sendable>: Sendable where
 
     public var count: Int { storage.count }
     public var isEmpty: Bool { storage.isEmpty }
+    public var hitRate: Double {
+        let total = hits + misses
+        return total > 0 ? Double(hits) / Double(total) : 0
+    }
 
     public subscript(id: Int64) -> Record? {
         storage[id]
     }
 
     public mutating func getAndPromote(_ id: Int64) -> Record? {
-        guard let record = storage[id] else { return nil }
+        guard let record = storage[id] else {
+            misses += 1
+            return nil
+        }
+        hits += 1
         promote(id)
         return record
     }
@@ -174,6 +185,7 @@ public struct ReviewDetailCache<Record: Identifiable & Sendable>: Sendable where
         while lruOrder.count > capacity {
             let evicted = lruOrder.removeFirst()
             storage.removeValue(forKey: evicted)
+            evictions += 1
         }
     }
 
@@ -192,11 +204,388 @@ public struct ReviewDetailCache<Record: Identifiable & Sendable>: Sendable where
         lruOrder.removeAll(keepingCapacity: false)
     }
 
+    public mutating func resetCounters() {
+        hits = 0
+        misses = 0
+        evictions = 0
+    }
+
     private mutating func promote(_ id: Int64) {
         if let idx = lruOrder.firstIndex(of: id) {
             lruOrder.remove(at: idx)
         }
         lruOrder.append(id)
+    }
+}
+
+public enum ReviewDetailCacheOutcome: String, Equatable, Sendable {
+    case hit
+    case miss
+    case forceReload = "force_reload"
+}
+
+public enum ReviewDetailLoadStatus: String, Equatable, Sendable {
+    case ok
+    case missing
+    case error
+}
+
+public struct ReviewPendingNavigation: Equatable, Sendable {
+    public let from: String
+    public let to: String
+    public let segment: ReviewSegment
+    public let awaitingRecordId: Int64?
+    public let startNs: UInt64
+
+    public init(
+        from: String, to: String, segment: ReviewSegment,
+        awaitingRecordId: Int64?, startNs: UInt64
+    ) {
+        self.from = from
+        self.to = to
+        self.segment = segment
+        self.awaitingRecordId = awaitingRecordId
+        self.startNs = startNs
+    }
+}
+
+@MainActor
+public final class ReviewTelemetryCoordinator {
+    public static let detailLoadMetricName = "review_detail_load_ms"
+
+    private let clockNs: () -> UInt64
+    private var navigationGeneration: UInt64 = 0
+    public private(set) var pendingNavigation: ReviewPendingNavigation?
+
+    public var pendingNavigationToken: UInt64? {
+        pendingNavigation == nil ? nil : navigationGeneration
+    }
+
+    public init(clockNs: @escaping () -> UInt64 = { RuntimePerfSampler.monotonicUptimeNanoseconds() }) {
+        self.clockNs = clockNs
+    }
+
+    public static func detailCacheName(for segment: ReviewSegment) -> String {
+        "review_detail_\(segment.rawValue)"
+    }
+
+    public func beginSegmentNavigation(from oldSegment: ReviewSegment, to newSegment: ReviewSegment) {
+        guard oldSegment != newSegment else { return }
+        navigationGeneration &+= 1
+        pendingNavigation = ReviewPendingNavigation(
+            from: "review.\(oldSegment.rawValue)",
+            to: "review.\(newSegment.rawValue)",
+            segment: newSegment,
+            awaitingRecordId: nil,
+            startNs: clockNs()
+        )
+    }
+
+    public func beginRecordNavigation(segment: ReviewSegment, fromRecordId: Int64, toRecordId: Int64) {
+        guard fromRecordId != toRecordId else { return }
+        navigationGeneration &+= 1
+        pendingNavigation = ReviewPendingNavigation(
+            from: "review.\(segment.rawValue):\(fromRecordId)",
+            to: "review.\(segment.rawValue):\(toRecordId)",
+            segment: segment,
+            awaitingRecordId: toRecordId,
+            startNs: clockNs()
+        )
+    }
+
+    public func expectDetailLoad(segment: ReviewSegment, recordId: Int64) {
+        guard let pending = pendingNavigation,
+              pending.segment == segment,
+              pending.awaitingRecordId == nil else { return }
+        pendingNavigation = ReviewPendingNavigation(
+            from: pending.from,
+            to: pending.to,
+            segment: pending.segment,
+            awaitingRecordId: recordId,
+            startNs: pending.startNs
+        )
+    }
+
+    public func completeSegmentNavigationIfReady(
+        for segment: ReviewSegment,
+        selectedRecordId: Int64?,
+        detailReady: Bool,
+        recorder: ObservabilityRecorder?
+    ) {
+        guard let pending = pendingNavigation, pending.segment == segment else { return }
+        if segment == .listening || segment == .reading || selectedRecordId == nil {
+            finishNavigation(pending, recorder: recorder)
+            return
+        }
+        guard detailReady else {
+            if let selectedRecordId {
+                expectDetailLoad(segment: segment, recordId: selectedRecordId)
+            }
+            return
+        }
+        if pending.awaitingRecordId == nil || pending.awaitingRecordId == selectedRecordId {
+            finishNavigation(pending, recorder: recorder)
+        }
+    }
+
+    public func completeRecordNavigation(
+        segment: ReviewSegment,
+        recordId: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        guard let pending = pendingNavigation,
+              pending.segment == segment,
+              pending.awaitingRecordId == nil || pending.awaitingRecordId == recordId else { return }
+        finishNavigation(pending, recorder: recorder)
+    }
+
+    public func completePendingNavigation(
+        token: UInt64,
+        recorder: ObservabilityRecorder?
+    ) {
+        guard navigationGeneration == token, let pending = pendingNavigation else { return }
+        finishNavigation(pending, recorder: recorder)
+    }
+
+    public func cancelPendingNavigation() {
+        guard pendingNavigation != nil else { return }
+        navigationGeneration &+= 1
+        pendingNavigation = nil
+    }
+
+    public func recordSegmentLoadFailure(
+        segment: ReviewSegment,
+        errorMessage: String,
+        recorder: ObservabilityRecorder?
+    ) {
+        if pendingNavigation?.segment == segment {
+            navigationGeneration &+= 1
+            pendingNavigation = nil
+        }
+        recorder?.recordErrorAndRecovery(
+            category: .database,
+            source: "review_list",
+            code: "segment_load_failed",
+            message: ObsSanitizer.sanitizeText(errorMessage, maxLength: 256),
+            recovery: nil,
+            extra: ["skill": segment.rawValue]
+        )
+    }
+
+    public func recordSegmentLoadRetry(
+        segment: ReviewSegment,
+        recorder: ObservabilityRecorder?
+    ) {
+        recorder?.recordErrorAndRecovery(
+            category: .database,
+            source: "review_list",
+            code: "segment_load_failed",
+            message: "retry_\(segment.rawValue)",
+            recovery: .retry,
+            extra: ["skill": segment.rawValue]
+        )
+    }
+
+    public func recordDetailCacheHit(
+        segment: ReviewSegment,
+        recordId: Int64,
+        cacheHits: Int64,
+        cacheMisses: Int64,
+        cacheEvictions: Int64,
+        recorder: ObservabilityRecorder?,
+        completeNavigation: Bool = true
+    ) {
+        recordDetailPerfSample(
+            segment: segment,
+            recordId: recordId,
+            durationMs: 0,
+            cacheOutcome: .hit,
+            status: .ok,
+            recorder: recorder
+        )
+        recordCacheMetricsIfNonEmpty(
+            segment: segment,
+            hits: cacheHits,
+            misses: cacheMisses,
+            evictions: cacheEvictions,
+            recorder: recorder
+        )
+        if completeNavigation {
+            completeRecordNavigation(segment: segment, recordId: recordId, recorder: recorder)
+        }
+    }
+
+    public func recordDetailLoadSuccess(
+        segment: ReviewSegment,
+        recordId: Int64,
+        durationMs: Double,
+        cacheOutcome: ReviewDetailCacheOutcome,
+        cacheHits: Int64,
+        cacheMisses: Int64,
+        cacheEvictions: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        recordDetailPerfSample(
+            segment: segment,
+            recordId: recordId,
+            durationMs: durationMs,
+            cacheOutcome: cacheOutcome,
+            status: .ok,
+            recorder: recorder
+        )
+        recordCacheMetricsIfNonEmpty(
+            segment: segment,
+            hits: cacheHits,
+            misses: cacheMisses,
+            evictions: cacheEvictions,
+            recorder: recorder
+        )
+        completeRecordNavigation(segment: segment, recordId: recordId, recorder: recorder)
+    }
+
+    public func recordDetailMissing(
+        segment: ReviewSegment,
+        recordId: Int64,
+        durationMs: Double,
+        cacheOutcome: ReviewDetailCacheOutcome,
+        cacheHits: Int64,
+        cacheMisses: Int64,
+        cacheEvictions: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        clearPendingNavigationIfMatching(segment: segment, recordId: recordId)
+        recordDetailPerfSample(
+            segment: segment,
+            recordId: recordId,
+            durationMs: durationMs,
+            cacheOutcome: cacheOutcome,
+            status: .missing,
+            recorder: recorder
+        )
+        recordCacheMetricsIfNonEmpty(
+            segment: segment,
+            hits: cacheHits,
+            misses: cacheMisses,
+            evictions: cacheEvictions,
+            recorder: recorder
+        )
+        recorder?.recordErrorAndRecovery(
+            category: .database,
+            source: "review_detail",
+            code: "detail_record_missing",
+            message: "missing_\(segment.rawValue)_detail_\(recordId)",
+            recovery: nil,
+            extra: ["skill": segment.rawValue, "record_id": "\(recordId)"]
+        )
+    }
+
+    public func recordDetailLoadFailure(
+        segment: ReviewSegment,
+        recordId: Int64,
+        durationMs: Double,
+        cacheOutcome: ReviewDetailCacheOutcome,
+        errorMessage: String,
+        cacheHits: Int64,
+        cacheMisses: Int64,
+        cacheEvictions: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        clearPendingNavigationIfMatching(segment: segment, recordId: recordId)
+        recordDetailPerfSample(
+            segment: segment,
+            recordId: recordId,
+            durationMs: durationMs,
+            cacheOutcome: cacheOutcome,
+            status: .error,
+            recorder: recorder
+        )
+        recordCacheMetricsIfNonEmpty(
+            segment: segment,
+            hits: cacheHits,
+            misses: cacheMisses,
+            evictions: cacheEvictions,
+            recorder: recorder
+        )
+        recorder?.recordErrorAndRecovery(
+            category: .database,
+            source: "review_detail",
+            code: "detail_load_failed",
+            message: ObsSanitizer.sanitizeText(errorMessage, maxLength: 256),
+            recovery: nil,
+            extra: ["skill": segment.rawValue, "record_id": "\(recordId)"]
+        )
+    }
+
+    public func recordDetailLoadRetry(
+        segment: ReviewSegment,
+        recordId: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        recorder?.recordErrorAndRecovery(
+            category: .database,
+            source: "review_detail",
+            code: "detail_load_failed",
+            message: "retry_\(segment.rawValue)_detail",
+            recovery: .retry,
+            extra: ["skill": segment.rawValue, "record_id": "\(recordId)"]
+        )
+    }
+
+    private func finishNavigation(_ pending: ReviewPendingNavigation, recorder: ObservabilityRecorder?) {
+        navigationGeneration &+= 1
+        pendingNavigation = nil
+        let nowNs = clockNs()
+        let deltaNs = nowNs >= pending.startNs ? (nowNs - pending.startNs) : 0
+        let elapsedMs = Double(deltaNs) / 1_000_000.0
+        recorder?.recordNavigationLatency(from: pending.from, to: pending.to, durationMs: elapsedMs)
+    }
+
+    private func clearPendingNavigationIfMatching(segment: ReviewSegment, recordId: Int64) {
+        guard let pending = pendingNavigation,
+              pending.segment == segment,
+              pending.awaitingRecordId == nil || pending.awaitingRecordId == recordId else { return }
+        navigationGeneration &+= 1
+        pendingNavigation = nil
+    }
+
+    private func recordDetailPerfSample(
+        segment: ReviewSegment,
+        recordId: Int64,
+        durationMs: Double,
+        cacheOutcome: ReviewDetailCacheOutcome,
+        status: ReviewDetailLoadStatus,
+        recorder: ObservabilityRecorder?
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let roundedMs = (durationMs * 1000.0).rounded() / 1000.0
+        recorder?.recordPerfSample(
+            kind: .database,
+            metricName: Self.detailLoadMetricName,
+            value: roundedMs,
+            unit: "ms",
+            meta: [
+                "skill": segment.rawValue,
+                "record_id": "\(recordId)",
+                "cache_outcome": cacheOutcome.rawValue,
+                "status": status.rawValue,
+            ]
+        )
+    }
+
+    private func recordCacheMetricsIfNonEmpty(
+        segment: ReviewSegment,
+        hits: Int64,
+        misses: Int64,
+        evictions: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        guard hits + misses > 0 else { return }
+        recorder?.recordCacheHitRate(
+            cacheName: Self.detailCacheName(for: segment),
+            hits: hits,
+            misses: misses,
+            evictions: evictions
+        )
     }
 }
 

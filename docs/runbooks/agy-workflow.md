@@ -626,7 +626,7 @@ ORDER BY CASE rd.skill WHEN 'listening' THEN 1 WHEN 'reading' THEN 2 WHEN 'writi
 
 ## 5. 本地可观测性只读 CLI 巡检与崩溃排障
 
-在开展周期复盘排查或诊断抓取、复盘验收、本地录音、口语批改、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v14.0）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约见 [observability-spec.md](../reference/observability-spec.md) 与 [schema-v14-observability-supplement.md](../reference/schema-v14-observability-supplement.md)。
+在开展周期复盘排查或诊断抓取、复盘验收、本地录音、口语批改、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v14.0）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约以 [scripts/init_db.py](../../scripts/init_db.py)、[ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift) 与 [DatabaseManager+Observability.swift](../../app/Sources/Data/DatabaseManager+Observability.swift) 为单一事实源。
 
 - **真只读保证**：下列所有数据库巡检命令均经由 `DatabaseManager(path: ..., readOnly: true)` 打开 SQLite（底层使用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON`，跳过文件创建与 DDL 迁移），可在 `chmod 444` 只读文件、正式运行库或 `data/backups/` 历史备份上无损运行。
 - **时间参数口径**：`obs_*` 表时间字段与 `--since` / `--until` 参数统一为 **UTC ISO-8601**（如 `2026-12-01T00:00:00.000Z`）；跨表关联本地时间的业务表（含 `review_drills`）或 `raw_captures.created_at` 时须显式使用 `datetime(ts, 'localtime')` 或 `datetime(created_at, 'utc')`。

@@ -404,4 +404,115 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
             """
         )
     }
+
+    private func explainQueryPlan(at dbPath: String, sql: String, params: [String]) -> [String] {
+        var handle: OpaquePointer?
+        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
+        guard openRC == SQLITE_OK, let db = handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let handle { sqlite3_close_v2(handle) }
+            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
+            return []
+        }
+        defer { sqlite3_close_v2(db) }
+
+        var stmt: OpaquePointer?
+        let prepRC = sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN \(sql)", -1, &stmt, nil)
+        guard prepRC == SQLITE_OK, let prepared = stmt else {
+            XCTFail("Failed to prepare EXPLAIN QUERY PLAN: \(String(cString: sqlite3_errmsg(db)))")
+            return []
+        }
+        defer { sqlite3_finalize(prepared) }
+
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (idx, value) in params.enumerated() {
+            let bindRC = value.withCString { cstr in
+                sqlite3_bind_text(prepared, Int32(idx + 1), cstr, -1, transient)
+            }
+            XCTAssertEqual(bindRC, SQLITE_OK, "Failed to bind EXPLAIN parameter \(idx + 1)")
+        }
+
+        var details: [String] = []
+        while sqlite3_step(prepared) == SQLITE_ROW {
+            if let ptr = sqlite3_column_text(prepared, 3) {
+                details.append(String(cString: ptr))
+            }
+        }
+        return details
+    }
+
+    func testFetchClippedTextsSourcesOrderDedupCacheAndIndexPlan() throws {
+        let dbURL = tempDir.appendingPathComponent("clipped_texts.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        try executeRawSQL(at: dbURL.path, sql: """
+        BEGIN IMMEDIATE;
+        INSERT INTO study_clips (
+            selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,
+            is_mastered, created_at, updated_at
+        ) VALUES
+            ('older_primary', 'Sentence 1', 0, 5, 'reading', '剑18 Test 1', 0, '2025-04-10 08:00:00', '2025-04-10 08:00:00'),
+            ('dup_phrase', 'Sentence 2', 0, 5, 'reading', '剑18 Test 1', 0, '2025-04-12 08:00:00', '2025-04-12 08:00:00'),
+            ('tie_first_id', 'Sentence 3', 0, 5, 'reading', '剑18 Test 1', 1, '2025-04-15 08:00:00', '2025-04-15 08:00:00'),
+            ('tie_second_id', 'Sentence 4', 0, 5, 'reading', '剑18 Test 1', 0, '2025-04-15 08:00:00', '2025-04-15 08:00:00'),
+            ('', 'Empty selected text row', 0, 0, 'reading', '剑18 Test 1', 0, '2025-04-16 08:00:00', '2025-04-16 08:00:00'),
+            ('canonical_newest', 'Sentence 5', 0, 5, 'reading', '剑18 Test 1 Passage 1', 0, '2025-04-18 08:00:00', '2025-04-18 08:00:00'),
+            ('dup_phrase', 'Sentence 6', 0, 5, 'reading', '剑18 Test 1 Passage 1', 0, '2025-04-17 08:00:00', '2025-04-17 08:00:00'),
+            ('unclassified_clip', 'Sentence 7', 0, 5, 'reading', '', 0, '2025-04-19 08:00:00', '2025-04-19 08:00:00'),
+            ('other_skill_clip', 'Sentence 8', 0, 5, 'listening', '剑18 Test 1', 0, '2025-04-20 08:00:00', '2025-04-20 08:00:00'),
+            ('other_source_clip', 'Sentence 9', 0, 5, 'reading', '剑19 Test 2', 0, '2025-04-20 09:00:00', '2025-04-20 09:00:00');
+        COMMIT;
+        """)
+
+        // Empty sourceTests array returns [] immediately without querying DB
+        let queriesBeforeEmpty = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertEqual(try db.fetchClippedTexts(skill: .reading, sourceTests: []), [])
+        XCTAssertEqual(ObsQueryRuntimeTracker.shared.snapshot().total_queries, queriesBeforeEmpty)
+
+        // Single source title: deterministic created_at DESC, id DESC order, skips empty selected_text, isolates skill/source
+        let single = try db.fetchClippedTexts(skill: .reading, sourceTests: ["剑18 Test 1"])
+        XCTAssertEqual(single, ["tie_second_id", "tie_first_id", "dup_phrase", "older_primary"])
+
+        // Trimmed & duplicate source titles normalize to the same cache key and hit read cache
+        let queriesBeforeCacheHit = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let singleTrimmed = try db.fetchClippedTexts(skill: .reading, sourceTests: ["  剑18 Test 1  ", "剑18 Test 1"])
+        XCTAssertEqual(singleTrimmed, single)
+        XCTAssertEqual(ObsQueryRuntimeTracker.shared.snapshot().total_queries, queriesBeforeCacheHit)
+
+        // Dual source titles: merges both sources in recency order and deduplicates repeated selected_text
+        let dual = try db.fetchClippedTexts(skill: .reading, sourceTests: ["剑18 Test 1", "  剑18 Test 1 Passage 1  "])
+        XCTAssertEqual(dual, ["canonical_newest", "dup_phrase", "tie_second_id", "tie_first_id", "older_primary"])
+
+        // Empty primary source title matches source_test = '' exactly
+        let unclassified = try db.fetchClippedTexts(skill: .reading, sourceTests: ["   "])
+        XCTAssertEqual(unclassified, ["unclassified_clip"])
+
+        // Cache invalidation on .studyClips write via upsertStudyClip
+        _ = try db.upsertStudyClip(
+            selectedText: "newly_clipped",
+            contextSentence: "A freshly clipped context sentence for newly_clipped.",
+            skill: .reading,
+            sourceTest: "剑18 Test 1"
+        )
+        let afterUpsert = try db.fetchClippedTexts(skill: .reading, sourceTests: ["剑18 Test 1"])
+        XCTAssertEqual(afterUpsert.first, "newly_clipped")
+        XCTAssertEqual(afterUpsert, ["newly_clipped", "tie_second_id", "tie_first_id", "dup_phrase", "older_primary"])
+
+        // EXPLAIN QUERY PLAN uses idx_clips_skill_source without full-table scan for both 1-source and 2-source queries
+        let singlePlan = explainQueryPlan(
+            at: dbURL.path,
+            sql: "SELECT selected_text FROM study_clips WHERE skill = ? AND source_test IN (?) ORDER BY created_at DESC, id DESC;",
+            params: ["reading", "剑18 Test 1"]
+        )
+        XCTAssertTrue(singlePlan.contains { $0.contains("idx_clips_skill_source") }, "Expected idx_clips_skill_source in plan: \(singlePlan)")
+        XCTAssertFalse(singlePlan.contains { $0.contains("SCAN study_clips") }, "Unexpected full-table scan in plan: \(singlePlan)")
+
+        let dualPlan = explainQueryPlan(
+            at: dbURL.path,
+            sql: "SELECT selected_text FROM study_clips WHERE skill = ? AND source_test IN (?, ?) ORDER BY created_at DESC, id DESC;",
+            params: ["reading", "剑18 Test 1", "剑18 Test 1 Passage 1"]
+        )
+        XCTAssertTrue(dualPlan.contains { $0.contains("idx_clips_skill_source") }, "Expected idx_clips_skill_source in plan: \(dualPlan)")
+        XCTAssertFalse(dualPlan.contains { $0.contains("SCAN study_clips") }, "Unexpected full-table scan in plan: \(dualPlan)")
+    }
 }

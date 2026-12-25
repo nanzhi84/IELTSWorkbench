@@ -76,7 +76,6 @@ private final class ReviewDwellTracker {
     private var currentSegment: ReviewSegment?
     private var recordClock = ActiveUptimeClock()
     private var segmentClock = ActiveUptimeClock()
-    private var pendingNav: (from: String, to: String, startNs: UInt64)?
     private var reportedEmptySegments: Set<ReviewSegment> = []
     private let foregroundObserver = ForegroundDwellObserver()
 
@@ -94,7 +93,6 @@ private final class ReviewDwellTracker {
     func detach() {
         closeCurrentSegment(reason: "view_disappear")
         closeCurrent(reason: "view_disappear")
-        pendingNav = nil
         reportedEmptySegments.removeAll(keepingCapacity: false)
         foregroundObserver.detach()
     }
@@ -134,18 +132,6 @@ private final class ReviewDwellTracker {
             screen: "review.\(next.rawValue)", tab: "review", segment: next.rawValue,
             extra: ["phase": "enter", "reason": reason]
         )
-    }
-
-    func beginNavigation(from: String, to: String) {
-        guard from != to else { return }
-        pendingNav = (from: from, to: to, startNs: RuntimePerfSampler.monotonicUptimeNanoseconds())
-    }
-
-    func finishNavigation(to target: String, recorder: ObservabilityRecorder?) {
-        guard let pending = pendingNav, pending.to == target else { return }
-        pendingNav = nil
-        let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- pending.startNs) / 1_000_000.0
-        recorder?.recordNavigationLatency(from: pending.from, to: pending.to, durationMs: elapsedMs)
     }
 
     func recordEmptySegmentIfNeeded(_ segment: ReviewSegment, isEmpty: Bool, recorder: ObservabilityRecorder?) {
@@ -237,6 +223,7 @@ public struct ReviewView: View {
     @State private var pendingNavigationRequest: ReviewNavigationRequest?
     @State private var partFocusRequests: [Skill: ReviewPartFocusRequest] = [:]
     @State private var dwellTracker = ReviewDwellTracker()
+    @State private var telemetryCoordinator = ReviewTelemetryCoordinator()
 
     public init(
         databaseManager: DatabaseManager, selectedSegment: Binding<ReviewSegment>,
@@ -329,24 +316,32 @@ public struct ReviewView: View {
             readingStore.selectedId = id
             partFocusRequests[.reading] = partFocus
         case .writing:
+            let previousSelectedId = writingStore.selected?.id
             writingStore.selectedId = id
             writingDetailFailedId = nil
+            if selectedSegment == .writing, let previousSelectedId, previousSelectedId != id {
+                telemetryCoordinator.beginRecordNavigation(segment: .writing, fromRecordId: previousSelectedId, toRecordId: id)
+            }
             if writingStore.contains(id) {
-                if let cached = writingDetailCache.getAndPromote(id) {
+                if loadedWritingSubmission?.id == id {
                     taskGates["detail-writing"]?.cancel()
-                    loadedWritingSubmission = cached
-                } else if loadedWritingSubmission?.id != id {
+                    scheduleDeferredPendingNavigationCompletion(segment: .writing, recordId: id)
+                } else {
                     loadWritingDetailAsync(for: id)
                 }
             }
         case .speaking:
+            let previousSelectedId = speakingStore.selected?.id
             speakingStore.selectedId = id
             speakingDetailFailedId = nil
+            if selectedSegment == .speaking, let previousSelectedId, previousSelectedId != id {
+                telemetryCoordinator.beginRecordNavigation(segment: .speaking, fromRecordId: previousSelectedId, toRecordId: id)
+            }
             if speakingStore.contains(id) {
-                if let cached = speakingDetailCache.getAndPromote(id) {
+                if loadedSpeakingSession?.id == id {
                     taskGates["detail-speaking"]?.cancel()
-                    loadedSpeakingSession = cached
-                } else if loadedSpeakingSession?.id != id {
+                    scheduleDeferredPendingNavigationCompletion(segment: .speaking, recordId: id)
+                } else {
                     loadSpeakingDetailAsync(for: id)
                 }
             }
@@ -355,142 +350,177 @@ public struct ReviewView: View {
     }
 
     public var body: some View {
-        let browseVisible = isBrowseVisible
-        let browseActive = isBrowseActive
-        let verificationActive = isActive && activeVerification != nil
+        applyFilterObservers(
+            to: applyNavigationObservers(
+                to: applyLifecycleObservers(to: reviewRootStack)
+            )
+        )
+    }
 
+    private var reviewRootStack: some View {
         ZStack {
-            VStack(spacing: 0) {
-                toolbar
-                    .obsScreen("review.shell")
-                    .obsEntityContext(activeRecordEntityContext)
-                contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .background(DS.Color.canvas)
-            .obsScreen("review.shell")
-            .opacity(browseVisible ? 1 : 0)
-            .allowsHitTesting(browseVisible)
-            .accessibilityHidden(!browseVisible)
-            .environment(\.isIntentRevealActive, browseActive)
-            .zIndex(0)
-
-            ZStack {
-                if let request = activeVerification {
-                    ReviewVerificationSprintView(
-                        databaseManager: databaseManager,
-                        request: request,
-                        isActive: verificationActive,
-                        observabilityRecorder: observabilityRecorder,
-                        onProgressChanged: { handleVerificationProgressChanged(for: request.segment) },
-                        onShowNotice: onShowNotice,
-                        onExit: exitVerification
-                    )
-                    .id(request.id)
-                    .environment(\.isIntentRevealActive, verificationActive)
-                    .transition(.opacity)
-                }
-            }
-            .allowsHitTesting(activeVerification != nil)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: activeVerification != nil)
-            .zIndex(1)
+            browseLayer
+            verificationOverlayLayer
         }
         .background(DS.Color.canvas)
         .environment(\.observabilityRecorder, observabilityRecorder)
-        .onAppear {
-            mountedSegments.insert(selectedSegment)
-            if memoryEvictionBox.value == nil {
-                memoryEvictionBox.value = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler {
-                    if mountedSegments.count > 1 || mountedSegments != [selectedSegment] { mountedSegments = [selectedSegment] }
-                    writingDetailCache.removeAll()
-                    speakingDetailCache.removeAll()
-                    if selectedSegment != .writing {
-                        loadedWritingSubmission = nil
-                        writingDetailFailedId = nil
-                    }
-                    if selectedSegment != .speaking {
-                        loadedSpeakingSession = nil
-                        speakingDetailFailedId = nil
-                    }
+    }
+
+    private var browseLayer: some View {
+        let browseVisible = isBrowseVisible
+        let browseActive = isBrowseActive
+        return VStack(spacing: 0) {
+            toolbar
+                .obsScreen("review.shell")
+                .obsEntityContext(activeRecordEntityContext)
+            contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(DS.Color.canvas)
+        .obsScreen("review.shell")
+        .opacity(browseVisible ? 1 : 0)
+        .allowsHitTesting(browseVisible)
+        .accessibilityHidden(!browseVisible)
+        .environment(\.isIntentRevealActive, browseActive)
+        .zIndex(0)
+    }
+
+    private var verificationOverlayLayer: some View {
+        let verificationActive = isActive && activeVerification != nil
+        return ZStack {
+            if let request = activeVerification {
+                ReviewVerificationSprintView(
+                    databaseManager: databaseManager,
+                    request: request,
+                    isActive: verificationActive,
+                    observabilityRecorder: observabilityRecorder,
+                    onProgressChanged: { handleVerificationProgressChanged(for: request.segment) },
+                    onShowNotice: onShowNotice,
+                    onExit: exitVerification
+                )
+                .id(request.id)
+                .environment(\.isIntentRevealActive, verificationActive)
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(activeVerification != nil)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: activeVerification != nil)
+        .zIndex(1)
+    }
+
+    private func applyLifecycleObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear(perform: handleAppear)
+            .onDisappear(perform: handleDisappear)
+            .onChange(of: navigationRequest) { _, next in applyNavigationRequestIfNeeded(next) }
+            .onChange(of: isActive) { _, active in handleActiveChange(active) }
+            .onChange(of: refreshToken) { _, _ in handleRefreshTokenChange() }
+    }
+
+    private func applyNavigationObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: selectedSegment) { oldSegment, newSegment in
+                handleSegmentChange(from: oldSegment, to: newSegment)
+            }
+            .onChange(of: activeRecordKey) { oldKey, newKey in
+                handleActiveRecordKeyChange(from: oldKey, to: newKey)
+            }
+            .onChange(of: activeVerification) { _, next in
+                syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
+            }
+            .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
+            .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
+    }
+
+    private func applyFilterObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
+            .onChange(of: listeningOnlyWrong) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: false) }
+            .onChange(of: readingErrorFilter) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
+            .onChange(of: readingOnlyWrong) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: false) }
+    }
+
+    private func handleAppear() {
+        mountedSegments.insert(selectedSegment)
+        if memoryEvictionBox.value == nil {
+            memoryEvictionBox.value = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler {
+                if mountedSegments.count > 1 || mountedSegments != [selectedSegment] { mountedSegments = [selectedSegment] }
+                writingDetailCache.removeAll()
+                speakingDetailCache.removeAll()
+                if selectedSegment != .writing {
+                    loadedWritingSubmission = nil
+                    writingDetailFailedId = nil
+                }
+                if selectedSegment != .speaking {
+                    loadedSpeakingSession = nil
+                    speakingDetailFailedId = nil
                 }
             }
-            dwellTracker.attach(recorder: observabilityRecorder)
-            applyNavigationRequestIfNeeded(navigationRequest)
-            if isActive {
-                if needsSegmentReload(selectedSegment) { reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true) }
-            } else {
-                pendingRefreshWhenActive = true
-                dirtySegments.insert(selectedSegment)
-            }
-            syncActiveRecordDwell(reason: "appear")
         }
-        .onDisappear {
-            memoryEvictionBox.value?.cancel()
-            memoryEvictionBox.value = nil
-            dwellTracker.detach()
-            taskGates.values.forEach { $0.cancel() }
-            taskGates.removeAll()
+        dwellTracker.attach(recorder: observabilityRecorder)
+        applyNavigationRequestIfNeeded(navigationRequest)
+        if isActive {
+            if needsSegmentReload(selectedSegment) { reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true) }
+        } else {
+            pendingRefreshWhenActive = true
+            dirtySegments.insert(selectedSegment)
         }
-        .onChange(of: navigationRequest) { _, next in applyNavigationRequestIfNeeded(next) }
-        .onChange(of: isActive) { _, active in
-            syncActiveRecordDwell(reason: active ? "tab_active" : "tab_inactive")
-            guard active else {
-                dismissTransientOverlays()
-                return
-            }
-            mountedSegments.insert(selectedSegment)
-            applyNavigationRequestIfNeeded(navigationRequest)
-            activateSegmentIfNeeded(selectedSegment, consumePendingRefresh: true)
-        }
-        .onChange(of: refreshToken) { _, _ in
-            writingDetailCache.removeAll()
-            speakingDetailCache.removeAll()
-            markInactiveLoadedSegmentsDirty(except: selectedSegment)
-            pendingRefreshWhenActive = !isActive
-            if isActive {
-                childRefreshToken &+= 1
-                reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: false)
-            } else { dirtySegments.insert(selectedSegment) }
-        }
-        .onChange(of: selectedSegment) { oldSegment, newSegment in
-            let targetScreen = "review.\(newSegment.rawValue)"
-            dwellTracker.beginNavigation(from: "review.\(oldSegment.rawValue)", to: targetScreen)
-            mountedSegments.insert(newSegment)
+        syncActiveRecordDwell(reason: "appear")
+    }
+
+    private func handleDisappear() {
+        memoryEvictionBox.value?.cancel()
+        memoryEvictionBox.value = nil
+        dwellTracker.detach()
+        telemetryCoordinator.cancelPendingNavigation()
+        taskGates.values.forEach { $0.cancel() }
+        taskGates.removeAll()
+    }
+
+    private func handleActiveChange(_ active: Bool) {
+        syncActiveRecordDwell(reason: active ? "tab_active" : "tab_inactive")
+        guard active else {
             dismissTransientOverlays()
-            if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
-            syncActiveRecordDwell(reason: "segment_switch")
-            guard isActive else {
-                pendingRefreshWhenActive = true
-                return
-            }
-            let willReload = needsSegmentReload(newSegment)
-                || (pendingNavigationRequest?.segment == newSegment && needsReloadForPendingNavigation())
-            activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
-            if !willReload {
-                let recorder = observabilityRecorder
-                let tracker = dwellTracker
-                DispatchQueue.main.async { tracker.finishNavigation(to: targetScreen, recorder: recorder) }
-            }
+            return
         }
-        .onChange(of: activeRecordKey) { oldKey, newKey in
-            if let oldKey, let newKey, oldKey.segment == newKey.segment, oldKey.recordId != newKey.recordId {
-                let fromKey = "review.\(oldKey.segment.rawValue):\(oldKey.recordId)"
-                let toKey = "review.\(newKey.segment.rawValue):\(newKey.recordId)"
-                dwellTracker.beginNavigation(from: fromKey, to: toKey)
-                let recorder = observabilityRecorder
-                let tracker = dwellTracker
-                DispatchQueue.main.async { tracker.finishNavigation(to: toKey, recorder: recorder) }
-            }
-            syncActiveRecordDwell(reason: "record_switch")
+        mountedSegments.insert(selectedSegment)
+        applyNavigationRequestIfNeeded(navigationRequest)
+        activateSegmentIfNeeded(selectedSegment, consumePendingRefresh: true)
+    }
+
+    private func handleRefreshTokenChange() {
+        writingDetailCache.removeAll()
+        speakingDetailCache.removeAll()
+        markInactiveLoadedSegmentsDirty(except: selectedSegment)
+        pendingRefreshWhenActive = !isActive
+        if isActive {
+            childRefreshToken &+= 1
+            reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: false)
+        } else { dirtySegments.insert(selectedSegment) }
+    }
+
+    private func handleSegmentChange(from oldSegment: ReviewSegment, to newSegment: ReviewSegment) {
+        telemetryCoordinator.beginSegmentNavigation(from: oldSegment, to: newSegment)
+        mountedSegments.insert(newSegment)
+        dismissTransientOverlays()
+        if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
+        syncActiveRecordDwell(reason: "segment_switch")
+        guard isActive else {
+            telemetryCoordinator.cancelPendingNavigation()
+            pendingRefreshWhenActive = true
+            return
         }
-        .onChange(of: activeVerification) { _, next in
-            syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
+        activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
+    }
+
+    private func handleActiveRecordKeyChange(from oldKey: ActiveReviewRecord?, to newKey: ActiveReviewRecord?) {
+        if let oldKey, let newKey, oldKey.segment == newKey.segment, oldKey.recordId != newKey.recordId,
+           newKey.segment == .listening || newKey.segment == .reading {
+            telemetryCoordinator.beginRecordNavigation(
+                segment: newKey.segment, fromRecordId: oldKey.recordId, toRecordId: newKey.recordId
+            )
+            scheduleDeferredPendingNavigationCompletion(segment: newKey.segment, recordId: newKey.recordId)
         }
-        .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
-        .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
-        .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
-        .onChange(of: listeningOnlyWrong) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: false) }
-        .onChange(of: readingErrorFilter) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
-        .onChange(of: readingOnlyWrong) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: false) }
+        syncActiveRecordDwell(reason: "record_switch")
     }
 
     private func activateSegmentIfNeeded(_ segment: ReviewSegment, consumePendingRefresh: Bool) {
@@ -505,14 +535,50 @@ public struct ReviewView: View {
             }
             reloadSegmentDataAsync(segment, autoFocusErrorFilter: !isExplicitNavigationActive(for: segment))
         } else {
-            if segment == .writing, let id = writingStore.selected?.id, loadedWritingSubmission?.id != id {
-                loadWritingDetailAsync(for: id)
-            } else if segment == .speaking, let id = speakingStore.selected?.id, loadedSpeakingSession?.id != id {
-                loadSpeakingDetailAsync(for: id)
+            switch segment {
+            case .listening, .reading:
+                scheduleDeferredPendingNavigationCompletion(segment: segment)
+            case .writing:
+                if let id = writingStore.selected?.id {
+                    if loadedWritingSubmission?.id != id {
+                        loadWritingDetailAsync(for: id)
+                    } else {
+                        scheduleDeferredPendingNavigationCompletion(segment: .writing, recordId: id)
+                    }
+                } else {
+                    scheduleDeferredPendingNavigationCompletion(segment: .writing)
+                }
+            case .speaking:
+                if let id = speakingStore.selected?.id {
+                    if loadedSpeakingSession?.id != id {
+                        loadSpeakingDetailAsync(for: id)
+                    } else {
+                        scheduleDeferredPendingNavigationCompletion(segment: .speaking, recordId: id)
+                    }
+                } else {
+                    scheduleDeferredPendingNavigationCompletion(segment: .speaking)
+                }
             }
             if let pending = pendingNavigationRequest, pending.segment == segment {
                 scheduleDeferredPendingNavigationClear(nonce: pending.nonce, segment: pending.segment)
             }
+        }
+    }
+
+    private func scheduleDeferredPendingNavigationCompletion(
+        segment: ReviewSegment,
+        recordId: Int64? = nil
+    ) {
+        guard let pending = telemetryCoordinator.pendingNavigation,
+              pending.segment == segment,
+              let token = telemetryCoordinator.pendingNavigationToken else { return }
+        if let recordId, let awaiting = pending.awaitingRecordId, awaiting != recordId {
+            return
+        }
+        let coordinator = telemetryCoordinator
+        let recorder = observabilityRecorder
+        DispatchQueue.main.async {
+            coordinator.completePendingNavigation(token: token, recorder: recorder)
         }
     }
 
@@ -851,6 +917,9 @@ public struct ReviewView: View {
                 if let selectedSummary = writingStore.selected {
                     if writingDetailFailedId == selectedSummary.id {
                         DSEmptyState("加载作文详情失败", actionTitle: "重试") {
+                            telemetryCoordinator.recordDetailLoadRetry(
+                                segment: .writing, recordId: selectedSummary.id, recorder: observabilityRecorder
+                            )
                             loadWritingDetailAsync(for: selectedSummary.id, forceReload: true)
                         }
                     } else if let submission = writingDetailCache[selectedSummary.id] ?? loadedWritingSubmission {
@@ -876,6 +945,9 @@ public struct ReviewView: View {
                 if let selectedSummary = speakingStore.selected {
                     if speakingDetailFailedId == selectedSummary.id {
                         DSEmptyState("加载口语详情失败", actionTitle: "重试") {
+                            telemetryCoordinator.recordDetailLoadRetry(
+                                segment: .speaking, recordId: selectedSummary.id, recorder: observabilityRecorder
+                            )
                             loadSpeakingDetailAsync(for: selectedSummary.id, forceReload: true)
                         }
                     } else if let session = speakingDetailCache[selectedSummary.id] ?? loadedSpeakingSession {
@@ -911,10 +983,7 @@ public struct ReviewView: View {
                 content()
             } else if failedSegments.contains(segment) {
                 DSEmptyState("加载\(segment.title)记录列表失败", actionTitle: "重试") {
-                    observabilityRecorder?.recordErrorAndRecovery(
-                        category: .database, source: "review_list", code: "segment_load_failed",
-                        message: "retry_\(segment.rawValue)", recovery: .retry, extra: ["skill": segment.rawValue]
-                    )
+                    telemetryCoordinator.recordSegmentLoadRetry(segment: segment, recorder: observabilityRecorder)
                     reloadSegmentDataAsync(segment, autoFocusErrorFilter: true)
                 }
             } else {
@@ -996,6 +1065,9 @@ public struct ReviewView: View {
                     applyLoadedRecords(fetched, to: &readingStore, segment: .reading, onPartFocus: setFocus, autoFocus: autoFocus)
                     rebuildCachedMenuNodes(for: .reading)
                 }
+                telemetryCoordinator.completeSegmentNavigationIfReady(
+                    for: segment, selectedRecordId: nil, detailReady: true, recorder: observabilityRecorder
+                )
             }
         case .writing:
             startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissionSummaries() }) {
@@ -1003,11 +1075,15 @@ public struct ReviewView: View {
                 rebuildCachedMenuNodes(for: .writing)
                 writingDetailCache.removeAll()
                 if let selectedId = writingStore.selected?.id {
+                    telemetryCoordinator.expectDetailLoad(segment: .writing, recordId: selectedId)
                     loadWritingDetailAsync(for: selectedId, forceReload: true)
                 } else {
                     taskGates["detail-writing"]?.cancel()
                     loadedWritingSubmission = nil
                     writingDetailFailedId = nil
+                    telemetryCoordinator.completeSegmentNavigationIfReady(
+                        for: .writing, selectedRecordId: nil, detailReady: true, recorder: observabilityRecorder
+                    )
                 }
             }
         case .speaking:
@@ -1016,11 +1092,15 @@ public struct ReviewView: View {
                 rebuildCachedMenuNodes(for: .speaking)
                 speakingDetailCache.removeAll()
                 if let selectedId = speakingStore.selected?.id {
+                    telemetryCoordinator.expectDetailLoad(segment: .speaking, recordId: selectedId)
                     loadSpeakingDetailAsync(for: selectedId, forceReload: true)
                 } else {
                     taskGates["detail-speaking"]?.cancel()
                     loadedSpeakingSession = nil
                     speakingDetailFailedId = nil
+                    telemetryCoordinator.completeSegmentNavigationIfReady(
+                        for: .speaking, selectedRecordId: nil, detailReady: true, recorder: observabilityRecorder
+                    )
                 }
             }
         }
@@ -1041,27 +1121,72 @@ public struct ReviewView: View {
             taskGates["detail-writing"]?.cancel()
             writingDetailFailedId = nil
             loadedWritingSubmission = cached
+            telemetryCoordinator.recordDetailCacheHit(
+                segment: .writing,
+                recordId: targetId,
+                cacheHits: writingDetailCache.hits,
+                cacheMisses: writingDetailCache.misses,
+                cacheEvictions: writingDetailCache.evictions,
+                recorder: observabilityRecorder,
+                completeNavigation: false
+            )
+            scheduleDeferredPendingNavigationCompletion(segment: .writing, recordId: targetId)
             return
         }
+        let cacheOutcome: ReviewDetailCacheOutcome = forceReload ? .forceReload : .miss
+        telemetryCoordinator.expectDetailLoad(segment: .writing, recordId: targetId)
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let db = databaseManager
         writingDetailFailedId = nil
         gate("detail-writing").run(work: {
             try db.fetchWritingSubmission(id: targetId)
         }) { result in
             guard writingStore.selected?.id == targetId else { return }
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
             switch result {
             case .success(let submission):
                 if let submission {
                     writingDetailFailedId = nil
                     writingDetailCache.insert(submission)
                     loadedWritingSubmission = submission
+                    telemetryCoordinator.recordDetailLoadSuccess(
+                        segment: .writing,
+                        recordId: targetId,
+                        durationMs: elapsedMs,
+                        cacheOutcome: cacheOutcome,
+                        cacheHits: writingDetailCache.hits,
+                        cacheMisses: writingDetailCache.misses,
+                        cacheEvictions: writingDetailCache.evictions,
+                        recorder: observabilityRecorder
+                    )
                 } else {
                     writingDetailCache.remove(id: targetId)
                     if loadedWritingSubmission?.id == targetId { loadedWritingSubmission = nil }
                     writingDetailFailedId = targetId
+                    telemetryCoordinator.recordDetailMissing(
+                        segment: .writing,
+                        recordId: targetId,
+                        durationMs: elapsedMs,
+                        cacheOutcome: cacheOutcome,
+                        cacheHits: writingDetailCache.hits,
+                        cacheMisses: writingDetailCache.misses,
+                        cacheEvictions: writingDetailCache.evictions,
+                        recorder: observabilityRecorder
+                    )
                 }
             case .failure(let error):
                 writingDetailFailedId = targetId
+                telemetryCoordinator.recordDetailLoadFailure(
+                    segment: .writing,
+                    recordId: targetId,
+                    durationMs: elapsedMs,
+                    cacheOutcome: cacheOutcome,
+                    errorMessage: error.localizedDescription,
+                    cacheHits: writingDetailCache.hits,
+                    cacheMisses: writingDetailCache.misses,
+                    cacheEvictions: writingDetailCache.evictions,
+                    recorder: observabilityRecorder
+                )
                 onShowNotice?("加载作文详情失败：\(error.localizedDescription)", .error)
             }
         }
@@ -1072,27 +1197,72 @@ public struct ReviewView: View {
             taskGates["detail-speaking"]?.cancel()
             speakingDetailFailedId = nil
             loadedSpeakingSession = cached
+            telemetryCoordinator.recordDetailCacheHit(
+                segment: .speaking,
+                recordId: targetId,
+                cacheHits: speakingDetailCache.hits,
+                cacheMisses: speakingDetailCache.misses,
+                cacheEvictions: speakingDetailCache.evictions,
+                recorder: observabilityRecorder,
+                completeNavigation: false
+            )
+            scheduleDeferredPendingNavigationCompletion(segment: .speaking, recordId: targetId)
             return
         }
+        let cacheOutcome: ReviewDetailCacheOutcome = forceReload ? .forceReload : .miss
+        telemetryCoordinator.expectDetailLoad(segment: .speaking, recordId: targetId)
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let db = databaseManager
         speakingDetailFailedId = nil
         gate("detail-speaking").run(work: {
             try db.fetchSpeakingSession(id: targetId)
         }) { result in
             guard speakingStore.selected?.id == targetId else { return }
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
             switch result {
             case .success(let session):
                 if let session {
                     speakingDetailFailedId = nil
                     speakingDetailCache.insert(session)
                     loadedSpeakingSession = session
+                    telemetryCoordinator.recordDetailLoadSuccess(
+                        segment: .speaking,
+                        recordId: targetId,
+                        durationMs: elapsedMs,
+                        cacheOutcome: cacheOutcome,
+                        cacheHits: speakingDetailCache.hits,
+                        cacheMisses: speakingDetailCache.misses,
+                        cacheEvictions: speakingDetailCache.evictions,
+                        recorder: observabilityRecorder
+                    )
                 } else {
                     speakingDetailCache.remove(id: targetId)
                     if loadedSpeakingSession?.id == targetId { loadedSpeakingSession = nil }
                     speakingDetailFailedId = targetId
+                    telemetryCoordinator.recordDetailMissing(
+                        segment: .speaking,
+                        recordId: targetId,
+                        durationMs: elapsedMs,
+                        cacheOutcome: cacheOutcome,
+                        cacheHits: speakingDetailCache.hits,
+                        cacheMisses: speakingDetailCache.misses,
+                        cacheEvictions: speakingDetailCache.evictions,
+                        recorder: observabilityRecorder
+                    )
                 }
             case .failure(let error):
                 speakingDetailFailedId = targetId
+                telemetryCoordinator.recordDetailLoadFailure(
+                    segment: .speaking,
+                    recordId: targetId,
+                    durationMs: elapsedMs,
+                    cacheOutcome: cacheOutcome,
+                    errorMessage: error.localizedDescription,
+                    cacheHits: speakingDetailCache.hits,
+                    cacheMisses: speakingDetailCache.misses,
+                    cacheEvictions: speakingDetailCache.evictions,
+                    recorder: observabilityRecorder
+                )
                 onShowNotice?("加载口语详情失败：\(error.localizedDescription)", .error)
             }
         }
@@ -1119,9 +1289,11 @@ public struct ReviewView: View {
                 loadedSegments.insert(segment)
                 apply(fetched)
                 dwellTracker.recordEmptySegmentIfNeeded(segment, isEmpty: fetched.isEmpty, recorder: observabilityRecorder)
-                dwellTracker.finishNavigation(to: "review.\(segment.rawValue)", recorder: observabilityRecorder)
             case .failure(let error):
                 if !loadedSegments.contains(segment) { failedSegments.insert(segment) }
+                telemetryCoordinator.recordSegmentLoadFailure(
+                    segment: segment, errorMessage: error.localizedDescription, recorder: observabilityRecorder
+                )
                 onShowNotice?("加载\(label)记录列表失败：\(error.localizedDescription)", .error)
             }
         }

@@ -349,13 +349,18 @@ class TestStage3ViewsStaticContracts:
         checks = {
             "Review/ReviewView.swift": (
                 "recordScreenImpression(",
-                "recordNavigationLatency(",
+                "telemetryCoordinator.",
                 "recordFunnelTransition(",
                 "recordEdgeState(",
-                "recordErrorAndRecovery(",
                 ".environment(\\.observabilityRecorder, observabilityRecorder)",
             ),
-            "Review/ReviewHelpers.swift": ("recordViewRender(",),
+            "Review/ReviewHelpers.swift": (
+                "recordViewRender(",
+                "recordNavigationLatency(",
+                "recordErrorAndRecovery(",
+                "recordCacheHitRate(",
+                "recordPerfSample(",
+            ),
             "Review/Components/ObjectiveReviewQuestionsColumn.swift": (
                 "recordOptimisticUpdate(",
                 "recordEdgeState(",

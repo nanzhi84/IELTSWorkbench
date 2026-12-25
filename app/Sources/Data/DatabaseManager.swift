@@ -645,6 +645,10 @@ public final class DatabaseManager: @unchecked Sendable {
     internal struct WritingClipMatchCacheKey: Hashable {
         let taskType: WritingTaskType, testName: String, promptText: String
     }
+    internal struct ClippedTextsCacheKey: Hashable {
+        let skill: Skill
+        let sourceTests: [String]
+    }
     internal struct CaptureRichnessCacheKey: Hashable {
         let fingerprint: String
         let scope: String
@@ -660,6 +664,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:]
         var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:], clipCounts: [ClipNavigationFilter: Int] = [:]
         var studyClipById: [Int64: StudyClip] = [:], writingClipsBySource: [WritingClipSourceBucket]?
+        var clippedTextsBySource: [ClippedTextsCacheKey: [String]] = [:]
         var writingClippedTexts: [WritingClipMatchCacheKey: [String]] = [:], persistedCaptureRichness: [CaptureRichnessCacheKey: CachedCaptureRichnessEntry] = [:]
         var questionItems: [Int64: [QuestionItem]] = [:], practiceMaterials: [Int64: [PracticeMaterial]] = [:]
         var materialBackfillSummary: [Int64: LogMaterialBackfillSummary]?
@@ -688,6 +693,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 dashboardClipLoopSummaries = [:]
                 studyClipsNav = [:]; clipsForConsolidation = [:]; clipCounts = [:]
                 studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
+                clippedTextsBySource = [:]
             }
             if !domains.isDisjoint(with: .writingReadDomains) {
                 writingSubmissions = nil; writingSubmissionsAll = nil; writingSubmissionById = [:]
@@ -1388,8 +1394,10 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_raw_capture ON obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_session ON obs_capture_runs(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_group ON obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_trace_id ON obs_capture_runs(json_extract(meta_json, '$.trace_id'), ts, id) WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_kind_metric_ts ON obs_perf_samples(sample_kind, metric_name, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_ts ON obs_perf_samples(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_trace_id ON obs_perf_samples(json_extract(meta_json, '$.trace_id'), ts, id) WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_log ON review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_writing ON review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_speaking ON review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL;

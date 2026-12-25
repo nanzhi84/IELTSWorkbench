@@ -112,7 +112,7 @@ Agent 完成 SQLite 事务提交后，切回 `IELTSWorkbench.app` 前台窗口�
   - [ADR-0004 同源词句语境沉淀、总览四科联动与事件驱动自动抓取](docs/adr/0004-unified-study-clips-and-event-driven-capture.md)
   - [ADR-0005 移除工具栏主抓取按钮与自动抓取加固](docs/adr/0005-remove-toolbar-capture-button-and-harden-auto-capture.md)
 - **操作手册（Runbooks）**：[AI Agent 人工联动 SOP](docs/runbooks/agy-workflow.md) · [建库、编译与验收 SOP](docs/runbooks/build-and-verify.md)
-- **UI 设计系统与参考索引**：[UI 设计系统规范](docs/reference/ui-design-system.md) · [docs/reference/INDEX.md](docs/reference/INDEX.md)
+- **规范与参考索引**：[UI 设计系统规范](docs/standards/ui-design-system.md) · [docs/reference/INDEX.md](docs/reference/INDEX.md)
 
 ## 法律声明与免责声明 / Legal & Disclaimer
 

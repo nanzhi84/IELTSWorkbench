@@ -303,22 +303,347 @@ final class ReviewSummaryLoadingTests: XCTestCase {
             )
         }
 
+        XCTAssertEqual(cache.hits, 0)
+        XCTAssertEqual(cache.misses, 0)
+        XCTAssertEqual(cache.evictions, 0)
+        XCTAssertEqual(cache.hitRate, 0)
+
+        // Miss increments misses; read-only subscript does not mutate counters
+        XCTAssertNil(cache.getAndPromote(99))
+        XCTAssertEqual(cache.misses, 1)
+        XCTAssertEqual(cache.hits, 0)
+
         cache.insert(makeSubmission(1, essay: "v1"))
         cache.insert(makeSubmission(2, essay: "v2"))
         XCTAssertEqual(cache.count, 2)
+        XCTAssertEqual(cache.evictions, 0)
         // Promote id=1 to MRU so inserting id=3 evicts LRU id=2
         XCTAssertEqual(cache.getAndPromote(1)?.essayText, "v1")
+        XCTAssertEqual(cache.hits, 1)
+        XCTAssertEqual(cache.misses, 1)
+        XCTAssertEqual(cache.hitRate, 0.5, accuracy: 0.0001)
         cache.insert(makeSubmission(3, essay: "v3"))
         XCTAssertEqual(cache.count, 2)
+        XCTAssertEqual(cache.evictions, 1)
         XCTAssertNotNil(cache[1])
         XCTAssertNil(cache[2], "LRU entry id=2 should be evicted when capacity is exceeded")
         XCTAssertNotNil(cache[3])
+        XCTAssertEqual(cache.hits, 1, "Read-only subscript must not mutate hit counter")
+        XCTAssertEqual(cache.misses, 1, "Read-only subscript must not mutate miss counter")
 
-        // Prune deleted IDs and removeAll on mutation/refresh
+        // Prune deleted IDs and removeAll on mutation/refresh preserves cumulative counters
         cache.prune(keeping: [3])
         XCTAssertNil(cache[1])
         XCTAssertNotNil(cache[3])
         cache.removeAll()
         XCTAssertTrue(cache.isEmpty)
+        XCTAssertEqual(cache.hits, 1)
+        XCTAssertEqual(cache.misses, 1)
+        XCTAssertEqual(cache.evictions, 1)
+
+        cache.resetCounters()
+        XCTAssertEqual(cache.hits, 0)
+        XCTAssertEqual(cache.misses, 0)
+        XCTAssertEqual(cache.evictions, 0)
+    }
+
+    @MainActor
+    func testTelemetryCoordinatorColdAndCachedNavigationAndSLOCacheHitRates() async throws {
+        let dbURL = tempDir.appendingPathComponent("telemetry_cold_cached.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "review-telemetry-cold-cached"
+        let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
+
+        var nowNs: UInt64 = 1_000_000_000
+        let coordinator = ReviewTelemetryCoordinator(clockNs: { nowNs })
+        var writingCache = ReviewDetailCache<WritingSubmission>(capacity: 2)
+
+        func makeSubmission(_ id: Int64) -> WritingSubmission {
+            WritingSubmission(
+                id: id, practicedDate: "2026-12-20", taskType: .task2, testName: "剑16 Test 1",
+                promptText: "Prompt \(id)", essayText: "Essay \(id)", wordCount: 250, durationSec: 1800,
+                status: .submitted, bandOverall: nil, trScore: nil, ccScore: nil, lrScore: nil, graScore: nil
+            )
+        }
+
+        // Cold switch into Writing: nav_switch_ms stays open across summary + detail load
+        coordinator.beginSegmentNavigation(from: .listening, to: .writing)
+        XCTAssertNotNil(coordinator.pendingNavigation)
+
+        nowNs += 15_000_000 // +15ms summary fetch
+        coordinator.completeSegmentNavigationIfReady(
+            for: .writing, selectedRecordId: 1, detailReady: false, recorder: recorder
+        )
+        XCTAssertEqual(coordinator.pendingNavigation?.awaitingRecordId, 1)
+
+        XCTAssertNil(writingCache.getAndPromote(1))
+        nowNs += 35_000_000 // +35ms detail fetch
+        writingCache.insert(makeSubmission(1))
+        coordinator.recordDetailLoadSuccess(
+            segment: .writing,
+            recordId: 1,
+            durationMs: 35.0,
+            cacheOutcome: .miss,
+            cacheHits: writingCache.hits,
+            cacheMisses: writingCache.misses,
+            cacheEvictions: writingCache.evictions,
+            recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        _ = await recorder.flushNow()
+        let coldPerf = try db.fetchPerfReport(sessionID: sessionId)
+        let coldNav = try XCTUnwrap(
+            coldPerf.by_category[ObsPerfSampleKind.fluidity.rawValue]?.first { $0.metric_name == ObsPerfMetricName.navSwitchMs }
+        )
+        XCTAssertEqual(coldNav.count, 1)
+        XCTAssertEqual(coldNav.latest, 50.0, accuracy: 0.01)
+
+        let coldDetail = try XCTUnwrap(
+            coldPerf.by_category[ObsPerfSampleKind.database.rawValue]?.first {
+                $0.metric_name == ReviewTelemetryCoordinator.detailLoadMetricName
+            }
+        )
+        XCTAssertEqual(coldDetail.count, 1)
+        XCTAssertEqual(coldDetail.latest, 35.0, accuracy: 0.01)
+
+        let coldSLO = try db.fetchSLOReport(sinceTS: nil, sessionID: sessionId)
+        XCTAssertEqual(coldSLO.cache_hit_rates["review_detail_writing_hit_rate"] ?? -1, 0.0, accuracy: 0.0001)
+
+        // Cached switch to Writing record 1: completes immediately and updates cache hit rate
+        coordinator.beginRecordNavigation(segment: .writing, fromRecordId: 2, toRecordId: 1)
+        nowNs += 1_000_000 // +1ms
+        XCTAssertNotNil(writingCache.getAndPromote(1))
+        coordinator.recordDetailCacheHit(
+            segment: .writing,
+            recordId: 1,
+            cacheHits: writingCache.hits,
+            cacheMisses: writingCache.misses,
+            cacheEvictions: writingCache.evictions,
+            recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+        XCTAssertEqual(writingCache.hits, 1)
+        XCTAssertEqual(writingCache.misses, 1)
+
+        // Objective segment and empty subjective segment complete immediately
+        coordinator.beginSegmentNavigation(from: .writing, to: .reading)
+        nowNs += 2_000_000
+        coordinator.completeSegmentNavigationIfReady(
+            for: .reading, selectedRecordId: 10, detailReady: false, recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        coordinator.beginSegmentNavigation(from: .reading, to: .speaking)
+        nowNs += 3_000_000
+        coordinator.completeSegmentNavigationIfReady(
+            for: .speaking, selectedRecordId: nil, detailReady: false, recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        _ = await recorder.flushNow()
+        let updatedPerf = try db.fetchPerfReport(sessionID: sessionId)
+        let navAgg = try XCTUnwrap(
+            updatedPerf.by_category[ObsPerfSampleKind.fluidity.rawValue]?.first { $0.metric_name == ObsPerfMetricName.navSwitchMs }
+        )
+        XCTAssertEqual(navAgg.count, 4)
+
+        let updatedSLO = try db.fetchSLOReport(sinceTS: nil, sessionID: sessionId)
+        XCTAssertEqual(updatedSLO.cache_hit_rates["review_detail_writing_hit_rate"] ?? -1, 0.5, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testTelemetryCoordinatorSupersededAndCancelledNavigation() async throws {
+        let dbURL = tempDir.appendingPathComponent("telemetry_superseded.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "review-telemetry-superseded"
+        let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
+
+        var nowNs: UInt64 = 5_000_000_000
+        let coordinator = ReviewTelemetryCoordinator(clockNs: { nowNs })
+
+        // Start nav to Writing record 1, then supersede with record 2 before record 1 finishes
+        coordinator.beginRecordNavigation(segment: .writing, fromRecordId: 10, toRecordId: 1)
+        nowNs += 10_000_000
+        coordinator.beginRecordNavigation(segment: .writing, fromRecordId: 1, toRecordId: 2)
+        nowNs += 20_000_000
+
+        // Stale completion for record 1 must not finish record 2's navigation timer
+        coordinator.completeRecordNavigation(segment: .writing, recordId: 1, recorder: recorder)
+        XCTAssertEqual(coordinator.pendingNavigation?.awaitingRecordId, 2)
+
+        // Completing record 2 emits only record 2's 20ms navigation sample
+        coordinator.recordDetailLoadSuccess(
+            segment: .writing,
+            recordId: 2,
+            durationMs: 20.0,
+            cacheOutcome: .miss,
+            cacheHits: 0,
+            cacheMisses: 1,
+            cacheEvictions: 0,
+            recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        // View disappear cancels pending navigation without emitting nav_switch_ms
+        coordinator.beginSegmentNavigation(from: .writing, to: .speaking)
+        nowNs += 50_000_000
+        coordinator.cancelPendingNavigation()
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        _ = await recorder.flushNow()
+        let perf = try db.fetchPerfReport(sessionID: sessionId)
+        let navAgg = try XCTUnwrap(
+            perf.by_category[ObsPerfSampleKind.fluidity.rawValue]?.first { $0.metric_name == ObsPerfMetricName.navSwitchMs }
+        )
+        XCTAssertEqual(navAgg.count, 1)
+        XCTAssertEqual(navAgg.latest, 20.0, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testTelemetryCoordinatorFailuresMissingRecordsAndRetries() async throws {
+        let dbURL = tempDir.appendingPathComponent("telemetry_errors_retries.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "review-telemetry-errors-retries"
+        let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
+
+        var nowNs: UInt64 = 9_000_000_000
+        let coordinator = ReviewTelemetryCoordinator(clockNs: { nowNs })
+
+        // 1. Segment load failure cancels pending nav and emits ui_error
+        coordinator.beginSegmentNavigation(from: .listening, to: .speaking)
+        nowNs += 8_000_000
+        coordinator.recordSegmentLoadFailure(
+            segment: .speaking, errorMessage: "SQLite busy", recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        // 2. Detail database failure cancels pending nav and emits ui_error
+        coordinator.beginRecordNavigation(segment: .writing, fromRecordId: 1, toRecordId: 2)
+        nowNs += 12_000_000
+        coordinator.recordDetailLoadFailure(
+            segment: .writing,
+            recordId: 2,
+            durationMs: 12.0,
+            cacheOutcome: .miss,
+            errorMessage: "disk I/O error",
+            cacheHits: 0,
+            cacheMisses: 1,
+            cacheEvictions: 0,
+            recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        // 3. Missing detail (nil) cancels pending nav and emits ui_error
+        coordinator.beginRecordNavigation(segment: .speaking, fromRecordId: 3, toRecordId: 4)
+        nowNs += 5_000_000
+        coordinator.recordDetailMissing(
+            segment: .speaking,
+            recordId: 4,
+            durationMs: 5.0,
+            cacheOutcome: .miss,
+            cacheHits: 0,
+            cacheMisses: 1,
+            cacheEvictions: 0,
+            recorder: recorder
+        )
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        // 4. Segment and detail retries emit error_recovery with recovery: .retry
+        coordinator.recordSegmentLoadRetry(segment: .speaking, recorder: recorder)
+        coordinator.recordDetailLoadRetry(segment: .writing, recordId: 2, recorder: recorder)
+        coordinator.recordDetailLoadRetry(segment: .speaking, recordId: 4, recorder: recorder)
+
+        _ = await recorder.flushNow()
+
+        let perf = try db.fetchPerfReport(sessionID: sessionId)
+        let navSamples = perf.by_category[ObsPerfSampleKind.fluidity.rawValue]?.filter {
+            $0.metric_name == ObsPerfMetricName.navSwitchMs
+        } ?? []
+        XCTAssertTrue(navSamples.isEmpty, "Failed and missing loads must not emit nav_switch_ms")
+
+        let uiErrors = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.uiError.rawValue
+        )
+        XCTAssertEqual(uiErrors.count, 3)
+        let errorCodes = Set(uiErrors.compactMap(\.entity_id))
+        XCTAssertEqual(errorCodes, ["segment_load_failed", "detail_load_failed", "detail_record_missing"])
+        for event in uiErrors {
+            XCTAssertTrue(event.meta_json?.contains("\"category\":\"database\"") == true)
+        }
+
+        let recoveries = try db.fetchObservabilityEvents(
+            sessionID: sessionId, eventType: ObsUIEventType.errorRecovery.rawValue
+        )
+        XCTAssertEqual(recoveries.count, 3)
+        for event in recoveries {
+            XCTAssertTrue(event.meta_json?.contains("\"recovery\":\"retry\"") == true)
+        }
+
+        let slo = try db.fetchSLOReport(sinceTS: nil, sessionID: sessionId)
+        XCTAssertGreaterThan(slo.error_rate, 0)
+    }
+
+    @MainActor
+    func testTelemetryCoordinatorDeferredTokenCompletionAndStaleTokenSuppression() async throws {
+        let dbURL = tempDir.appendingPathComponent("telemetry_deferred_token.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "review-telemetry-deferred-token"
+        let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
+
+        var nowNs: UInt64 = 2_000_000_000
+        let coordinator = ReviewTelemetryCoordinator(clockNs: { nowNs })
+
+        XCTAssertNil(coordinator.pendingNavigationToken)
+
+        // 1. Synchronous objective record switch defers completion until token fires on next runloop tick
+        coordinator.beginRecordNavigation(segment: .listening, fromRecordId: 10, toRecordId: 11)
+        let firstToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        nowNs += 4_000_000
+
+        // Superseded before deferred callback fires -> old token becomes stale
+        coordinator.beginRecordNavigation(segment: .listening, fromRecordId: 11, toRecordId: 12)
+        let secondToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        XCTAssertNotEqual(firstToken, secondToken)
+
+        nowNs += 6_000_000
+        coordinator.completePendingNavigation(token: firstToken, recorder: recorder)
+        XCTAssertEqual(coordinator.pendingNavigationToken, secondToken, "Stale token must not complete newer navigation")
+
+        coordinator.completePendingNavigation(token: secondToken, recorder: recorder)
+        XCTAssertNil(coordinator.pendingNavigation)
+        XCTAssertNil(coordinator.pendingNavigationToken)
+
+        // 2. Cached subjective hit with completeNavigation: false keeps pending nav open for deferred render commit
+        coordinator.beginRecordNavigation(segment: .writing, fromRecordId: 1, toRecordId: 2)
+        let cachedToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        coordinator.recordDetailCacheHit(
+            segment: .writing,
+            recordId: 2,
+            cacheHits: 1,
+            cacheMisses: 0,
+            cacheEvictions: 0,
+            recorder: recorder,
+            completeNavigation: false
+        )
+        XCTAssertEqual(coordinator.pendingNavigationToken, cachedToken)
+        nowNs += 7_000_000
+        coordinator.completePendingNavigation(token: cachedToken, recorder: recorder)
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        // 3. Cancellation invalidates deferred token
+        coordinator.beginSegmentNavigation(from: .writing, to: .reading)
+        let cancelledToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        coordinator.cancelPendingNavigation()
+        nowNs += 9_000_000
+        coordinator.completePendingNavigation(token: cancelledToken, recorder: recorder)
+
+        _ = await recorder.flushNow()
+        let perf = try db.fetchPerfReport(sessionID: sessionId)
+        let navAgg = try XCTUnwrap(
+            perf.by_category[ObsPerfSampleKind.fluidity.rawValue]?.first { $0.metric_name == ObsPerfMetricName.navSwitchMs }
+        )
+        XCTAssertEqual(navAgg.count, 2, "Only the active deferred objective and cached subjective switches should emit nav_switch_ms")
+        XCTAssertEqual(navAgg.latest, 7.0, accuracy: 0.01)
     }
 }

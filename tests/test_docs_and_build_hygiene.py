@@ -39,11 +39,12 @@ README_DOC = REPO_ROOT / "README.md"
 PYPROJECT_TOML = REPO_ROOT / "pyproject.toml"
 UV_LOCK = REPO_ROOT / "uv.lock"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
+UI_DESIGN_SYSTEM_DOC = REPO_ROOT / "docs" / "standards" / "ui-design-system.md"
 ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-dual-layer-passive-js-capture-snapshot-fallback.md"
 ADR_0003_DOC = REPO_ROOT / "docs" / "adr" / "0003-black-box-core-cli-verification.md"
-REF_INDEX_DOC = REPO_ROOT / "docs" / "reference" / "INDEX.md"
-SCHEMA_V13_DOC = REPO_ROOT / "docs" / "reference" / "schema-v13-canonical-identity-supplement.md"
-SCHEMA_V14_DOC = REPO_ROOT / "docs" / "reference" / "schema-v14-observability-supplement.md"
+ADR_TEMPLATE_DOC = REPO_ROOT / "docs" / "adr" / "TEMPLATE.md"
+REF_DIR = REPO_ROOT / "docs" / "reference"
+REF_INDEX_DOC = REF_DIR / "INDEX.md"
 
 
 def _probe_live_schema_metrics(tmp_path: Path) -> tuple[str, int, int, int]:
@@ -106,36 +107,34 @@ class TestSchemaAndDocsAlignment:
         assert "ielts-cli obs-audio-events" in text
         assert "ielts-cli speaking-takes" in text
 
-    def test_v13_and_v14_reference_supplements_registered_in_index_and_adr_0003_amended(self, tmp_path: Path) -> None:
-        _, user_ver, table_count, index_count = _probe_live_schema_metrics(tmp_path)
-        assert SCHEMA_V13_DOC.is_file()
-        v13_text = SCHEMA_V13_DOC.read_text(encoding="utf-8")
-        assert "user_version = 1300" in v13_text
-        assert "44 条" in v13_text
-        assert "canonical_test_key" in v13_text
-        assert "attempt_status" in v13_text
+    def test_docs_standards_slot_reference_hygiene_and_adr_0003_amended(self) -> None:
+        assert UI_DESIGN_SYSTEM_DOC.is_file(), "UI design system standard must live under docs/standards/"
+        assert ADR_TEMPLATE_DOC.is_file(), "docs/adr/TEMPLATE.md must be present"
 
-        assert SCHEMA_V14_DOC.is_file()
-        v14_text = SCHEMA_V14_DOC.read_text(encoding="utf-8")
-        assert f"user_version = {user_ver}" in v14_text
-        assert f"{table_count} 张表" in v14_text
-        assert f"{index_count} 条" in v14_text
-        for required_token in (
-            "obs_input_events",
-            "obs_audio_events",
-            "speaking_audio_takes",
-            "无 TTL",
-            "ObsSanitizer",
-            "ieltsWorkbenchPracticeActivity",
-            "obs-inputs",
-            "obs-audio-events",
-            "speaking-takes",
-        ):
-            assert required_token in v14_text, f"Missing {required_token!r} in schema-v14-observability-supplement.md"
+        # Legacy supplement / observability reference docs must stay removed
+        ref_files = sorted(p.name for p in REF_DIR.iterdir() if p.is_file())
+        assert ref_files == ["INDEX.md"], f"Expected only INDEX.md in docs/reference/, found: {ref_files}"
+        assert not list((REPO_ROOT / "docs").rglob("*-supplement.md"))
 
         index_text = REF_INDEX_DOC.read_text(encoding="utf-8")
-        assert "schema-v13-canonical-identity-supplement.md" in index_text
-        assert "schema-v14-observability-supplement.md" in index_text
+        assert "| :--- | :--- | :--- |" in index_text
+        for removed_name in (
+            "ui-design-system.md",
+            "observability-spec.md",
+            "observability-stage2-supplement.md",
+            "schema-v12-observability-supplement.md",
+            "schema-v13-canonical-identity-supplement.md",
+            "schema-v14-observability-supplement.md",
+        ):
+            assert removed_name not in index_text, f"Stale reference {removed_name!r} remained in docs/reference/INDEX.md"
+
+        harness_cfg = json.loads((REPO_ROOT / ".agents" / "harness.json").read_text(encoding="utf-8"))
+        allowlist = (harness_cfg.get("docs") or {}).get("allowlist") or {}
+        assert allowlist == {
+            "standards": ["ui-design-system.md"],
+            "runbooks": ["agy-workflow.md", "build-and-verify.md"],
+            "reference": [],
+        }
 
         adr3_text = ADR_0003_DOC.read_text(encoding="utf-8")
         assert "IELTSAppCore" in adr3_text
