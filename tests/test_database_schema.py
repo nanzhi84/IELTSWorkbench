@@ -138,6 +138,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_trace_id",
     "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
     "idx_review_drills_qitem", "idx_review_drills_sturn",
+    "idx_review_drills_counts_cover",
 }
 
 DROPPED_LEGACY_COLUMNS: dict[str, set[str]] = {
@@ -182,7 +183,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 59
+            assert len(EXPECTED_INDEXES) == 60
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -226,6 +227,24 @@ class TestDatabaseInitialization:
                 ).fetchall()
             )
             assert "COVERING INDEX idx_clips_loop_summary_cover" in clip_plan, f"Unexpected clip summary plan: {clip_plan}"
+            review_drills_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT skill, log_id, writing_submission_id, speaking_session_id, "
+                    "COUNT(*), "
+                    "COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0), "
+                    "COALESCE(SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END), 0) "
+                    "FROM review_drills "
+                    "GROUP BY skill, log_id, writing_submission_id, speaking_session_id;"
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_review_drills_counts_cover" in review_drills_plan, (
+                f"Unexpected review_drills summary plan: {review_drills_plan}"
+            )
+            assert "TEMP B-TREE" not in review_drills_plan.upper(), (
+                f"Unexpected TEMP B-TREE in review_drills summary plan: {review_drills_plan}"
+            )
 
     def test_fresh_init_python_and_swift_produce_identical_v12_schema_parity(self, tmp_path: Path) -> None:
         fresh_py = tmp_path / "v12_fresh_py.db"

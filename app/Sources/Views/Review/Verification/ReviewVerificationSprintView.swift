@@ -90,7 +90,7 @@ struct ReviewVerificationSprintView: View {
         .obsScreen("review.verification")
         .obsEntityContext(verificationEntityContext)
         .background(DS.Color.canvas)
-        .background(
+        .background {
             WindowKeyDownMonitor(
                 isActive: isActive,
                 onKeyUp: { event in
@@ -101,7 +101,7 @@ struct ReviewVerificationSprintView: View {
                 }
             )
             .frame(width: 0, height: 0)
-        )
+        }
         .onAppear {
             session.attachAndStart()
         }
