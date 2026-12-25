@@ -732,10 +732,11 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           window.__ieltsWorkbenchSetPureMode(
             typeof window.__ieltsWbPureDesired === "boolean" ? window.__ieltsWbPureDesired : __INITIAL_ENABLED__
           );
-          const rescanOnReady = () => {
+          const rescanOnReady = (forceRescan = false) => {
             if (!window.__ieltsWbPureDesired) return;
             setPurifierObserverAttached(true);
             if (
+              !forceRescan &&
               state.scannedPath &&
               getCurrentPath() === state.lastPath &&
               !state.rescanVisible &&
@@ -746,8 +747,8 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
             }
             runFullScan();
           };
-          if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", rescanOnReady, { once: true });
-          if (document.readyState !== "complete") window.addEventListener("load", rescanOnReady, { once: true });
+          if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => rescanOnReady(false), { once: true });
+          if (document.readyState !== "complete") window.addEventListener("load", () => rescanOnReady(true), { once: true });
         })();
         """#.replacingOccurrences(of: "__INITIAL_ENABLED__", with: enabledLiteral)
         }

@@ -689,19 +689,23 @@ function createHarness({ pathname, readyState = "interactive", visibilityState =
   };
 }
 
-// 1. Catalog route: <= 2 body QSA calls, window.load skipped
+// 1. Catalog route: <= 2 body QSA calls per scan; window.load re-scans for post-hydration swipers
 const catalog = createHarness({ pathname: "/ielts/practice/" });
-catalog.body.appendChild(catalog.makeEl("div", { id: "__next" }))
-  .appendChild(catalog.makeEl("a", { className: "style_vip-btn__1", text: "开通VIP" }));
+const catalogNext = catalog.body.appendChild(catalog.makeEl("div", { id: "__next" }));
+catalogNext.appendChild(catalog.makeEl("a", { className: "style_vip-btn__1", text: "开通VIP" }));
+const lateSwiper = catalogNext.appendChild(catalog.makeEl("div", { className: "swiper style_banner__1" }));
+let lateSwiperStopped = false;
 catalog.run();
 const catalogAfterInit = {
   bodyQsa: catalog.counters.bodyQsa,
   fullScans: catalog.sandbox.__ieltsWbPurifierStats.fullScans,
 };
+lateSwiper.swiper = { autoplay: { running: true, stop() { lateSwiperStopped = true; this.running = false; } } };
 catalog.fireWin("load");
 const catalogAfterLoad = {
   bodyQsa: catalog.counters.bodyQsa,
   fullScans: catalog.sandbox.__ieltsWbPurifierStats.fullScans,
+  lateSwiperStopped,
 };
 
 // 2. Non-catalog non-lyric route: <= 3 body QSA calls, ordering, multi-rule, collapse on 64 mutations
@@ -869,10 +873,10 @@ process.stdout.write(JSON.stringify({
         out = json.loads(res.stdout)
 
         assert out["catalogAfterInit"] == {"bodyQsa": 2, "fullScans": 1}
-        assert out["catalogAfterLoad"] == {"bodyQsa": 2, "fullScans": 1}
+        assert out["catalogAfterLoad"] == {"bodyQsa": 4, "fullScans": 2, "lateSwiperStopped": True}
 
         assert out["nonCatalogInit"] == {"bodyQsa": 3, "fullScans": 1}
-        assert out["nonCatalogAfterLoad"] == {"bodyQsa": 3, "fullScans": 1}
+        assert out["nonCatalogAfterLoad"] == {"bodyQsa": 6, "fullScans": 2}
 
         assert out["tagging"] == {
             "navLi": "1",
@@ -889,7 +893,7 @@ process.stdout.write(JSON.stringify({
         }
 
         burst = out["burstStats"]
-        assert burst["fullScans"] == 2
+        assert burst["fullScans"] == 3
         assert burst["incrementalScans"] == 0
         assert burst["lastRootCount"] == 1
         assert burst["bodyQsa"] <= 3
