@@ -383,9 +383,9 @@ extension DatabaseManager {
                 let isCommitted = committed
                 let didMutateValue = didMutate
                 let didExternalChange = externalChanged
-                let shouldInvalidateDedup: Bool = cacheLock.withLock {
+                cacheLock.withLock {
                     adjustInFlightLocked(isObservability: isObservability, domains: domains, delta: -1)
-                    guard isCommitted else { return false }
+                    guard isCommitted else { return }
                     if didExternalChange {
                         externalChangeEpoch &+= 1
                     }
@@ -393,29 +393,21 @@ extension DatabaseManager {
                         if didExternalChange {
                             invalidateAllCacheLocked()
                             attachmentWriteEpoch &+= 1
-                            return true
                         }
                     } else if didMutateValue {
                         let effectiveDomains: CacheDomain = didExternalChange ? .all : domains
                         mutationEpoch &+= 1
                         domainEpochs.bump(effectiveDomains)
-                        if didExternalChange {
-                            studyClipDedupResetEpoch &+= 1
-                        }
                         if invalidateAttachments || didExternalChange {
                             attachmentWriteEpoch &+= 1
                             readCache.persistedCaptureRichness = [:]
                         }
                         readCache.clear(effectiveDomains)
-                        return didExternalChange
                     } else if didExternalChange {
                         invalidateAllCacheLocked()
                         attachmentWriteEpoch &+= 1
-                        return true
                     }
-                    return false
                 }
-                if shouldInvalidateDedup { invalidateStudyClipDedupCacheUnlocked() }
             }
             let outcome = try body(conn)
             committed = true

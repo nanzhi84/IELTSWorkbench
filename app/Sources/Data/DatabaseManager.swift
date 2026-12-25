@@ -810,18 +810,6 @@ public final class DatabaseManager: @unchecked Sendable {
     internal let isInMemoryDatabase: Bool
     internal var isReadyForQueryTelemetry = false
 
-    internal struct StudyClipDedupKey: Hashable {
-        let selected: String
-        let context: String
-    }
-    internal static let maxStudyClipDedupEntries = 16_384
-    internal var studyClipDedupCache: [StudyClipDedupKey: Int64]?
-    internal var studyClipDedupById: [Int64: StudyClipDedupKey] = [:]
-    internal var studyClipDedupHasDuplicates: Bool = false
-    internal var studyClipDedupBuiltWriterDV: Int64?
-    internal var studyClipDedupBuiltResetEpoch: UInt64 = 0
-    internal var studyClipDedupResetEpoch: UInt64 = 0
-
     internal static let readPoolCapacity = 4
     internal let readSemaphore = DispatchSemaphore(value: DatabaseManager.readPoolCapacity)
     internal let readPoolLock = OSAllocatedUnfairLock<Void>()
@@ -998,7 +986,6 @@ public final class DatabaseManager: @unchecked Sendable {
         cachedDeepDatabaseHealth = nil
         mutationEpoch &+= 1
         domainEpochs.bump(.all)
-        studyClipDedupResetEpoch &+= 1
     }
 
     public func invalidateReadCache() { cacheLock.withLock { invalidateAllCacheLocked() } }
@@ -1015,7 +1002,6 @@ public final class DatabaseManager: @unchecked Sendable {
             readCache.clearAll()
             cachedDeepDatabaseHealth = nil
             domainEpochs.bump(.all)
-            studyClipDedupResetEpoch &+= 1
         }
         readPoolLock.withLock {
             for conn in idleReadConnections { conn.close() }
@@ -1026,7 +1012,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         if !isReadOnly {
             writeQueue.sync {
-                invalidateStudyClipDedupCacheUnlocked(keepingCapacity: false)
                 writeConn?.clearStatementCache()
             }
         }
@@ -1367,6 +1352,8 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_priority_date ON study_clips(is_mastered, priority DESC, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_skill_source ON study_clips(skill, source_test);
     CREATE INDEX IF NOT EXISTS idx_clips_loop_summary_cover ON study_clips(is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_clips_norm_text_ctx ON study_clips(LOWER(TRIM(selected_text)), LOWER(TRIM(context_sentence)));
+    CREATE INDEX IF NOT EXISTS idx_clips_writing_norm_text ON study_clips(LOWER(TRIM(selected_text)), source_test) WHERE skill = 'writing' AND source_test != '';
     CREATE INDEX IF NOT EXISTS idx_raw_captures_status_created ON raw_captures(status, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_sessions_started ON obs_sessions(started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);

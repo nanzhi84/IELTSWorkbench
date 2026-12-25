@@ -32,7 +32,7 @@ EXPECTED_STUDY_CLIPS_COLUMNS = {
 }
 EXPECTED_STUDY_CLIPS_INDEXES = {
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
-    "idx_clips_loop_summary_cover",
+    "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
 }
 
 def _cmd(subcommand: str, payload: dict[str, Any], db_path: Path) -> dict[str, Any]:
@@ -110,6 +110,53 @@ class TestStudyClipsSchemaAndMigration:
             assert row[:12] == (0, 0, "", "", 0, "reading", "", "", 0, None, 0, None)
             assert row[12]
             assert row[13]
+
+    def test_normalized_clip_queries_use_expression_indexes_and_dedup_cache_removed(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "ielts_clip_plans.db"
+        init_db(db_path)
+
+        with open_conn(db_path) as conn:
+            checks = [
+                (
+                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ? "
+                    "ORDER BY id ASC LIMIT 1;",
+                    ("ubiquitous", "sensors are ubiquitous today."),
+                    "idx_clips_norm_text_ctx",
+                ),
+                (
+                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?;",
+                    ("ubiquitous", "sensors are ubiquitous today."),
+                    "idx_clips_norm_text_ctx",
+                ),
+                (
+                    "SELECT id, source_test FROM study_clips WHERE skill = 'writing' AND source_test != '' "
+                    "AND LOWER(TRIM(selected_text)) = ?;",
+                    ("cohesive",),
+                    "idx_clips_writing_norm_text",
+                ),
+            ]
+            for sql, params, expected_index in checks:
+                plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+                assert (
+                    f"SEARCH study_clips USING INDEX {expected_index}" in plan
+                    or f"SEARCH study_clips USING COVERING INDEX {expected_index}" in plan
+                ), f"Expected indexed SEARCH via {expected_index} for {sql}, got: {plan}"
+                assert "SCAN study_clips" not in plan, f"Unexpected full-table SCAN for {sql}: {plan}"
+                assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE for {sql}: {plan}"
+
+        db_mgr_src = (APP_SOURCES / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        clips_src = (APP_SOURCES / "Data" / "DatabaseManager+Clips.swift").read_text(encoding="utf-8")
+        for forbidden in ("studyClipDedupCache", "studyClipDedupById", "maxStudyClipDedupEntries", "StudyClipDedupKey"):
+            assert forbidden not in db_mgr_src, f"Removed dedup cache symbol {forbidden} still in DatabaseManager.swift"
+            assert forbidden not in clips_src, f"Removed dedup cache symbol {forbidden} still in DatabaseManager+Clips.swift"
+        assert (
+            "CREATE INDEX IF NOT EXISTS idx_clips_norm_text_ctx ON study_clips(LOWER(TRIM(selected_text)), LOWER(TRIM(context_sentence)));"
+            in db_mgr_src
+        )
+        assert (
+            "CREATE INDEX IF NOT EXISTS idx_clips_writing_norm_text ON study_clips(LOWER(TRIM(selected_text)), source_test) WHERE skill = 'writing' AND source_test != '';"
+            in db_mgr_src
+        )
 
     def test_study_clips_constraint_rejects_invalid_skill_values(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"

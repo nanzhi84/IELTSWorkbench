@@ -236,7 +236,6 @@ extension DatabaseManager {
         }
         try executeRaw("PRAGMA foreign_keys = ON;", on: conn)
         conn.clearStatementCache()
-        invalidateStudyClipDedupCacheUnlocked()
     }
 
     private func tableColumnNamesUnlocked(table: String, on conn: SQLiteConnection) throws -> Set<String> {
