@@ -1837,3 +1837,169 @@ struct CaptureStageDedupHarness {{
         sources = {e["source"] for e in timeline["entries"]}
         assert sources == {"ui_event", "perf_sample", "capture_run"}
         assert timeline["entry_count"] >= 12
+
+    def test_obs_sanitizer_structured_json_arrays_persist_valid_json_in_capture_and_perf(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "structured_json_meta.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+import IELTSWeb
+
+@main
+struct Harness {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-structured-py", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        let mediaDraft = CapturedObjectiveTestDraft(
+            skill: .listening,
+            testName: "Structured Media Failures Test",
+            practicedDate: "2026-12-24",
+            rawScore: 1,
+            bandScore: nil,
+            totalQuestions: 1,
+            partBreakdown: ["p1": 1],
+            items: [
+                CapturedQuestionDraft(qNum: 1, part: 1, questionText: "Q1", userAnswer: "a", correctAnswer: "a", isCorrect: true)
+            ],
+            captureFingerprint: "koolearn:listening:structured-json-1",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=9101",
+            materials: []
+        )
+        let failures: [KoolearnMediaDownloader.MediaCacheFailureDetail] = (1...10).map {{ idx in
+            KoolearnMediaDownloader.MediaCacheFailureDetail(
+                kind: idx % 2 == 0 ? "image" : "audio",
+                host: "chuguo-cos.koocdn.com",
+                path: "/ielts/cambridge19/test4/part\\(idx)/asset_\\(idx).mp3",
+                errorCode: idx % 3 == 0 ? "http_503" : "timeout",
+                httpStatus: idx % 3 == 0 ? 503 : 504,
+                retries: 2,
+                detail: "failed https://chuguo-cos.koocdn.com/a\\(idx).mp3?token=PY_MEDIA_TOK_\\(idx)&id=\\(idx) api_key=PY_MEDIA_KEY_\\(idx) user\\(idx)@example.invalid"
+            )
+        }}
+        let outcome = KoolearnMediaDownloader.MediaCacheOutcome(
+            draft: .objectiveTest(mediaDraft),
+            cachedCount: 0,
+            failedCount: failures.count,
+            diagnosticMessage: "multiple media failures",
+            durationMs: 120.0,
+            failures: failures
+        )
+        recorder.recordPerfSample(
+            kind: .capture,
+            metricName: "media_download_ms",
+            value: 120.0,
+            unit: "ms",
+            meta: outcome.summaryMeta(maxFailures: 5)
+        )
+
+        let bridgeErrors: [CaptureBridgeRecentError] = (1...8).map {{ idx in
+            CaptureBridgeRecentError(
+                stage: "bridge_stage_\\(idx)",
+                name: "BridgeError_\\(idx)",
+                msg: "bridge failure token=PY_BRIDGE_TOK_\\(idx) Bearer PY_BRIDGE_BEARER_\\(idx) ops\\(idx)@example.invalid"
+            )
+        }}
+        let captureMetaJSON = CaptureRunContext(
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=9101",
+            pageKind: "listening_result",
+            recentBridgeErrors: bridgeErrors
+        ).makeMetaJSON(extra: outcome.summaryMeta(maxFailures: 10))
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            sessionId: "sess-structured-py",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=9101",
+            pageKind: "listening_result",
+            captureFingerprint: "koolearn:listening:structured-json-1",
+            outcome: .mediaFailed,
+            metaJSON: captureMetaJSON
+        ))
+
+        let oversizedFailures: [KoolearnMediaDownloader.MediaCacheFailureDetail] = (1...10).map {{ idx in
+            KoolearnMediaDownloader.MediaCacheFailureDetail(
+                kind: "audio",
+                host: "chuguo-cos.koocdn.com",
+                path: "/ielts/oversized/p\\(idx).mp3",
+                errorCode: "http_503",
+                httpStatus: 503,
+                retries: 2,
+                detail: "entry-\\(idx) " + String(repeating: "x", count: 480)
+            )
+        }}
+        let oversizedOutcome = KoolearnMediaDownloader.MediaCacheOutcome(
+            draft: .objectiveTest(mediaDraft),
+            cachedCount: 0,
+            failedCount: oversizedFailures.count,
+            diagnosticMessage: "oversized failures",
+            durationMs: 250.0,
+            failures: oversizedFailures
+        )
+        recorder.recordPerfSample(
+            kind: .capture,
+            metricName: "media_download_oversized_ms",
+            value: 250.0,
+            unit: "ms",
+            meta: oversizedOutcome.summaryMeta(maxFailures: 10)
+        )
+
+        let quoteSafe = ObsSanitizer.sanitizeText(#"{{"msg":"failed token=PY_TAIL_SECRET"}}"#, maxLength: 512)
+        precondition(quoteSafe == #"{{"msg":"failed token=REDACTED"}}"#, "Quote not preserved: \\(quoteSafe)")
+
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        assert _run_swift(tmp_path, "structured_json_meta_harness", swift_code).strip() == "OK"
+
+        with open_conn(db_path) as conn:
+            perf_rows = dict(
+                conn.execute(
+                    "SELECT metric_name, meta_json FROM obs_perf_samples WHERE session_id = ?",
+                    ("sess-structured-py",),
+                ).fetchall()
+            )
+            run_rows = conn.execute(
+                "SELECT meta_json FROM obs_capture_runs WHERE session_id = ?",
+                ("sess-structured-py",),
+            ).fetchall()
+
+        assert "media_download_ms" in perf_rows
+        perf_meta = json.loads(perf_rows["media_download_ms"])
+        perf_failures_raw = perf_meta["media_failures"]
+        assert not perf_failures_raw.endswith("…")
+        perf_failures = json.loads(perf_failures_raw)
+        assert isinstance(perf_failures, list) and len(perf_failures) == 5
+        for secret in ("PY_MEDIA_TOK_", "PY_MEDIA_KEY_", "example.invalid"):
+            assert secret not in perf_failures_raw
+        assert "token=REDACTED" in perf_failures_raw
+        assert "api_key=REDACTED" in perf_failures_raw
+        assert "[REDACTED_EMAIL]" in perf_failures_raw
+
+        assert "media_download_oversized_ms" in perf_rows
+        oversized_meta = json.loads(perf_rows["media_download_oversized_ms"])
+        oversized_raw = oversized_meta["media_failures"]
+        assert len(oversized_raw.encode("utf-8")) <= 4096
+        assert not oversized_raw.endswith("…")
+        oversized_items = json.loads(oversized_raw)
+        assert isinstance(oversized_items, list) and 0 < len(oversized_items) < 10
+
+        assert len(run_rows) == 1
+        run_meta = json.loads(run_rows[0][0])
+        run_failures_raw = run_meta["media_failures"]
+        run_bridge_raw = run_meta["recent_bridge_errors"]
+        assert not run_failures_raw.endswith("…")
+        assert not run_bridge_raw.endswith("…")
+        run_failures = json.loads(run_failures_raw)
+        run_bridge = json.loads(run_bridge_raw)
+        assert isinstance(run_failures, list) and len(run_failures) == 10
+        assert isinstance(run_bridge, list) and len(run_bridge) == 8
+        for secret in ("PY_MEDIA_TOK_", "PY_MEDIA_KEY_", "PY_BRIDGE_TOK_", "PY_BRIDGE_BEARER_", "example.invalid"):
+            assert secret not in run_failures_raw
+            assert secret not in run_bridge_raw
+        assert "token=REDACTED" in run_bridge_raw
+        assert "Bearer REDACTED" in run_bridge_raw
+        assert "[REDACTED_EMAIL]" in run_bridge_raw
+
