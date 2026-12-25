@@ -205,20 +205,6 @@ extension DatabaseManager {
     }
 
     @discardableResult
-    public func updateWritingReviewWithDrills(
-        id: Int64,
-        reviewJSON: String,
-        drills: [ReviewDrillDraft]?,
-        strictDrills: Bool = true,
-        resetDrillProgress: Bool = false
-    ) throws -> ReviewDrillSyncResult? {
-        try updateWritingReview(
-            id: id, reviewJSON: reviewJSON, drills: drills,
-            strictDrills: strictDrills, resetDrillProgress: resetDrillProgress
-        )
-    }
-
-    @discardableResult
     public func updateWritingReview(
         id: Int64,
         reviewJSON: String? = nil,
