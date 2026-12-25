@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import os
 import sqlite3
@@ -461,7 +461,7 @@ V14_AUDIO_SPAN_COLUMNS: tuple[tuple[str, str], ...] = (
 def _create_pre_migration_backup(conn: sqlite3.Connection, target: Path, target_version: int) -> Path:
     backup_dir = target.parent / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     backup_path = backup_dir / f"pre-v{target_version}-{ts}.db"
     tmp_path = backup_dir / f".{backup_path.name}.{os.getpid()}.tmp"
     dst = sqlite3.connect(str(tmp_path), timeout=5.0, isolation_level=None)
