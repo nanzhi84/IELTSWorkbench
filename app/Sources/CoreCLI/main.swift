@@ -668,11 +668,11 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
                 INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status,
                     band_overall, tr_score, cc_score, lr_score, gra_score) VALUES
                     ('2026-12-01', 'task1', '剑18 Test 1 Task 1', 'The chart illustrates energy usage.',
-                     'Overall, renewable energy rose sharply.', 182, 'graded', 6.5, 6.5, 6.5, 6.5, 6.0),
+                     'Overall, renewable energy rose sharply.', 182, 'graded', 6.5, 7, 7, 6, 6),
                     ('2026-12-02', 'task2', '剑18 Test 1 Task 2', 'Some believe remote work improves productivity.',
-                     'Although remote work offers flexibility, collaboration remains vital.', 278, 'graded', 7.0, 7.0, 7.0, 7.0, 6.5);
+                     'Although remote work offers flexibility, collaboration remains vital.', 278, 'graded', 7.0, 7, 7, 7, 7);
                 INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, lr_score, gra_score, p_score)
-                    VALUES ('2026-12-01', 'Urban Transport', 6.5, 6.5, 6.5, 6.0, 6.5);
+                    VALUES ('2026-12-01', 'Urban Transport', 6.5, 7, 7, 6, 6);
                 COMMIT;
                 """)
         } catch {
@@ -1157,6 +1157,20 @@ private func handleReviewDrillsGrade(args: [String]) throws {
     try writeJSON(result)
 }
 
+private func parseOptionalStrictNumber(_ inp: JSONInput, key: String) throws -> Double? {
+    guard let rawVal = inp.raw[key], !(rawVal is NSNull) else { return nil }
+    guard let num = inp.dbl(key), num.isFinite else {
+        throw CLIError.invalidArgument("Field '\(key)' must be a finite number.")
+    }
+    return num
+}
+
+private func parseOptionalStrictCriterion(_ inp: JSONInput, key: String) throws -> Double? {
+    guard let num = try parseOptionalStrictNumber(inp, key: key) else { return nil }
+    do { return try BandCalculator.validateCriterionScore(num) }
+    catch { throw CLIError.invalidArgument("Field '\(key)': \(error.localizedDescription)") }
+}
+
 private func handleWritingReviewUpdate(args: [String]) throws {
     let flags = try CLIFlags.parse(
         args: args, subcommand: "writing-review-update",
@@ -1168,34 +1182,68 @@ private func handleWritingReviewUpdate(args: [String]) throws {
     guard let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
         throw CLIError.invalidArgument("review_json must be a valid JSON object.")
     }
-    let drills: [ReviewDrillDraft]?
-    let effectiveReviewJSON: String
-    if parsedObj.keys.contains("review_drills") {
-        drills = (parsedObj["review_drills"] is NSNull) ? nil : try decodeReviewDrillDrafts(from: parsedObj["review_drills"], fieldName: "review_drills")
-        var stripped = parsedObj
-        stripped.removeValue(forKey: "review_drills")
-        effectiveReviewJSON = String(
-            data: try JSONSerialization.data(withJSONObject: stripped, options: [.sortedKeys, .withoutEscapingSlashes]),
-            encoding: .utf8
-        ) ?? "{}"
+    let inp = JSONInput(raw: parsedObj)
+    var scoreUpdate = DatabaseManager.WritingReviewScoreUpdate()
+    if let rawStatus = parsedObj["status"], !(rawStatus is NSNull) {
+        guard let s = rawStatus as? String, let parsed = WritingStatus(rawValue: trim(s).lowercased()) else {
+            throw CLIError.invalidArgument("Field 'status' must be 'submitted' or 'graded'.")
+        }
+        scoreUpdate.status = parsed
+    }
+    scoreUpdate.trScore = try parseOptionalStrictCriterion(inp, key: "tr_score")
+    scoreUpdate.ccScore = try parseOptionalStrictCriterion(inp, key: "cc_score")
+    scoreUpdate.lrScore = try parseOptionalStrictCriterion(inp, key: "lr_score")
+    scoreUpdate.graScore = try parseOptionalStrictCriterion(inp, key: "gra_score")
+    scoreUpdate.bandOverall = try parseOptionalStrictNumber(inp, key: "band_overall")
+    let drills: [ReviewDrillDraft]? = (parsedObj.keys.contains("review_drills") && !(parsedObj["review_drills"] is NSNull))
+        ? try decodeReviewDrillDrafts(from: parsedObj["review_drills"], fieldName: "review_drills") : nil
+    let metaKeys: Set<String> = ["review_drills", "status", "tr_score", "cc_score", "lr_score", "gra_score", "band_overall"]
+    let hasMetaKeys = !metaKeys.isDisjoint(with: parsedObj.keys)
+    var stripped = parsedObj
+    for k in metaKeys { stripped.removeValue(forKey: k) }
+    let effectiveReviewJSON: String?
+    if parsedObj.keys.contains("review") {
+        stripped.removeValue(forKey: "review")
+        guard stripped.isEmpty else {
+            throw CLIError.invalidArgument("Provide either wrapped 'review' or top-level review fields, not both.")
+        }
+        if parsedObj["review"] is NSNull {
+            effectiveReviewJSON = nil
+        } else if let revObj = parsedObj["review"] as? [String: Any] {
+            effectiveReviewJSON = String(
+                data: try JSONSerialization.data(withJSONObject: revObj, options: [.sortedKeys, .withoutEscapingSlashes]),
+                encoding: .utf8
+            ) ?? "{}"
+        } else {
+            throw CLIError.invalidArgument("Field 'review' must be a JSON object.")
+        }
+    } else if hasMetaKeys {
+        if stripped.isEmpty {
+            effectiveReviewJSON = nil
+        } else {
+            effectiveReviewJSON = String(
+                data: try JSONSerialization.data(withJSONObject: stripped, options: [.sortedKeys, .withoutEscapingSlashes]),
+                encoding: .utf8
+            ) ?? "{}"
+        }
     } else {
-        drills = nil
         effectiveReviewJSON = rawJSON
     }
     let db = try flags.openDB()
+    let activeScores: DatabaseManager.WritingReviewScoreUpdate? = scoreUpdate.hasAnyField ? scoreUpdate : nil
     let drillSync: ReviewDrillSyncResult?
     if let drills {
         drillSync = try executeStrictDrillOp(
             db: db, target: .writingSubmission(id), drills: drills, strict: true,
             sourceCommand: "writing-review-update", extractSync: { $0 }
         ) {
-            try db.updateWritingReviewWithDrills(
-                id: id, reviewJSON: effectiveReviewJSON, drills: drills,
+            try db.updateWritingReview(
+                id: id, reviewJSON: effectiveReviewJSON, scores: activeScores, drills: drills,
                 strictDrills: true, resetDrillProgress: flags.flag("reset-drill-progress")
             )
         }
     } else {
-        try db.updateWritingReviewJSON(id: id, reviewJSON: effectiveReviewJSON)
+        try db.updateWritingReview(id: id, reviewJSON: effectiveReviewJSON, scores: activeScores)
         drillSync = nil
     }
     guard let updated = try db.fetchWritingSubmission(id: id) else {
@@ -1203,8 +1251,12 @@ private func handleWritingReviewUpdate(args: [String]) throws {
     }
     let info = writingInspectInfo(updated)
     try writeObj([
-        "id": j(id), "updated": j(true), "has_review_json": j(info.hasReview),
-        "review_source": j(info.source), "alignment_errors": j(info.errors), "review_drills_sync": jo(drillSync),
+        "id": j(id), "updated": j(true), "status": j(updated.status.rawValue),
+        "band_overall": jo(updated.bandOverall),
+        "tr_score": jo(updated.trScore), "cc_score": jo(updated.ccScore),
+        "lr_score": jo(updated.lrScore), "gra_score": jo(updated.graScore),
+        "has_review_json": j(info.hasReview), "review_source": j(info.source),
+        "alignment_errors": j(info.errors), "review_drills_sync": jo(drillSync),
     ])
 }
 
@@ -1215,8 +1267,24 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
     )
     guard let targetId = try flags.int64("id") else { throw CLIError.invalidArgument("speaking-review-update requires --id <id>") }
     let data = try readInputData(file: flags.str("input-file"))
-    var domain = try cliJSONDecoder.decode(SpeakingSessionReviewUpdate.self, from: data)
     let rawInput = try JSONInput.parse(data), rawTurns = rawInput.dicts("turns")
+    _ = try parseOptionalStrictNumber(rawInput, key: "band_overall")
+    for key in ["fc_score", "lr_score", "gra_score", "p_score"] {
+        _ = try parseOptionalStrictCriterion(rawInput, key: key)
+    }
+    if let revDict = rawInput.dict("review") {
+        for c in revDict.dicts("criteria") {
+            let code = c.str("code") ?? "?"
+            if let scoreVal = c.raw["score"], !(scoreVal is NSNull) {
+                guard let num = c.dbl("score"), num.isFinite else {
+                    throw CLIError.invalidArgument("Field 'review.criteria[\(code)].score' must be a finite number.")
+                }
+                do { try BandCalculator.validateCriterionScore(num) }
+                catch { throw CLIError.invalidArgument("Field 'review.criteria[\(code)].score': \(error.localizedDescription)") }
+            }
+        }
+    }
+    var domain = try cliJSONDecoder.decode(SpeakingSessionReviewUpdate.self, from: data)
     let drills: [ReviewDrillDraft]? = (rawInput.raw.keys.contains("review_drills") && !(rawInput.raw["review_drills"] is NSNull))
         ? try decodeReviewDrillDrafts(from: rawInput.raw["review_drills"], fieldName: "review_drills") : nil
     let db = try flags.openDB()
@@ -1271,6 +1339,9 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
     let inspected = speakingInspectInfo(session: res.session, turns: res.turns, store: db.attachmentStore)
     try writeObj([
         "id": j(targetId), "updated": j(true), "status": j(res.session.status.rawValue),
+        "band_overall": jo(res.session.bandOverall),
+        "fc_score": jo(res.session.fcScore), "lr_score": jo(res.session.lrScore),
+        "gra_score": jo(res.session.graScore), "p_score": jo(res.session.pScore),
         "turns_updated": j(res.turnsUpdated), "has_review_json": j(inspected.hasReview),
         "alignment_errors": j(inspected.errors), "ingested_audio_paths": j(audio.ingested), "review_drills_sync": jo(drillSync),
     ])
@@ -1465,7 +1536,8 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("bench", category: "observability", mode: "read_write", flags: ["--db <path>", "--iterations <n>"],
           description: "Run synthetic or DB-backed performance and concurrent WAL read/write stress benchmarks."),
     .init("band", category: "scoring", mode: "stateless", stdin: "required", description: "Convert objective raw score to IELTS band score."),
-    .init("overall", category: "scoring", mode: "stateless", stdin: "required", description: "Compute IELTS overall band from four skill scores."),
+    .init("overall", category: "scoring", mode: "stateless", stdin: "required", description: "Compute IELTS overall band from four skill scores (rounds .25/.75 up)."),
+    .init("skill-band", category: "scoring", mode: "stateless", stdin: "required", description: "Compute IELTS writing/speaking single-skill band from integer criterion scores 0..9 (truncates down to 0.5 band)."),
     .init("dashboard-overall", category: "scoring", mode: "stateless", stdin: "required",
           description: "Compute dashboard overall (latest 3 same-test 4-skill sets) and per-skill recent-3 0.5-rounded bands from keyed records (or unkeyed skills)."),
     .init("trend-y-axis", category: "scoring", mode: "stateless", stdin: "required", description: "Compute trend chart Y-axis scale for band scores."),
@@ -1510,11 +1582,11 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("writing-review-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--id <id>", "--include-archived"],
           description: "Read-only inspection of active writing submission(s) and structured review alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
     .init("writing-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--reset-drill-progress"], stdin: "optional",
-          description: "Update structured review JSON for a writing submission; optionally accepts top-level review_drills to sync atomically in the same transaction (strict drill validation enabled by default)."),
+          description: "Update integer criterion scores (tr/cc/lr/gra_score 0..9, auto-deriving band_overall), status, and/or structured review JSON for a writing submission; optionally accepts top-level review_drills in the same transaction."),
     .init("speaking-review-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--id <id>", "--pending", "--include-archived"],
           description: "Read-only inspection of active speaking session(s), turns, audio cache presence, and alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
     .init("speaking-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict", "--reset-drill-progress"], stdin: "optional",
-          description: "Update structured speaking session review, ingest optional audio files, and optionally sync top-level review_drills atomically in the same transaction (strict drill validation enabled by default)."),
+          description: "Update integer criterion scores (fc/lr/gra/p_score 0..9, auto-deriving band_overall), structured speaking session review, optional audio files, and optional top-level review_drills atomically in the same transaction."),
     .init("review-drills-sync", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
           description: "Atomically validate and sync review_drills (cloze or spoken_retell) for a practice_log, writing_submission, or speaking_session, preserving passed/submitted progress unless --reset-progress is set."),
     .init("review-drills-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--skill <listening|reading|writing|speaking>", "--log-id <id>", "--writing-id <id>", "--speaking-id <id>", "--pending", "--submitted"],
@@ -1882,6 +1954,9 @@ private func runCLI() throws {
 
     case "overall":
         try writeObj(["overall": j(try BandCalculator.overallBand(scores: try JSONInput.fromStdin().reqDoubles("scores")))])
+
+    case "skill-band":
+        try writeObj(["band_score": j(try BandCalculator.skillBand(scores: try JSONInput.fromStdin().reqDoubles("scores")))])
 
     case "dashboard-overall":
         let inp = try JSONInput.fromStdin()

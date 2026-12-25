@@ -303,14 +303,14 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
                     practiced_date, topic_title, status, band_overall,
                     fc_score, lr_score, gra_score, p_score
                 )
-                VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 'graded', 6.5, 6.5, 6.0, 6.5, 6.5);
+                VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 'graded', 6.5, 7, 6, 7, 6);
                 """
             ).lastrowid
             conn.commit()
 
         diag_before = _cli(["dashboard-diagnostics"], db_path)
         assert diag_before["speaking_criteria"]["session_count"] == 1
-        assert diag_before["speaking_criteria"]["fc"] == pytest.approx(6.5)
+        assert diag_before["speaking_criteria"]["fc"] == pytest.approx(7.0)
         assert diag_before["speaking_criteria"]["lr"] == pytest.approx(6.0)
         assert len(diag_before["recent_speaking"]) == 1
         assert diag_before["recent_speaking"][0]["topic_title"] == "Legacy AGY Voice Mock"
@@ -373,12 +373,21 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         sp_review_obj = json.loads(sp_review_raw)
         assert all("code_tokens" not in c and c["score"] == 7.0 for c in sp_review_obj["criteria"])
 
-        graded2 = _upd(db_path, recorded_id, {"band_overall": 7.5, "fc_score": 7.5})
+        # Non-integer criterion scores (both column and review.criteria[*].score) are rejected without mutating DB.
+        _cli_fail(["speaking-review-update", "--db", str(db_path), "--id", str(recorded_id)], db_path, {"fc_score": 7.5})
+        _cli_fail(
+            ["speaking-review-update", "--db", str(db_path), "--id", str(recorded_id)],
+            db_path,
+            {"review": {"schema_version": 1, "criteria": [{"code": "FC", "score": 7.5, "summary": "bad"}]}},
+        )
+        # Updating integer criteria auto-derives band_overall (ignoring conflicting manual band_overall): (8+8+7+7)/4 = 7.5
+        graded2 = _upd(db_path, recorded_id, {"band_overall": 9.0, "fc_score": 8, "lr_score": 8})
         assert graded2["status"] == "graded"
+        assert graded2["band_overall"] == 7.5
         with open_conn(db_path) as conn:
             assert conn.execute(
-                "SELECT band_overall, fc_score FROM speaking_sessions WHERE id = ?;", (recorded_id,)
-            ).fetchone() == (7.5, 7.5)
+                "SELECT band_overall, fc_score, lr_score FROM speaking_sessions WHERE id = ?;", (recorded_id,)
+            ).fetchone() == (7.5, 8.0, 8.0)
             assert conn.execute("SELECT COUNT(*) FROM practice_logs;").fetchone()[0] == 0
 
         diag_after = _cli(["dashboard-diagnostics"], db_path)

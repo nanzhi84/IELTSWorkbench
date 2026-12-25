@@ -725,6 +725,25 @@ extension DatabaseManager {
                 }
             }
 
+            func checkCriterion(_ val: Double?, table: String, rowId: Int64, field: String) {
+                guard let v = val else { return }
+                if !v.isFinite || v < 0.0 || v > 9.0 {
+                    addError(table, rowId, field, "band_out_of_range", "\(field) must be between 0 and 9 (got \(v)).")
+                } else if v.rounded(.towardZero) != v {
+                    addError(table, rowId, field, "criterion_not_integer", "\(field) must be an integer in 0...9 (got \(v)).")
+                }
+            }
+
+            func checkDerivedBand(_ band: Double?, criteria: [Double?], table: String, rowId: Int64) {
+                let present = criteria.compactMap { $0 }
+                guard present.count == 4, present.allSatisfy(BandCalculator.isValidCriterionScore),
+                      let expected = try? BandCalculator.skillBand(scores: present)
+                else { return }
+                if let band, abs(band - expected) <= 1e-9 { return }
+                let actualStr = band.map { String($0) } ?? "NULL"
+                addError(table, rowId, "band_overall", "band_overall_mismatch", "band_overall must equal derived \(expected) from criteria (got \(actualStr)).")
+            }
+
             // Pre-check schema version before running v13+ column queries
             guard let userVersion = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
                 throw DatabaseError.invalidData("PRAGMA user_version returned no rows during agy-lint.")
@@ -905,11 +924,13 @@ extension DatabaseManager {
                     addError("writing_submissions", id, "status", "invalid_enum", "Invalid writing status '\(status)'.")
                 }
                 let band = r.optDbl(9)
+                let wCriteria = [r.optDbl(10), r.optDbl(11), r.optDbl(12), r.optDbl(13)]
                 checkBand(band, table: "writing_submissions", rowId: id, field: "band_overall")
-                checkBand(r.optDbl(10), table: "writing_submissions", rowId: id, field: "tr_score")
-                checkBand(r.optDbl(11), table: "writing_submissions", rowId: id, field: "cc_score")
-                checkBand(r.optDbl(12), table: "writing_submissions", rowId: id, field: "lr_score")
-                checkBand(r.optDbl(13), table: "writing_submissions", rowId: id, field: "gra_score")
+                checkCriterion(wCriteria[0], table: "writing_submissions", rowId: id, field: "tr_score")
+                checkCriterion(wCriteria[1], table: "writing_submissions", rowId: id, field: "cc_score")
+                checkCriterion(wCriteria[2], table: "writing_submissions", rowId: id, field: "lr_score")
+                checkCriterion(wCriteria[3], table: "writing_submissions", rowId: id, field: "gra_score")
+                checkDerivedBand(band, criteria: wCriteria, table: "writing_submissions", rowId: id)
                 if status == "graded" && band == nil {
                     addWarning("writing_submissions", id, "band_overall", "graded_missing_band", "Graded writing submission has NULL band_overall.")
                 }
@@ -952,18 +973,24 @@ extension DatabaseManager {
                     addError("speaking_sessions", id, "status", "invalid_enum", "Invalid speaking status '\(status)'.")
                 }
                 let band = r.optDbl(4)
+                let sCriteria = [r.optDbl(5), r.optDbl(6), r.optDbl(7), r.optDbl(8)]
                 checkBand(band, table: "speaking_sessions", rowId: id, field: "band_overall")
-                checkBand(r.optDbl(5), table: "speaking_sessions", rowId: id, field: "fc_score")
-                checkBand(r.optDbl(6), table: "speaking_sessions", rowId: id, field: "lr_score")
-                checkBand(r.optDbl(7), table: "speaking_sessions", rowId: id, field: "gra_score")
-                checkBand(r.optDbl(8), table: "speaking_sessions", rowId: id, field: "p_score")
+                checkCriterion(sCriteria[0], table: "speaking_sessions", rowId: id, field: "fc_score")
+                checkCriterion(sCriteria[1], table: "speaking_sessions", rowId: id, field: "lr_score")
+                checkCriterion(sCriteria[2], table: "speaking_sessions", rowId: id, field: "gra_score")
+                checkCriterion(sCriteria[3], table: "speaking_sessions", rowId: id, field: "p_score")
+                checkDerivedBand(band, criteria: sCriteria, table: "speaking_sessions", rowId: id)
                 if status == "graded" && band == nil {
                     addWarning("speaking_sessions", id, "band_overall", "graded_missing_band", "Graded speaking session has NULL band_overall.")
                 }
                 let reviewRaw = r.str(9).trimmed
                 if !reviewRaw.isEmpty && reviewRaw != "{}" {
                     if checkJSON(reviewRaw, expectObject: true, expectArray: false, table: "speaking_sessions", rowId: id, field: "review_json") != nil {
-                        if SpeakingSessionReviewPayload.decode(from: reviewRaw) == nil {
+                        if let decoded = SpeakingSessionReviewPayload.decode(from: reviewRaw) {
+                            for c in decoded.criteria {
+                                checkCriterion(c.score, table: "speaking_sessions", rowId: id, field: "review_json.criteria.\(c.code)")
+                            }
+                        } else {
                             addError("speaking_sessions", id, "review_json", "invalid_schema", "review_json failed SpeakingSessionReviewPayload decoding.")
                         }
                     }

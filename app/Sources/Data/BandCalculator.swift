@@ -5,6 +5,7 @@ public enum BandCalculationError: Error, LocalizedError, Equatable, Sendable {
     case unsupportedSkill(String)
     case emptyScores
     case invalidBandScore(Double)
+    case nonIntegerCriterionScore(Double)
 
     public var errorDescription: String? {
         switch self {
@@ -12,6 +13,7 @@ public enum BandCalculationError: Error, LocalizedError, Equatable, Sendable {
         case .unsupportedSkill(let skill): return "Raw-to-band conversion is only supported for listening and reading, got '\(skill)'."
         case .emptyScores: return "At least one band score is required to calculate an overall score."
         case .invalidBandScore(let score): return "Band score \(score) is out of valid range 0.0...9.0."
+        case .nonIntegerCriterionScore(let score): return "Criterion score \(score) must be an integer in 0...9."
         }
     }
 }
@@ -104,9 +106,16 @@ public enum BandCalculator {
         return TrendYAxisScale(ticks: ticks, lower: max(0.0, lowerTick - 0.15), upper: min(9.0, upperTick + 0.15))
     }
 
+    /// Rounds to the nearest 0.5 band, rounding `.25` and `.75` up (IELTS overall band rule).
     public static func roundToHalfBand(_ value: Double) -> Double {
         guard value.isFinite else { return 0.0 }
         return floor(min(max(value, 0.0), 9.0) * 2.0 + 0.5 + 1e-9) / 2.0
+    }
+
+    /// Truncates down to the nearest 0.5 band (IELTS Writing/Speaking single-skill rule: `.25 -> .0`, `.75 -> .5`).
+    public static func floorToHalfBand(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return floor(min(max(value, 0.0), 9.0) * 2.0 + 1e-9) / 2.0
     }
 
     public static func overallBand(scores: [Double]) throws -> Double {
@@ -114,6 +123,37 @@ public enum BandCalculator {
         try validateBands(scores)
         let avg = scores.reduce(0.0, +) / Double(scores.count)
         return roundToHalfBand(avg)
+    }
+
+    /// Returns true when `value` is a finite integer criterion score in `0...9`.
+    @inline(__always)
+    public static func isValidCriterionScore(_ value: Double) -> Bool {
+        value.isFinite && (0.0...9.0).contains(value) && value.rounded(.towardZero) == value
+    }
+
+    /// Validates a single Writing/Speaking criterion score is a finite integer in `0...9`.
+    @discardableResult
+    public static func validateCriterionScore(_ value: Double) throws -> Double {
+        guard value.isFinite, (0.0...9.0).contains(value) else {
+            throw BandCalculationError.invalidBandScore(value)
+        }
+        guard value.rounded(.towardZero) == value else {
+            throw BandCalculationError.nonIntegerCriterionScore(value)
+        }
+        return value == 0.0 ? 0.0 : value
+    }
+
+    /// Computes a Writing/Speaking single-skill band from integer criterion scores (`0...9`) by averaging and truncating down to 0.5 steps.
+    public static func skillBand(scores: [Double]) throws -> Double {
+        guard !scores.isEmpty else { throw BandCalculationError.emptyScores }
+        for score in scores { try validateCriterionScore(score) }
+        let avg = scores.reduce(0.0, +) / Double(scores.count)
+        return floorToHalfBand(avg)
+    }
+
+    /// Combines Writing Task 1 and Task 2 from raw 4-criterion sums via `(sum1 + 2 * sum2) / 12`, truncating down once to 0.5 steps.
+    public static func writingCombinedBand(task1CriteriaSum: Double, task2CriteriaSum: Double) -> Double {
+        floorToHalfBand((task1CriteriaSum + 2.0 * task2CriteriaSum) / 12.0)
     }
 
     private struct IndexedOfficialRecord {

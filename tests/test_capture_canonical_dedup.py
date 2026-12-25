@@ -445,11 +445,14 @@ struct WritingFourSlotsProbe {{
 
         # Grade all 4 writing slots -> verify Dashboard counts cambridge:16:test:1 ONCE (no double-counting!) and re-capture preserves grades
         with open_conn(db_path) as conn:
-            for sid, band in ((int(pt1_s), 6.0), (pt2_id, 6.0), (int(mt1_s), 7.5), (int(mt2_s), 7.5)):
+            for sid, band, crits in (
+                (int(pt1_s), 6.0, (6, 6, 6, 6)), (pt2_id, 6.0, (6, 6, 6, 6)),
+                (int(mt1_s), 7.5, (8, 8, 7, 7)), (int(mt2_s), 7.5, (8, 8, 7, 7)),
+            ):
                 conn.execute(
                     "UPDATE writing_submissions SET status='graded', band_overall=?, tr_score=?, cc_score=?, lr_score=?, gra_score=?, "
                     "review_json='{\"schema_version\":1,\"overall_verdict\":\"kept\"}' WHERE id=?;",
-                    (band, band, band, band, band, sid),
+                    (band, *crits, sid),
                 )
             conn.commit()
 
@@ -586,7 +589,7 @@ struct WritingFourSlotsProbe {{
 
         # Add Cambridge 剑16 Test 1 Part 2 + Part 3 -> now assembles cleanly into official band!
         with open_conn(db_path) as conn:
-            for part, band in ((2, 6.5), (3, 7.5)):
+            for part, band, crits in ((2, 6.5, (7, 7, 6, 6)), (3, 7.5, (8, 8, 7, 7))):
                 conn.execute(
                     """
                     INSERT INTO speaking_sessions (
@@ -594,7 +597,7 @@ struct WritingFourSlotsProbe {{
                         canonical_test_key, canonical_unit_key, attempt_status
                     ) VALUES ('2026-12-10', ?, ?, 'graded', ?, ?, ?, ?, ?, 'cambridge:16:test:1', ?, 'active');
                     """,
-                    (f"剑16 Test 1 Part {part}", f"part{part}", band, band, band, band, band, f"part{part}"),
+                    (f"剑16 Test 1 Part {part}", f"part{part}", band, *crits, f"part{part}"),
                 )
             conn.commit()
 
@@ -1094,7 +1097,7 @@ struct GradedRetakeSafetyProbe {{
             captureFingerprint: spFp, sourceUrl: "https://liuxue.koolearn.com/ielts/speak/answer?id=4179"
         )
         let spOrigId = try db.saveCaptureDraft(.speaking(spOrig))
-        execSQL(dbPath, "UPDATE speaking_sessions SET status='graded', band_overall=6.5, fc_score=6.5, lr_score=6.5, gra_score=6.5, p_score=6.5, review_json='{{\\"verdict\\":\\"keep_sp\\"}}' WHERE id=\\(spOrigId);")
+        execSQL(dbPath, "UPDATE speaking_sessions SET status='graded', band_overall=6.5, fc_score=7, lr_score=7, gra_score=6, p_score=6, review_json='{{\\"verdict\\":\\"keep_sp\\"}}' WHERE id=\\(spOrigId);")
         execSQL(dbPath, "UPDATE speaking_turns SET user_transcript='Original graded transcript', analysis_json='{{\\"summary\\":\\"Q1 graded\\"}}' WHERE session_id=\\(spOrigId);")
 
         // Same-audio revisit on graded `koolearn:speaking:q:4179` must NOT archive or wipe graded turns

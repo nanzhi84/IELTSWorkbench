@@ -137,19 +137,71 @@ extension DatabaseManager {
         return compactRaw
     }
 
-    public func updateWritingReviewJSON(id: Int64, reviewJSON: String) throws {
-        let normalized = try Self.canonicalizeWritingReviewJSON(reviewJSON)
-        try performConditionalWrite(invalidating: .writing) { conn in
-            let didUpdate = try inTransaction(on: conn) { () -> Bool in
-                guard let existing = try conn.queryOne(
-                    "SELECT review_json FROM writing_submissions WHERE id = ? LIMIT 1;", id, map: { $0.str(0) }
-                ) else { throw DatabaseError.invalidData("Writing submission \(id) not found.") }
-                guard existing != normalized else { return false }
-                try conn.exec("UPDATE writing_submissions SET review_json = ? WHERE id = ?;", normalized, id)
-                return true
-            }
-            return ((), didUpdate)
+    public struct WritingReviewScoreUpdate: Equatable, Hashable, Sendable {
+        public var status: WritingStatus?
+        public var trScore: Double?
+        public var ccScore: Double?
+        public var lrScore: Double?
+        public var graScore: Double?
+        public var bandOverall: Double?
+
+        public init(
+            status: WritingStatus? = nil, trScore: Double? = nil, ccScore: Double? = nil,
+            lrScore: Double? = nil, graScore: Double? = nil, bandOverall: Double? = nil
+        ) {
+            self.status = status; self.trScore = trScore; self.ccScore = ccScore
+            self.lrScore = lrScore; self.graScore = graScore; self.bandOverall = bandOverall
         }
+
+        public var hasAnyScore: Bool {
+            trScore != nil || ccScore != nil || lrScore != nil || graScore != nil || bandOverall != nil
+        }
+
+        public var hasAnyField: Bool { status != nil || hasAnyScore }
+    }
+
+    private static func validateCriterionScoreField(_ value: Double?, label: String) throws -> Double? {
+        guard let value else { return nil }
+        do { return try BandCalculator.validateCriterionScore(value) }
+        catch { throw DatabaseError.invalidData("\(label): \(error.localizedDescription)") }
+    }
+
+    private static func validateOverallBandField(_ value: Double?, label: String) throws -> Double? {
+        guard let value else { return nil }
+        guard value.isFinite, (0.0...9.0).contains(value) else {
+            throw DatabaseError.invalidData("\(label) \(value) is out of range 0.0...9.0.")
+        }
+        return value == 0.0 ? 0.0 : value
+    }
+
+    private static func resolveDerivedSubjectiveBand(
+        incomingBand: Double?, incomingCriteria: [Double?],
+        existingBand: Double?, existingCriteria: [Double?]
+    ) throws -> (band: Double?, criteria: [Double?]) {
+        let finalCriteria = zip(incomingCriteria, existingCriteria).map { $0 ?? $1 }
+        let present = finalCriteria.compactMap { $0 }
+        if present.count == 4 {
+            do { return (try BandCalculator.skillBand(scores: present), finalCriteria) }
+            catch { throw DatabaseError.invalidData(error.localizedDescription) }
+        }
+        return (incomingBand ?? existingBand, finalCriteria)
+    }
+
+    private static func validateWritingScoreUpdate(_ update: WritingReviewScoreUpdate) throws -> (
+        status: WritingStatus?, band: Double?, criteria: [Double?], hasAnyScore: Bool
+    ) {
+        let band = try validateOverallBandField(update.bandOverall, label: "Writing band_overall")
+        let criteria = [
+            try validateCriterionScoreField(update.trScore, label: "Writing tr_score"),
+            try validateCriterionScoreField(update.ccScore, label: "Writing cc_score"),
+            try validateCriterionScoreField(update.lrScore, label: "Writing lr_score"),
+            try validateCriterionScoreField(update.graScore, label: "Writing gra_score"),
+        ]
+        return (update.status, band, criteria, update.hasAnyScore)
+    }
+
+    public func updateWritingReviewJSON(id: Int64, reviewJSON: String) throws {
+        try updateWritingReview(id: id, reviewJSON: reviewJSON)
     }
 
     @discardableResult
@@ -160,16 +212,78 @@ extension DatabaseManager {
         strictDrills: Bool = true,
         resetDrillProgress: Bool = false
     ) throws -> ReviewDrillSyncResult? {
-        let normalized = try Self.canonicalizeWritingReviewJSON(reviewJSON)
-        let domains: CacheDomain = drills != nil ? [.writing, .reviewDrills] : .writing
+        try updateWritingReview(
+            id: id, reviewJSON: reviewJSON, drills: drills,
+            strictDrills: strictDrills, resetDrillProgress: resetDrillProgress
+        )
+    }
+
+    @discardableResult
+    public func updateWritingReview(
+        id: Int64,
+        reviewJSON: String? = nil,
+        scores: WritingReviewScoreUpdate? = nil,
+        drills: [ReviewDrillDraft]? = nil,
+        strictDrills: Bool = true,
+        resetDrillProgress: Bool = false
+    ) throws -> ReviewDrillSyncResult? {
+        let normalized = try reviewJSON.map(Self.canonicalizeWritingReviewJSON)
+        let activeScores = (scores?.hasAnyField == true) ? try scores.map(Self.validateWritingScoreUpdate) : nil
+        var domains: CacheDomain = .writing
+        if activeScores != nil { domains.formUnion([.objectiveLogs, .dashboard]) }
+        if drills != nil { domains.insert(.reviewDrills) }
         return try performWriteTx(invalidating: domains) { conn in
             guard let existing = try conn.queryOne(
-                "SELECT review_json FROM writing_submissions WHERE id = ? LIMIT 1;", id, map: { $0.str(0) }
+                """
+                SELECT status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json
+                FROM writing_submissions WHERE id = ? LIMIT 1;
+                """,
+                id,
+                map: { r in (
+                    status: WritingStatus(rawValue: r.str(0)) ?? .submitted,
+                    band: r.optDbl(1),
+                    criteria: [r.optDbl(2), r.optDbl(3), r.optDbl(4), r.optDbl(5)],
+                    reviewJSON: r.str(6)
+                ) }
             ) else {
                 throw DatabaseError.invalidData("Writing submission \(id) not found.")
             }
-            if existing != normalized {
-                try conn.exec("UPDATE writing_submissions SET review_json = ? WHERE id = ?;", normalized, id)
+            let finalStatus: WritingStatus
+            let finalBand: Double?
+            let finalCriteria: [Double?]
+            if let vs = activeScores {
+                if vs.hasAnyScore {
+                    let resolved = try Self.resolveDerivedSubjectiveBand(
+                        incomingBand: vs.band, incomingCriteria: vs.criteria,
+                        existingBand: existing.band, existingCriteria: existing.criteria
+                    )
+                    finalBand = resolved.band
+                    finalCriteria = resolved.criteria
+                } else {
+                    finalBand = existing.band
+                    finalCriteria = existing.criteria
+                }
+                finalStatus = vs.status ?? ((vs.hasAnyScore && finalBand != nil) ? .graded : existing.status)
+            } else {
+                finalStatus = existing.status
+                finalBand = existing.band
+                finalCriteria = existing.criteria
+            }
+            let finalReviewJSON = normalized ?? existing.reviewJSON
+            let rowChanged = finalStatus != existing.status
+                || finalBand != existing.band
+                || finalCriteria != existing.criteria
+                || finalReviewJSON != existing.reviewJSON
+            if rowChanged {
+                try conn.exec(
+                    """
+                    UPDATE writing_submissions
+                    SET status = ?, band_overall = ?, tr_score = ?, cc_score = ?, lr_score = ?, gra_score = ?, review_json = ?
+                    WHERE id = ?;
+                    """,
+                    finalStatus.rawValue, finalBand, finalCriteria[0], finalCriteria[1], finalCriteria[2], finalCriteria[3],
+                    finalReviewJSON, id
+                )
             }
             guard let drills else { return nil }
             return try syncReviewDrillsUnlocked(
@@ -445,12 +559,25 @@ extension DatabaseManager {
     }
 
     private static func validateSpeakingBandScores(_ update: SpeakingSessionReviewUpdate) throws -> [Double?] {
-        try [update.bandOverall, update.fcScore, update.lrScore, update.graScore, update.pScore].map { v -> Double? in
-            guard let v else { return nil }
-            guard v.isFinite, (0.0...9.0).contains(v) else {
-                throw DatabaseError.invalidData("Speaking band score \(v) is out of range 0.0...9.0.")
+        let band = try validateOverallBandField(update.bandOverall, label: "Speaking band_overall")
+        let fc = try validateCriterionScoreField(update.fcScore, label: "Speaking fc_score")
+        let lr = try validateCriterionScoreField(update.lrScore, label: "Speaking lr_score")
+        let gra = try validateCriterionScoreField(update.graScore, label: "Speaking gra_score")
+        let p = try validateCriterionScoreField(update.pScore, label: "Speaking p_score")
+        if let rev = update.reviewPayload {
+            for c in rev.criteria {
+                _ = try validateCriterionScoreField(c.score, label: "Speaking review.criteria[\(c.code)].score")
             }
-            return v
+        }
+        return [band, fc, lr, gra, p]
+    }
+
+    private static func validateSpeakingReviewJSONCriteria(_ reviewJSON: String?) throws {
+        guard let revStr = reviewJSON, !isClearedJSONObject(revStr),
+              let decoded = SpeakingSessionReviewPayload.decode(from: revStr)
+        else { return }
+        for c in decoded.criteria {
+            _ = try validateCriterionScoreField(c.score, label: "Speaking review.criteria[\(c.code)].score")
         }
     }
 
@@ -487,6 +614,8 @@ extension DatabaseManager {
             throw DatabaseError.invalidData("Speaking session \(sessionId) not found.")
         }
         _ = try Self.validateSpeakingBandScores(update)
+        let resolvedReview = try update.resolvedReviewJSON()
+        try Self.validateSpeakingReviewJSONCriteria(resolvedReview)
         let exTurns = bundle.turns
         let turnsById = Dictionary(uniqueKeysWithValues: exTurns.map { ($0.id, $0) })
         let turnsByKey = Self.indexSpeakingTurnsByKey(exTurns)
@@ -538,6 +667,7 @@ extension DatabaseManager {
         strictDrills: Bool = true, resetDrillProgress: Bool = false
     ) throws -> (review: SpeakingReviewUpdateResult, drillSync: ReviewDrillSyncResult?) {
         let resolvedReviewJSON = try update.resolvedReviewJSON()
+        try Self.validateSpeakingReviewJSONCriteria(resolvedReviewJSON)
         let resolvedTurnAnalyses = try update.turns.map { try $0.resolvedAnalysisJSON() }
         let bands = try Self.validateSpeakingBandScores(update)
         let domains: CacheDomain = drills != nil
@@ -572,9 +702,22 @@ extension DatabaseManager {
         let finalTopic = Self.preferNonEmpty(update.topicTitle, fallback: exSess.topicTitle)
         let finalScope = Self.preferNonEmpty(update.partScope, fallback: exSess.partScope)
         let finalDate = Self.preferNonEmpty(update.practicedDate, fallback: exSess.practicedDate)
-        let exBands = [exSess.bandOverall, exSess.fcScore, exSess.lrScore, exSess.graScore, exSess.pScore]
-        let fb = zip(bands, exBands).map { $0 ?? $1 }
-        let finalStatus = update.status ?? ((bands[0] != nil && bands[1...4].contains { $0 != nil }) ? .graded : exSess.status)
+        let hasAnyIncomingScore = bands.contains { $0 != nil }
+        let exCriteria = [exSess.fcScore, exSess.lrScore, exSess.graScore, exSess.pScore]
+        let resolvedBand: Double?
+        let finalCriteria: [Double?]
+        if hasAnyIncomingScore {
+            let resolved = try Self.resolveDerivedSubjectiveBand(
+                incomingBand: bands[0], incomingCriteria: Array(bands[1...4]),
+                existingBand: exSess.bandOverall, existingCriteria: exCriteria
+            )
+            resolvedBand = resolved.band
+            finalCriteria = resolved.criteria
+        } else {
+            resolvedBand = exSess.bandOverall
+            finalCriteria = exCriteria
+        }
+        let finalStatus = update.status ?? ((hasAnyIncomingScore && resolvedBand != nil) ? .graded : exSess.status)
         let finalReviewJSON = resolvedReviewJSON ?? exSess.reviewJSON
 
         let updateSessSQL = """
@@ -584,7 +727,7 @@ extension DatabaseManager {
         """
         try conn.exec(
             updateSessSQL, finalDate, finalTopic, finalScope, finalStatus.rawValue,
-            fb[0], fb[1], fb[2], fb[3], fb[4], finalReviewJSON, sessionId
+            resolvedBand, finalCriteria[0], finalCriteria[1], finalCriteria[2], finalCriteria[3], finalReviewJSON, sessionId
         )
 
         let turnsById = Dictionary(uniqueKeysWithValues: exTurns.map { ($0.id, $0) })

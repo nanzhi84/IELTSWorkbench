@@ -74,8 +74,8 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         review_payload = json.dumps({"schema_version": 1, "overall_verdict": "Strong cohesion."})
         with open_conn(db_path) as conn:
             conn.execute(
-                """UPDATE writing_submissions SET status = 'graded', band_overall = 7.0, tr_score = 7.0,
-                   cc_score = 7.0, lr_score = 7.0, gra_score = 6.5, review_json = ? WHERE id = ?;""",
+                """UPDATE writing_submissions SET status = 'graded', tr_score = 7,
+                   cc_score = 7, lr_score = 7, gra_score = 7, review_json = ? WHERE id = ?;""",
                 (review_payload, sub_id),
             )
             conn.commit()

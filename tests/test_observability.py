@@ -1654,7 +1654,7 @@ struct V91UIMetaProbe {{
                         status, band_overall, tr_score, cc_score, lr_score, gra_score
                     ) VALUES (
                         '2026-12-10', 'task2', 'C18 T4 W2', 'Should public transport be subsidized?', ?, 20, 1800,
-                        'graded', 6.5, 6.5, 6.5, 6.0, 6.5
+                        'graded', 6.5, 7, 7, 6, 6
                     );
                     """,
                     (essay,),
@@ -1724,15 +1724,15 @@ struct V91UIMetaProbe {{
             ["speaking-review-update", "--db", str(db_path), "--id", str(sid), "--strict"],
             db_path=db_path,
             payload={
-                "status": "graded", "band_overall": 6.5, "fc_score": 6.5, "lr_score": 6.0, "gra_score": 6.5, "p_score": 6.5,
+                "status": "graded", "fc_score": 7, "lr_score": 6, "gra_score": 7, "p_score": 6,
                 "review": {
                     "schema_version": 1,
                     "executive_diagnosis": "流利度良好，需修正中式搭配。",
                     "criteria": [
-                        {"code": "FC", "score": 6.5, "summary": "流畅度稳定", "code_tokens": ["steady pace"]},
-                        {"code": "LR", "score": 6.0, "summary": "搭配略平", "code_tokens": ["very like -> keen on"]},
-                        {"code": "GRA", "score": 6.5, "summary": "语法基本准确", "code_tokens": ["simple clause"]},
-                        {"code": "P", "score": 6.5, "summary": "重音清晰", "code_tokens": ["clear stress"]},
+                        {"code": "FC", "score": 7, "summary": "流畅度稳定", "code_tokens": ["steady pace"]},
+                        {"code": "LR", "score": 6, "summary": "搭配略平", "code_tokens": ["very like -> keen on"]},
+                        {"code": "GRA", "score": 7, "summary": "语法基本准确", "code_tokens": ["simple clause"]},
+                        {"code": "P", "score": 6, "summary": "重音清晰", "code_tokens": ["clear stress"]},
                     ],
                     "next_rules": [{"title": "替换中式表达", "detail": "用 keen on 替代 very like。"}],
                 },
@@ -1777,7 +1777,7 @@ struct V91UIMetaProbe {{
         s_obj = json.loads(raw_speaking)
         assert raw_speaking == json.dumps(s_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         assert all("code_tokens" not in c for c in s_obj["criteria"])
-        assert [c["score"] for c in s_obj["criteria"]] == [6.5, 6.0, 6.5, 6.5]
+        assert [c["score"] for c in s_obj["criteria"]] == [7, 6, 7, 6]
 
 
 class TestStage2ComprehensiveObservability:

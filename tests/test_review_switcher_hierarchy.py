@@ -105,11 +105,10 @@ def _insert_speaking_session(
     cur = conn.execute(
         """
         INSERT INTO speaking_sessions (
-            practiced_date, topic_title, part_scope, status,
-            band_overall, fc_score, lr_score, gra_score, p_score
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            practiced_date, topic_title, part_scope, status, band_overall
+        ) VALUES (?, ?, ?, ?, ?);
         """,
-        (practiced_date, topic_title, part_scope, status, band, band, band, band, band),
+        (practiced_date, topic_title, part_scope, status, band),
     )
     assert cur.lastrowid is not None
     return int(cur.lastrowid)

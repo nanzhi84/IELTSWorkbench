@@ -440,10 +440,10 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
     speaking_review_json = json.dumps({
         "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
         "criteria": [
-            {"code": "FC", "score": 6.5, "summary": "Steady flow with minor hesitation."},
-            {"code": "LR", "score": 6.5, "summary": "Effective everyday topic vocabulary."},
-            {"code": "GRA", "score": 6.0, "summary": "Mostly accurate simple and compound structures."},
-            {"code": "P", "score": 6.5, "summary": "Generally clear stress and rhythm."},
+            {"code": "FC", "score": 7, "summary": "Steady flow with minor hesitation."},
+            {"code": "LR", "score": 7, "summary": "Effective everyday topic vocabulary."},
+            {"code": "GRA", "score": 6, "summary": "Mostly accurate simple and compound structures."},
+            {"code": "P", "score": 6, "summary": "Generally clear stress and rhythm."},
         ],
         "next_rules": [{"title": "Upgrade collocations", "detail": "Use consolidated academic phrases in Part 3."}],
     }, ensure_ascii=False)
@@ -475,25 +475,25 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool =
 
         w_sub_sql = (
             "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, "
-            "status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json, capture_fingerprint) "
+            "status, tr_score, cc_score, lr_score, gra_score, review_json, capture_fingerprint) "
             "VALUES (?, ?, ?, 'Summarize the information by selecting and reporting the main features.', ?, ?, 1200, "
-            "'graded', ?, 6.0, 6.5, 6.0, 6.0, ?, ?);"
+            "'graded', 6, 7, 6, 6, ?, ?);"
         )
         for idx in range(1, 10 * scale + 1):
             book, test_no, task_num = 15 + (idx % 5), ((idx - 1) % 4) + 1, 1 if idx % 2 == 1 else 2
             canon_name = f"剑{book} Test {test_no} Task {task_num}"
             test_name = canon_name if idx % 3 != 0 else f"剑{book} C{book}-T{test_no}-T{task_num}"
-            band, fp = 6.0 + (idx % 3) * 0.5, f"bench-writing-{idx}"
-            conn.execute(w_sub_sql, (_date(idx), f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), band, writing_review_json, fp))
+            fp = f"bench-writing-{idx}"
+            conn.execute(w_sub_sql, (_date(idx), f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), writing_review_json, fp))
 
         turn_rows: list[tuple[Any, ...]] = []
         s_sess_sql = (
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json) "
-            "VALUES (?, ?, 'graded', ?, ?, ?, 6.0, 6.5, ?);"
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, status, fc_score, lr_score, gra_score, p_score, review_json) "
+            "VALUES (?, ?, 'graded', ?, ?, 6, 6, ?);"
         )
         for idx in range(1, 10 * scale + 1):
-            band, topic = 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
-            sess_id = int(conn.execute(s_sess_sql, (_date(idx), topic, band, band, band, speaking_review_json)).lastrowid)
+            crit, topic = 6 + (idx % 3), f"话题演练 #{idx} / Technology & Work"
+            sess_id = int(conn.execute(s_sess_sql, (_date(idx), topic, crit, crit, speaking_review_json)).lastrowid)
             turn_rows.extend(
                 (
                     sess_id, part, f"Part {part} prompt for session {idx}",

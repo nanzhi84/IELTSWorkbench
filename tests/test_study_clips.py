@@ -1249,7 +1249,7 @@ class TestDashboardFourSkillDiagnostics:
 
         w_crit = diag["writing_criteria"]
         assert w_crit["graded_count"] == 2
-        for k, v in (("tr", 5.5), ("cc", 6.5), ("lr", 6.5), ("gra", 5.5)):
+        for k, v in (("tr", 5.5), ("cc", 6.5), ("lr", 7.0), ("gra", 6.0)):
             assert w_crit[k] == pytest.approx(v, abs=1e-4)
 
         w_tasks = {t["task_type"]: t for t in diag["writing_tasks"]}
@@ -1261,7 +1261,7 @@ class TestDashboardFourSkillDiagnostics:
 
         s_crit = diag["speaking_criteria"]
         assert s_crit["session_count"] == 6
-        for k, v in (("fc", 6.0), ("lr", 5.5), ("gra", 5.5), ("p", 6.0)):
+        for k, v in (("fc", 7.0), ("lr", 6.0), ("gra", 6.0), ("p", 7.0)):
             assert s_crit[k] == pytest.approx(v, abs=1e-4)
 
         recent_s = diag["recent_speaking"]
@@ -1362,9 +1362,9 @@ class TestDashboardFourSkillDiagnostics:
                                 )
                     else:
                         conn.execute(
-                            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
-                            "fc_score, lr_score, gra_score, p_score) VALUES (?, ?, 'full', 'graded', ?, ?, ?, ?, ?);",
-                            (dt, name, band, band, band, band, band),
+                            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
+                            "VALUES (?, ?, 'full', 'graded', ?);",
+                            (dt, name, band),
                         )
                 conn.commit()
             assert _cmd("dashboard-diagnostics", {}, db)["weakest_skill"] == expected

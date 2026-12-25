@@ -87,6 +87,34 @@ class TestOverallBandRounding:
         assert run_cli_raw("overall", payload={"scores": bad_scores}, timeout=10.0).returncode != 0
 
 
+class TestSkillBandTruncation:
+    @pytest.mark.parametrize(
+        ("scores", "expected"),
+        [
+            # Integer 4-criterion averages truncate down to 0.5 steps: .0 -> .0, .25 -> .0, .5 -> .5, .75 -> .5
+            ([6, 6, 6, 6], 6.0),
+            ([6, 6, 6, 7], 6.0),  # 6.25 -> 6.0 (overall would round up to 6.5)
+            ([6, 6, 7, 7], 6.5),  # 6.50 -> 6.5
+            ([6, 7, 7, 7], 6.5),  # 6.75 -> 6.5 (overall would round up to 7.0)
+            ([7, 7, 7, 7], 7.0),
+            ([8, 9, 9, 9], 8.5),  # 8.75 -> 8.5
+            ([0, 0, 0, 1], 0.0),  # 0.25 -> 0.0
+            ([9, 9, 9, 9], 9.0),
+            ([5, 5, 5, 4], 4.5),  # 4.75 -> 4.5
+            ([5, 5, 5, 6], 5.0),  # 5.25 -> 5.0
+        ],
+    )
+    def test_skill_band_truncates_down_to_half_band(self, scores: list[int], expected: float) -> None:
+        assert run_cli_json("skill-band", payload={"scores": scores}, timeout=10.0)["band_score"] == expected
+
+    @pytest.mark.parametrize(
+        "bad_scores",
+        [[], [-1, 6, 6, 6], [10, 7, 7, 7], [6.5, 6, 6, 6], [5, 5, 5, 4.5], [5.1, 6, 6, 6]],
+    )
+    def test_skill_band_rejects_empty_non_integer_or_out_of_range_scores(self, bad_scores: list[float]) -> None:
+        assert run_cli_raw("skill-band", payload={"scores": bad_scores}, timeout=10.0).returncode != 0
+
+
 def _rec(
     skill: str,
     band: float,

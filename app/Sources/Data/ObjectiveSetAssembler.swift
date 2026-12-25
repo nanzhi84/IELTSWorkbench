@@ -119,6 +119,7 @@ internal struct WritingOfficialInput: Sendable {
     let testName: String
     let taskType: WritingTaskType
     let bandOverall: Double
+    var criteriaSum: Double? = nil
     var canonicalTestKey: String = ""
     var canonicalUnitKey: String = ""
     var sourceUrl: String = ""
@@ -142,7 +143,10 @@ public enum ObjectiveSetAssembler {
     private struct GroupKey: Hashable { let skill: Skill; let parentKey: String }
     private struct ParseCacheKey: Hashable, Sendable { let raw: String; let skill: Skill }
     private struct PartCandidate { let performance: PartPerformance; let log: PracticeLog; let displayParent: String }
-    private struct SubjectiveCandidate { let id: Int64; let practicedDate: String; let band: Double; let displayTitle: String }
+    private struct SubjectiveCandidate {
+        let id: Int64; let practicedDate: String; let band: Double; let displayTitle: String
+        var criteriaSum: Double? = nil
+    }
 
     @inline(__always)
     private static func isLaterSubjective(_ lhs: SubjectiveCandidate, than rhs: SubjectiveCandidate) -> Bool {
@@ -168,7 +172,13 @@ public enum ObjectiveSetAssembler {
         @inline(__always) func complete() -> (band: Double, latest: SubjectiveCandidate)? {
             guard let t1 = task1, let t2 = task2 else { return nil }
             let latest = ObjectiveSetAssembler.isLaterSubjective(t2, than: t1) ? t2 : t1
-            return (BandCalculator.roundToHalfBand((t1.band + 2.0 * t2.band) / 3.0), latest)
+            let combined: Double
+            if let s1 = t1.criteriaSum, let s2 = t2.criteriaSum {
+                combined = BandCalculator.writingCombinedBand(task1CriteriaSum: s1, task2CriteriaSum: s2)
+            } else {
+                combined = BandCalculator.floorToHalfBand((t1.band + 2.0 * t2.band) / 3.0)
+            }
+            return (combined, latest)
         }
     }
 
@@ -185,7 +195,7 @@ public enum ObjectiveSetAssembler {
             if ObjectiveSetAssembler.isLaterSubjective(s2, than: latest) { latest = s2 }
             if ObjectiveSetAssembler.isLaterSubjective(s3, than: latest) { latest = s3 }
             let earliestDate = min(s1.practicedDate, min(s2.practicedDate, s3.practicedDate))
-            return (BandCalculator.roundToHalfBand((s1.band + s2.band + s3.band) / 3.0), latest, earliestDate)
+            return (BandCalculator.floorToHalfBand((s1.band + s2.band + s3.band) / 3.0), latest, earliestDate)
         }
     }
 
@@ -376,7 +386,10 @@ public enum ObjectiveSetAssembler {
             )
             let canonTestKey = !sub.canonicalTestKey.isEmpty ? sub.canonicalTestKey : resolved.canonicalTestKey
             if let canonicalTitle = resolved.canonicalTestTitle, !canonTestKey.isEmpty {
-                let candidate = SubjectiveCandidate(id: sub.id, practicedDate: sub.practicedDate, band: band, displayTitle: canonicalTitle)
+                let candidate = SubjectiveCandidate(
+                    id: sub.id, practicedDate: sub.practicedDate, band: band,
+                    displayTitle: canonicalTitle, criteriaSum: sub.criteriaSum
+                )
                 let effectiveTask = resolved.inlineTaskType ?? sub.taskType
                 if resolved.isMock {
                     mockWritingGroups[canonTestKey, default: WritingTaskSlotGroup()].update(taskType: effectiveTask, with: candidate)

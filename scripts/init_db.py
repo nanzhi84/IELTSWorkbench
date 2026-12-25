@@ -402,6 +402,53 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_review_drills_counts_cover", "review_drills(skill, log_id, writing_submission_id, speaking_session_id, review_status)", False),
 )
 
+def _build_subjective_score_triggers() -> tuple[tuple[str, str], ...]:
+    specs = (
+        ("writing_submissions", "writing", ("tr_score", "cc_score", "lr_score", "gra_score")),
+        ("speaking_sessions", "speaking", ("fc_score", "lr_score", "gra_score", "p_score")),
+    )
+    out: list[tuple[str, str]] = []
+    for table, prefix, cols in specs:
+        invalid = " OR ".join(
+            f"(NEW.{c} IS NOT NULL AND (typeof(NEW.{c}) NOT IN ('integer','real') "
+            f"OR NEW.{c} < 0 OR NEW.{c} > 9 OR NEW.{c} != CAST(NEW.{c} AS INTEGER)))"
+            for c in cols
+        )
+        all_present = " AND ".join(f"NEW.{c} IS NOT NULL" for c in cols)
+        col_list = ", ".join(cols)
+        derived = f"((({' + '.join(f'CAST(NEW.{c} AS INTEGER)' for c in cols)}) / 2) * 0.5)"
+        out.extend([
+            (
+                f"trg_{prefix}_criteria_int_ins",
+                f"CREATE TRIGGER IF NOT EXISTS trg_{prefix}_criteria_int_ins "
+                f"BEFORE INSERT ON {table} WHEN {invalid} "
+                f"BEGIN SELECT RAISE(ABORT, '{prefix} criterion scores must be integers in 0..9'); END;",
+            ),
+            (
+                f"trg_{prefix}_criteria_int_upd",
+                f"CREATE TRIGGER IF NOT EXISTS trg_{prefix}_criteria_int_upd "
+                f"BEFORE UPDATE OF {col_list} ON {table} WHEN {invalid} "
+                f"BEGIN SELECT RAISE(ABORT, '{prefix} criterion scores must be integers in 0..9'); END;",
+            ),
+            (
+                f"trg_{prefix}_derive_band_ins",
+                f"CREATE TRIGGER IF NOT EXISTS trg_{prefix}_derive_band_ins "
+                f"AFTER INSERT ON {table} WHEN {all_present} AND NEW.band_overall IS NOT {derived} "
+                f"BEGIN UPDATE {table} SET band_overall = {derived} WHERE id = NEW.id; END;",
+            ),
+            (
+                f"trg_{prefix}_derive_band_upd",
+                f"CREATE TRIGGER IF NOT EXISTS trg_{prefix}_derive_band_upd "
+                f"AFTER UPDATE OF band_overall, {col_list} ON {table} "
+                f"WHEN {all_present} AND NEW.band_overall IS NOT {derived} "
+                f"BEGIN UPDATE {table} SET band_overall = {derived} WHERE id = NEW.id; END;",
+            ),
+        ])
+    return tuple(out)
+
+
+TRIGGER_DEFINITIONS: tuple[tuple[str, str], ...] = _build_subjective_score_triggers()
+
 DEFAULT_SETTINGS: tuple[tuple[str, str], ...] = (
     ("schema_version", SCHEMA_VERSION),
     ("return_date", "2027-03-01"),
@@ -724,6 +771,8 @@ def init_db(db_path: Path | None = None) -> Path:
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")
+            for _, trigger_sql in TRIGGER_DEFINITIONS:
+                conn.execute(trigger_sql)
             conn.executemany("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);", DEFAULT_SETTINGS)
             conn.execute(
                 """

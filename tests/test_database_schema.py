@@ -254,12 +254,16 @@ class TestDatabaseInitialization:
         res = run_cli_raw("obs-prune", raw_input="", db_path=fresh_sw)
         assert res.returncode == 0, f"Swift fresh v13 init failed: {res.stdout}\n{res.stderr}"
 
-        def schema_snapshot(path: Path) -> tuple[dict[str, set[str]], set[str], int, str]:
+        def schema_snapshot(path: Path) -> tuple[dict[str, set[str]], set[str], set[str], int, str]:
             with _open(path) as conn:
                 tables = sorted(db_tables(conn))
+                triggers = {
+                    r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger';").fetchall()
+                }
                 return (
                     {t: table_columns(conn, t) for t in tables},
                     db_indexes(conn),
+                    triggers,
                     int(conn.execute("PRAGMA user_version;").fetchone()[0]),
                     str(conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone()[0]),
                 )
@@ -267,7 +271,8 @@ class TestDatabaseInitialization:
         snap_py = schema_snapshot(fresh_py)
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
-        assert snap_py[2] == 1400 and snap_py[3] == "14.0"
+        assert len(snap_py[2]) == 8
+        assert snap_py[3] == 1400 and snap_py[4] == "14.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -400,6 +405,62 @@ class TestDatabaseIntegrityConstraints:
         with _open(db_path) as conn:
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(sql)
+
+    def test_subjective_criteria_triggers_enforce_integers_and_auto_derive_band_overall(self, tmp_path: Path) -> None:
+        py_db = tmp_path / "triggers_py.db"
+        sw_db = tmp_path / "triggers_sw.db"
+        init_db(py_db)
+        assert run_cli_raw("obs-prune", raw_input="", db_path=sw_db, timeout=15.0).returncode == 0
+
+        for db_path in (py_db, sw_db):
+            with _open(db_path) as conn:
+                # Reject non-integer, out-of-range, and non-numeric criteria on INSERT
+                for bad in (6.5, 4.5, 5.1, -1, 10, "abc"):
+                    with pytest.raises(sqlite3.IntegrityError):
+                        conn.execute(
+                            "INSERT INTO writing_submissions (practiced_date, task_type, prompt_text, essay_text, word_count, tr_score) "
+                            "VALUES ('2026-12-10', 'task2', 'P', 'E', 100, ?);",
+                            (bad,),
+                        )
+                    with pytest.raises(sqlite3.IntegrityError):
+                        conn.execute(
+                            "INSERT INTO speaking_sessions (practiced_date, topic_title, p_score) "
+                            "VALUES ('2026-12-10', 'Work', ?);",
+                            (bad,),
+                        )
+
+                # Auto-derive band_overall when all 4 integer criteria are inserted (NULL or conflicting manual value)
+                w1 = conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, prompt_text, essay_text, word_count, status, tr_score, cc_score, lr_score, gra_score) "
+                    "VALUES ('2026-12-10', 'task2', 'P', 'E', 100, 'graded', 6, 6, 6, 7);"
+                ).lastrowid
+                assert conn.execute("SELECT band_overall FROM writing_submissions WHERE id = ?;", (w1,)).fetchone() == (6.0,)
+
+                w2 = conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, prompt_text, essay_text, word_count, status, band_overall, tr_score, cc_score, lr_score, gra_score) "
+                    "VALUES ('2026-12-10', 'task2', 'P', 'E', 100, 'graded', 7.0, 6, 7, 7, 7);"
+                ).lastrowid
+                assert conn.execute("SELECT band_overall FROM writing_submissions WHERE id = ?;", (w2,)).fetchone() == (6.5,)
+
+                # Updating a criterion recomputes band_overall; rejecting .5 on UPDATE; tampering band_overall is overwritten
+                conn.execute("UPDATE writing_submissions SET tr_score = 7 WHERE id = ?;", (w1,))
+                assert conn.execute("SELECT band_overall FROM writing_submissions WHERE id = ?;", (w1,)).fetchone() == (6.5,)
+                with pytest.raises(sqlite3.IntegrityError):
+                    conn.execute("UPDATE writing_submissions SET cc_score = 6.5 WHERE id = ?;", (w1,))
+                conn.execute("UPDATE writing_submissions SET band_overall = 9.0 WHERE id = ?;", (w1,))
+                assert conn.execute("SELECT band_overall FROM writing_submissions WHERE id = ?;", (w1,)).fetchone() == (6.5,)
+
+                # Speaking triggers mirror writing triggers; NULL criteria keep manual band_overall
+                s1 = conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score) "
+                    "VALUES ('2026-12-10', 'Work', 'graded', 6.5, 6, 6, 6, 7);"
+                ).lastrowid
+                assert conn.execute("SELECT band_overall FROM speaking_sessions WHERE id = ?;", (s1,)).fetchone() == (6.0,)
+                s_manual = conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall) "
+                    "VALUES ('2026-12-10', 'Legacy', 'graded', 6.5);"
+                ).lastrowid
+                assert conn.execute("SELECT band_overall FROM speaking_sessions WHERE id = ?;", (s_manual,)).fetchone() == (6.5,)
 
     def test_speaking_turn_rejects_part_outside_one_to_three(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"

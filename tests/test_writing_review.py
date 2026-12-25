@@ -251,6 +251,54 @@ class TestWritingReviewRoundTrip:
         ).returncode != 0
         assert run_cli_raw(["writing-review-update", "--db", str(db_path), "--id", "9999"], raw_input="{}", db_path=db_path).returncode != 0
 
+    def test_writing_review_update_derives_band_overall_and_rejects_non_integer_criteria(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "writing_scores.db"
+        init_db(db_path)
+        sub_id = _seed_graded_essay(db_path, status="submitted")
+
+        # Non-integer, out-of-range, and boolean criteria are strictly rejected without modifying row
+        for bad in (
+            {"tr_score": 6.5, "cc_score": 6, "lr_score": 6, "gra_score": 6},
+            {"tr_score": -1, "cc_score": 6, "lr_score": 6, "gra_score": 6},
+            {"tr_score": 10, "cc_score": 6, "lr_score": 6, "gra_score": 6},
+            {"tr_score": True, "cc_score": 6, "lr_score": 6, "gra_score": 6},
+        ):
+            res_bad = run_cli_raw(
+                ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+                payload=bad, db_path=db_path, timeout=10.0,
+            )
+            assert res_bad.returncode != 0
+
+        # Wrapped review + 4 integer criteria (omitting band_overall & status) auto-derives 6.0 (6.25 -> 6.0) and sets graded
+        payload = {
+            "tr_score": 6, "cc_score": 6, "lr_score": 6, "gra_score": 7,
+            "review": _build_valid_review_payload(),
+        }
+        res = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            payload=payload, db_path=db_path, timeout=10.0,
+        )
+        assert res["status"] == "graded"
+        assert res["band_overall"] == 6.0
+        assert (res["tr_score"], res["cc_score"], res["lr_score"], res["gra_score"]) == (6, 6, 6, 7)
+        assert res["has_review_json"] is True and res["alignment_errors"] == []
+
+        # Score-only update overrides conflicting band_overall and preserves existing review_json
+        res2 = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            payload={"tr_score": 7, "band_overall": 9.0}, db_path=db_path, timeout=10.0,
+        )
+        assert res2["band_overall"] == 6.5
+        assert res2["has_review_json"] is True and res2["alignment_errors"] == []
+
+        # Manual band_overall is accepted when criteria are absent
+        manual_id = _seed_graded_essay(db_path, test_name="Manual Essay", status="submitted")
+        res_m = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(manual_id)],
+            payload={"band_overall": 6.5}, db_path=db_path, timeout=10.0,
+        )
+        assert res_m["status"] == "graded" and res_m["band_overall"] == 6.5
+
 
 class TestWritingReviewVerbatimAlignment:
     def test_validate_alignment_detects_sentence_inline_clip_and_highlight_mismatches(

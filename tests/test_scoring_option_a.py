@@ -454,10 +454,10 @@ def _insert_speaking(
     practiced_date: str,
     topic_title: str,
     part_scope: str,
-    band: float,
-    criteria: tuple[float, float, float, float] = (5.0, 5.0, 5.0, 5.0),
+    band: float | None = None,
+    criteria: tuple[int, int, int, int] | None = None,
 ) -> int:
-    fc, lr, gra, p = criteria
+    fc, lr, gra, p = criteria if criteria is not None else (None, None, None, None)
     return int(conn.execute(
         "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
         "fc_score, lr_score, gra_score, p_score) VALUES (?, ?, ?, 'graded', ?, ?, ?, ?, ?);",
@@ -471,13 +471,15 @@ def _insert_writing(
     practiced_date: str,
     task_type: str,
     test_name: str,
-    band: float,
+    band: float | None = None,
+    criteria: tuple[int, int, int, int] | None = None,
 ) -> int:
+    tr, cc, lr, gra = criteria if criteria is not None else (None, None, None, None)
     return int(conn.execute(
         "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, "
         "status, band_overall, tr_score, cc_score, lr_score, gra_score) "
         "VALUES (?, ?, ?, 'Prompt', 'Essay body.', 200, 'graded', ?, ?, ?, ?, ?);",
-        (practiced_date, task_type, test_name, band, band, band, band, band),
+        (practiced_date, task_type, test_name, band, tr, cc, lr, gra),
     ).lastrowid)
 
 
@@ -494,31 +496,28 @@ class TestSubjectivePerTestUnitAssembly:
                 topic_title="Legacy Voice Mock",
                 part_scope="full",
                 band=7.0,
-                criteria=(7.0, 7.0, 7.0, 7.0),
+                criteria=(7, 7, 7, 7),
             )
             _insert_speaking(
                 conn,
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 1 Part 1 一起工作/学习的人",
                 part_scope="part1",
-                band=5.0,
-                criteria=(5.0, 5.0, 5.0, 5.5),
+                criteria=(5, 5, 5, 6),
             )
             _insert_speaking(
                 conn,
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 1 Part 2",
                 part_scope="part2",
-                band=5.0,
-                criteria=(4.5, 5.0, 4.5, 5.0),
+                criteria=(4, 5, 5, 6),
             )
             p3_sid = _insert_speaking(
                 conn,
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 1 Part 3",
                 part_scope="part3",
-                band=5.0,
-                criteria=(4.5, 5.0, 4.5, 5.0),
+                criteria=(4, 5, 5, 6),
             )
             conn.commit()
 
@@ -535,10 +534,10 @@ class TestSubjectivePerTestUnitAssembly:
         ]
         sc = diag["speaking_criteria"]
         assert sc["session_count"] == 2
-        assert sc["fc"] == pytest.approx(((5.0 + 4.5 + 4.5) / 3.0 + 7.0) / 2.0, abs=1e-6)
+        assert sc["fc"] == pytest.approx(((5.0 + 4.0 + 4.0) / 3.0 + 7.0) / 2.0, abs=1e-6)
         assert sc["lr"] == pytest.approx((5.0 + 7.0) / 2.0, abs=1e-6)
-        assert sc["gra"] == pytest.approx(((5.0 + 4.5 + 4.5) / 3.0 + 7.0) / 2.0, abs=1e-6)
-        assert sc["p"] == pytest.approx(((5.5 + 5.0 + 5.0) / 3.0 + 7.0) / 2.0, abs=1e-6)
+        assert sc["gra"] == pytest.approx((5.0 + 7.0) / 2.0, abs=1e-6)
+        assert sc["p"] == pytest.approx((6.0 + 7.0) / 2.0, abs=1e-6)
 
     def test_speaking_partial_part1_alone_excluded_from_official_and_recent_speaking(
         self, tmp_path: Path
@@ -551,8 +550,7 @@ class TestSubjectivePerTestUnitAssembly:
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 2 Part 1",
                 part_scope="part1",
-                band=6.5,
-                criteria=(6.5, 6.0, 6.5, 6.0),
+                criteria=(7, 6, 7, 6),
             )
             conn.commit()
 
@@ -562,7 +560,7 @@ class TestSubjectivePerTestUnitAssembly:
         assert snap["diagnostics"]["recent_speaking"] == []
         sc = snap["diagnostics"]["speaking_criteria"]
         assert sc["session_count"] == 1
-        assert sc["fc"] == pytest.approx(6.5, abs=1e-6)
+        assert sc["fc"] == pytest.approx(7.0, abs=1e-6)
 
         with _open(db_path) as conn:
             _insert_speaking(
@@ -599,8 +597,7 @@ class TestSubjectivePerTestUnitAssembly:
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 1 Part 2 & 3",
                 part_scope="part2_3",
-                band=6.0,
-                criteria=(6.5, 6.0, 6.0, 6.0),
+                criteria=(7, 6, 6, 5),
             )
             conn.commit()
 
@@ -613,7 +610,7 @@ class TestSubjectivePerTestUnitAssembly:
             (p23_sid, "2026-12-08", 5.5, "剑16 Test 1"),
         ]
         assert snap1["diagnostics"]["speaking_criteria"]["session_count"] == 1
-        assert snap1["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 6.5 + 6.5) / 3.0, abs=1e-6)
+        assert snap1["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 7.0 + 7.0) / 3.0, abs=1e-6)
 
         with _open(db_path) as conn:
             retake_sid = _insert_speaking(
@@ -621,21 +618,21 @@ class TestSubjectivePerTestUnitAssembly:
                 practiced_date="2026-12-09",
                 topic_title="剑16 Test 1 Part 2",
                 part_scope="part2",
-                band=6.5,
-                criteria=(7.0, 6.5, 6.5, 6.5),
+                criteria=(8, 6, 6, 6),
             )
             conn.commit()
 
+        # (5.0 + 6.5 + 6.0) / 3 = 5.8333 -> single-skill speaking assembly truncates down to 5.5 (not 6.0).
         snap2 = _cli("dashboard-snapshot", {}, db_path)
-        assert snap2["skills"]["speaking"] == pytest.approx(6.0, abs=1e-6)
+        assert snap2["skills"]["speaking"] == pytest.approx(5.5, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap2["trend_points"]] == [
-            (retake_sid, "2026-12-09", 6.0, "剑16 Test 1"),
+            (retake_sid, "2026-12-09", 5.5, "剑16 Test 1"),
         ]
         assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in snap2["diagnostics"]["recent_speaking"]] == [
-            (retake_sid, "2026-12-09", 6.0, "剑16 Test 1"),
+            (retake_sid, "2026-12-09", 5.5, "剑16 Test 1"),
         ]
         assert snap2["diagnostics"]["speaking_criteria"]["session_count"] == 1
-        assert snap2["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 7.0 + 6.5) / 3.0, abs=1e-6)
+        assert snap2["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 8.0 + 7.0) / 3.0, abs=1e-6)
 
     def test_speaking_full_session_precedence_and_chronological_coexistence(
         self, tmp_path: Path
@@ -659,11 +656,11 @@ class TestSubjectivePerTestUnitAssembly:
             for part in ("part1", "part2"):
                 _insert_speaking(
                     conn, practiced_date="2026-12-09", topic_title=f"剑16 Test 2 Part {part[-1]}",
-                    part_scope=part, band=7.5, criteria=(7.5, 7.5, 7.5, 7.5),
+                    part_scope=part, criteria=(8, 8, 7, 7),
                 )
             t2_p3_sid = _insert_speaking(
                 conn, practiced_date="2026-12-09", topic_title="剑16 Test 2 Part 3",
-                part_scope="part3", band=7.5, criteria=(7.5, 7.5, 7.5, 7.5),
+                part_scope="part3", criteria=(8, 8, 7, 7),
             )
             conn.commit()
 
@@ -678,7 +675,7 @@ class TestSubjectivePerTestUnitAssembly:
             (t2_p3_sid, "2026-12-09", 7.5),
         ]
         assert snap["diagnostics"]["speaking_criteria"]["session_count"] == 2
-        assert snap["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((7.0 + 7.5) / 2.0, abs=1e-6)
+        assert snap["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((7.0 + 8.0) / 2.0, abs=1e-6)
 
     def test_writing_task1_and_task2_assemble_with_official_weighting_and_single_task_excluded(
         self, tmp_path: Path
@@ -714,6 +711,55 @@ class TestSubjectivePerTestUnitAssembly:
             (retake_t1_id, "2026-12-08", 6.5, "剑16 Test 1"),
         ]
 
+    def test_subjective_single_skill_assembly_truncates_down_while_four_skill_overall_rounds_up(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "subjective_truncate_vs_overall_roundup.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # Writing: T1=6.0, T2=6.5 -> (6.0 + 2*6.5)/3 = 6.3333 -> truncates down to 6.0 (not 6.5)
+            _insert_writing(conn, practiced_date="2026-12-10", task_type="task1", test_name="剑18 Test 1 Task 1", band=6.0)
+            _insert_writing(conn, practiced_date="2026-12-10", task_type="task2", test_name="剑18 Test 1 Task 2", band=6.5)
+            # Speaking: P1=6.0, P2=6.5, P3=6.5 -> 6.3333 -> truncates down to 6.0 (not 6.5)
+            _insert_speaking(conn, practiced_date="2026-12-10", topic_title="剑18 Test 1 Part 1", part_scope="part1", band=6.0)
+            _insert_speaking(conn, practiced_date="2026-12-10", topic_title="剑18 Test 1 Part 2", part_scope="part2", band=6.5)
+            _insert_speaking(conn, practiced_date="2026-12-10", topic_title="剑18 Test 1 Part 3", part_scope="part3", band=6.5)
+            # Listening=6.5, Reading=6.5 -> Overall = (6.5 + 6.5 + 6.0 + 6.0)/4 = 6.25 -> rounds UP to 6.5
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES "
+                "('2026-12-10', 'listening', '剑18 Test 1', 6.5), ('2026-12-10', 'reading', '剑18 Test 1', 6.5);"
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["skills"] == {"listening": 6.5, "reading": 6.5, "writing": 6.0, "speaking": 6.0}
+        assert snap["diagnostics"]["recent_speaking"][-1]["band_overall"] == pytest.approx(6.0, abs=1e-6)
+        assert snap["overall"] == pytest.approx(6.5, abs=1e-6)
+
+    def test_writing_task1_task2_combine_raw_criteria_to_avoid_double_truncation(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "writing_raw_merge.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # T1 = 6/6/6/7 (sum 25, raw 6.25 -> stored band_overall 6.0)
+            # T2 = 6/7/7/7 (sum 27, raw 6.75 -> stored band_overall 6.5)
+            # Raw merge: (25 + 2*27) / 12 = 79/12 = 6.5833 -> 6.5 (double truncation would have given 6.0)
+            _insert_writing(conn, practiced_date="2026-12-10", task_type="task1", test_name="剑18 Test 1 Task 1", criteria=(6, 6, 6, 7))
+            _insert_writing(conn, practiced_date="2026-12-10", task_type="task2", test_name="剑18 Test 1 Task 2", criteria=(6, 7, 7, 7))
+            # T1 = 6/6/6/6 (sum 24, stored 6.0), T2 = 6/7/7/7 (sum 27, stored 6.5) -> (24 + 54)/12 = 6.5
+            _insert_writing(conn, practiced_date="2026-12-11", task_type="task1", test_name="剑18 Test 2 Task 1", criteria=(6, 6, 6, 6))
+            _insert_writing(conn, practiced_date="2026-12-11", task_type="task2", test_name="剑18 Test 2 Task 2", criteria=(6, 7, 7, 7))
+            # When criteria are absent (NULL), fall back to stored band_overall: (6.0 + 2*6.5)/3 = 6.333 -> 6.0
+            _insert_writing(conn, practiced_date="2026-12-12", task_type="task1", test_name="剑18 Test 3 Task 1", band=6.0)
+            _insert_writing(conn, practiced_date="2026-12-12", task_type="task2", test_name="剑18 Test 3 Task 2", band=6.5)
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert [(p["test_name"], p["band_score"]) for p in snap["trend_points"]] == [
+            ("剑18 Test 1", 6.5),
+            ("剑18 Test 2", 6.5),
+            ("剑18 Test 3", 6.0),
+        ]
+
     def test_standalone_unnumbered_writing_and_speaking_count_directly(self, tmp_path: Path) -> None:
         db_path = tmp_path / "subjective_standalone.db"
         init_db(db_path)
@@ -723,7 +769,7 @@ class TestSubjectivePerTestUnitAssembly:
             # Partial seasonal Part 1 speaking is gated out of full official band; only full standalone mock counts directly.
             _insert_speaking(
                 conn, practiced_date="2026-12-07", topic_title="Work and Study",
-                part_scope="part1", band=6.5, criteria=(6.5, 6.5, 6.5, 6.5),
+                part_scope="part1", band=6.5,
             )
             full_s_sid = _insert_speaking(
                 conn, practiced_date="2026-12-08", topic_title="Standalone Full Mock",
@@ -765,7 +811,7 @@ def _seed_canonical_four_skill_test(
     _insert_writing(conn, practiced_date=w_dt, task_type="task2", test_name=f"{test_title} Task 2", band=w_band)
     _insert_speaking(
         conn, practiced_date=s_dt, topic_title=test_title, part_scope="full",
-        band=s_band, criteria=(s_band, s_band, s_band, s_band),
+        band=s_band,
     )
 
 
@@ -785,7 +831,7 @@ class TestDashboardSameTestPairingAndUniformRounding:
             _insert_writing(conn, practiced_date="2026-12-03", task_type="task2", test_name="剑16 Test 3 Task 2", band=6.0)
             _insert_speaking(
                 conn, practiced_date="2026-12-04", topic_title="剑16 Test 4", part_scope="full",
-                band=6.5, criteria=(6.5, 6.5, 6.5, 6.5),
+                band=6.5,
             )
             conn.commit()
 
@@ -918,13 +964,13 @@ class TestDashboardSameTestPairingAndUniformRounding:
             _insert_writing(conn, practiced_date="2026-12-05", task_type="task2", test_name="剑18 Test 1 Task 2", band=7.0)
             conn.execute(
                 "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
-                "fc_score, lr_score, gra_score, p_score, canonical_test_key, canonical_unit_key, attempt_status) "
-                "VALUES ('2026-12-05', '剑18 Test 1', 'full', 'graded', 7.5, 7.5, 7.5, 7.5, 7.5, 'cambridge:18:test:1', 'mock', 'archived');"
+                "canonical_test_key, canonical_unit_key, attempt_status) "
+                "VALUES ('2026-12-05', '剑18 Test 1', 'full', 'graded', 7.5, 'cambridge:18:test:1', 'mock', 'archived');"
             )
             # 3. Partial speaking (Part 1 only) for 剑18 Test 1 must NOT complete Speaking either.
             _insert_speaking(
                 conn, practiced_date="2026-12-06", topic_title="剑18 Test 1 Part 1", part_scope="part1",
-                band=7.5, criteria=(7.5, 7.5, 7.5, 7.5),
+                band=7.5,
             )
             conn.commit()
 
@@ -955,7 +1001,7 @@ class TestDashboardSameTestPairingAndUniformRounding:
             _insert_writing(conn, practiced_date="2026-12-02", task_type="task2", test_name="剑16 Test 1 Task 2", band=8.5)
             _insert_speaking(
                 conn, practiced_date="2026-12-02", topic_title="剑16 Test 1", part_scope="full",
-                band=8.5, criteria=(8.5, 8.5, 8.5, 8.5),
+                band=8.5,
             )
             conn.commit()
 

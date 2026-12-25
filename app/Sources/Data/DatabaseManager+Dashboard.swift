@@ -36,9 +36,19 @@ extension DatabaseManager {
         return table
     }
 
+    @inline(__always)
+    private static func validFourCriteriaSum(_ c1: Double?, _ c2: Double?, _ c3: Double?, _ c4: Double?) -> Double? {
+        guard let c1, let c2, let c3, let c4,
+              BandCalculator.isValidCriterionScore(c1), BandCalculator.isValidCriterionScore(c2),
+              BandCalculator.isValidCriterionScore(c3), BandCalculator.isValidCriterionScore(c4)
+        else { return nil }
+        return c1 + c2 + c3 + c4
+    }
+
     private func fetchGradedWritingOfficialInputsUnlocked(on conn: SQLiteConnection) throws -> [WritingOfficialInput] {
         let sql = """
         SELECT id, practiced_date, test_name, task_type, band_overall,
+               tr_score, cc_score, lr_score, gra_score,
                canonical_test_key, canonical_unit_key, source_url, capture_fingerprint
         FROM writing_submissions
         WHERE attempt_status = 'active' AND status = 'graded' AND band_overall IS NOT NULL
@@ -50,7 +60,8 @@ extension DatabaseManager {
             guard band.isFinite else { return nil }
             return WritingOfficialInput(
                 id: r.i64(0), practicedDate: r.str(1), testName: r.str(2), taskType: taskType, bandOverall: band,
-                canonicalTestKey: r.str(5), canonicalUnitKey: r.str(6), sourceUrl: r.str(7), captureFingerprint: r.str(8)
+                criteriaSum: Self.validFourCriteriaSum(r.optDbl(5), r.optDbl(6), r.optDbl(7), r.optDbl(8)),
+                canonicalTestKey: r.str(9), canonicalUnitKey: r.str(10), sourceUrl: r.str(11), captureFingerprint: r.str(12)
             )
         }
     }
@@ -1181,11 +1192,13 @@ extension DatabaseManager {
                 let isMock = canonUnitKey.hasPrefix("mock:") || CanonicalTestIdentity.isMockWriting(sourceUrl: url, captureFingerprint: fp)
                 if status == .graded {
                     totalGraded += 1
-                    Self.accumulateFourCriteria((r.optDbl(7), r.optDbl(8), r.optDbl(9), r.optDbl(10)), sums: &sums, counts: &counts)
+                    let cVals = (r.optDbl(7), r.optDbl(8), r.optDbl(9), r.optDbl(10))
+                    Self.accumulateFourCriteria(cVals, sums: &sums, counts: &counts)
                     if let band = r.optDbl(6), band.isFinite {
                         bandSums[taskType, default: 0.0] += band; bandCounts[taskType, default: 0] += 1
                         officialInputs.append(WritingOfficialInput(
                             id: id, practicedDate: practicedDate, testName: testName, taskType: taskType, bandOverall: band,
+                            criteriaSum: Self.validFourCriteriaSum(cVals.0, cVals.1, cVals.2, cVals.3),
                             canonicalTestKey: canonTestKey, canonicalUnitKey: canonUnitKey, sourceUrl: url, captureFingerprint: fp
                         ))
                     }
@@ -1197,11 +1210,13 @@ extension DatabaseManager {
                 ))
             } else {
                 totalGraded += 1
-                Self.accumulateFourCriteria((r.optDbl(5), r.optDbl(6), r.optDbl(7), r.optDbl(8)), sums: &sums, counts: &counts)
+                let cVals = (r.optDbl(5), r.optDbl(6), r.optDbl(7), r.optDbl(8))
+                Self.accumulateFourCriteria(cVals, sums: &sums, counts: &counts)
                 if let band = r.optDbl(4), band.isFinite {
                     bandSums[taskType, default: 0.0] += band; bandCounts[taskType, default: 0] += 1
                     officialInputs.append(WritingOfficialInput(
                         id: id, practicedDate: practicedDate, testName: testName, taskType: taskType, bandOverall: band,
+                        criteriaSum: Self.validFourCriteriaSum(cVals.0, cVals.1, cVals.2, cVals.3),
                         canonicalTestKey: r.str(9), canonicalUnitKey: r.str(10), sourceUrl: r.str(11), captureFingerprint: r.str(12)
                     ))
                 }
@@ -1256,7 +1271,7 @@ extension DatabaseManager {
 
         func completedPoint() -> SpeakingScorePoint? {
             guard let s1 = p1, let s2 = p2, let s3 = p3, let latest = latestSlot else { return nil }
-            let band = BandCalculator.roundToHalfBand((s1.bandOverall + s2.bandOverall + s3.bandOverall) / 3.0)
+            let band = BandCalculator.floorToHalfBand((s1.bandOverall + s2.bandOverall + s3.bandOverall) / 3.0)
             return SpeakingScorePoint(id: latest.id, practicedDate: latest.practicedDate, bandOverall: band, topicTitle: displayTitle)
         }
     }

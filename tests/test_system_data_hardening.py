@@ -545,12 +545,12 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
                 (log_id,),
             ).lastrowid)
             w_id = int(conn.execute(
-                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json) "
-                "VALUES ('2026-12-10', 'task2', 'C18 T1 W2', 'Prompt', 'Cities grow fast.', 3, 1800, 'graded', 6.5, 6.5, 6.5, 6.5, 6.5, '{}');"
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, tr_score, cc_score, lr_score, gra_score, review_json) "
+                "VALUES ('2026-12-10', 'task2', 'C18 T1 W2', 'Prompt', 'Cities grow fast.', 3, 1800, 'graded', 7, 7, 6, 6, '{}');"
             ).lastrowid)
             s_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json) "
-                "VALUES ('2026-12-10', 'Work', 'part1', 'graded', 6.5, 6.5, 6.5, 6.5, 6.5, '{}');"
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, fc_score, lr_score, gra_score, p_score, review_json) "
+                "VALUES ('2026-12-10', 'Work', 'part1', 'graded', 7, 7, 6, 6, '{}');"
             ).lastrowid)
             t_id = int(conn.execute(
                 "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question, user_transcript, analysis_json) "
@@ -588,7 +588,11 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
             conn.execute("UPDATE practice_logs SET practiced_date = 'not-a-date', band_score = 11.0 WHERE id = ?;", (log_id,))
             conn.execute("UPDATE question_items SET options_json = '{bad_json', evidence_anchor_json = 'not_json' WHERE id = ?;", (q_id,))
             conn.execute("UPDATE writing_submissions SET review_json = '{broken' WHERE id = ?;", (w_id,))
-            conn.execute("UPDATE speaking_sessions SET band_overall = 9.5 WHERE id = ?;", (s_id,))
+            # Clear criteria so band_overall derivation trigger doesn't overwrite the injected 9.5 lint probe.
+            conn.execute(
+                "UPDATE speaking_sessions SET band_overall = 9.5, fc_score = NULL, lr_score = NULL, gra_score = NULL, p_score = NULL WHERE id = ?;",
+                (s_id,),
+            )
             conn.execute("UPDATE speaking_turns SET analysis_json = '[invalid' WHERE id = ?;", (t_id,))
             conn.execute("UPDATE review_drills SET payload_json = '{bad' WHERE log_id = ?;", (log_id,))
             conn.execute("UPDATE study_clips SET highlight_start = 50, highlight_end = 10;")

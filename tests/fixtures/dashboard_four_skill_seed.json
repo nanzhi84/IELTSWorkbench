@@ -117,10 +117,10 @@
       "word_count": 168,
       "status": "graded",
       "band_overall": 6.5,
-      "tr_score": 6.0,
-      "cc_score": 7.0,
-      "lr_score": 6.5,
-      "gra_score": 6.0,
+      "tr_score": 6,
+      "cc_score": 7,
+      "lr_score": 7,
+      "gra_score": 6,
       "capture_fingerprint": "koolearn:writing:note-1001"
     },
     {
@@ -132,10 +132,10 @@
       "word_count": 268,
       "status": "graded",
       "band_overall": 6.0,
-      "tr_score": 5.0,
-      "cc_score": 6.0,
-      "lr_score": 6.5,
-      "gra_score": 5.0,
+      "tr_score": 5,
+      "cc_score": 6,
+      "lr_score": 7,
+      "gra_score": 6,
       "capture_fingerprint": "koolearn:writing:note-1002"
     },
     {
@@ -175,60 +175,60 @@
       "topic_title": "Hometown & Daily Routine",
       "duration_min": 14,
       "band_overall": 6.0,
-      "fc_score": 5.5,
-      "lr_score": 5.0,
-      "gra_score": 5.0,
-      "p_score": 5.5
+      "fc_score": 6,
+      "lr_score": 6,
+      "gra_score": 6,
+      "p_score": 6
     },
     {
       "practiced_date": "2026-12-02",
       "topic_title": "Urban Green Spaces",
       "duration_min": 15,
       "band_overall": 6.5,
-      "fc_score": 6.0,
-      "lr_score": 5.5,
-      "gra_score": 5.5,
-      "p_score": 6.0
+      "fc_score": 7,
+      "lr_score": 6,
+      "gra_score": 6,
+      "p_score": 7
     },
     {
       "practiced_date": "2026-12-03",
       "topic_title": "Public Transport Habits",
       "duration_min": 16,
       "band_overall": 6.5,
-      "fc_score": 6.0,
-      "lr_score": 5.5,
-      "gra_score": 5.5,
-      "p_score": 6.0
+      "fc_score": 7,
+      "lr_score": 6,
+      "gra_score": 6,
+      "p_score": 7
     },
     {
       "practiced_date": "2026-12-04",
       "topic_title": "Remote Work & Commuting",
       "duration_min": 15,
       "band_overall": 6.5,
-      "fc_score": 6.0,
-      "lr_score": 5.5,
-      "gra_score": 5.5,
-      "p_score": 6.0
+      "fc_score": 7,
+      "lr_score": 6,
+      "gra_score": 6,
+      "p_score": 7
     },
     {
       "practiced_date": "2026-12-05",
       "topic_title": "Digital Privacy in Daily Life",
       "duration_min": 17,
       "band_overall": 6.5,
-      "fc_score": 6.0,
-      "lr_score": 5.5,
-      "gra_score": 5.5,
-      "p_score": 6.0
+      "fc_score": 7,
+      "lr_score": 6,
+      "gra_score": 6,
+      "p_score": 7
     },
     {
       "practiced_date": "2026-12-06",
       "topic_title": "Lifelong Skill Learning",
       "duration_min": 18,
       "band_overall": 7.0,
-      "fc_score": 6.5,
-      "lr_score": 6.0,
-      "gra_score": 6.0,
-      "p_score": 6.5
+      "fc_score": 8,
+      "lr_score": 6,
+      "gra_score": 6,
+      "p_score": 8
     }
   ]
 }

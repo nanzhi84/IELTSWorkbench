@@ -250,7 +250,7 @@ class TestReviewSummarySQLiteParityAndPayloadReduction:
                         7.0 if has_review else None,
                         7.0 if has_review else None,
                         7.0 if has_review else None,
-                        6.5 if has_review else None,
+                        7.0 if has_review else None,
                         7.0 if has_review else None,
                         sp_review,
                         f"koolearn:s:{idx}",

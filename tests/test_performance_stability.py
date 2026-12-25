@@ -147,10 +147,10 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
         speaking_review_json = json.dumps({
             "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
             "criteria": [
-                {"code": "FC", "score": 6.5, "summary": "Fluent delivery."},
-                {"code": "LR", "score": 6.5, "summary": "Appropriate vocabulary."},
-                {"code": "GRA", "score": 6.0, "summary": "Minor tense slips."},
-                {"code": "P", "score": 6.5, "summary": "Clear pronunciation."},
+                {"code": "FC", "score": 7, "summary": "Fluent delivery."},
+                {"code": "LR", "score": 7, "summary": "Appropriate vocabulary."},
+                {"code": "GRA", "score": 6, "summary": "Minor tense slips."},
+                {"code": "P", "score": 6, "summary": "Clear pronunciation."},
             ],
             "next_rules": [{"title": "Collocations", "detail": "Upgrade study phrases."}],
         }, ensure_ascii=False)
@@ -165,26 +165,25 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
         for idx in range(1, 11):
             t_num = 1 if idx % 2 == 1 else 2
             t_name = f"剑16 Test {(idx - 1) % 4 + 1} Task {t_num}"
-            band = 6.0 + (idx % 3) * 0.5
             conn.execute(
                 "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, "
-                "duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, "
+                "duration_sec, status, tr_score, cc_score, lr_score, gra_score, "
                 "review_json, capture_fingerprint) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1200, 'graded', ?, 6.0, 6.5, 6.0, 6.0, ?, ?);",
+                "VALUES (?, ?, ?, ?, ?, ?, 1200, 'graded', 6, 7, 6, 6, ?, ?);",
                 (
                     f"2026-10-{idx:02d}", f"task{t_num}", t_name,
                     "Summarize the information by selecting and reporting the main features.",
-                    writing_essay, 186 + idx, band, writing_review_json, f"stress-writing-{idx}"
+                    writing_essay, 186 + idx, writing_review_json, f"stress-writing-{idx}"
                 ),
             )
 
         for idx in range(1, 11):
-            day, band, title = f"2026-10-{10 + idx:02d}", 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
+            day, crit, title = f"2026-10-{10 + idx:02d}", 6 + (idx % 3), f"话题演练 #{idx} / Technology & Work"
             sess_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, "
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, status, fc_score, "
                 "lr_score, gra_score, p_score, review_json) "
-                "VALUES (?, ?, 'graded', ?, ?, ?, 6.0, 6.5, ?);",
-                (day, title, band, band, band, speaking_review_json),
+                "VALUES (?, ?, 'graded', ?, ?, 6, 6, ?);",
+                (day, title, crit, crit, speaking_review_json),
             ).lastrowid)
             conn.executemany(
                 "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "

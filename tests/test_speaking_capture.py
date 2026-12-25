@@ -996,10 +996,10 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let reviewJSON = {json.dumps(json.dumps({
             "status": "graded",
             "band_overall": 5.0,
-            "fc_score": 5.0,
-            "lr_score": 5.0,
-            "gra_score": 5.0,
-            "p_score": 5.5,
+            "fc_score": 5,
+            "lr_score": 5,
+            "gra_score": 5,
+            "p_score": 6,
             "review": {"schema_version": 1, "executive_diagnosis": "Graded summary"},
             "turns": [
                 {

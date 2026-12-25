@@ -147,7 +147,7 @@ class TestIsolatedVisualDatabase:
                     (session_id,),
                 ).fetchone()
                 assert speaking_row is not None
-                assert speaking_row[:6] == ("graded", 6.5, 6.5, 6.5, 6.0, 6.5)
+                assert speaking_row[:6] == ("graded", 6.5, 7.0, 7.0, 6.0, 6.0)
                 review_obj = json.loads(speaking_row[6])
                 assert review_obj.get("schema_version") == 1 and review_obj.get("executive_diagnosis")
                 turn_rows = conn.execute(

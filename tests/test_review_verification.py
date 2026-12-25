@@ -1472,11 +1472,10 @@ struct AttemptProbe {{
 
         base_update = {
             "status": "graded",
-            "band_overall": 6.5,
-            "fc_score": 6.5,
-            "lr_score": 6.0,
-            "gra_score": 6.5,
-            "p_score": 6.5,
+            "fc_score": 7,
+            "lr_score": 6,
+            "gra_score": 7,
+            "p_score": 6,
             "turns": [{
                 "source_question_key": qkey,
                 "user_transcript": "I very like study alone because I can focus better.",

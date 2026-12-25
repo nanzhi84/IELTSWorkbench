@@ -101,6 +101,46 @@ extension DatabaseManager {
 
     internal static let expectedSchemaIndexNames: [String] = extractIndexNames(from: schemaIndexesSQL)
 
+    internal static let expectedSchemaTriggerNames: [String] = [
+        "trg_writing_criteria_int_ins", "trg_writing_criteria_int_upd",
+        "trg_writing_derive_band_ins", "trg_writing_derive_band_upd",
+        "trg_speaking_criteria_int_ins", "trg_speaking_criteria_int_upd",
+        "trg_speaking_derive_band_ins", "trg_speaking_derive_band_upd",
+    ]
+
+    internal static let schemaTriggersSQL: String = {
+        func build(table: String, prefix: String, cols: [String]) -> String {
+            let invalid = cols.map {
+                "(NEW.\($0) IS NOT NULL AND (typeof(NEW.\($0)) NOT IN ('integer','real') OR NEW.\($0) < 0 OR NEW.\($0) > 9 OR NEW.\($0) != CAST(NEW.\($0) AS INTEGER)))"
+            }.joined(separator: " OR ")
+            let allPresent = cols.map { "NEW.\($0) IS NOT NULL" }.joined(separator: " AND ")
+            let colList = cols.joined(separator: ", ")
+            let derived = "(((\(cols.map { "CAST(NEW.\($0) AS INTEGER)" }.joined(separator: " + "))) / 2) * 0.5)"
+            return """
+            CREATE TRIGGER IF NOT EXISTS trg_\(prefix)_criteria_int_ins
+            BEFORE INSERT ON \(table)
+            WHEN \(invalid)
+            BEGIN SELECT RAISE(ABORT, '\(prefix) criterion scores must be integers in 0..9'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_\(prefix)_criteria_int_upd
+            BEFORE UPDATE OF \(colList) ON \(table)
+            WHEN \(invalid)
+            BEGIN SELECT RAISE(ABORT, '\(prefix) criterion scores must be integers in 0..9'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_\(prefix)_derive_band_ins
+            AFTER INSERT ON \(table)
+            WHEN \(allPresent) AND NEW.band_overall IS NOT \(derived)
+            BEGIN UPDATE \(table) SET band_overall = \(derived) WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS trg_\(prefix)_derive_band_upd
+            AFTER UPDATE OF band_overall, \(colList) ON \(table)
+            WHEN \(allPresent) AND NEW.band_overall IS NOT \(derived)
+            BEGIN UPDATE \(table) SET band_overall = \(derived) WHERE id = NEW.id; END;
+            """
+        }
+        return [
+            build(table: "writing_submissions", prefix: "writing", cols: ["tr_score", "cc_score", "lr_score", "gra_score"]),
+            build(table: "speaking_sessions", prefix: "speaking", cols: ["fc_score", "lr_score", "gra_score", "p_score"]),
+        ].joined(separator: "\n")
+    }()
+
     internal static func sqlQuotedList(_ items: [String]) -> String { items.map { "'\($0)'" }.joined(separator: ", ") }
 
     internal static let fastSchemaReadySQL = """
@@ -113,6 +153,7 @@ extension DatabaseManager {
             'speaking_audio_takes'
         ) THEN 1 ELSE 0 END) = 18
         AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(expectedSchemaIndexNames))) THEN 1 ELSE 0 END) = \(expectedSchemaIndexNames.count)
+        AND SUM(CASE WHEN type = 'trigger' AND name IN (\(sqlQuotedList(expectedSchemaTriggerNames))) THEN 1 ELSE 0 END) = \(expectedSchemaTriggerNames.count)
     THEN 1 ELSE 0 END FROM sqlite_master;
     """
 
@@ -189,6 +230,7 @@ extension DatabaseManager {
             try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
+            try executeRaw(Self.schemaTriggersSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
             try executeRaw("PRAGMA user_version = \(Self.currentUserVersion);", on: conn)
         }

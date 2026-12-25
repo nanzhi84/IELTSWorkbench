@@ -122,6 +122,48 @@ final class DashboardScoringTests: XCTestCase {
         XCTAssertEqual(try BandCalculator.overallBand(scores: [6.5, 7.0, 7.0]), 7.0)
     }
 
+    func testFloorToHalfBandAndSkillBandBoundaryMatrix() throws {
+        let cases: [(Double, Double)] = [
+            (0.0, 0.0), (0.125, 0.0), (0.25, 0.0), (0.375, 0.0), (0.499, 0.0), (0.5, 0.5),
+            (0.625, 0.5), (0.75, 0.5), (0.875, 0.5), (0.999, 0.5), (1.0, 1.0),
+            (5.3333333333, 5.0), (5.8333333333, 5.5),
+            (6.0, 6.0), (6.25, 6.0), (6.3333333333, 6.0), (6.5, 6.5), (6.6666666667, 6.5),
+            (6.75, 6.5), (6.8333333333, 6.5), (7.0, 7.0),
+            (8.75, 8.5), (9.0, 9.0), (-1.0, 0.0), (12.0, 9.0), (.nan, 0.0), (.infinity, 0.0),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(BandCalculator.floorToHalfBand(input), expected, accuracy: 1e-9, "Failed for \(input)")
+        }
+
+        // Integer 4-criterion averages: .25 -> .0 and .75 -> .5 (unlike overallBand which rounds up)
+        XCTAssertEqual(try BandCalculator.skillBand(scores: [6, 6, 6, 6]), 6.0)
+        XCTAssertEqual(try BandCalculator.skillBand(scores: [6, 6, 6, 7]), 6.0)
+        XCTAssertEqual(try BandCalculator.overallBand(scores: [6, 6, 6, 7]), 6.5)
+        XCTAssertEqual(try BandCalculator.skillBand(scores: [6, 6, 7, 7]), 6.5)
+        XCTAssertEqual(try BandCalculator.skillBand(scores: [6, 7, 7, 7]), 6.5)
+        XCTAssertEqual(try BandCalculator.overallBand(scores: [6, 7, 7, 7]), 7.0)
+        XCTAssertEqual(try BandCalculator.skillBand(scores: [7, 7, 7, 7]), 7.0)
+
+        XCTAssertThrowsError(try BandCalculator.skillBand(scores: [])) { error in
+            XCTAssertEqual(error as? BandCalculationError, .emptyScores)
+        }
+        XCTAssertThrowsError(try BandCalculator.skillBand(scores: [6, 6, 6, 10])) { error in
+            XCTAssertEqual(error as? BandCalculationError, .invalidBandScore(10.0))
+        }
+        XCTAssertThrowsError(try BandCalculator.skillBand(scores: [6.5, 6, 6, 6])) { error in
+            XCTAssertEqual(error as? BandCalculationError, .nonIntegerCriterionScore(6.5))
+        }
+
+        // Writing Task 1 + Task 2 combined from raw 4-criterion sums avoids double truncation:
+        // T1=6/6/6/7 (sum 25, raw 6.25, truncated 6.0) + T2=6/7/7/7 (sum 27, raw 6.75, truncated 6.5)
+        // -> (25 + 2*27) / 12 = 79/12 = 6.5833 -> 6.5 (not (6.0 + 13.0)/3 = 6.333 -> 6.0)
+        XCTAssertEqual(BandCalculator.writingCombinedBand(task1CriteriaSum: 25, task2CriteriaSum: 27), 6.5)
+        XCTAssertEqual(BandCalculator.writingCombinedBand(task1CriteriaSum: 24, task2CriteriaSum: 27), 6.5)
+        XCTAssertEqual(BandCalculator.writingCombinedBand(task1CriteriaSum: 24, task2CriteriaSum: 26), 6.0)
+        XCTAssertEqual(BandCalculator.writingCombinedBand(task1CriteriaSum: 20, task2CriteriaSum: 19), 4.5)
+        XCTAssertEqual(BandCalculator.writingCombinedBand(task1CriteriaSum: 36, task2CriteriaSum: 36), 9.0)
+    }
+
     func testSameTestPairingMismatchedIncompleteAndDivergenceCases() throws {
         // 1. Mismatched tests across 4 skills -> overall is nil, all 4 skills populated
         let mismatched = [

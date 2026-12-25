@@ -73,7 +73,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
                 review_json, capture_fingerprint, source_url,
                 canonical_test_key, canonical_unit_key, source_entity_id, attempt_status
             ) VALUES
-            ('2026-12-20', '剑16 Test 1', 'part1_2_3', 'graded', 7.0, 7.0, 7.0, 6.5, 7.0,
+            ('2026-12-20', '剑16 Test 1', 'part1_2_3', 'graded', 7.0, 7, 7, 7, 7,
              '\(richReview)', 'fp:s1', 'https://example.test/s1', 'cambridge:16:test:1', 'part1_2_3', 's1', 'active'),
             ('2026-12-19', 'Hometown & Work', 'part1', 'recorded', NULL, NULL, NULL, NULL, NULL,
              '{}', 'fp:s2', 'https://example.test/s2', '', '', 's2', 'active');
@@ -146,7 +146,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
                 id: 4, practicedDate: "2026-12-12", taskType: .task2, testName: "Task 2",
                 promptText: "   \n  Technology has changed the way people communicate around the world.",
                 essayText: "Essay C", wordCount: 300, durationSec: 2000,
-                status: .graded, bandOverall: 6.5, trScore: 6.5, ccScore: 6.5, lrScore: 6.5, graScore: 6.5,
+                status: .graded, bandOverall: 6.5, trScore: 7, ccScore: 6, lrScore: 7, graScore: 6,
                 reviewJSON: "{\(largeReview)\"done\":true}"
             ),
             WritingSubmission(
@@ -175,7 +175,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
             ),
             SpeakingSession(
                 id: 12, practicedDate: "2026-12-11", topicTitle: "Seasonal Topic", partScope: "part2_3",
-                status: .graded, bandOverall: 7.5, fcScore: 7.5, lrScore: 7.5, graScore: 7.0, pScore: 7.5,
+                status: .graded, bandOverall: 7.5, fcScore: 8, lrScore: 8, graScore: 7, pScore: 7,
                 reviewJSON: "{\(largeReview)\"done\":true}", coveredParts: [2, 3]
             ),
         ]
