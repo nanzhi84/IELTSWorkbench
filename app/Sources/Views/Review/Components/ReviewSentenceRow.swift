@@ -53,7 +53,7 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
                     hasUserScrolled: hasUserScrolled, coordinator: readingFocusCoordinator, content: expansion
                 )
                 .padding(DS.Space.s6)
-                .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface))
+                .background { RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface) }
                 .padding(.top, DS.Space.s2)
                 .padding(.bottom, isLast ? 0 : DS.Space.s3)
             }

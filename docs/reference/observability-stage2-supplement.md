@@ -14,7 +14,7 @@
   - `trace_id`：`tr_<16hex>`（单次用户操作或抓取全链路共享）
   - `span_id`：`sp_<12hex>`（单个阶段唯一标识）
   - `parent_span_id`：父级 Span ID（根 Span 省略）
-- **Span 分类（`ObsSpanKind`）**：`ui_action`、`navigation`、`view_render`、`db_query`、`db_transaction`、`capture_stage`、`media`、`audio`、`drill`、`optimistic_update`、`cache`、`custom`。
+- **Span 分类（`ObsSpanKind`）**：`ui_action`、`navigation`、`view_render`、`db_query`、`capture_stage`、`media`、`audio`、`drill`、`optimistic_update`、`cache`、`custom`。
 - **Span 终态（`ObsSpanStatus`）**：`ok`、`error`、`cancelled`、`rolled_back`、`skipped_duplicate`。
 - **采集与内存环形缓冲（`ObservabilityRecorder`）**：
   - 提供零阻塞 `nonisolated` 接口：`startTrace(...)`、`startSpan(...)`、`recordSpan(...)`、`measureSpan(...)`、`measureAsyncSpan(...)` 与 `ObsActiveSpan.child(...)`。
@@ -27,7 +27,7 @@
 
 ## 2. 新增事件类型与性能指标字典
 
-### 2.1 新增 `ObsUIEventType`（8 项，全量共 38 项）
+### 2.1 新增 `ObsUIEventType`（7 项，全量共 37 项）
 
 | `event_type` | 辅助写入方法 | 核心语义与 `meta_json` |
 |---|---|---|
@@ -36,8 +36,7 @@
 | `optimistic_update` | `recordOptimisticUpdate` | 乐观更新终态（`ObsOptimisticOutcome`：`committed`/`rolled_back`/`superseded`），同步落盘 `optimistic_commit_ms` / `optimistic_rollback_ms` 与 `optimistic_rollback_count` |
 | `edge_state` | `recordEdgeState` | 边缘状态触达（`ObsEdgeStateKind`：`empty_db`、`empty_filter`、`untested_skill`、`zero_pending_review`、`all_goals_met`、`ungraded_waiting`、`offline_or_network`、`auth_required`、`permission_denied`、`media_missing`、`media_fallback`、`capture_partial`、`capture_duplicate`、`recording_too_short`） |
 | `error_recovery` | `recordErrorAndRecovery` | 错误分类（`ObsErrorCategory`）与恢复动作（`ObsRecoveryAction`：`retry`/`dismiss`/`rollback`/`reload_web`/`open_settings`/`reset_filter`/`reauth`/`fallback`/`manual_inspect`） |
-| `capture_dedup` | `recordCaptureDedup` | 抓取幂等去重结果（`ObsDedupOutcome`：`new_record`/`skipped_duplicate`/`upgraded_in_place`/`rejected_lower_quality`/`retake_distinct`） |
-| `span_event` | `recordUIEvent` | 结构化链路里程碑事件 |
+| `capture_dedup` | `recordCaptureDedup` | 抓取幂等去重结果（`ObsDedupOutcome`：`new_record`/`skipped_duplicate`/`upgraded_in_place`/`rejected_lower_quality`） |
 | `settings_change` | `recordUIEvent` | 目标分、考试日期、偏好设置等配置变更 |
 
 ### 2.2 新增 `ObsPerfSampleKind`（4 项，全量共 11 项）与新增 `ObsPerfMetricName`

@@ -231,12 +231,12 @@ struct ClipConsolidationSprintView: View {
         .background(DS.Color.canvas)
         .obsScreen("clips.sprint")
         .obsEntityContext(sprintEntityContext)
-        .background(
+        .background {
             WindowKeyDownMonitor(isActive: isActive) { event in
                 MainActor.assumeIsolated { handleSprintKeyDown(event, WindowKeyDownMonitor.isTextInputFocused(in: event.window)) }
             }
             .frame(width: 0, height: 0)
-        )
+        }
         .task(id: currentPhoneticLookupKey) {
             let term = displayedClip.map { renderCache(for: $0).targetText }
             if let next = await ClipResolvedPhonetic.load(term: term, key: currentPhoneticLookupKey, accent: speechPlayer.accent) {
@@ -517,7 +517,7 @@ struct ClipConsolidationSprintView: View {
             let baseFill: Color = (isAudioPromptHovered || isPressed) ? DS.Color.fillPressed : DS.Color.fillSelected
             Reicon(unavailable ? .volumeSlash : .volumeHigh, color: isPlaying ? DS.Color.accent : DS.Color.ink)
                 .frame(width: 48, height: 48)
-                .background(shape.fill(baseFill).overlay(shape.fill(isPressed ? DS.Color.fillHover : .clear)))
+                .background { shape.fill(baseFill).overlay { shape.fill(isPressed ? DS.Color.fillHover : .clear) } }
                 .contentShape(shape)
                 .dsHoverOpacity(isDisabled: !canSpeak, isHovered: isAudioPromptHovered, reduceMotion: reduceMotion)
         }

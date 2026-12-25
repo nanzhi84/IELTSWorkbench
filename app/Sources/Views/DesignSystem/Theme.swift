@@ -143,7 +143,7 @@ public enum DS {
 public extension View {
     func floatingSurface(cornerRadius: CGFloat = DS.Radius.r12) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return background(shape.fill(DS.Color.canvas).shadow(color: DS.Color.floatingShadow, radius: 12, x: 0, y: 8))
-            .overlay(shape.strokeBorder(DS.Color.floatingHairline, lineWidth: 1))
+        return background { shape.fill(DS.Color.canvas).shadow(color: DS.Color.floatingShadow, radius: 12, x: 0, y: 8) }
+            .overlay { shape.strokeBorder(DS.Color.floatingHairline, lineWidth: 1) }
     }
 }

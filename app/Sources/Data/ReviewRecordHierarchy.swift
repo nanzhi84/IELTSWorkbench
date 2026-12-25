@@ -299,38 +299,19 @@ public enum ReviewRecordHierarchy {
     // MARK: - Writing
 
     public static func buildWritingMenu(submissions: [WritingSubmission], selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let activeSubs = submissions.filter { $0.attemptStatus == .active }
-        let entries: [HierarchyEntry] = activeSubs.map { sub in
-            let resolved = CanonicalTestIdentity.resolveWriting(
-                testName: sub.testName, taskType: sub.taskType, isMockHint: sub.isMock,
-                sourceEntityId: sub.sourceEntityId, sourceUrl: sub.sourceUrl,
-                captureFingerprint: sub.captureFingerprint
-            )
-            let groupKey = makeGroupKey(from: resolved)
-            let canonTestKey = !sub.canonicalTestKey.isEmpty ? sub.canonicalTestKey : resolved.canonicalTestKey
-            let canonUnitKey = !sub.canonicalUnitKey.isEmpty ? sub.canonicalUnitKey : resolved.canonicalUnitKey
-            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
-                ? "writing|\(sub.taskType.rawValue)|\(canonTestKey)|\(canonUnitKey)" : ""
-            let hasReview = sub.reviewJSON.trimmed != "" && sub.reviewJSON.trimmed != "{}"
-            let richnessRank = (sub.status == .graded ? 100_000 : 0) + (hasReview ? 10_000 : 0) + sub.wordCount
-            return HierarchyEntry(
-                recordId: sub.id,
-                groupKey: groupKey,
-                unitLabel: resolved.unitDisplayLabel,
-                unitSortOrder: resolved.unitSortOrder,
-                fallbackTitle: groupKey == nil ? writingDisplayTitle(for: sub) : "",
-                trailingText: (sub.status == .graded ? sub.bandOverall.map(formatBand) : nil) ?? "待批改",
-                primaryDate: sub.practicedDate,
-                monthDay: shortMonthDay(sub.practicedDate),
-                canonicalDedupKey: dedupKey,
-                richnessRank: richnessRank
-            )
+        buildWritingMenu(records: submissions, selectedId: selectedId) { sub in
+            let trimmed = sub.reviewJSON.trimmed; return !trimmed.isEmpty && trimmed != "{}"
         }
-        return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-w-test-", leafIdPrefix: "hier-w-")
     }
 
     public static func buildWritingMenu(summaries: [WritingSubmissionSummary], selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let activeSubs = summaries.filter { $0.attemptStatus == .active }
+        buildWritingMenu(records: summaries, selectedId: selectedId) { sub in sub.hasReview }
+    }
+
+    private static func buildWritingMenu<Record: WritingMenuRecord>(
+        records: [Record], selectedId: Int64?, hasReview: (Record) -> Bool
+    ) -> [ReviewRecordMenuNode] {
+        let activeSubs = records.filter { $0.attemptStatus == .active }
         let entries: [HierarchyEntry] = activeSubs.map { sub in
             let resolved = CanonicalTestIdentity.resolveWriting(
                 testName: sub.testName, taskType: sub.taskType, isMockHint: sub.isMock,
@@ -342,13 +323,14 @@ public enum ReviewRecordHierarchy {
             let canonUnitKey = !sub.canonicalUnitKey.isEmpty ? sub.canonicalUnitKey : resolved.canonicalUnitKey
             let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
                 ? "writing|\(sub.taskType.rawValue)|\(canonTestKey)|\(canonUnitKey)" : ""
-            let richnessRank = (sub.status == .graded ? 100_000 : 0) + (sub.hasReview ? 10_000 : 0) + sub.wordCount
+            let richnessRank = (sub.status == .graded ? 100_000 : 0) + (hasReview(sub) ? 10_000 : 0) + sub.wordCount
             return HierarchyEntry(
                 recordId: sub.id,
                 groupKey: groupKey,
                 unitLabel: resolved.unitDisplayLabel,
                 unitSortOrder: resolved.unitSortOrder,
-                fallbackTitle: groupKey == nil ? writingDisplayTitle(for: sub) : "",
+                fallbackTitle: groupKey == nil
+                    ? writingDisplayTitle(testName: sub.testName, taskType: sub.taskType, promptText: sub.menuPromptText, isMock: sub.isMock) : "",
                 trailingText: (sub.status == .graded ? sub.bandOverall.map(formatBand) : nil) ?? "待批改",
                 primaryDate: sub.practicedDate,
                 monthDay: shortMonthDay(sub.practicedDate),
@@ -486,55 +468,24 @@ public enum ReviewRecordHierarchy {
     // MARK: - Speaking
 
     public static func buildSpeakingMenu(sessions: [SpeakingSession], selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let activeSessions = sessions.filter { $0.attemptStatus == .active }
-        let entries: [HierarchyEntry] = activeSessions.map { session in
-            let resolved = CanonicalTestIdentity.resolveSpeaking(
-                topicTitle: session.topicTitle, partScope: session.partScope,
-                coveredParts: Set(session.coveredParts),
-                sourceEntityId: session.sourceEntityId, sourceUrl: session.sourceUrl,
-                captureFingerprint: session.captureFingerprint
-            )
-            let groupKey = makeGroupKey(from: resolved)
-            let canonTestKey = !session.canonicalTestKey.isEmpty ? session.canonicalTestKey : resolved.canonicalTestKey
-            let canonUnitKey = !session.canonicalUnitKey.isEmpty ? session.canonicalUnitKey : resolved.canonicalUnitKey
-            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
-                ? "speaking|\(canonTestKey)|\(canonUnitKey)" : ""
-            let unitLabel: String
-            let unitSortOrder: Int
-            if !resolved.unitDisplayLabel.isEmpty {
-                unitLabel = resolved.unitDisplayLabel
-                unitSortOrder = resolved.unitSortOrder
-            } else if groupKey != nil {
-                unitLabel = CanonicalTestIdentity.mockDisplayLabel
-                unitSortOrder = 0
-            } else {
-                unitLabel = ""
-                unitSortOrder = Int.max
-            }
-            let hasReview = session.reviewJSON.trimmed != "" && session.reviewJSON.trimmed != "{}"
-            let richnessRank = (session.status == .graded ? 100_000 : 0) + (hasReview ? 10_000 : 0) + session.coveredParts.count * 100
-            return HierarchyEntry(
-                recordId: session.id,
-                groupKey: groupKey,
-                unitLabel: unitLabel,
-                unitSortOrder: unitSortOrder,
-                fallbackTitle: groupKey == nil ? speakingDisplayTitle(for: session) : "",
-                trailingText: (session.status == .graded ? session.bandOverall.map(formatBand) : nil) ?? "待批改",
-                primaryDate: session.practicedDate,
-                monthDay: shortMonthDay(session.practicedDate),
-                canonicalDedupKey: dedupKey,
-                richnessRank: richnessRank
-            )
+        buildSpeakingMenu(records: sessions, selectedId: selectedId) { session in
+            let trimmed = session.reviewJSON.trimmed; return !trimmed.isEmpty && trimmed != "{}"
         }
-        return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-s-test-", leafIdPrefix: "hier-s-")
     }
 
     public static func buildSpeakingMenu(summaries: [SpeakingSessionSummary], selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let activeSessions = summaries.filter { $0.attemptStatus == .active }
+        buildSpeakingMenu(records: summaries, selectedId: selectedId) { session in session.hasReview }
+    }
+
+    private static func buildSpeakingMenu<Record: SpeakingMenuRecord>(
+        records: [Record], selectedId: Int64?, hasReview: (Record) -> Bool
+    ) -> [ReviewRecordMenuNode] {
+        let activeSessions = records.filter { $0.attemptStatus == .active }
         let entries: [HierarchyEntry] = activeSessions.map { session in
+            let coveredPartsSet = Set(session.coveredParts)
             let resolved = CanonicalTestIdentity.resolveSpeaking(
                 topicTitle: session.topicTitle, partScope: session.partScope,
-                coveredParts: Set(session.coveredParts),
+                coveredParts: coveredPartsSet,
                 sourceEntityId: session.sourceEntityId, sourceUrl: session.sourceUrl,
                 captureFingerprint: session.captureFingerprint
             )
@@ -555,13 +506,14 @@ public enum ReviewRecordHierarchy {
                 unitLabel = ""
                 unitSortOrder = Int.max
             }
-            let richnessRank = (session.status == .graded ? 100_000 : 0) + (session.hasReview ? 10_000 : 0) + session.coveredParts.count * 100
+            let richnessRank = (session.status == .graded ? 100_000 : 0) + (hasReview(session) ? 10_000 : 0) + session.coveredParts.count * 100
             return HierarchyEntry(
                 recordId: session.id,
                 groupKey: groupKey,
                 unitLabel: unitLabel,
                 unitSortOrder: unitSortOrder,
-                fallbackTitle: groupKey == nil ? speakingDisplayTitle(for: session) : "",
+                fallbackTitle: groupKey == nil
+                    ? speakingDisplayTitle(topicTitle: session.topicTitle, partScope: session.partScope, coveredParts: coveredPartsSet) : "",
                 trailingText: (session.status == .graded ? session.bandOverall.map(formatBand) : nil) ?? "待批改",
                 primaryDate: session.practicedDate,
                 monthDay: shortMonthDay(session.practicedDate),
@@ -768,3 +720,43 @@ public enum ReviewRecordHierarchy {
         return true
     }
 }
+
+fileprivate protocol WritingMenuRecord {
+    var id: Int64 { get }
+    var practicedDate: String { get }
+    var taskType: WritingTaskType { get }
+    var testName: String { get }
+    var menuPromptText: String { get }
+    var wordCount: Int { get }
+    var status: WritingStatus { get }
+    var bandOverall: Double? { get }
+    var captureFingerprint: String { get }
+    var sourceUrl: String { get }
+    var canonicalTestKey: String { get }
+    var canonicalUnitKey: String { get }
+    var sourceEntityId: String { get }
+    var attemptStatus: AttemptStatus { get }
+    var isMock: Bool { get }
+}
+
+extension WritingSubmission: WritingMenuRecord { fileprivate var menuPromptText: String { promptText } }
+extension WritingSubmissionSummary: WritingMenuRecord { fileprivate var menuPromptText: String { promptSnippet } }
+
+fileprivate protocol SpeakingMenuRecord {
+    var id: Int64 { get }
+    var practicedDate: String { get }
+    var topicTitle: String { get }
+    var partScope: String { get }
+    var status: SpeakingStatus { get }
+    var bandOverall: Double? { get }
+    var captureFingerprint: String { get }
+    var sourceUrl: String { get }
+    var canonicalTestKey: String { get }
+    var canonicalUnitKey: String { get }
+    var sourceEntityId: String { get }
+    var attemptStatus: AttemptStatus { get }
+    var coveredParts: [Int] { get }
+}
+
+extension SpeakingSession: SpeakingMenuRecord {}
+extension SpeakingSessionSummary: SpeakingMenuRecord {}

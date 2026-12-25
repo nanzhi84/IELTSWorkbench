@@ -144,7 +144,7 @@ struct DiagnosticsSheetView: View {
         }
         .padding(DS.Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface))
+        .background { RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface) }
     }
 
     private func tabBar(_ snap: DiagnosticsSnapshot) -> some View {
@@ -201,7 +201,7 @@ struct DiagnosticsSheetView: View {
             }
         }
         .padding(.horizontal, DS.Space.s4).padding(.vertical, DS.Space.s3)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.fillHover))
+        .background { RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.fillHover) }
     }
 
     private func statusBadge(_ status: ObsSLOStatus) -> some View {
@@ -217,7 +217,7 @@ struct DiagnosticsSheetView: View {
             Text(label).font(DS.Font.bodyStrong).foregroundStyle(isAccent ? DS.Color.accent : DS.Color.ink)
         }
         .padding(.horizontal, DS.Space.s2).frame(height: DS.Space.s6)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(isAccent ? DS.Color.accentTint : DS.Color.fillSelected))
+        .background { RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(isAccent ? DS.Color.accentTint : DS.Color.fillSelected) }
     }
 
     private func sectionCard<Content: View>(title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) -> some View {
@@ -229,7 +229,7 @@ struct DiagnosticsSheetView: View {
             VStack(alignment: .leading, spacing: DS.Space.s2) { content() }
                 .padding(DS.Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface))
+                .background { RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

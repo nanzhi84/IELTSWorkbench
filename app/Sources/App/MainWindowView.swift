@@ -33,8 +33,8 @@ struct MainWindowView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 1024, minHeight: 680)
         .background(DS.Color.canvas)
-        .background(WindowChromeConfigurator(controller: controller, captureCoordinator: captureCoordinator))
-        .background(WorkbenchDiagnosticsSheetHost(sheetStore: controller.diagnosticsSheetStore, controller: controller))
+        .background { WindowChromeConfigurator(controller: controller, captureCoordinator: captureCoordinator) }
+        .background { WorkbenchDiagnosticsSheetHost(sheetStore: controller.diagnosticsSheetStore, controller: controller) }
         .environment(\.observabilityRecorder, controller.observabilityRecorder)
         .onAppear {
             ObservabilityLifecycleBridge.shared.recorder = controller.observabilityRecorder
