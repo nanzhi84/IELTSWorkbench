@@ -1005,6 +1005,7 @@ public enum KoolearnMediaDownloader {
         private var waiters: [DownloadMode: [GateWaiter]] = [.proactivePrefetch: [], .userSave: []]
         private var promotedTickets: Set<UUID> = []
         private var sleepingProactiveTickets: [UUID: CancellableWaiter<Void>] = [:]
+        private var proactiveWaiterObservers: [CancellableWaiter<Void>] = []
         private var consecutiveForbiddenCount = 0, budgetExhaustedAlerted = false
         private var proactiveCooldownUntil: Date = .distantPast, lastProactiveFinishedAt: Date = .distantPast, lastBudgetAlertAt: Date = .distantPast
         private var recentProactiveTimestamps: [Date] = []
@@ -1025,6 +1026,29 @@ public enum KoolearnMediaDownloader {
             }
             if let sleeper = sleepingProactiveTickets.removeValue(forKey: ticketId) {
                 sleeper.finish(with: .success(()))
+            }
+        }
+
+        func waitUntilProactiveWaiterQueued(timeoutNanoseconds: UInt64 = 2_000_000_000) async -> Bool {
+            if !(waiters[.proactivePrefetch]?.isEmpty ?? true) { return true }
+            let observer = CancellableWaiter<Void>()
+            let timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                await self?.expireProactiveWaiterObserver(id: observer.id)
+            }
+            defer { timeoutTask.cancel() }
+            return (try? await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                guard observer.attach(cont) else { return cont.resume(throwing: DownloadError.cancelled) }
+                if !(waiters[.proactivePrefetch]?.isEmpty ?? true) {
+                    return observer.finish(with: .success(()))
+                }
+                proactiveWaiterObservers.append(observer)
+            }) != nil
+        }
+
+        private func expireProactiveWaiterObserver(id: UUID) {
+            if let idx = proactiveWaiterObservers.firstIndex(where: { $0.id == id }) {
+                proactiveWaiterObservers.remove(at: idx).finish(with: .failure(DownloadError.timeout))
             }
         }
 
@@ -1134,6 +1158,11 @@ public enum KoolearnMediaDownloader {
                         return waiter.finish(with: .failure(error))
                     }
                     waiters[currentMode, default: []].append(GateWaiter(ticketId: ticketId, waiter: waiter))
+                    if currentMode == .proactivePrefetch && !proactiveWaiterObservers.isEmpty {
+                        let observers = proactiveWaiterObservers
+                        proactiveWaiterObservers.removeAll(keepingCapacity: false)
+                        observers.forEach { $0.finish(with: .success(())) }
+                    }
                 }
             } onCancel: {
                 if waiter.markCancelled() {
@@ -1384,9 +1413,53 @@ public enum KoolearnMediaDownloader {
         let localGate = MediaDownloadGate(observabilityBox: WeakObservabilityBox())
         let key = "verify-promote-\(UUID().uuidString)"
         actor State {
+            var blockerEntered = false
+            var blockerEnteredWaiters: [CheckedContinuation<Void, Never>] = []
+            var blockerReleased = false
+            var blockerReleaseWaiter: CancellableWaiter<Void>?
             var blockerFinished = false
             var promotedCompletedBeforeBlocker = false
             var attempts = 0
+
+            func markBlockerEntered() {
+                blockerEntered = true
+                let waiters = blockerEnteredWaiters
+                blockerEnteredWaiters.removeAll(keepingCapacity: false)
+                waiters.forEach { $0.resume() }
+            }
+
+            func waitForBlockerEntered() async {
+                if blockerEntered { return }
+                await withCheckedContinuation { cont in
+                    if blockerEntered { cont.resume() }
+                    else { blockerEnteredWaiters.append(cont) }
+                }
+            }
+
+            func waitForBlockerRelease(timeoutNanoseconds: UInt64 = 2_000_000_000) async {
+                if blockerReleased { return }
+                let waiter = CancellableWaiter<Void>()
+                let timeoutTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                    await self?.releaseBlocker()
+                }
+                defer {
+                    timeoutTask.cancel()
+                    if blockerReleaseWaiter?.id == waiter.id { blockerReleaseWaiter = nil }
+                }
+                _ = try? await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    guard waiter.attach(cont) else { return cont.resume(returning: ()) }
+                    if blockerReleased { return waiter.finish(with: .success(())) }
+                    blockerReleaseWaiter = waiter
+                }
+            }
+
+            func releaseBlocker() {
+                blockerReleased = true
+                blockerReleaseWaiter?.finish(with: .success(()))
+                blockerReleaseWaiter = nil
+            }
+
             func markBlockerDone() { blockerFinished = true }
             func recordAttempt() {
                 attempts += 1
@@ -1396,11 +1469,12 @@ public enum KoolearnMediaDownloader {
         let state = State()
         let blockerTask = Task {
             try? await localGate.withGate(mode: .userSave, host: "blocker.koocdn.com") {
-                try? await Task.sleep(nanoseconds: 180_000_000)
+                await state.markBlockerEntered()
+                await state.waitForBlockerRelease(timeoutNanoseconds: 2_000_000_000)
                 await state.markBlockerDone()
             }
         }
-        try? await Task.sleep(nanoseconds: 15_000_000)
+        await state.waitForBlockerEntered()
         @Sendable func invoke(_ mode: DownloadMode) async throws -> String {
             let res = try await runSingleFlightWithModeUpgrade(
                 coordinator: localCoordinator, key: key, mode: mode,
@@ -1415,11 +1489,21 @@ public enum KoolearnMediaDownloader {
             return res.path
         }
         let proactiveTask = Task { try? await invoke(.proactivePrefetch) }
-        try? await Task.sleep(nanoseconds: 25_000_000)
+        let proactiveQueued = await localGate.waitUntilProactiveWaiterQueued(timeoutNanoseconds: 2_000_000_000)
         let savedPath = (try? await invoke(.userSave)) ?? ""
+        await state.releaseBlocker()
         _ = await proactiveTask.value
         _ = await blockerTask.value
-        return (await state.promotedCompletedBeforeBlocker, savedPath, await state.attempts)
+        let promoted = await state.promotedCompletedBeforeBlocker
+        let attempts = await state.attempts
+        if !promoted {
+            let blockerDone = await state.blockerFinished
+            print(
+                "[verifySingleFlightPriorityPromotion] unexpected failure: proactiveQueued=\(proactiveQueued) "
+                    + "blockerDone=\(blockerDone) attempts=\(attempts) savedPath=\(savedPath)"
+            )
+        }
+        return (promoted, savedPath, attempts)
     }
 
     public static func verifyAuthRefreshBeforeCooldown() async -> (

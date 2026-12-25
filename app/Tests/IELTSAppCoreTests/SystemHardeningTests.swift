@@ -1241,40 +1241,59 @@ final class SystemHardeningTests: XCTestCase {
             let recorder = ObservabilityRecorder(
                 database: db, sessionId: sessionId, flushBatchSize: 50, flushIntervalSeconds: 60.0, maxBufferedItems: 50
             )
-            for i in 0..<65 {
+            // Stage 49 clicks below flushBatchSize=50 so no async flush drains early, then push an
+            // atomic 16-sample batch (49 + 16 = 65 > maxBufferedItems=50) to guarantee deterministic
+            // full-buffer overflow (15 drops, 50/50 staged) before drain synthesizes self-health samples.
+            for i in 0..<49 {
                 recorder.recordClick(controlId: "btn.\(i)", surface: "stress")
             }
+            let overflowBatch = (0..<16).map { idx in
+                ObsPerfSampleDraft(
+                    sessionId: sessionId,
+                    ts: ObsTimestamp.nowISO8601(),
+                    sampleKind: .memory,
+                    metricName: "overflow_probe",
+                    value: Double(idx + 1),
+                    unit: "bytes"
+                )
+            }
+            recorder.recordPerfSamples(overflowBatch)
             _ = await recorder.flushNow()
 
             let stats = await recorder.stats()
             let events = try db.fetchObservabilityEvents(sessionID: sessionId)
-            XCTAssertGreaterThan(stats.dropped_overflow_count, 0, "Round \(round): expected overflow drops > 0")
-            XCTAssertGreaterThan(stats.backpressure_events_count, 0, "Round \(round): expected backpressure > 0")
+            XCTAssertEqual(stats.dropped_overflow_count, 15, "Round \(round): expected 15 deterministic overflow drops")
+            XCTAssertEqual(stats.backpressure_events_count, 1, "Round \(round): expected 1 backpressure event")
             XCTAssertLessThanOrEqual(stats.peak_buffered_count, 50, "Round \(round): peak_buffered_count must remain <= maxBufferedItems")
-            XCTAssertEqual(
-                events.count + stats.dropped_overflow_count,
-                65,
-                "Round \(round): self-health synthesis must not self-evict or inflate dropped_overflow_count"
-            )
 
             var handle: OpaquePointer?
             XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
             defer { if let handle { sqlite3_close_v2(handle) } }
             var stmt: OpaquePointer?
-            let sql = "SELECT sample_kind, metric_name, SUM(value) FROM obs_perf_samples WHERE session_id = ? GROUP BY sample_kind, metric_name;"
+            let sql = "SELECT sample_kind, metric_name, COUNT(*), SUM(value) FROM obs_perf_samples WHERE session_id = ? GROUP BY sample_kind, metric_name;"
             XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
             defer { if let stmt { sqlite3_finalize(stmt) } }
             let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
             sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
             var stabilityMetrics: [String: Double] = [:]
+            var overflowProbeCount = 0
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let kind = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
                 let name = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
-                let val = sqlite3_column_double(stmt, 2)
+                let rowCount = Int(sqlite3_column_int64(stmt, 2))
+                let val = sqlite3_column_double(stmt, 3)
                 if kind == ObsPerfSampleKind.stability.rawValue {
                     stabilityMetrics[name] = val
+                } else if kind == ObsPerfSampleKind.memory.rawValue && name == "overflow_probe" {
+                    overflowProbeCount += rowCount
                 }
             }
+            XCTAssertEqual(events.count, 49, "Round \(round): all 49 UI clicks must survive perf-first eviction")
+            XCTAssertEqual(
+                events.count + overflowProbeCount + stats.dropped_overflow_count,
+                65,
+                "Round \(round): self-health synthesis must not self-evict or inflate dropped_overflow_count"
+            )
             XCTAssertEqual(
                 stabilityMetrics[ObsPerfMetricName.obsDroppedOverflow],
                 Double(stats.dropped_overflow_count),
