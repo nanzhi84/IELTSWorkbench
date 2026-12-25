@@ -1386,8 +1386,8 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_ts ON obs_perf_samples(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_trace_id ON obs_perf_samples(json_extract(meta_json, '$.trace_id'), ts, id) WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_log ON review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_review_drills_writing ON review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_review_drills_speaking ON review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_review_drills_writing_cover ON review_drills(writing_submission_id, sort_order, id, review_status) WHERE writing_submission_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_review_drills_speaking_cover ON review_drills(speaking_session_id, sort_order, id, review_status) WHERE speaking_session_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_qitem ON review_drills(question_item_id) WHERE question_item_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_sturn ON review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_drills_counts_cover ON review_drills(skill, log_id, writing_submission_id, speaking_session_id, review_status);

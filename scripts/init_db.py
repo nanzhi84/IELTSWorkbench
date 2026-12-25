@@ -397,8 +397,8 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", False),
     ("idx_obs_perf_samples_trace_id", "obs_perf_samples(json_extract(meta_json, '$.trace_id'), ts, id) WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') IS NOT NULL", False),
     ("idx_review_drills_log", "review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL", False),
-    ("idx_review_drills_writing", "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL", False),
-    ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", False),
+    ("idx_review_drills_writing_cover", "review_drills(writing_submission_id, sort_order, id, review_status) WHERE writing_submission_id IS NOT NULL", False),
+    ("idx_review_drills_speaking_cover", "review_drills(speaking_session_id, sort_order, id, review_status) WHERE speaking_session_id IS NOT NULL", False),
     ("idx_review_drills_qitem", "review_drills(question_item_id) WHERE question_item_id IS NOT NULL", False),
     ("idx_review_drills_sturn", "review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL", False),
     ("idx_review_drills_counts_cover", "review_drills(skill, log_id, writing_submission_id, speaking_session_id, review_status)", False),
@@ -771,6 +771,8 @@ def init_db(db_path: Path | None = None) -> Path:
                 conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
             _apply_v14_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
+            conn.execute("DROP INDEX IF EXISTS idx_review_drills_writing;")
+            conn.execute("DROP INDEX IF EXISTS idx_review_drills_speaking;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")
             for _, trigger_sql in TRIGGER_DEFINITIONS:

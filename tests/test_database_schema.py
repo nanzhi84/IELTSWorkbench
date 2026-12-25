@@ -138,7 +138,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
     "idx_obs_capture_runs_trace_id",
     "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_trace_id",
-    "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
+    "idx_review_drills_log", "idx_review_drills_writing_cover", "idx_review_drills_speaking_cover",
     "idx_review_drills_qitem", "idx_review_drills_sturn",
     "idx_review_drills_counts_cover",
 }
