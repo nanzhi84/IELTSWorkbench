@@ -76,7 +76,7 @@ public extension View {
         isVisible: Bool, suppressedBy coordinator: ScrollReadingFocusCoordinator?, fadeOutDelay: Double = 0.60
     ) -> some View {
         if let coordinator {
-            ObservedScrollSuppressedIntentReveal(coordinator: coordinator, isVisible: isVisible, fadeOutDelay: fadeOutDelay) { self }
+            ObservedScrollSuppressedIntentReveal(scrollState: coordinator.scrollState, isVisible: isVisible, fadeOutDelay: fadeOutDelay) { self }
         } else {
             modifier(IntentRevealModifier(isVisible: isVisible, fadeOutDelay: fadeOutDelay))
         }
@@ -84,11 +84,11 @@ public extension View {
 }
 
 private struct ObservedScrollSuppressedIntentReveal<Content: View>: View {
-    @ObservedObject var coordinator: ScrollReadingFocusCoordinator
+    @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
     let isVisible: Bool
     let fadeOutDelay: Double
     let content: () -> Content
-    var body: some View { content().intentReveal(isVisible: isVisible && !coordinator.isScrolling, fadeOutDelay: fadeOutDelay) }
+    var body: some View { content().intentReveal(isVisible: isVisible && !scrollState.isScrolling, fadeOutDelay: fadeOutDelay) }
 }
 
 private struct PointerProximityMonitor: NSViewRepresentable {
@@ -197,34 +197,135 @@ public struct IntentRevealContainer<Content: View>: View {
 
 @MainActor
 public final class ScrollReadingFocusCoordinator: ObservableObject {
-    public private(set) var isScrolling = false
+    @MainActor
+    public final class ScrollActivityState: ObservableObject {
+        public fileprivate(set) var isScrolling = false
+
+        fileprivate init() {}
+
+        fileprivate func setScrolling(_ next: Bool) {
+            guard isScrolling != next else { return }
+            objectWillChange.send()
+            isScrolling = next
+        }
+    }
+
+    @MainActor
+    public final class RowRevealState: ObservableObject {
+        public fileprivate(set) var isRevealed: Bool
+
+        fileprivate init(isRevealed: Bool) {
+            self.isRevealed = isRevealed
+        }
+
+        fileprivate func setRevealed(_ next: Bool) {
+            guard isRevealed != next else { return }
+            objectWillChange.send()
+            isRevealed = next
+        }
+    }
+
+    private final class WeakRowRevealBox {
+        weak var value: RowRevealState?
+        init(_ value: RowRevealState) { self.value = value }
+    }
+
+    public let scrollState = ScrollActivityState()
+    public var isScrolling: Bool { scrollState.isScrolling }
     private var readingFocusRowId: AnyHashable?
     private var _hoveredRowId: AnyHashable?
     private var _activeRowId: AnyHashable?
 
-    public var hoveredRowId: AnyHashable? { get { _hoveredRowId } set { update(&_hoveredRowId, to: newValue) } }
-    public var activeRowId: AnyHashable? { get { _activeRowId } set { update(&_activeRowId, to: newValue) } }
+    public var hoveredRowId: AnyHashable? {
+        get { _hoveredRowId }
+        set {
+            guard _hoveredRowId != newValue else { return }
+            let oldValue = _hoveredRowId
+            _hoveredRowId = newValue
+            notifyAffectedRowChannels(oldValue, newValue, readingFocusRowId, _activeRowId)
+        }
+    }
+
+    public var activeRowId: AnyHashable? {
+        get { _activeRowId }
+        set {
+            guard _activeRowId != newValue else { return }
+            let oldValue = _activeRowId
+            _activeRowId = newValue
+            notifyAffectedRowChannels(oldValue, newValue)
+        }
+    }
 
     private var rowFrames: [AnyHashable: CGRect] = [:]
+    private var rowRevealChannels: [AnyHashable: WeakRowRevealBox] = [:]
     private var viewportHeight: CGFloat = 0
     private var settleTask: Task<Void, Never>?
     private var lastScrollUptime: TimeInterval = 0
     private var recomputeScheduled = false
     private var recomputeGeneration: UInt64 = 0
 
+    public init() {}
+
     deinit { settleTask?.cancel() }
 
-    private func update<T: Equatable>(_ storage: inout T, to value: T) {
-        guard storage != value else { return }
-        objectWillChange.send()
-        storage = value
+    public var activeRowRevealChannelCount: Int { rowRevealChannels.count }
+
+    public func rowRevealState(for id: AnyHashable) -> RowRevealState {
+        if let existing = rowRevealChannels[id]?.value {
+            return existing
+        }
+        if rowRevealChannels.count >= 64 {
+            pruneRetiredRowRevealChannels()
+        }
+        let channel = RowRevealState(isRevealed: shouldRevealControls(for: id, isSelected: false))
+        rowRevealChannels[id] = WeakRowRevealBox(channel)
+        return channel
+    }
+
+    public func pruneRetiredRowRevealChannels() {
+        rowRevealChannels = rowRevealChannels.filter { $0.value.value != nil }
+    }
+
+    private func setScrolling(_ next: Bool) {
+        guard scrollState.isScrolling != next else { return }
+        scrollState.setScrolling(next)
+        notifyAffectedRowChannels(_hoveredRowId, readingFocusRowId, _activeRowId)
+    }
+
+    private func setReadingFocusRowId(_ next: AnyHashable?) {
+        guard readingFocusRowId != next else { return }
+        let oldValue = readingFocusRowId
+        readingFocusRowId = next
+        notifyAffectedRowChannels(oldValue, next)
+    }
+
+    private func finishScrollSettle(nextReadingFocusRowId: AnyHashable?) {
+        let oldFocus = readingFocusRowId
+        let wasScrolling = scrollState.isScrolling
+        guard wasScrolling || oldFocus != nextReadingFocusRowId else { return }
+        readingFocusRowId = nextReadingFocusRowId
+        scrollState.setScrolling(false)
+        notifyAffectedRowChannels(oldFocus, nextReadingFocusRowId, _hoveredRowId, _activeRowId)
+    }
+
+    private func notifyAffectedRowChannels(_ candidates: AnyHashable?...) {
+        var seen: Set<AnyHashable> = []
+        for candidate in candidates {
+            guard let id = candidate, seen.insert(id).inserted else { continue }
+            guard let box = rowRevealChannels[id] else { continue }
+            if let channel = box.value {
+                channel.setRevealed(shouldRevealControls(for: id, isSelected: false))
+            } else {
+                rowRevealChannels.removeValue(forKey: id)
+            }
+        }
     }
 
     public func reportScrollActivity() {
         lastScrollUptime = ProcessInfo.processInfo.systemUptime
         recomputeGeneration &+= 1
         recomputeScheduled = false
-        update(&isScrolling, to: true)
+        setScrolling(true)
         guard settleTask == nil else { return }
         settleTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled {
@@ -235,11 +336,7 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             self.settleTask = nil
             let nextFocus = self.computeReadingFocusRow()
-            if self.isScrolling || self.readingFocusRowId != nextFocus {
-                self.objectWillChange.send()
-                self.isScrolling = false
-                self.readingFocusRowId = nextFocus
-            }
+            self.finishScrollSettle(nextReadingFocusRowId: nextFocus)
         }
     }
 
@@ -254,13 +351,14 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.recomputeGeneration == gen else { return }
             self.recomputeScheduled = false
-            if !self.isScrolling { self.update(&self.readingFocusRowId, to: self.computeReadingFocusRow()) }
+            if !self.isScrolling { self.setReadingFocusRowId(self.computeReadingFocusRow()) }
         }
     }
 
     public func removeRowFrame(id: AnyHashable) {
         rowFrames.removeValue(forKey: id)
-        if readingFocusRowId == id { update(&readingFocusRowId, to: nil) }
+        if readingFocusRowId == id { setReadingFocusRowId(nil) }
+        pruneRetiredRowRevealChannels()
     }
 
     public func reset() {
@@ -269,12 +367,17 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
         recomputeGeneration &+= 1
         recomputeScheduled = false
         rowFrames.removeAll()
-        guard isScrolling || readingFocusRowId != nil || _hoveredRowId != nil || _activeRowId != nil else { return }
-        objectWillChange.send()
-        isScrolling = false
-        readingFocusRowId = nil
-        _hoveredRowId = nil
-        _activeRowId = nil
+        let oldFocus = readingFocusRowId
+        let oldHovered = _hoveredRowId
+        let oldActive = _activeRowId
+        if isScrolling || oldFocus != nil || oldHovered != nil || oldActive != nil {
+            readingFocusRowId = nil
+            _hoveredRowId = nil
+            _activeRowId = nil
+            scrollState.setScrolling(false)
+            notifyAffectedRowChannels(oldFocus, oldHovered, oldActive)
+        }
+        pruneRetiredRowRevealChannels()
     }
 
     public func shouldRevealControls(for id: AnyHashable, isSelected: Bool = false) -> Bool {

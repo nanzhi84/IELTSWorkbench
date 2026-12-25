@@ -27,10 +27,12 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @Environment(\.observabilityRecorder) private var observabilityRecorder
-    @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
+    @StateObject private var readingFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var hasUserScrolled = false
     @State private var isPaneHovered = false
+
+    private var readingFocusCoordinator: ScrollReadingFocusCoordinator { readingFocusCoordinatorBox.value }
 
     private static let scrollViewportSpace = "speakingUserAttemptScrollViewport"
     private static let topScrollAnchorId = "speaking-left-top-anchor"
@@ -102,7 +104,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
         let defaultIndex = turn.firstExpandableSentenceIndex
         let hasExpandable = defaultIndex != nil
         let expandedCount = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex).count
-        let showCollapseAll = expandedCount > 0 && !readingFocusCoordinator.isScrolling && (isPaneHovered || expandedCount > 1)
+        let showCollapseAll = expandedCount > 0 && (isPaneHovered || expandedCount > 1)
 
         func variant(_ title: String, _ gap: CGFloat, _ style: SpeakingTurnSwitcher.LayoutStyle) -> some View {
             HStack(alignment: .center, spacing: 0) {
@@ -127,7 +129,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
                         .obsControlId("speaking.collapse_all_sentences")
                         .obsSkipAutoClick(true)
                         .fixedSize()
-                        .intentReveal(isVisible: showCollapseAll, fadeOutDelay: 0.0)
+                        .intentReveal(isVisible: showCollapseAll, suppressedBy: readingFocusCoordinator, fadeOutDelay: 0.0)
                     }
                 }
                 Spacer(minLength: gap)

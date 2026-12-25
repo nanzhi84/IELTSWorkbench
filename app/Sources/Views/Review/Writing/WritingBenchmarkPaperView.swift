@@ -36,7 +36,9 @@ struct WritingBenchmarkPaperView: View, Equatable {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var scrollFocusCoordinator = ScrollReadingFocusCoordinator()
+    @StateObject private var scrollFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
+
+    private var scrollFocusCoordinator: ScrollReadingFocusCoordinator { scrollFocusCoordinatorBox.value }
 
     private static let scrollViewportSpace = "writingBenchmarkScrollViewport"
     private static let diagnosisScrollViewportSpace = "writingDiagnosisScrollViewport"

@@ -12,8 +12,10 @@ struct WritingPromptPopoverView: View {
     let onZoomImage: (NSImage, String) -> Void
     let onScrollDismissOverlay: () -> Void
 
-    @StateObject private var scrollFocusCoordinator = ScrollReadingFocusCoordinator()
+    @StateObject private var scrollFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
     private static let scrollViewportSpace = "writingPromptScrollViewport"
+
+    private var scrollFocusCoordinator: ScrollReadingFocusCoordinator { scrollFocusCoordinatorBox.value }
 
     private var hasCharts: Bool { !resolvedChartPaths.isEmpty || isResolvingCharts || !submission.imagePaths.isEmpty }
 
