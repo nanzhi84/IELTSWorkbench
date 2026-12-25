@@ -825,7 +825,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         }
         .background(DS.Color.canvas)
         .environment(\.isIntentRevealActive, isActive)
-        .background(
+        .background {
             WindowKeyDownMonitor(isActive: isActive && log != nil, ignoreWhenTextInputFocused: true) { event in
                 MainActor.assumeIsolated {
                     if WorkbenchPreferencesStore.shared.matchesCancel(event, isTextInputFocused: false),
@@ -843,7 +843,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                 }
             }
             .frame(width: 0, height: 0)
-        )
+        }
         .sheet(item: $state.zoomedImage) { ReviewImagePreviewSheet(image: $0.image, title: $0.title) }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("IELTSCaptureReviewScrollToCards"))) { notif in
             guard isActive else { return }
@@ -924,7 +924,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                                 .frame(maxWidth: .infinity, alignment: maxContentWidth != nil ? .center : .leading)
                         }
                         .frame(maxWidth: .infinity, minHeight: max(0, viewportH), alignment: .top)
-                        .background(
+                        .background {
                             Color.clear.contentShape(Rectangle()).obsTap(
                                 controlId: "review_questions_clear_selection",
                                 surface: "review.\(skill.rawValue)",
@@ -933,7 +933,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                                 if hosts.hasActiveBlockingInput { hosts.dismissQuestionOverlays() }
                                 hosts.dismissSourceOverlays(onlyIfDraftActive: true)
                             }
-                        )
+                        }
                     }
                     .coordinateSpace(name: scrollSpaceName)
                     .onChange(of: state.scrollToQuestionToken) { _, _ in

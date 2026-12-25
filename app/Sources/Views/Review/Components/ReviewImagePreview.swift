@@ -24,7 +24,7 @@ struct DSMediaPlaceholder: View {
         }
         .padding(DS.Space.s4)
         .frame(maxWidth: .infinity, minHeight: 120)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface))
+        .background { RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface) }
         .accessibilityElement(children: .contain).accessibilityLabel(message)
     }
 }
@@ -217,11 +217,11 @@ struct ReviewImagePreviewSheet: View {
             ScrollView([.horizontal, .vertical]) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
                     .frame(width: baseW * zoomScale, height: baseH * zoomScale)
-                    .padding(DS.Space.s4).background(innerShape.fill(DS.Color.mediaMat)).clipShape(innerShape)
+                    .padding(DS.Space.s4).background { innerShape.fill(DS.Color.mediaMat) }.clipShape(innerShape)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(outerShape.fill(DS.Color.surface)).clipShape(outerShape)
+            .background { outerShape.fill(DS.Color.surface) }.clipShape(outerShape)
         }
         .padding(DS.Space.s6).frame(minWidth: 720, minHeight: 540).background(DS.Color.canvas)
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r24, style: .continuous))

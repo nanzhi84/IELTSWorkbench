@@ -69,12 +69,12 @@ public struct SettingsView: View {
                     }
                 }
         }
-        .background(
+        .background {
             WindowKeyDownMonitor(isActive: isActive && recordingAction != nil) { event in
                 MainActor.assumeIsolated { handleRecordKeyDown(event) }
             }
             .frame(width: 0, height: 0)
-        )
+        }
         .obsScreen("settings")
         .onChange(of: preferences.speechAccent) { previous, next in
             guard isActive else { return }
@@ -691,8 +691,8 @@ private struct ShortcutSettingRow: View, Equatable {
                     }
                     .padding(.horizontal, DS.Space.s3)
                     .frame(minWidth: 96, minHeight: DS.Space.buttonHeight)
-                    .background(shape.fill(fill))
-                    .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+                    .background { shape.fill(fill) }
+                    .overlay { shape.strokeBorder(borderColor, lineWidth: borderWidth) }
                     .contentShape(shape)
                     .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPillHovered)
                 }

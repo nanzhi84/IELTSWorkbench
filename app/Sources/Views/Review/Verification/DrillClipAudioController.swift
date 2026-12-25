@@ -142,15 +142,7 @@ public final class DrillClipAudioController: ObservableObject {
             return
         }
         currentTrackKind = "listening_slice"
-        let switchedTrack = activeTrackKey != nil && activeTrackKey != trackKey
-        telemetryTracker.setContext(
-            ctx,
-            currentPositionSec: currentRelativePlaybackPosition(),
-            wasPlaying: isPlaying,
-            endReason: switchedTrack ? "track_switch" : "load",
-            emitTrackSwitch: switchedTrack,
-            trigger: trigger
-        )
+        applyTrackTelemetryContext(ctx, for: trackKey, trigger: trigger)
         loadTrack(trackKey: trackKey, url: url, startSec: start, endSec: end, autoPlay: autoPlay, playTrigger: trigger)
     }
 
@@ -187,15 +179,7 @@ public final class DrillClipAudioController: ObservableObject {
             audioLocalPath: AudioTrackContext.normalizedAudioPath(from: url, explicitRelativePath: audioLocalPath),
             trackDurationSec: knownDurationSec
         )
-        let switchedTrack = activeTrackKey != nil && activeTrackKey != trackKey
-        telemetryTracker.setContext(
-            ctx,
-            currentPositionSec: currentRelativePlaybackPosition(),
-            wasPlaying: isPlaying,
-            endReason: switchedTrack ? "track_switch" : "load",
-            emitTrackSwitch: switchedTrack,
-            trigger: trigger
-        )
+        applyTrackTelemetryContext(ctx, for: trackKey, trigger: trigger)
         (currentDrillId, currentTrackKind, currentStimulus) = (drillId, trackKind, nil)
         loadTrack(trackKey: trackKey, url: url, startSec: 0, endSec: nil, autoPlay: true, playTrigger: trigger)
     }
@@ -270,20 +254,7 @@ public final class DrillClipAudioController: ObservableObject {
     }
 
     func pause(trigger: String = ObsAudioTrigger.playButton.rawValue, endReason: String = "pause") {
-        let wasPlaying = isPlaying
-        let relPos = currentRelativePlaybackPosition()
-        if telemetryTracker.isScrubActive {
-            telemetryTracker.recordScrubCancel(at: relPos, wasPlaying: wasPlaying)
-        }
-        engine.cancelPendingScrub()
-        engine.cancelPendingSeek()
-        pendingAutoPlayAfterReady = false
-        pendingSeekAfterReady = nil
-        engine.player?.pause()
-        isPlaying = false
-        if wasPlaying || telemetryTracker.hasActiveSpan {
-            telemetryTracker.recordPause(at: relPos, wasPlaying: wasPlaying, trigger: trigger, endReason: endReason)
-        }
+        haltPlayback(recordStop: false, trigger: trigger, endReason: endReason)
     }
 
     func setPlaybackRate(_ rate: Float, trigger: String = "speed_menu") {
@@ -346,6 +317,33 @@ public final class DrillClipAudioController: ObservableObject {
     }
 
     func stop(endReason: String = "stop") {
+        haltPlayback(recordStop: true, trigger: "lifecycle", endReason: endReason)
+    }
+
+    public func cleanup(endReason: String = "view_disappear") {
+        let relPos = currentRelativePlaybackPosition()
+        let wasPlaying = isPlaying
+        teardownPlayer(endReason: endReason, emitStopIfPlaying: wasPlaying)
+        telemetryTracker.reset(endSec: relPos, endReason: endReason)
+        (activeTrackKey, loadedURL, currentStimulus) = (nil, nil, nil)
+        (isPlaying, isReady, isLoading, loadErrorMessage) = (false, false, false, nil)
+        (assetDuration, windowStartSec, windowEndSec) = (0, 0, nil)
+        engine.updateClocks(0)
+    }
+
+    private func applyTrackTelemetryContext(_ context: AudioTrackContext, for trackKey: String, trigger: String) {
+        let switchedTrack = activeTrackKey != nil && activeTrackKey != trackKey
+        telemetryTracker.setContext(
+            context,
+            currentPositionSec: currentRelativePlaybackPosition(),
+            wasPlaying: isPlaying,
+            endReason: switchedTrack ? "track_switch" : "load",
+            emitTrackSwitch: switchedTrack,
+            trigger: trigger
+        )
+    }
+
+    private func haltPlayback(recordStop: Bool, trigger: String, endReason: String) {
         let wasPlaying = isPlaying
         let relPos = currentRelativePlaybackPosition()
         if telemetryTracker.isScrubActive {
@@ -358,19 +356,12 @@ public final class DrillClipAudioController: ObservableObject {
         engine.player?.pause()
         isPlaying = false
         if wasPlaying || telemetryTracker.hasActiveSpan {
-            telemetryTracker.recordStop(at: relPos, wasPlaying: wasPlaying, trigger: "lifecycle", endReason: endReason)
+            if recordStop {
+                telemetryTracker.recordStop(at: relPos, wasPlaying: wasPlaying, trigger: trigger, endReason: endReason)
+            } else {
+                telemetryTracker.recordPause(at: relPos, wasPlaying: wasPlaying, trigger: trigger, endReason: endReason)
+            }
         }
-    }
-
-    public func cleanup(endReason: String = "view_disappear") {
-        let relPos = currentRelativePlaybackPosition()
-        let wasPlaying = isPlaying
-        teardownPlayer(endReason: endReason, emitStopIfPlaying: wasPlaying)
-        telemetryTracker.reset(endSec: relPos, endReason: endReason)
-        (activeTrackKey, loadedURL, currentStimulus) = (nil, nil, nil)
-        (isPlaying, isReady, isLoading, loadErrorMessage) = (false, false, false, nil)
-        (assetDuration, windowStartSec, windowEndSec) = (0, 0, nil)
-        engine.updateClocks(0)
     }
 
     private func flushForLifecycle(endReason: String, isStillPlaying: Bool) {

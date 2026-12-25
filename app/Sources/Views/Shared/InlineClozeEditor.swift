@@ -609,7 +609,7 @@ private struct InlineBlankSlot: View {
                     .padding(.horizontal, DS.Space.s2)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
-                .background(
+                .background {
                     slotShape
                         .fill(backgroundFill)
                         .obsTap(
@@ -620,7 +620,7 @@ private struct InlineBlankSlot: View {
                             onWillTapBlank(blankIndex)
                             focusedBlankIndex = blankIndex
                         }
-                )
+                }
                 .overlay(alignment: .bottom) {
                     Capsule()
                         .fill(baselineColor)

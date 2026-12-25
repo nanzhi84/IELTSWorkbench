@@ -926,6 +926,330 @@ class TestWebSubmitShadowTapAudioAndRoutes:
         snaps = _events_of_kind(out, "web_draft_snapshot")
         assert [s["payload"]["trigger"] for s in snaps] == ["save_user_note_draft", "save_user_note_submit"]
 
+    def test_shared_parsed_json_across_fetch_and_xhr_consumers(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+async function main() {
+  const activityPosts = [];
+  const loginPosts = [];
+  const winListeners = new Map();
+  let jsonParseCount = 0;
+
+  let nextFetchSpec = null;
+  const win = {
+    location: { href: "https://liuxue.koolearn.com/ielts/write/answer/?id=12452" },
+    fetch: async (url) => {
+      const spec = nextFetchSpec;
+      const resp = {
+        url: String(url),
+        status: spec.status ?? 200,
+        headers: {
+          get: (k) => {
+            const lk = String(k || "").toLowerCase();
+            if (lk === "content-type") return spec.contentType ?? "application/json";
+            if (lk === "content-length" && spec.contentLength != null) return String(spec.contentLength);
+            return null;
+          },
+        },
+        clone() {
+          spec.cloneCount += 1;
+          if (spec.cloneError) throw new Error(spec.cloneError);
+          return {
+            text() {
+              spec.textCount += 1;
+              if (spec.textError) return Promise.reject(new Error(spec.textError));
+              return Promise.resolve(spec.bodyText);
+            },
+          };
+        },
+      };
+      return resp;
+    },
+    XMLHttpRequest: function MockXHR() {
+      this._listeners = {};
+      this.responseType = "";
+      this.status = 200;
+      this.responseURL = "";
+      this._respText = "";
+      this._respTextReads = 0;
+      this.response = null;
+      Object.defineProperty(this, "responseText", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          this._respTextReads += 1;
+          return this._respText;
+        },
+        set(v) {
+          this._respText = v;
+        },
+      });
+    },
+    history: { pushState() {}, replaceState() {} },
+    webkit: {
+      messageHandlers: {
+        ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) },
+        ieltsWorkbenchLoginState: { postMessage: (m) => loginPosts.push(m) },
+      },
+    },
+    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+    document: {
+      URL: "https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
+      readyState: "complete",
+      title: "Bridge Parse Dedup Test",
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener() {},
+    },
+  };
+  win.XMLHttpRequest.prototype.open = function(method, url) { this.responseURL = url; };
+  win.XMLHttpRequest.prototype.send = function() {};
+  win.XMLHttpRequest.prototype.addEventListener = function(type, fn) {
+    (this._listeners[type] ||= []).push(fn);
+  };
+  win.XMLHttpRequest.prototype.getResponseHeader = (k) =>
+    String(k || "").toLowerCase() === "content-type" ? "application/json" : null;
+  win.self = win;
+  win.top = win;
+
+  const ctx = vm.createContext({
+    window: win,
+    document: win.document,
+    URL,
+    URLSearchParams,
+    TextEncoder,
+    setTimeout,
+    clearTimeout,
+    console,
+    __onJsonParse: () => { jsonParseCount += 1; },
+  });
+  vm.runInContext(`
+    const __origParse = JSON.parse;
+    JSON.parse = function(...args) {
+      __onJsonParse();
+      return __origParse.apply(this, args);
+    };
+  `, ctx);
+  vm.runInContext(bridgeSrc, ctx);
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise((r) => setImmediate(r));
+  };
+
+  async function runFetchCase(method, url, bodyText, extra = {}) {
+    const startParse = jsonParseCount;
+    const spec = { bodyText, cloneCount: 0, textCount: 0, ...extra };
+    nextFetchSpec = spec;
+    await win.fetch(url, { method });
+    await flushMicrotasks();
+    return {
+      cloneCount: spec.cloneCount,
+      textCount: spec.textCount,
+      parseCount: jsonParseCount - startParse,
+    };
+  }
+
+  function runXhrCase(method, url, bodyText, extra = {}) {
+    const startParse = jsonParseCount;
+    const xhr = new win.XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.send();
+    xhr.status = extra.status ?? 200;
+    xhr.responseType = extra.responseType ?? "";
+    if (extra.responseObj !== undefined) xhr.response = extra.responseObj;
+    else xhr.responseText = bodyText;
+    for (const fn of xhr._listeners.load || []) fn.call(xhr);
+    return {
+      responseTextReads: xhr._respTextReads,
+      parseCount: jsonParseCount - startParse,
+      xhr,
+    };
+  }
+
+  const overlapping = [
+    {
+      name: "saveUserNote",
+      method: "POST",
+      url: "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/saveUserNote",
+      body: JSON.stringify({ code: 0, data: { writingNoteId: 55601, status: 1 } }),
+    },
+    {
+      name: "getTestResultInfoByResultId",
+      method: "GET",
+      url: "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?resultId=778899",
+      body: JSON.stringify({ code: 0, data: { resultId: "778899", score: 7.5 } }),
+    },
+    {
+      name: "getMockReport",
+      method: "GET",
+      url: "https://liuxue.koolearn.com/chuguoapi/ielts/mock/getMockReport?resultId=889900",
+      body: JSON.stringify({ code: 0, data: { resultId: "889900", band: 8.0 } }),
+    },
+  ];
+
+  const fetchMetrics = {};
+  const xhrMetrics = {};
+  for (const ep of overlapping) {
+    fetchMetrics[ep.name] = await runFetchCase(ep.method, ep.url, ep.body);
+    xhrMetrics[ep.name] = (() => {
+      const r = runXhrCase(ep.method, ep.url, ep.body);
+      return { responseTextReads: r.responseTextReads, parseCount: r.parseCount };
+    })();
+  }
+
+  // Ignored chuguo_api submit endpoint: shadow-tap + auth sniff share one clone/parse and stay out of networkCache
+  const ignoredFetch = await runFetchCase(
+    "POST",
+    "https://liuxue.koolearn.com/chuguoapi/ielts/study/startExam",
+    JSON.stringify({ status: 7206, message: "not login" })
+  );
+  const ignoredXhr = (() => {
+    const r = runXhrCase(
+      "POST",
+      "https://liuxue.koolearn.com/chuguoapi/ielts/study/startExam",
+      JSON.stringify({ status: 0, data: { started: true } })
+    );
+    return { responseTextReads: r.responseTextReads, parseCount: r.parseCount };
+  })();
+
+  // Unmatched endpoint: lazy reader performs zero clones and zero parses
+  const unmatchedFetch = await runFetchCase(
+    "GET",
+    "https://liuxue.koolearn.com/static/chunk.json",
+    JSON.stringify({ ok: true })
+  );
+
+  // XHR responseType === "json": zero JSON.parse calls, deep-cloned into networkCache
+  const rawXhrObj = { code: 0, data: { resultId: "334455", nested: { score: 7.0 } } };
+  const xhrJsonRes = runXhrCase(
+    "GET",
+    "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?resultId=334455",
+    "",
+    { responseType: "json", responseObj: rawXhrObj }
+  );
+  rawXhrObj.data.nested.score = 1.0;
+
+  // Malformed JSON on overlapping fetch and XHR: parses once and records net_parse_json
+  const badJsonFetch = await runFetchCase(
+    "POST",
+    "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/saveUserNote",
+    "{malformed"
+  );
+  const badJsonXhr = (() => {
+    const r = runXhrCase(
+      "GET",
+      "https://liuxue.koolearn.com/chuguoapi/ielts/mock/getMockReport?resultId=991122",
+      "{malformed"
+    );
+    return { responseTextReads: r.responseTextReads, parseCount: r.parseCount };
+  })();
+
+  // Fetch clone() throw and text() rejection: shadow-tap still emits, onRelevant/onSniffAuth record errors
+  const cloneThrowFetch = await runFetchCase(
+    "POST",
+    "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/saveUserNote",
+    "{}",
+    { cloneError: "clone_boom" }
+  );
+  const textRejectRelevant = await runFetchCase(
+    "POST",
+    "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/saveUserNote",
+    "{}",
+    { textError: "text_boom" }
+  );
+  const textRejectAuthSniff = await runFetchCase(
+    "POST",
+    "https://liuxue.koolearn.com/chuguoapi/ielts/study/startExam",
+    "{}",
+    { textError: "auth_text_boom" }
+  );
+
+  win.__ieltsWorkbenchBridge.flushPracticeActivity();
+  const cached = win.__ieltsWorkbenchBridge.getCachedResponses();
+  const jsonCachedEntry = cached.find((c) => String(c.url || "").includes("resultId=334455"));
+  const captureDiag = win.__ieltsWorkbenchBridge.capture();
+  const events = activityPosts.flatMap((m) => m.events || []);
+
+  process.stdout.write(JSON.stringify({
+    fetchMetrics,
+    xhrMetrics,
+    ignoredFetch,
+    ignoredXhr,
+    unmatchedFetch,
+    xhrJsonMetrics: { responseTextReads: xhrJsonRes.responseTextReads, parseCount: xhrJsonRes.parseCount },
+    xhrJsonCachedScore: jsonCachedEntry?.body?.data?.nested?.score ?? null,
+    badJsonFetch,
+    badJsonXhr,
+    cloneThrowFetch,
+    textRejectRelevant,
+    textRejectAuthSniff,
+    cachedUrls: cached.map((c) => c.url),
+    submitEndpoints: events.filter((e) => e.kind === "web_submit").map((e) => e.payload.endpoint),
+    loginPosts,
+    errorStages: (captureDiag.bridge_telemetry?.recent_errors || []).map((e) => e.stage),
+  }));
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=20.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+
+        # Overlapping fetch and XHR endpoints clone/read/parse at most once per response
+        for ep in ("saveUserNote", "getTestResultInfoByResultId", "getMockReport"):
+            assert out["fetchMetrics"][ep] == {"cloneCount": 1, "textCount": 1, "parseCount": 1}, ep
+            assert out["xhrMetrics"][ep] == {"responseTextReads": 1, "parseCount": 1}, ep
+
+        # Ignored chuguo_api submit endpoint shares one parse across shadow-tap and auth sniff
+        assert out["ignoredFetch"] == {"cloneCount": 1, "textCount": 1, "parseCount": 1}
+        assert out["ignoredXhr"] == {"responseTextReads": 1, "parseCount": 1}
+        assert any(p.get("logged_in") is False and p.get("reason") == "api_7206" for p in out["loginPosts"])
+
+        # Unmatched endpoint performs zero clones and zero parses
+        assert out["unmatchedFetch"] == {"cloneCount": 0, "textCount": 0, "parseCount": 0}
+
+        # XHR responseType="json" skips JSON.parse and deep-clones cached entry
+        assert out["xhrJsonMetrics"] == {"responseTextReads": 0, "parseCount": 0}
+        assert out["xhrJsonCachedScore"] == 7.0
+
+        # Malformed JSON parses once and still reports net_parse_json
+        assert out["badJsonFetch"] == {"cloneCount": 1, "textCount": 1, "parseCount": 1}
+        assert out["badJsonXhr"] == {"responseTextReads": 1, "parseCount": 1}
+
+        # Fetch clone/text failures still trigger error reporting once without double cloning
+        assert out["cloneThrowFetch"] == {"cloneCount": 1, "textCount": 0, "parseCount": 0}
+        assert out["textRejectRelevant"] == {"cloneCount": 1, "textCount": 1, "parseCount": 0}
+        assert out["textRejectAuthSniff"] == {"cloneCount": 1, "textCount": 1, "parseCount": 0}
+
+        # Both web_submit events and networkCache entries are emitted; ignored startExam stays out of cache
+        cached_urls = [u.lower() for u in out["cachedUrls"]]
+        assert any("saveusernote" in u for u in cached_urls)
+        assert any("gettestresultinfobyresultid" in u for u in cached_urls)
+        assert any("getmockreport" in u for u in cached_urls)
+        assert not any("startexam" in u for u in cached_urls)
+
+        # Total 14 submit-matching calls (6 overlapping + 2 ignored + 1 xhr json + 2 bad json + 3 fetch errors)
+        assert out["submitEndpoints"].count("saveUserNote") == 5
+        assert out["submitEndpoints"].count("getTestResultInfoByResultId") == 3
+        assert out["submitEndpoints"].count("getMockReport") == 3
+        assert out["submitEndpoints"].count("startexam") == 3
+
+        # Error telemetry stages match original behavior
+        stages = out["errorStages"]
+        assert stages.count("net_parse_json") == 2
+        assert stages.count("fetch_read_body") == 2
+        assert stages.count("fetch_auth_sniff") == 1
+
     def test_speaking_submit_oral_answer_captures_blob_failures_retries_and_network_errors(self) -> None:
         out = _run_activity(
             page_url="https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
