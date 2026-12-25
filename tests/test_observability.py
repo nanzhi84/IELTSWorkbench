@@ -82,7 +82,8 @@ class TestObservabilitySchema:
                 "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
                 "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
                 "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-                "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
+                "idx_obs_capture_runs_trace_id",
+                "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_trace_id",
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
@@ -2216,6 +2217,34 @@ struct BackpressureProbe {{
             )
             assert "idx_obs_ui_events_trace_id" in plan, f"Expected idx_obs_ui_events_trace_id, got: {plan}"
 
+            perf_plan = " | ".join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json "
+                    "FROM obs_perf_samples "
+                    "WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') = 'tr_v14_idx' "
+                    "ORDER BY ts ASC, id ASC LIMIT 200;"
+                ).fetchall()
+            )
+            assert "SEARCH" in perf_plan and "idx_obs_perf_samples_trace_id" in perf_plan, (
+                f"Expected SEARCH with idx_obs_perf_samples_trace_id, got: {perf_plan}"
+            )
+            assert "USE TEMP B-TREE" not in perf_plan, f"Unexpected TEMP B-TREE for perf trace query: {perf_plan}"
+
+            capture_plan = " | ".join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json "
+                    "FROM obs_capture_runs "
+                    "WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') = 'tr_v14_idx' "
+                    "ORDER BY ts ASC, id ASC LIMIT 200;"
+                ).fetchall()
+            )
+            assert "SEARCH" in capture_plan and "idx_obs_capture_runs_trace_id" in capture_plan, (
+                f"Expected SEARCH with idx_obs_capture_runs_trace_id, got: {capture_plan}"
+            )
+            assert "USE TEMP B-TREE" not in capture_plan, f"Unexpected TEMP B-TREE for capture trace query: {capture_plan}"
+
         ev_by_trace = _obs("obs-events", db_path, None, "--trace-id", "tr_v14_idx")
         assert ev_by_trace["count"] == 1
         assert ev_by_trace["events"][0]["control_id"] == "btn.submit"
@@ -2289,3 +2318,120 @@ struct BackpressureProbe {{
         with open_conn(db_path) as conn:
             ui_event_count = conn.execute("SELECT COUNT(*) FROM obs_ui_events;").fetchone()[0]
             assert ui_event_count == 0, f"Failing CLI commands must not write obs_ui_events rows, found {ui_event_count}"
+
+    def test_trace_id_meta_json_partial_index_plans_and_malformed_rows(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "trace_meta_idx_sqlite.db"
+        init_db(db_path)
+
+        target_trace = "tr_meta_idx_001"
+        with open_conn(db_path) as conn:
+            # Insert matching rows, missing trace_id rows, NULL meta_json, and malformed JSON rows
+            conn.executemany(
+                "INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?);",
+                [
+                    ("sess-1", "2026-12-12T10:00:02.000Z", "db", "fetch_ms", 12.5, "ms",
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_perf_2", "span_name": "perf_late"})),
+                    ("sess-1", "2026-12-12T10:00:01.000Z", "db", "fetch_ms", 8.0, "ms",
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_perf_1", "span_name": "perf_early"})),
+                    ("sess-1", "2026-12-12T10:00:03.000Z", "db", "fetch_ms", 9.0, "ms",
+                     json.dumps({"span_id": "sp_no_trace"})),
+                    ("sess-1", "2026-12-12T10:00:04.000Z", "db", "fetch_ms", 10.0, "ms", None),
+                    ("sess-1", "2026-12-12T10:00:05.000Z", "db", "fetch_ms", 11.0, "ms", "{malformed json"),
+                    ("sess-1", "2026-12-12T10:00:06.000Z", "db", "fetch_ms", 13.0, "ms",
+                     json.dumps({"trace_id": target_trace + "_other"})),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                [
+                    ("run-late", "sess-1", "2026-12-12T10:00:02.500Z", "https://ielts.koolearn.com/r2", "reading", "saved", 5.0, 1.0, 2.0,
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_cap_2"})),
+                    ("run-early", "sess-1", "2026-12-12T10:00:00.500Z", "https://ielts.koolearn.com/r1", "listening", "saved", 3.0, 1.0, 1.0,
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_cap_1"})),
+                    ("run-no-trace", "sess-1", "2026-12-12T10:00:03.500Z", "https://ielts.koolearn.com/r3", "reading", "saved", 1.0, 0.0, 1.0,
+                     json.dumps({"span_id": "sp_cap_missing"})),
+                    ("run-null-meta", "sess-1", "2026-12-12T10:00:04.500Z", "https://ielts.koolearn.com/r4", "reading", "saved", 1.0, 0.0, 1.0, None),
+                    ("run-bad-json", "sess-1", "2026-12-12T10:00:05.500Z", "https://ielts.koolearn.com/r5", "reading", "saved", 1.0, 0.0, 1.0, "{bad_json"),
+                ],
+            )
+            conn.commit()
+
+            perf_sql = (
+                "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json "
+                "FROM obs_perf_samples "
+                "WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') = ? "
+                "ORDER BY ts ASC, id ASC LIMIT ?;"
+            )
+            capture_sql = (
+                "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json "
+                "FROM obs_capture_runs "
+                "WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') = ? "
+                "ORDER BY ts ASC, id ASC LIMIT ?;"
+            )
+
+            perf_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + perf_sql, (target_trace, 200)).fetchall())
+            assert "SEARCH" in perf_plan and "idx_obs_perf_samples_trace_id" in perf_plan, perf_plan
+            assert "USE TEMP B-TREE" not in perf_plan, perf_plan
+
+            cap_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + capture_sql, (target_trace, 200)).fetchall())
+            assert "SEARCH" in cap_plan and "idx_obs_capture_runs_trace_id" in cap_plan, cap_plan
+            assert "USE TEMP B-TREE" not in cap_plan, cap_plan
+
+            perf_rows = conn.execute(perf_sql, (target_trace, 200)).fetchall()
+            assert [r[1] for r in perf_rows] == ["2026-12-12T10:00:01.000Z", "2026-12-12T10:00:02.000Z"]
+
+            cap_rows = conn.execute(capture_sql, (target_trace, 200)).fetchall()
+            assert [r[2] for r in cap_rows] == ["run-early", "run-late"]
+
+    def test_obs_trace_cli_handles_malformed_meta_json_missing_trace_id_and_ordering(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "obs_trace_malformed_ordering.db"
+        init_db(db_path)
+
+        target_trace = "tr_cli_order_001"
+        with open_conn(db_path) as conn:
+            conn.execute(
+                "INSERT INTO obs_ui_events (session_id, ts, event_type, trace_id, meta_json) VALUES (?, ?, ?, ?, ?);",
+                ("sess-1", "2026-12-12T10:00:01.500Z", "ui_click", target_trace, json.dumps({"span_id": "sp_ui_1"})),
+            )
+            conn.executemany(
+                "INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?);",
+                [
+                    ("sess-1", "2026-12-12T10:00:02.000Z", "db", "fetch_ms", 14.0, "ms",
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_perf_2", "span_name": "perf_step_2"})),
+                    ("sess-1", "2026-12-12T10:00:01.000Z", "db", "fetch_ms", 7.0, "ms",
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_perf_1", "span_name": "perf_step_1"})),
+                    ("sess-1", "2026-12-12T10:00:03.000Z", "db", "fetch_ms", 5.0, "ms", "{corrupted"),
+                    ("sess-1", "2026-12-12T10:00:04.000Z", "db", "fetch_ms", 6.0, "ms", json.dumps({"other": "val"})),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                [
+                    ("run-2", "sess-1", "2026-12-12T10:00:02.500Z", "https://ielts.koolearn.com/2", "reading", "saved", 4.0, 1.0, 2.0,
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_cap_2"})),
+                    ("run-1", "sess-1", "2026-12-12T10:00:00.500Z", "https://ielts.koolearn.com/1", "listening", "saved", 2.0, 1.0, 1.0,
+                     json.dumps({"trace_id": target_trace, "span_id": "sp_cap_1"})),
+                    ("run-bad", "sess-1", "2026-12-12T10:00:03.500Z", "https://ielts.koolearn.com/3", "reading", "saved", 1.0, 0.0, 1.0, "[invalid"),
+                    ("run-missing", "sess-1", "2026-12-12T10:00:04.500Z", "https://ielts.koolearn.com/4", "reading", "saved", 1.0, 0.0, 1.0, "{}"),
+                ],
+            )
+            conn.commit()
+
+        timeline = _obs("obs-trace", db_path, None, "--trace-id", target_trace)
+        assert timeline["trace_id"] == target_trace
+        assert timeline["entry_count"] == 5
+        assert [(e["source"], e["name"], e["ts"]) for e in timeline["entries"]] == [
+            ("capture_run", "capture:listening", "2026-12-12T10:00:00.500Z"),
+            ("perf_sample", "perf_step_1", "2026-12-12T10:00:01.000Z"),
+            ("ui_event", "ui_click", "2026-12-12T10:00:01.500Z"),
+            ("perf_sample", "perf_step_2", "2026-12-12T10:00:02.000Z"),
+            ("capture_run", "capture:reading", "2026-12-12T10:00:02.500Z"),
+        ]
+
+        missing_timeline = _obs("obs-trace", db_path, None, "--trace-id", "tr_does_not_exist")
+        assert missing_timeline["entry_count"] == 0
+        assert missing_timeline["entries"] == []
