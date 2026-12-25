@@ -412,6 +412,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const pausedSwipers = new Set();
           const stats = {
             observerCallbacks: 0, fullScans: 0, incrementalScans: 0, totalRuns: 0, lastRunMs: 0, totalRunMs: 0, lastRootCount: 0,
+            clutterMarked: 0, aiCorrectMarked: 0, modalsHidden: 0, tabsAutoSwitched: 0,
             errors: 0, lastError: ""
           };
           window.__ieltsWbPurifierStats = stats;
@@ -437,7 +438,10 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const markClutter = (el, scoped) => {
             if (el && !isClutter(el) && !isProtectedBy(el, scoped ? CRITICAL_PROTECTED_SELECTOR : PROTECTED_SELECTOR)) {
               el.setAttribute(CLUTTER_ATTR, "1");
+              stats.clutterMarked += 1;
+              return true;
             }
+            return false;
           };
 
           function collectMatches(root, selector) {
@@ -511,7 +515,9 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
               if (!isClutter(warp) && warp.querySelector('.zixun, [class*="style_consult__"]')) markClutter(warp);
             };
             const handleAnswerSearch = (bar) => {
-              if (!isClutter(bar) && bar.querySelector('[class*="style_correct-status-btn__"]')) markClutter(bar, true);
+              if (!isClutter(bar) && bar.querySelector('[class*="style_correct-status-btn__"]') && markClutter(bar, true)) {
+                stats.aiCorrectMarked += 1;
+              }
             };
             const handleModal = (modal) => {
               const hasPromo = Boolean(modal.matches?.(PROMO_MODAL_CHILD_SELECTOR) || modal.querySelector(PROMO_MODAL_CHILD_SELECTOR)) ||
@@ -521,7 +527,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                 clearClutter(modal);
                 return;
               }
-              markClutter(modal);
+              if (markClutter(modal)) stats.modalsHidden += 1;
               const parent = modal.parentElement;
               if (parent && parent.parentElement === docBody && parent.id !== "__next") {
                 const mask = parent.querySelector('[class*="style_modal-mask__"]');
@@ -544,7 +550,9 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                 autoSwitchedTabs.add(myTab);
                 const targetTab = myTab;
                 window.setTimeout(() => {
-                  if (window.__ieltsWbPureDesired && targetTab.isConnected) try { targetTab.click(); } catch (err) { recordPurifierError("auto_switch_tab", err); }
+                  if (window.__ieltsWbPureDesired && targetTab.isConnected) {
+                    try { targetTab.click(); stats.tabsAutoSwitched += 1; } catch (err) { recordPurifierError("auto_switch_tab", err); }
+                  }
                 }, 0);
               }
             };
@@ -621,7 +629,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                   if (node.matches?.(AI_CORRECT_ENTRY_SELECTOR)) {
                     if (!inspectedAiNodes.has(node) && !isClutter(node)) {
                       inspectedAiNodes.add(node);
-                      if (isAiCorrectEntry(node)) markClutter(node, true);
+                      if (isAiCorrectEntry(node) && markClutter(node, true)) stats.aiCorrectMarked += 1;
                     }
                   }
                   if (node.matches?.(ANSWER_SEARCH_SELECTOR)) runOnce("as", node, handleAnswerSearch);
