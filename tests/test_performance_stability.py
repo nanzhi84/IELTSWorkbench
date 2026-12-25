@@ -8,6 +8,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import (
     APP_SOURCES,
     PURIFIER_SWIFT,
@@ -918,6 +920,343 @@ process.stdout.write(JSON.stringify({
             "noBodyAfterDcl": 1,
             "routeChangeBefore": 1,
             "routeChangeAfter": 2,
+        }
+
+    @pytest.mark.linux_fast
+    def test_koolearn_purifier_no_has_dedup_selectors_and_short_circuit_passes(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None, "node executable not found"
+        src = PURIFIER_SWIFT.read_text(encoding="utf-8")
+
+        css_marker = 'public static let focusCSS: String = #"""\n'
+        css_start = src.index(css_marker) + len(css_marker)
+        focus_css = src[css_start : src.index('\n"""#', css_start)]
+        assert ":has(" not in focus_css, "focusCSS must not contain :has() selectors"
+
+        obs_fn = src.index("public static func makeObserverUserScript(initiallyEnabled: Bool) -> WKUserScript {")
+        os_ = src.index('#"""\n', obs_fn) + len('#"""\n')
+        observer_js = src[os_ : src.index('\n        """#', os_)].replace("__INITIAL_ENABLED__", "true")
+
+        # Verify source-level ordering in isAiCorrectEntry: text checks before container guard and isProtectedBy
+        ai_fn_start = observer_js.index("const isAiCorrectEntry = (el) => {")
+        ai_fn_end = observer_js.index("};", ai_fn_start)
+        ai_fn_body = observer_js[ai_fn_start:ai_fn_end]
+        assert ai_fn_body.index("el.textContent") < ai_fn_body.index("AI_CORRECT_CONTAINER_GUARD_SELECTOR")
+        assert ai_fn_body.index("AI_CORRECT_PHRASES") < ai_fn_body.index("AI_CORRECT_CONTAINER_GUARD_SELECTOR")
+        assert ai_fn_body.index("AI_CORRECT_TEXT_RE") < ai_fn_body.index("isProtectedBy(el, AI_CORRECT_CONTENT_PROTECTED_SELECTOR)")
+
+        probe_js = r"""
+const vm = require("vm");
+const observerSource = process.argv[1];
+
+let capturedSharedSelector = null;
+
+function matchCompound(el, compound) {
+  let rest = compound.trim();
+  if (!rest || !el || el.nodeType !== 1) return false;
+  const tag = rest.match(/^([a-zA-Z0-9]+)/);
+  if (tag) {
+    if (el.tagName !== tag[1].toUpperCase()) return false;
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest.length > 0) {
+    let m;
+    if ((m = rest.match(/^#([a-zA-Z0-9_-]+)/))) {
+      if (el.id !== m[1]) return false;
+    } else if ((m = rest.match(/^\.([a-zA-Z0-9_-]+)/))) {
+      if (!(el.className || "").split(/\s+/).includes(m[1])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\*=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").includes(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\^=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").startsWith(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)=["']([^"']*)["']\]/))) {
+      if (String(el.getAttribute(m[1]) || "") !== m[2]) return false;
+    } else if ((m = rest.match(/^:not\(([^)]+)\)/))) {
+      if (matchCompound(el, m[1])) return false;
+    } else {
+      return false;
+    }
+    rest = rest.slice(m[0].length);
+  }
+  return true;
+}
+
+function tokenizeComplex(sel) {
+  const tokens = [];
+  const s = sel.trim();
+  let i = 0;
+  while (i < s.length) {
+    if (/\s/.test(s[i])) {
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      if (i < s.length && ">~+".includes(s[i])) {
+        tokens.push(s[i++]);
+        while (i < s.length && /\s/.test(s[i])) i += 1;
+      } else if (tokens.length > 0) {
+        tokens.push(" ");
+      }
+      continue;
+    }
+    if (">~+".includes(s[i])) {
+      tokens.push(s[i++]);
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      continue;
+    }
+    const start = i;
+    let br = 0, pa = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "[") br++;
+      else if (ch === "]") br = Math.max(0, br - 1);
+      else if (ch === "(") pa++;
+      else if (ch === ")") pa = Math.max(0, pa - 1);
+      else if (br === 0 && pa === 0 && (/\s/.test(ch) || ">~+".includes(ch))) break;
+      i++;
+    }
+    tokens.push(s.slice(start, i));
+  }
+  return tokens;
+}
+
+function matchComplex(el, sel) {
+  const tokens = tokenizeComplex(sel);
+  if (!tokens.length) return false;
+  function matchAt(node, idx) {
+    if (!node || !matchCompound(node, tokens[idx])) return false;
+    if (idx === 0) return true;
+    const comb = tokens[idx - 1];
+    if (comb === ">") return matchAt(node.parentElement, idx - 2);
+    if (comb === " ") {
+      for (let c = node.parentElement; c; c = c.parentElement) {
+        if (matchAt(c, idx - 2)) return true;
+      }
+      return false;
+    }
+    if (comb === "~") {
+      const p = node.parentElement;
+      if (!p) return false;
+      for (let k = p.children.indexOf(node) - 1; k >= 0; k--) {
+        if (matchAt(p.children[k], idx - 2)) return true;
+      }
+    }
+    return false;
+  }
+  return matchAt(el, tokens.length - 1);
+}
+
+function matchesSelectorList(el, list) {
+  return String(list).split(",").map((s) => s.trim()).filter(Boolean).some((s) => matchComplex(el, s));
+}
+
+const counters = {
+  closestOnNormalBtns: 0,
+  aiContainerGuardOnNormalBtns: 0,
+  aiEntryMatchesOnNormalBtns: 0,
+};
+
+function makeEl(tagName, { id = "", className = "", text = "", attrs = {}, trackNormal = false } = {}) {
+  return {
+    nodeType: 1,
+    tagName: tagName.toUpperCase(),
+    id,
+    className,
+    _text: text,
+    children: [],
+    parentElement: null,
+    isConnected: true,
+    attributes: { ...attrs },
+    get childElementCount() { return this.children.length; },
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this._text + this.children.map((c) => c.textContent).join("");
+    },
+    getAttribute(k) {
+      if (k === "class") return this.className;
+      if (k === "id") return this.id;
+      return k in this.attributes ? this.attributes[k] : null;
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    removeAttribute(k) { delete this.attributes[k]; },
+    hasAttribute(k) { return k in this.attributes; },
+    appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
+    matches(sel) {
+      if (trackNormal) {
+        const s = String(sel);
+        if (s.includes("my-answer-list") && s.includes("write-main")) {
+          counters.aiContainerGuardOnNormalBtns += 1;
+        }
+        if (s.includes("WriteScoreTextView_") && s.includes("liuxue-button")) {
+          counters.aiEntryMatchesOnNormalBtns += 1;
+        }
+      }
+      return matchesSelectorList(this, sel);
+    },
+    closest(sel) {
+      if (trackNormal) counters.closestOnNormalBtns += 1;
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (matchesSelectorList(cur, sel)) return cur;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const s = String(sel);
+      if (this === body && s.includes("style_warp__") && s.includes(".ant-popover")) {
+        capturedSharedSelector = s;
+      }
+      const out = [];
+      (function walk(node) {
+        for (const ch of node.children) {
+          if (matchesSelectorList(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      })(this);
+      return out;
+    },
+    querySelector(sel) {
+      const out = [];
+      (function walk(node) {
+        for (const ch of node.children) {
+          if (out.length) return;
+          if (matchesSelectorList(ch, sel)) { out.push(ch); return; }
+          walk(ch);
+        }
+      })(this);
+      return out[0] || null;
+    },
+  };
+}
+
+const body = makeEl("body");
+const nextRoot = body.appendChild(makeEl("div", { id: "__next" }));
+
+// Normal interactive buttons (should never trigger isProtectedBy or AI_CORRECT_CONTAINER_GUARD_SELECTOR)
+const normalBtns = Array.from({ length: 20 }, (_, i) =>
+  nextRoot.appendChild(makeEl("button", { className: `practice_btn_${i}`, text: `Question ${i + 1}`, trackNormal: true }))
+);
+
+// AI-correction entry inside question-item (marked via AI_CORRECT_ENTRY_SELECTOR)
+const qItem = nextRoot.appendChild(makeEl("div", { className: "style_question-item__1" }));
+const aiEntry = qItem.appendChild(makeEl("button", { className: "style_liuxue-button__1", text: "AI批改" }));
+
+// Protected content containing AI text (must remain visible)
+const protectedStem = nextRoot.appendChild(makeEl("div", { className: "style_stem-question__1" }));
+const protectedAiLink = protectedStem.appendChild(makeEl("a", { text: "AI批改" }));
+
+// Answer-search bars: one with style_correct-status-btn__, one normal
+const aiAnswerSearch = nextRoot.appendChild(makeEl("div", { className: "style_answer-search__1" }));
+aiAnswerSearch.appendChild(makeEl("div", { className: "style_correct-status-btn__1", text: "批改成功" }));
+const normalAnswerSearch = nextRoot.appendChild(makeEl("div", { className: "style_answer-search__2" }));
+normalAnswerSearch.appendChild(makeEl("div", { className: "style_filter__1", text: "全部" }));
+
+// Promo modal that later receives a protected child (must clearClutter on re-scan)
+const modalWrap = body.appendChild(makeEl("div", { className: "style_modal-wrap__1" }));
+modalWrap.appendChild(makeEl("div", { className: "VipQuickBuyModal_body__1", text: "开通VIP" }));
+
+// Nav tips: one promo tip (marked), one freshness tip (cleared)
+const promoTip = nextRoot.appendChild(makeEl("span", { className: "style_nav-item-tip__1", text: "热门" }));
+const freshTip = nextRoot.appendChild(makeEl("span", { className: "style_nav-item-tip__2", text: "更新至10月" }));
+freshTip.setAttribute("data-ielts-wb-clutter", "1");
+
+const docEl = {
+  classList: {
+    _s: new Set(["ielts-wb-pure"]),
+    toggle(c, f) { f ? this._s.add(c) : this._s.delete(c); },
+    contains(c) { return this._s.has(c); },
+  },
+};
+const sandbox = {
+  URL,
+  console,
+  performance: { now: () => 10 },
+  setTimeout(fn) { fn(); return 1; },
+  clearTimeout() {},
+  location: { href: "https://liuxue.koolearn.com/ielts/practice/read/", hostname: "liuxue.koolearn.com", pathname: "/ielts/practice/read/" },
+  document: {
+    readyState: "complete",
+    visibilityState: "visible",
+    documentElement: docEl,
+    body,
+    addEventListener() {},
+  },
+  __ieltsWorkbenchDomObserver: { subscribeBodySubtree() {}, unsubscribeBodySubtree() {} },
+  addEventListener() {},
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+// Pass 1
+vm.runInContext(observerSource, sandbox);
+const pass1Counters = { ...counters };
+const modalClutterPass1 = modalWrap.getAttribute("data-ielts-wb-clutter");
+
+// Append protected child inside modal, then run 5 repeated full scans
+modalWrap.appendChild(makeEl("div", { className: "Finish_modal__1", text: "确认交卷" }));
+for (let i = 0; i < 5; i++) {
+  sandbox.__ieltsWorkbenchSetPureMode(false);
+  sandbox.__ieltsWorkbenchSetPureMode(true);
+}
+const pass6Counters = { ...counters };
+
+const sharedClauses = String(capturedSharedSelector || "").split(",").map((s) => s.trim()).filter(Boolean);
+const uniqueSharedClauses = new Set(sharedClauses);
+
+const attr = (el) => el.getAttribute("data-ielts-wb-clutter");
+process.stdout.write(JSON.stringify({
+  sharedClauseCount: sharedClauses.length,
+  uniqueSharedClauseCount: uniqueSharedClauses.size,
+  pass1Counters,
+  repeatedPassDelta: {
+    closestOnNormalBtns: pass6Counters.closestOnNormalBtns - pass1Counters.closestOnNormalBtns,
+    aiContainerGuardOnNormalBtns: pass6Counters.aiContainerGuardOnNormalBtns - pass1Counters.aiContainerGuardOnNormalBtns,
+    aiEntryMatchesOnNormalBtns: pass6Counters.aiEntryMatchesOnNormalBtns - pass1Counters.aiEntryMatchesOnNormalBtns,
+  },
+  tagging: {
+    normalBtns: normalBtns.map(attr),
+    aiEntry: attr(aiEntry),
+    protectedAiLink: attr(protectedAiLink),
+    aiAnswerSearch: attr(aiAnswerSearch),
+    normalAnswerSearch: attr(normalAnswerSearch),
+    modalClutterPass1,
+    modalClutterAfterProtectedChild: attr(modalWrap),
+    promoTip: attr(promoTip),
+    freshTip: attr(freshTip),
+  },
+}));
+"""
+        res = subprocess.run(
+            [node_bin, "-e", probe_js, observer_js],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        assert res.returncode == 0, f"Purifier regression probe failed:\n{res.stderr}"
+        out = json.loads(res.stdout)
+
+        assert out["sharedClauseCount"] == out["uniqueSharedClauseCount"]
+        assert out["sharedClauseCount"] > 0
+
+        # Pass 1: text filtering rejects normal buttons before isProtectedBy or container guard
+        assert out["pass1Counters"]["closestOnNormalBtns"] == 0
+        assert out["pass1Counters"]["aiContainerGuardOnNormalBtns"] == 0
+
+        # Repeated passes: zero re-evaluation of isProtectedBy or AI_CORRECT_ENTRY_SELECTOR on inspected nodes
+        assert out["repeatedPassDelta"] == {
+            "closestOnNormalBtns": 0,
+            "aiContainerGuardOnNormalBtns": 0,
+            "aiEntryMatchesOnNormalBtns": 0,
+        }
+
+        assert out["tagging"] == {
+            "normalBtns": [None] * 20,
+            "aiEntry": "1",
+            "protectedAiLink": None,
+            "aiAnswerSearch": "1",
+            "normalAnswerSearch": None,
+            "modalClutterPass1": "1",
+            "modalClutterAfterProtectedChild": None,
+            "promoTip": "1",
+            "freshTip": None,
         }
 
 class TestPhase2QuantitativeBenchmarks:
