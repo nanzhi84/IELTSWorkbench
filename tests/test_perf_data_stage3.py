@@ -438,7 +438,7 @@ class TestSchemaIndexPruningAndQueryPlans:
             (
                 "SELECT log_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE log_id IS NOT NULL AND skill = 'listening' GROUP BY log_id;",
-                "idx_review_drills_log",
+                "idx_review_drills_counts_cover",
             ),
             (
                 "SELECT id, sort_order, review_status FROM review_drills "
