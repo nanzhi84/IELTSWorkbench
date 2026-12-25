@@ -251,6 +251,18 @@ class TestBuildAndCodesignHygiene:
         assert "-Xswiftc -g" in text
         assert "dsymutil" in text
 
+        codesign_args_blocks = re.findall(r"^\s*CODESIGN_ARGS\+?=\(([^)]*)\)", text, flags=re.MULTILINE)
+        assert codesign_args_blocks, "Expected CODESIGN_ARGS definition in app/scripts/build_app.sh"
+        assert all("--deep" not in block for block in codesign_args_blocks), (
+            "CODESIGN_ARGS must not include deprecated --deep flag for signing"
+        )
+        codesign_sign_lines = [line for line in text.splitlines() if re.search(r"\bcodesign\b.*--sign\b", line)]
+        assert codesign_sign_lines, "Expected codesign --sign invocation in app/scripts/build_app.sh"
+        assert all("--deep" not in line for line in codesign_sign_lines), (
+            "codesign --sign invocation must not pass deprecated --deep flag"
+        )
+        assert "codesign --verify --deep --strict" in text
+
         res = subprocess.run(["bash", "-n", str(BUILD_APP_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"bash -n build_app.sh failed:\n{res.stderr}"
 
