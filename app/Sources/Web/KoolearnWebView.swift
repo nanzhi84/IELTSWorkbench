@@ -758,52 +758,50 @@ public final class KoolearnWebController: ObservableObject {
         updateEffectiveWebViewVisibility()
     }
 
-    private static let pruneTransientJSCachesScript = """
-    (() => {
-      const out = {};
-      try {
-        const b = window.__ieltsWorkbenchBridge;
-        if (typeof b?.getCacheStats === "function") out.cache_before = b.getCacheStats();
-        if (typeof b?.pruneMemoryCaches === "function") out.cache_after = b.pruneMemoryCaches();
-      } catch (_) {}
-      try {
-        window.__ieltsWorkbenchPrunePurifierCaches?.();
-        const p = typeof window.__ieltsWorkbenchGetPurifierStats === "function" ? window.__ieltsWorkbenchGetPurifierStats() : window.__ieltsWbPurifierStats;
-        if (p && typeof p === "object") out.purifier = {
-          totalRuns: Number(p.totalRuns || 0), fullScans: Number(p.fullScans || 0), incrementalScans: Number(p.incrementalScans || 0),
-          observerCallbacks: Number(p.observerCallbacks || 0), totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
-          pausedSwipersCount: Number(p.pausedSwipersCount || 0), errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
-        };
-      } catch (_) {}
-      try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (_) {}
-      return JSON.stringify(out);
-    })();
-    """
-
-    private static let prunePurifierOnlyCachesScript = """
-    (() => {
-      const out = { skipped_bridge_cache_prune: true };
-      try {
-        const b = window.__ieltsWorkbenchBridge;
-        if (typeof b?.getCacheStats === "function") {
-          const stats = b.getCacheStats();
-          out.cache_before = stats;
-          out.cache_after = stats;
+    private static func makeCachePruneScript(pruneBridgeCaches: Bool) -> String {
+        let bridgeCacheBlock: String
+        if pruneBridgeCaches {
+            bridgeCacheBlock = """
+              const out = {};
+              try {
+                const b = window.__ieltsWorkbenchBridge;
+                if (typeof b?.getCacheStats === "function") out.cache_before = b.getCacheStats();
+                if (typeof b?.pruneMemoryCaches === "function") out.cache_after = b.pruneMemoryCaches();
+              } catch (_) {}
+            """
+        } else {
+            bridgeCacheBlock = """
+              const out = { skipped_bridge_cache_prune: true };
+              try {
+                const b = window.__ieltsWorkbenchBridge;
+                if (typeof b?.getCacheStats === "function") {
+                  const stats = b.getCacheStats();
+                  out.cache_before = stats;
+                  out.cache_after = stats;
+                }
+              } catch (_) {}
+            """
         }
-      } catch (_) {}
-      try {
-        window.__ieltsWorkbenchPrunePurifierCaches?.();
-        const p = typeof window.__ieltsWorkbenchGetPurifierStats === "function" ? window.__ieltsWorkbenchGetPurifierStats() : window.__ieltsWbPurifierStats;
-        if (p && typeof p === "object") out.purifier = {
-          totalRuns: Number(p.totalRuns || 0), fullScans: Number(p.fullScans || 0), incrementalScans: Number(p.incrementalScans || 0),
-          observerCallbacks: Number(p.observerCallbacks || 0), totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
-          pausedSwipersCount: Number(p.pausedSwipersCount || 0), errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
-        };
-      } catch (_) {}
-      try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (_) {}
-      return JSON.stringify(out);
-    })();
-    """
+        return """
+        (() => {
+        \(bridgeCacheBlock)
+          try {
+            window.__ieltsWorkbenchPrunePurifierCaches?.();
+            const p = typeof window.__ieltsWorkbenchGetPurifierStats === "function" ? window.__ieltsWorkbenchGetPurifierStats() : window.__ieltsWbPurifierStats;
+            if (p && typeof p === "object") out.purifier = {
+              totalRuns: Number(p.totalRuns || 0), fullScans: Number(p.fullScans || 0), incrementalScans: Number(p.incrementalScans || 0),
+              observerCallbacks: Number(p.observerCallbacks || 0), totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
+              pausedSwipersCount: Number(p.pausedSwipersCount || 0), errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
+            };
+          } catch (_) {}
+          try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (_) {}
+          return JSON.stringify(out);
+        })();
+        """
+    }
+
+    private static let pruneTransientJSCachesScript = makeCachePruneScript(pruneBridgeCaches: true)
+    private static let prunePurifierOnlyCachesScript = makeCachePruneScript(pruneBridgeCaches: false)
 
     private static func isMockOrMultiPartPracticeURL(_ url: URL?) -> Bool {
         guard let url else { return false }
