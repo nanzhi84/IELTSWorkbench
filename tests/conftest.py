@@ -13,6 +13,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
 APP_SOURCES = APP_DIR / "Sources"
@@ -26,6 +28,26 @@ PURIFIER_SWIFT = APP_SOURCES / "Web" / "KoolearnPurifier.swift"
 WEBVIEW_SWIFT = APP_SOURCES / "Web" / "KoolearnWebView.swift"
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 BRIDGE_HARNESS_JS = FIXTURES_DIR / "capture_regression" / "bridge_harness.js"
+
+LINUX_FAST_TEST_FILES: tuple[str, ...] = (
+    "test_docs_and_build_hygiene.py",
+    "test_design_system_lint.py",
+    "test_auto_capture.py",
+    "test_capture_ui_harness.py",
+    "test_login_state_detection.py",
+    "test_perf_benchmark_harness.py",
+    "test_practice_activity_bridge.py",
+    "test_practice_highlights.py",
+    "test_review_summary_loading.py",
+)
+_LINUX_FAST_TEST_FILE_SET = frozenset(LINUX_FAST_TEST_FILES)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if item.path.name in _LINUX_FAST_TEST_FILE_SET:
+            item.add_marker(pytest.mark.linux_fast)
 
 def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()

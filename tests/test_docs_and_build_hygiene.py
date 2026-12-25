@@ -13,6 +13,7 @@ from pathlib import Path
 
 from conftest import (
     APP_DIR,
+    LINUX_FAST_TEST_FILES,
     REPO_ROOT,
     SWIFT_TEST_CACHE_DIR,
     _SWIFT_CACHE_MAX_ENTRIES,
@@ -197,6 +198,41 @@ class TestSchemaAndDocsAlignment:
         assert harness_swift_test_cmd in runbook_text, (
             f"Missing {harness_swift_test_cmd!r} in docs/runbooks/build-and-verify.md"
         )
+
+    def test_ci_workflow_consolidates_macos_job_and_runs_linux_fast_checks(self) -> None:
+        pyproject = tomllib.loads(PYPROJECT_TOML.read_text(encoding="utf-8"))
+        pytest_cfg = ((pyproject.get("tool") or {}).get("pytest") or {}).get("ini_options") or {}
+        markers = pytest_cfg.get("markers") or []
+        assert any(str(m).startswith("linux_fast:") for m in markers), (
+            "pyproject.toml must register the linux_fast pytest marker"
+        )
+        for filename in LINUX_FAST_TEST_FILES:
+            assert (REPO_ROOT / "tests" / filename).is_file(), (
+                f"Missing linux_fast test target: tests/{filename}"
+            )
+
+        agents_text = AGENTS_DOC.read_text(encoding="utf-8")
+        assert "uv run --frozen pytest -m linux_fast -v" in agents_text
+
+        ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        ci_text = ci_path.read_text(encoding="utf-8")
+        assert "paths-ignore" not in ci_text
+        assert "\n  package-app:" not in ci_text
+        assert "\n  linux-fast-checks:" in ci_text
+        assert "\n  build-and-test:" in ci_text
+        assert ci_text.count("runs-on: macos-15") == 1
+        assert "macos_required" in ci_text
+        assert "timeout-minutes: 45" in ci_text
+        assert "fetch-depth: 0" in ci_text
+        assert 'CODESIGN_IDENTITY: "-"' in ci_text
+        assert "uv run --frozen pytest -m linux_fast -v" in ci_text
+
+        uses_refs = re.findall(r"^\s*uses:\s*([^\s#]+)", ci_text, flags=re.MULTILINE)
+        assert uses_refs, "Expected pinned GitHub Actions uses: references in ci.yml"
+        for ref in uses_refs:
+            assert re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", ref), (
+                f"GitHub Action must be pinned to a 40-char commit SHA: {ref!r}"
+            )
 
 
 class TestBuildAndCodesignHygiene:

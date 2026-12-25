@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       app_changed: ${{ steps.filter.outputs.app_changed }}
+      macos_required: ${{ steps.filter.outputs.macos_required }}
     steps:
       - name: Checkout repository
         if: github.event_name == 'pull_request'
@@ -30,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check app and workflow path changes
+      - name: Check app, workflow, and documentation path changes
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -39,7 +40,8 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "app_changed=true" >> "$GITHUB_OUTPUT"
-            echo "Non-PR event ($EVENT_NAME): app_changed=true"
+            echo "macos_required=true" >> "$GITHUB_OUTPUT"
+            echo "Non-PR event ($EVENT_NAME): app_changed=true, macos_required=true"
             exit 0
           fi
 
@@ -59,10 +61,19 @@ jobs:
             echo "No app or CI workflow changes detected: app_changed=false"
           fi
 
-  build-and-test:
-    name: Build & Test (SwiftPM + pytest)
-    runs-on: macos-15
-    timeout-minutes: 30
+          non_empty_files="$(grep -v '^[[:space:]]*$' <<< "$changed_files" || true)"
+          if [ -n "$non_empty_files" ] && grep -Eqv '^(docs/|README\.md$|AGENTS\.md$|LICENSE$|CHANGELOG\.md$)' <<< "$non_empty_files"; then
+            echo "macos_required=true" >> "$GITHUB_OUTPUT"
+            echo "Detected non-documentation changes: macos_required=true"
+          else
+            echo "macos_required=false" >> "$GITHUB_OUTPUT"
+            echo "Only documentation changes detected: macos_required=false"
+          fi
+
+  linux-fast-checks:
+    name: Fast Checks (Ubuntu Python + Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,11 +88,45 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Cache SwiftPM build and pytest Swift probe cache
+      - name: Print toolchain versions
+        run: |
+          python3 --version
+          uv --version
+          node --version
+
+      - name: Run Linux-compatible fast checks
+        run: uv run --frozen pytest -m linux_fast -v
+
+  build-and-test:
+    name: Build & Test (SwiftPM + pytest)
+    needs: [changes]
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.macos_required == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Cache SwiftPM build, pytest Swift probe cache, and release outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app/.build
-          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'app/Tests/**', 'tests/**') }}
+          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'app/Tests/**', 'app/scripts/build_app.sh', 'tests/**') }}
           restore-keys: |
             swift-build-${{ runner.os }}-${{ runner.arch }}-
 
@@ -101,44 +146,49 @@ jobs:
       - name: Run pytest suite
         run: uv run --frozen pytest tests/ -v
 
-  package-app:
-    name: Package & Verify macOS App
-    needs: [build-and-test, changes]
-    if: >-
-      success() && (
-        github.event_name == 'push' ||
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.outputs.app_changed == 'true'
-      )
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository (full history)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Cache SwiftPM release build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/.build
-          key: swift-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}
-          restore-keys: |
-            swift-release-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Print Swift version
-        run: swift --version
+      - name: Verify clean working tree before packaging
+        if: >-
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          needs.changes.outputs.app_changed == 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "Working tree is dirty before packaging:" >&2
+            git status --short >&2
+            exit 1
+          fi
 
       - name: Build and ad-hoc sign macOS app bundle
+        if: >-
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          needs.changes.outputs.app_changed == 'true'
         env:
           CODESIGN_IDENTITY: "-"
         run: bash app/scripts/build_app.sh
 
       - name: Verify app bundle, dSYM archive, and Info.plist
+        if: >-
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          needs.changes.outputs.app_changed == 'true'
         run: |
+          set -euo pipefail
           test -d dist/IELTSWorkbench.app
           test -d dist/IELTSWorkbench.app.dSYM
           plutil -lint dist/IELTSWorkbench.app/Contents/Info.plist
           mic_desc="$(plutil -extract NSMicrophoneUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist)"
           test -n "$mic_desc"
           echo "Verified NSMicrophoneUsageDescription: $mic_desc"
+          bundle_version="$(plutil -extract CFBundleVersion raw dist/IELTSWorkbench.app/Contents/Info.plist)"
+          git_sha="$(plutil -extract IELTSGitSHA raw dist/IELTSWorkbench.app/Contents/Info.plist)"
+          echo "Verified CFBundleVersion: $bundle_version"
+          echo "Verified IELTSGitSHA: $git_sha"
+          test "$bundle_version" -gt 1
+          case "$git_sha" in
+            unknown|*-dirty|"")
+              echo "Unexpected IELTSGitSHA: $git_sha" >&2
+              exit 1
+              ;;
+          esac
