@@ -1543,3 +1543,643 @@ class TestAutoCapturePassMemoizationAndBoundedSerialization:
         assert msg["bridge_telemetry"]["diagnostics"]["js_errors"] >= 1
         assert payload["skill_hint"] == "listening"
 
+
+class TestPreDomGatingTreeWalkerAndStyleMemoization:
+    def test_tier3_auto_capture_short_circuits_before_extract_dom_on_redundant_retries_and_resumes_on_new_data(self) -> None:
+        html = _html(
+            "剑18 Test 1 阅读解析",
+            "<h1>剑18 Test 1 Passage 1</h1><div class=\"lyric-wrap-read\"><p>" + ("Passage text sentence. " * 20) + "</p></div>",
+        )
+        rich_question_resp = {
+            "code": 0,
+            "data": {
+                "paperId": 281,
+                "paperName": "剑18 Test 1",
+                "serialNumber": "ielts_c18_t1_p1",
+                "stem": "Reading passage stem content " * 15,
+                "questionList": [
+                    {"q_num": 1, "part": 1, "correct_answer": "TRUE"},
+                    {"q_num": 2, "part": 1, "correct_answer": "FALSE"},
+                ],
+            },
+        }
+        result_resp = {
+            "code": 0,
+            "data": {
+                "testResultId": 7742,
+                "paperName": "剑18 Test 1",
+                "skill": "reading",
+                "totalCount": 13,
+                "correctCount": 11,
+                "userAnswers": [
+                    {"q_num": 1, "user_answer": "TRUE", "is_correct": True},
+                    {"q_num": 2, "user_answer": "FALSE", "is_correct": True},
+                ],
+            },
+        }
+        new_part_question_resp = {
+            "code": 0,
+            "data": {
+                "paperId": 282,
+                "paperName": "剑18 Test 1",
+                "serialNumber": "ielts_c18_t1_p2",
+                "stem": "Reading passage 2 stem content " * 15,
+                "questionList": [
+                    {"q_num": 14, "part": 2, "correct_answer": "YES"},
+                ],
+            },
+        }
+        out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/read/result/?testResultId=7742",
+                "html": html,
+                "enableMediaHandler": False,
+                "enableMutationObserver": True,
+                "instrumentExtractDom": True,
+                "actions": [
+                    _req("fetch", "/chuguoapi/ielts/question/getQuestionData?paperId=281", rich_question_resp),
+                    _req("fetch", "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=7742", result_resp),
+                    {"type": "advance", "ms": 1200},
+                    {"type": "checkpoint", "name": "after_tier3_dispatch"},
+                    # Redundant retries: DOM mutation, visibility resume, host sync on same route, unrelated network response
+                    {"type": "mutateBody", "addedClass": "redundant-banner"},
+                    {"type": "advance", "ms": 2000},
+                    {"type": "setVisibility", "hidden": True},
+                    {"type": "setVisibility", "hidden": False},
+                    {"type": "advance", "ms": 2000},
+                    {"type": "syncRouteFromHost", "url": "https://liuxue.koolearn.com/ielts/read/result/?testResultId=7742"},
+                    {"type": "advance", "ms": 2000},
+                    _req("fetch", "/chuguoapi/ielts/user/getUserProfile", {"code": 0, "data": {"nickname": "learner"}}),
+                    {"type": "advance", "ms": 2000},
+                    {"type": "checkpoint", "name": "after_redundant_retries"},
+                    # New compatible network response (new part key & sequence) MUST run extractDom and re-dispatch
+                    _req("fetch", "/chuguoapi/ielts/question/getQuestionData?paperId=282", new_part_question_resp),
+                    {"type": "advance", "ms": 1200},
+                    {"type": "checkpoint", "name": "after_new_part_network"},
+                    # Explicit manual_retry MUST run extractDom
+                    {"type": "retryAutoCapture"},
+                    {"type": "advance", "ms": 1200},
+                    {"type": "checkpoint", "name": "after_manual_retry"},
+                    # Direct bridge.capture() MUST run extractDom
+                    {"type": "capture", "name": "direct_capture"},
+                    {"type": "checkpoint", "name": "after_direct_capture"},
+                ],
+            },
+            timeout=20.0,
+        )
+        cp = out["checkpoints"]
+        assert cp["after_tier3_dispatch"]["messageCount"] == 1
+        assert out["autoCaptureMessages"][0]["message"]["bridge_telemetry"]["completeness_tier"] == 3
+        first_dom_calls = cp["after_tier3_dispatch"]["extractDomStats"]["extractDomCalls"]
+        assert first_dom_calls == 1, f"Expected exactly 1 extractDom call for initial tier-3 dispatch, got {first_dom_calls}"
+
+        # Redundant retries after tier-3 dispatch must perform ZERO additional extractDom scans
+        assert cp["after_redundant_retries"]["messageCount"] == 1
+        assert cp["after_redundant_retries"]["extractDomStats"]["extractDomCalls"] == first_dom_calls, (
+            f"Expected zero extractDom calls on redundant tier-3 retries, got {cp['after_redundant_retries']['extractDomStats']}"
+        )
+
+        # New part key / compatible network response must run extractDom and dispatch updated coverage
+        assert cp["after_new_part_network"]["messageCount"] == 2
+        assert cp["after_new_part_network"]["extractDomStats"]["extractDomCalls"] == first_dom_calls + 1
+
+        # Explicit manual_retry must run extractDom
+        assert cp["after_manual_retry"]["messageCount"] == 3
+        assert cp["after_manual_retry"]["extractDomStats"]["extractDomCalls"] == first_dom_calls + 2
+
+        # Direct window.__ieltsWorkbenchBridge.capture() must run extractDom
+        assert cp["after_direct_capture"]["extractDomStats"]["extractDomCalls"] == first_dom_calls + 3
+        assert out["captures"]["direct_capture"]["dom"]["transcripts"]
+
+    def test_tree_walker_passage_extraction_parity_zero_clones_and_benchmark(self) -> None:
+        import subprocess
+        from conftest import BRIDGE_JS
+
+        node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgePath = process.argv[1];
+const bridgeSource = fs.readFileSync(bridgePath, "utf8");
+
+class MockNode {
+  constructor(nodeType, nodeValue = null) {
+    this.nodeType = nodeType;
+    this.nodeValue = nodeValue;
+    this.parentNode = null;
+    this.parentElement = null;
+    this.childNodes = [];
+    this.isConnected = true;
+  }
+  appendChild(child) {
+    child.parentNode = this;
+    child.parentElement = this.nodeType === 1 ? this : null;
+    child.isConnected = this.isConnected;
+    this.childNodes.push(child);
+    return child;
+  }
+}
+
+let cloneNodeCalls = 0;
+let passageInnerHtmlReads = 0;
+
+class MockElement extends MockNode {
+  constructor(tagName, attrs = {}) {
+    super(1, null);
+    this.tagName = tagName.toUpperCase();
+    this.attrs = {};
+    let attrCount = 0;
+    for (const [k, v] of Object.entries(attrs)) { this.attrs[k.toLowerCase()] = String(v); attrCount += 1; }
+    this._hasAttrs = attrCount > 0;
+    this.className = this.attrs["class"] || "";
+    this.id = this.attrs["id"] || "";
+    this.hidden = "hidden" in this.attrs && this.attrs["hidden"] !== "false";
+    this.style = {};
+    this._trapInnerHtml = false;
+    this._rawInnerHtml = "";
+  }
+  hasAttributes() { return this._hasAttrs; }
+  get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get childElementCount() {
+    let c = 0;
+    for (const n of this.childNodes) if (n.nodeType === 1) c += 1;
+    return c;
+  }
+  get textContent() {
+    let out = "";
+    for (const ch of this.childNodes) out += ch.nodeType === 3 ? (ch.nodeValue || "") : ch.textContent;
+    return out;
+  }
+  get innerHTML() {
+    if (this._trapInnerHtml) passageInnerHtmlReads += 1;
+    return this._rawInnerHtml;
+  }
+  getAttribute(name) {
+    const k = String(name).toLowerCase();
+    return k in this.attrs ? this.attrs[k] : null;
+  }
+  cloneNode() {
+    cloneNodeCalls += 1;
+    throw new Error("cloneNode must not be called on live DOM passage elements");
+  }
+  querySelectorAll() { return []; }
+  querySelector() { return null; }
+}
+
+const NodeFilterObj = {
+  SHOW_ELEMENT: 1,
+  SHOW_TEXT: 4,
+  FILTER_ACCEPT: 1,
+  FILTER_REJECT: 2,
+  FILTER_SKIP: 3,
+};
+
+function createTreeWalker(root, whatToShow, filter) {
+  const acceptFn = typeof filter === "function" ? filter : filter && filter.acceptNode;
+  let current = root;
+  const matches = (n) => {
+    const mask = n.nodeType === 1 ? 1 : n.nodeType === 3 ? 4 : 0;
+    return Boolean(whatToShow & mask);
+  };
+  const nextSibOf = (n) => {
+    const p = n.parentNode;
+    if (!p) return null;
+    const idx = p.childNodes.indexOf(n);
+    return idx >= 0 && idx + 1 < p.childNodes.length ? p.childNodes[idx + 1] : null;
+  };
+  return {
+    get currentNode() { return current; },
+    parentNode() {
+      let cur = current;
+      while (cur && cur !== root) {
+        cur = cur.parentNode;
+        if (!cur || cur === root) { current = root; return null; }
+        if (matches(cur) && (!acceptFn || acceptFn(cur) === 1)) { current = cur; return cur; }
+      }
+      return null;
+    },
+    nextSibling() {
+      let cur = current;
+      if (!cur || cur === root) return null;
+      let sib = nextSibOf(cur);
+      while (sib) {
+        if (matches(sib) && (!acceptFn || acceptFn(sib) === 1)) { current = sib; return sib; }
+        sib = nextSibOf(sib);
+      }
+      return null;
+    },
+    nextNode() {
+      let cur = current;
+      while (cur) {
+        let next = cur.childNodes && cur.childNodes.length > 0 ? cur.childNodes[0] : null;
+        if (!next) {
+          let up = cur;
+          while (up && up !== root) {
+            const sib = nextSibOf(up);
+            if (sib) { next = sib; break; }
+            up = up.parentNode;
+          }
+        }
+        if (!next) return null;
+        cur = next;
+        if (!matches(cur)) continue;
+        const res = acceptFn ? acceptFn(cur) : 1;
+        if (res === 1) { current = cur; return cur; }
+        if (res === 2) {
+          let up = cur;
+          let after = null;
+          while (up && up !== root) {
+            const sib = nextSibOf(up);
+            if (sib) { after = sib; break; }
+            up = up.parentNode;
+          }
+          if (!after) return null;
+          cur = after;
+          if (matches(cur) && (!acceptFn || acceptFn(cur) === 1)) { current = cur; return cur; }
+        }
+      }
+      return null;
+    },
+  };
+}
+
+function buildPassage(passageIdx) {
+  const root = new MockElement("div", { class: "lyric-wrap-read" });
+  const htmlParts = [];
+  // Build ~34.2 KB HTML per passage with realistic formatting, entities, and clutter nodes
+  for (let p = 0; p < 34; p += 1) {
+    const pEl = new MockElement("p");
+    const t1 = `Passage ${passageIdx + 1} paragraph ${p + 1}: Researchers observed `;
+    const strongText = `unprecedented\u00a0shifts`;
+    const t2 = ` in coastal sedimentation \u2014 a finding that challenges earlier models of estuarine dynamics`;
+    const emText = ` across the northern basin`;
+    const t3 = ` & confirms long-term tidal stability. `;
+    const spanText = `Archival core records from 1890\u20132024 demonstrate consistent mineral layering across twelve monitoring stations.`;
+    const t4 = `Additional line detail after break for reading verification.`;
+
+    pEl.appendChild(new MockNode(3, t1));
+    const strongEl = new MockElement("strong");
+    strongEl.appendChild(new MockNode(3, strongText));
+    pEl.appendChild(strongEl);
+    pEl.appendChild(new MockNode(3, t2));
+    const emEl = new MockElement("em");
+    emEl.appendChild(new MockNode(3, emText));
+    pEl.appendChild(emEl);
+    pEl.appendChild(new MockNode(3, t3));
+    const spanEl = new MockElement("span", { class: "sentence-hl" });
+    spanEl.appendChild(new MockNode(3, spanText));
+    pEl.appendChild(spanEl);
+    pEl.appendChild(new MockElement("br"));
+    pEl.appendChild(new MockNode(3, t4));
+
+    // Inject clutter nodes that must be rejected cleanly
+    const btn = new MockElement("button", { class: "copy-btn" });
+    btn.appendChild(new MockNode(3, "Collect"));
+    pEl.appendChild(btn);
+
+    const op = new MockElement("span", { class: "style_operate__xyz" });
+    op.appendChild(new MockNode(3, "VIP Notes"));
+    pEl.appendChild(op);
+
+    const zh = new MockElement("span", { class: "translate-box" });
+    zh.appendChild(new MockNode(3, "中文翻译噪声"));
+    pEl.appendChild(zh);
+
+    const clutter = new MockElement("span", { "data-ielts-wb-clutter": "1" });
+    clutter.appendChild(new MockNode(3, "Clutter"));
+    pEl.appendChild(clutter);
+
+    const ariaH = new MockElement("span", { "aria-hidden": "true" });
+    ariaH.appendChild(new MockNode(3, "SR-Hidden"));
+    pEl.appendChild(ariaH);
+
+    const hiddenEl = new MockElement("div", { hidden: "" });
+    hiddenEl.appendChild(new MockNode(3, "Hidden Block"));
+    pEl.appendChild(hiddenEl);
+
+    const scriptEl = new MockElement("script");
+    scriptEl.appendChild(new MockNode(3, "window.__noise = 1;"));
+    pEl.appendChild(scriptEl);
+
+    root.appendChild(pEl);
+    // Clean HTML matching post-stripHiddenAndClutterFromClone output
+    htmlParts.push(
+      `<p>${t1}<strong>unprecedented&nbsp;shifts</strong> in coastal sedimentation &mdash; a finding that challenges earlier models of estuarine dynamics<em>${emText}</em> &amp; confirms long-term tidal stability. <span class="sentence-hl">Archival core records from 1890&ndash;2024 demonstrate consistent mineral layering across twelve monitoring stations.</span><br/>${t4}<span data-ielts-wb-clutter="1">Clutter</span><span aria-hidden="true">SR-Hidden</span><div hidden>Hidden Block</div><script>window.__noise = 1;</script></p>`
+    );
+  }
+  root._rawInnerHtml = htmlParts.join("");
+  root._trapInnerHtml = true;
+  return { root, rawHtml: htmlParts.join("") };
+}
+
+const passages = [buildPassage(0), buildPassage(1), buildPassage(2)];
+const body = new MockElement("body");
+const h1 = new MockElement("h1");
+h1.appendChild(new MockNode(3, "剑18 Test 1 阅读解析"));
+body.appendChild(h1);
+for (const p of passages) body.appendChild(p.root);
+
+const docObj = {
+  title: "剑18 Test 1 阅读解析",
+  readyState: "complete",
+  visibilityState: "visible",
+  hidden: false,
+  body,
+  documentElement: new MockElement("html"),
+  createTreeWalker,
+  getElementById: () => null,
+  getElementsByTagName: () => [],
+  querySelector(sel) {
+    if (sel === "main") return null;
+    if (sel.includes("lyric-wrap")) return passages[0].root;
+    return null;
+  },
+  querySelectorAll(sel) {
+    if (sel === "h1, h2, h3") return [h1];
+    if (sel.includes("lyric-wrap")) return passages.map((p) => p.root);
+    return [];
+  },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+
+Object.assign(globalThis, {
+  Element: MockElement,
+  NodeFilter: NodeFilterObj,
+  document: docObj,
+  location: { href: "https://liuxue.koolearn.com/ielts/read/result/?testResultId=7742", origin: "https://liuxue.koolearn.com", hostname: "liuxue.koolearn.com", pathname: "/ielts/read/result/", search: "?testResultId=7742" },
+  performance: { now: () => Number(process.hrtime.bigint()) / 1e6, getEntriesByType: () => [] },
+  getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  webkit: { messageHandlers: {} },
+});
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.top = globalThis;
+
+// Expose internal extractRichBlockText + htmlToNormalizedText for direct parity + benchmark
+const instrumented = bridgeSource.replace(
+  "window.__ieltsWorkbenchBridge = {",
+  "window.__ieltsBenchExports = { extractRichBlockText, htmlToNormalizedText }; window.__ieltsWorkbenchBridge = {"
+);
+vm.runInThisContext(instrumented, { filename: bridgePath });
+
+const { extractRichBlockText, htmlToNormalizedText } = globalThis.__ieltsBenchExports;
+
+// 1. Parity check for both paragraphMode=false (reading passages) and paragraphMode=true (writing)
+for (const paragraphMode of [false, true]) {
+  for (let i = 0; i < passages.length; i += 1) {
+    const walkerText = extractRichBlockText(passages[i].root, paragraphMode);
+    const legacyText = htmlToNormalizedText(passages[i].rawHtml, paragraphMode);
+    if (walkerText !== legacyText) {
+      throw new Error(`Parity mismatch (paragraphMode=${paragraphMode}, passage=${i}): walker len=${walkerText.length}, legacy len=${legacyText.length}`);
+    }
+  }
+}
+
+// 2. Warmup + Benchmark 12 passes of 3 passages: legacy htmlToNormalizedText vs TreeWalker
+for (let w = 0; w < 2; w += 1) {
+  for (const p of passages) {
+    htmlToNormalizedText(p.rawHtml, false);
+    extractRichBlockText(p.root, false);
+  }
+}
+const PASSES = 12;
+const tLegacyStart = process.hrtime.bigint();
+let legacyChars = 0;
+for (let pass = 0; pass < PASSES; pass += 1) {
+  for (const p of passages) legacyChars = htmlToNormalizedText(p.rawHtml, false).length;
+}
+const legacyMs = Number(process.hrtime.bigint() - tLegacyStart) / 1e6;
+
+const tWalkerStart = process.hrtime.bigint();
+let walkerChars = 0;
+for (let pass = 0; pass < PASSES; pass += 1) {
+  for (const p of passages) walkerChars = extractRichBlockText(p.root, false).length;
+}
+const walkerMs = Number(process.hrtime.bigint() - tWalkerStart) / 1e6;
+
+// 3. Full bridge.capture() also produces identical transcripts without cloneNode or innerHTML reads
+const captured = globalThis.__ieltsWorkbenchBridge.capture();
+const capturedTranscripts = captured.dom.transcripts;
+
+process.stdout.write(JSON.stringify({
+  cloneNodeCalls,
+  passageInnerHtmlReads,
+  passageHtmlBytes: passages[0].rawHtml.length,
+  legacyChars,
+  walkerChars,
+  legacyMs: Number(legacyMs.toFixed(2)),
+  walkerMs: Number(walkerMs.toFixed(2)),
+  speedup: Number((legacyMs / Math.max(0.01, walkerMs)).toFixed(2)),
+  capturedTranscriptCount: capturedTranscripts.length,
+  capturedMatchesLegacy: capturedTranscripts.every((t, i) => t === htmlToNormalizedText(passages[i].rawHtml, false)),
+}));
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(BRIDGE_JS)],
+            capture_output=True,
+            text=True,
+            timeout=20.0,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Node TreeWalker benchmark failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+        res = json.loads(proc.stdout)
+        assert res["cloneNodeCalls"] == 0, f"Expected zero cloneNode calls, got {res}"
+        assert res["passageInnerHtmlReads"] == 0, f"Expected zero innerHTML reads on live passages, got {res}"
+        assert res["legacyChars"] == res["walkerChars"] and res["walkerChars"] > 10000
+        assert res["capturedTranscriptCount"] == 3
+        assert res["capturedMatchesLegacy"] is True
+        assert res["walkerMs"] < res["legacyMs"], f"Expected TreeWalker to be faster than htmlToNormalizedText: {res}"
+
+    def test_extract_dom_forty_question_page_minimizes_get_computed_style_calls(self) -> None:
+        import subprocess
+        from conftest import BRIDGE_JS
+
+        node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgePath = process.argv[1];
+const bridgeSource = fs.readFileSync(bridgePath, "utf8");
+
+class MockNode {
+  constructor(nodeType, nodeValue = null) {
+    this.nodeType = nodeType;
+    this.nodeValue = nodeValue;
+    this.parentNode = null;
+    this.parentElement = null;
+    this.childNodes = [];
+    this.isConnected = true;
+  }
+  appendChild(child) {
+    child.parentNode = this;
+    child.parentElement = this.nodeType === 1 ? this : null;
+    child.isConnected = this.isConnected;
+    this.childNodes.push(child);
+    return child;
+  }
+}
+
+class MockElement extends MockNode {
+  constructor(tagName, attrs = {}, text = "") {
+    super(1, null);
+    this.tagName = tagName.toUpperCase();
+    this.attrs = {};
+    for (const [k, v] of Object.entries(attrs)) this.attrs[k.toLowerCase()] = String(v);
+    this.className = this.attrs["class"] || "";
+    this.id = this.attrs["id"] || "";
+    this.hidden = "hidden" in this.attrs && this.attrs["hidden"] !== "false";
+    this.dataset = {};
+    for (const [k, v] of Object.entries(this.attrs)) {
+      if (k.startsWith("data-")) this.dataset[k.slice(5)] = v;
+    }
+    this.style = {};
+    if (this.attrs["style"] && /display\s*:\s*none/i.test(this.attrs["style"])) this.style.display = "none";
+    if (text) this.appendChild(new MockNode(3, text));
+  }
+  get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get childElementCount() { return this.children.length; }
+  get textContent() {
+    let out = "";
+    for (const ch of this.childNodes) out += ch.nodeType === 3 ? (ch.nodeValue || "") : ch.textContent;
+    return out;
+  }
+  getAttribute(name) {
+    const k = String(name).toLowerCase();
+    return k in this.attrs ? this.attrs[k] : null;
+  }
+  querySelector(sel) {
+    const cls = sel.startsWith(".") ? sel.slice(1) : "";
+    for (const ch of this.children) {
+      if (cls && ch.className.split(/\s+/).includes(cls)) return ch;
+    }
+    return null;
+  }
+  querySelectorAll() { return []; }
+}
+
+const body = new MockElement("body");
+const h1 = body.appendChild(new MockElement("h1", { class: "paper-title" }, "剑18 Test 1 阅读解析"));
+const breadcrumb = body.appendChild(new MockElement("div", { class: "breadcrumb" }, "雅思阅读 > 剑18"));
+const scoreSummary = body.appendChild(new MockElement("div", { class: "score-summary" }, "Score: 34/40"));
+const passageEl = body.appendChild(new MockElement("div", { class: "lyric-wrap-read" }));
+passageEl.appendChild(new MockElement("p", {}, "Passage paragraph one with detailed academic context."));
+
+const questionItems = [];
+const childFields = new Set();
+for (let q = 1; q <= 40; q += 1) {
+  const row = body.appendChild(new MockElement("div", { class: "question-item", "data-qnum": String(q), "data-part": String(Math.ceil(q / 13)) }));
+  for (const [cls, txt] of [
+    ["q-num", String(q)],
+    ["question-text", `Question ${q} stem`],
+    ["user-answer", q % 2 === 0 ? "TRUE" : "FALSE"],
+    ["correct-answer", "TRUE"],
+    ["transcript-excerpt", `Excerpt ${q}`],
+  ]) {
+    const f = row.appendChild(new MockElement("span", { class: cls }, txt));
+    childFields.add(f);
+  }
+  questionItems.push(row);
+}
+
+// Inline-hidden question item should skip getComputedStyle via cheap rule
+const hiddenInlineRow = body.appendChild(new MockElement("div", { class: "question-item", "data-qnum": "99", style: "display: none" }));
+hiddenInlineRow.appendChild(new MockElement("span", { class: "user-answer" }, "IGNORED"));
+questionItems.push(hiddenInlineRow);
+
+// Detached node should skip getComputedStyle
+const detachedHeading = new MockElement("h2", {}, "Detached heading");
+detachedHeading.isConnected = false;
+
+const styleCallCountByEl = new Map();
+let totalStyleCalls = 0;
+let childFieldStyleCalls = 0;
+let detachedStyleCalls = 0;
+let inlineHiddenStyleCalls = 0;
+
+const docObj = {
+  title: "剑18 Test 1 阅读解析",
+  readyState: "complete",
+  visibilityState: "visible",
+  hidden: false,
+  body,
+  documentElement: new MockElement("html"),
+  getElementById: () => null,
+  getElementsByTagName: () => [],
+  querySelector(sel) {
+    if (sel === ".paper-title") return h1;
+    if (sel === ".score-summary") return scoreSummary;
+    if (sel === "main") return null;
+    return null;
+  },
+  querySelectorAll(sel) {
+    if (sel === "h1, h2, h3") return [h1, detachedHeading];
+    if (sel === ".question-item") return questionItems;
+    if (sel.includes("lyric-wrap")) return [passageEl];
+    if (sel.includes("breadcrumb")) return [breadcrumb];
+    return [];
+  },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+
+const sandbox = {
+  console,
+  URL,
+  Element: MockElement,
+  document: docObj,
+  location: { href: "https://liuxue.koolearn.com/ielts/read/result/?testResultId=7742", origin: "https://liuxue.koolearn.com", hostname: "liuxue.koolearn.com", pathname: "/ielts/read/result/", search: "?testResultId=7742" },
+  performance: { now: () => 0, getEntriesByType: () => [] },
+  getComputedStyle(el) {
+    totalStyleCalls += 1;
+    styleCallCountByEl.set(el, (styleCallCountByEl.get(el) || 0) + 1);
+    if (childFields.has(el)) childFieldStyleCalls += 1;
+    if (el === detachedHeading || el.isConnected === false) detachedStyleCalls += 1;
+    if (el === hiddenInlineRow) inlineHiddenStyleCalls += 1;
+    return { display: "block", visibility: "visible", opacity: "1" };
+  },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  setTimeout,
+  clearTimeout,
+  webkit: { messageHandlers: {} },
+};
+sandbox.window = sandbox;
+sandbox.self = sandbox;
+sandbox.top = sandbox;
+sandbox.globalThis = sandbox;
+
+vm.runInNewContext(bridgeSource, sandbox, { filename: bridgePath });
+const payload = sandbox.__ieltsWorkbenchBridge.capture();
+
+let maxCallsPerEl = 0;
+for (const c of styleCallCountByEl.values()) if (c > maxCallsPerEl) maxCallsPerEl = c;
+
+process.stdout.write(JSON.stringify({
+  questionRowCount: payload.dom.question_rows.length,
+  transcriptCount: payload.dom.transcripts.length,
+  totalStyleCalls,
+  uniqueElementsStyled: styleCallCountByEl.size,
+  maxCallsPerEl,
+  childFieldStyleCalls,
+  detachedStyleCalls,
+  inlineHiddenStyleCalls,
+}));
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(BRIDGE_JS)],
+            capture_output=True,
+            text=True,
+            timeout=20.0,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Node getComputedStyle test failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+        res = json.loads(proc.stdout)
+        assert res["questionRowCount"] == 40
+        assert res["transcriptCount"] == 1
+        assert res["maxCallsPerEl"] <= 1, f"Expected at most 1 getComputedStyle call per unique element, got {res}"
+        assert res["childFieldStyleCalls"] == 0, f"Expected 0 getComputedStyle calls on .question-item child fields, got {res}"
+        assert res["detachedStyleCalls"] == 0, f"Expected 0 getComputedStyle calls on detached nodes, got {res}"
+        assert res["inlineHiddenStyleCalls"] == 0, f"Expected 0 getComputedStyle calls on inline-hidden nodes, got {res}"
+
+

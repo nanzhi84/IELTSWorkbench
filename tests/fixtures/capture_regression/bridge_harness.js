@@ -961,6 +961,8 @@ if (config.instrumentJsonStringify || config.throwOnPayloadStringify) {
 
 const loadStartNs = process.hrtime.bigint();
 let bridgeSource = fs.readFileSync(bridgePath, "utf8");
+const extractDomStats = { extractDomCalls: 0 };
+globalThis.__ieltsHarnessExtractDomStats = extractDomStats;
 if (config.instrumentCaptureMetrics) {
   const covPat = "function computeLoadedQuestionCoverage(payload) {";
   const tierPat = "function computeCompletenessTier(payload) {";
@@ -970,6 +972,13 @@ if (config.instrumentCaptureMetrics) {
   bridgeSource = bridgeSource
     .replace(covPat, `${covPat} globalThis.__ieltsHarnessMetricCounts.computeLoadedQuestionCoverage += 1;`)
     .replace(tierPat, `${tierPat} globalThis.__ieltsHarnessMetricCounts.computeCompletenessTier += 1;`);
+}
+if (config.instrumentExtractDom) {
+  const domPat = "function extractDom() {";
+  if (!bridgeSource.includes(domPat)) {
+    throw new Error("Failed to locate extractDom for instrumentation");
+  }
+  bridgeSource = bridgeSource.replace(domPat, `${domPat} globalThis.__ieltsHarnessExtractDomStats.extractDomCalls += 1;`);
 }
 vm.runInThisContext(bridgeSource, { filename: bridgePath });
 const bridgeInitWallMs = hrMsSince(loadStartNs);
@@ -1348,6 +1357,7 @@ async function runTimeline() {
         domObserverStats: window.__ieltsWorkbenchDomObserver ? window.__ieltsWorkbenchDomObserver.getStats() : null,
         cacheStats: bridge && typeof bridge.getCacheStats === "function" ? bridge.getCacheStats() : null,
         ...(config.instrumentCaptureMetrics ? { captureMetricCounts: { ...captureMetricCounts } } : {}),
+        ...(config.instrumentExtractDom ? { extractDomStats: { ...extractDomStats } } : {}),
         ...(config.instrumentJsonStringify ? { jsonStringifyStats: { ...jsonStringifyStats } } : {}),
         ...(config.enableLoginHandler ? {
           detect: bridge.detectLoginState(),
@@ -1405,6 +1415,7 @@ async function runTimeline() {
       finalDiagnostics,
       finalUrl: locationObj.href,
       ...(config.instrumentCaptureMetrics ? { captureMetricCounts: { ...captureMetricCounts } } : {}),
+      ...(config.instrumentExtractDom ? { extractDomStats: { ...extractDomStats } } : {}),
       ...(config.instrumentJsonStringify ? { jsonStringifyStats: { ...jsonStringifyStats } } : {}),
       hasSyncRouteFromHost: Boolean(bridge && typeof bridge.syncRouteFromHost === "function"),
       cachedUrls: bridge && typeof bridge.getCachedResponses === "function" ? bridge.getCachedResponses().map((e) => e.url) : [],

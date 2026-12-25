@@ -1703,6 +1703,24 @@
     if (!isAutoCaptureResultRoute(currentUrl)) stopResultDomObserver();
   }
 
+  function readDispatchedState(fp, aliasKey) {
+    const prevFpTier = dispatchedTierByFp.get(fp) || 0, prevAliasTier = aliasKey ? dispatchedTierByAlias.get(aliasKey) || 0 : 0;
+    const prevTier = Math.max(prevFpTier, prevAliasTier);
+    const prevFpCov = lastDispatchedCoverageByFp.get(fp) || null, prevAliasCov = aliasKey ? lastDispatchedCoverageByAlias.get(aliasKey) || null : null;
+    const prevPartKeysSet = new Set([...asArr(prevFpCov?.partKeys), ...asArr(prevAliasCov?.partKeys)]);
+    const prevCov = prevFpCov || prevAliasCov ? {
+      tier: Math.max(prevFpCov?.tier || 0, prevAliasCov?.tier || 0),
+      partCount: Math.max(prevFpCov?.partCount || 0, prevAliasCov?.partCount || 0, prevPartKeysSet.size),
+      partKeys: Array.from(prevPartKeysSet).sort(),
+      questionCount: Math.max(prevFpCov?.questionCount || 0, prevAliasCov?.questionCount || 0),
+      essayHash: prevFpCov?.essayHash || prevAliasCov?.essayHash || "",
+      speakingRecordingSig: prevFpCov?.speakingRecordingSig || prevAliasCov?.speakingRecordingSig || "",
+      maxNetSeq: Math.max(prevFpCov?.maxNetSeq || 0, prevAliasCov?.maxNetSeq || 0),
+      sourceUrl: prevFpCov?.sourceUrl || prevAliasCov?.sourceUrl || "",
+    } : null;
+    return { prevFpTier, prevAliasTier, prevTier, prevFpCov, prevAliasCov, prevPartKeysSet, prevCov };
+  }
+
   function attemptAutoCapture(allowBackoffOrReason, retryIndex, triggerSource) {
     if (isAttemptingAutoCapture) return;
     isAttemptingAutoCapture = true;
@@ -1716,9 +1734,36 @@
       const currentUrl = safeHref();
       if ((!route.ready && !isAutoCaptureResultRoute(currentUrl)) || isEndSummaryRoute(currentUrl) || isSummaryHubRoute(currentUrl)) return stopResultDomObserver(true);
       if (!(route.ready || hasCachedResultResponse(route.enteredSeq)) && !isManual && !hasQuickStructuredDomReadinessHint()) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
-      const captureStartMs = safePerfNow(), captured = captureWithMetrics(), payload = captured.payload, captureExecMs = Math.max(0, safePerfNow() - captureStartMs), dom = payload.dom;
+      const settleObs = (t) => { if (t >= 3 && !isMockMultiPartRoute(currentUrl)) stopResultDomObserver(true); else if (!activeObs.resultDom) clearTimer("resultDomStop"); };
+      const pre = preparePreDomCapture();
+      if (!isManual && pre.candidateFp && pre.preSkillHint !== "unknown" &&
+        !route.writingSubmit && !route.speakingSubmit && !isSpeakingRoute(currentUrl) && !isMockMultiPartRoute(currentUrl) &&
+        (pre.allRawForFp.length > 0 || Boolean(pre.ssrResult))) {
+        const preAliasKey = canonicalAliasKeyFromFp(pre.candidateFp);
+        const preState = readDispatchedState(pre.candidateFp, preAliasKey);
+        const preReady = route.ready || pre.hasCachedResult || Boolean(isAutoCaptureResultRoute(pre.sourceUrl) && pre.ssrResult);
+        if (preReady && preState.prevTier >= 3 && preState.prevCov) {
+          const hasNewNetSeq = pre.maxNetSeq > (preState.prevCov.maxNetSeq || 0);
+          const hasUrlChange = Boolean(preState.prevCov.sourceUrl && preState.prevCov.sourceUrl !== pre.sourceUrl);
+          if (!hasNewNetSeq && !hasUrlChange) {
+            const preCov = computeLoadedQuestionCoverage(pre.prePayload);
+            const preHasNewPartKey = preCov.partKeys.some((pk) => pk && !preState.prevPartKeysSet.has(pk));
+            const hasNewCov = preHasNewPartKey || preCov.partCount > preState.prevCov.partCount || preCov.questionCount > preState.prevCov.questionCount;
+            const preEssayHash = extractNormalizedWritingEssayHash(pre.prePayload);
+            const hasWritingChange = Boolean(preEssayHash && preState.prevCov.essayHash && preEssayHash !== preState.prevCov.essayHash);
+            const preSpkSig = extractSpeakingRecordingSig(pre.prePayload);
+            const hasSpeakingChange = Boolean(preSpkSig && preState.prevCov.speakingRecordingSig !== preSpkSig);
+            if (!hasNewCov && !hasWritingChange && !hasSpeakingChange) {
+              route.dispatchedFp = pre.candidateFp; clearTimer("autoCapture");
+              if (acceptedFingerprints.has(pre.candidateFp) || (preAliasKey && acceptedAliases.has(preAliasKey))) route.accepted = true;
+              return settleObs(preState.prevTier);
+            }
+          }
+        }
+      }
+      const captureStartMs = pre.captureStartMs, captured = completeCaptureWithDom(pre), payload = captured.payload, captureExecMs = Math.max(0, safePerfNow() - captureStartMs), dom = payload.dom;
       const domReady = isObj(dom) && (domHasFullObjectiveRows(dom) || Boolean(dom.writing?.prompt_text && dom.writing?.essay_text));
-      const ready = route.ready || hasCachedResultResponse(route.enteredSeq) || Boolean(isAutoCaptureResultRoute(payload.source_url) && (domReady || extractCurrentNextDataResult(payload.source_url)));
+      const ready = route.ready || pre.hasCachedResult || Boolean(isAutoCaptureResultRoute(payload.source_url) && (domReady || pre.ssrResult));
       if (!ready) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
       const fp = payload.source_fingerprint;
       if (!fp) return clearTimer("autoCapture");
@@ -1726,18 +1771,7 @@
       if (isManual) { clearFpState(fp); clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]); }
       const tier = Math.max(1, captured.tier), cov = captured.cov;
       const essayHash = extractNormalizedWritingEssayHash(payload), spkSig = extractSpeakingRecordingSig(payload);
-      const prevFpTier = dispatchedTierByFp.get(fp) || 0, prevAliasTier = aliasKey ? dispatchedTierByAlias.get(aliasKey) || 0 : 0;
-      const prevTier = Math.max(prevFpTier, prevAliasTier);
-      const prevFpCov = lastDispatchedCoverageByFp.get(fp) || null, prevAliasCov = aliasKey ? lastDispatchedCoverageByAlias.get(aliasKey) || null : null;
-      const prevPartKeysSet = new Set([...asArr(prevFpCov?.partKeys), ...asArr(prevAliasCov?.partKeys)]);
-      const prevCov = prevFpCov || prevAliasCov ? {
-        tier: Math.max(prevFpCov?.tier || 0, prevAliasCov?.tier || 0),
-        partCount: Math.max(prevFpCov?.partCount || 0, prevAliasCov?.partCount || 0, prevPartKeysSet.size),
-        partKeys: Array.from(prevPartKeysSet).sort(),
-        questionCount: Math.max(prevFpCov?.questionCount || 0, prevAliasCov?.questionCount || 0),
-        essayHash: prevFpCov?.essayHash || prevAliasCov?.essayHash || "",
-        speakingRecordingSig: prevFpCov?.speakingRecordingSig || prevAliasCov?.speakingRecordingSig || "",
-      } : null;
+      const { prevFpTier, prevAliasTier, prevTier, prevFpCov, prevAliasCov, prevPartKeysSet, prevCov } = readDispatchedState(fp, aliasKey);
       const hasNewPartKey = Boolean(prevCov && cov.partKeys.some((pk) => pk && !prevPartKeysSet.has(pk)));
       const unionPartKeys = Array.from(new Set([...prevPartKeysSet, ...cov.partKeys])).sort();
       const improved = Boolean(
@@ -1746,7 +1780,6 @@
         (route.writingSubmit && essayHash && prevCov?.essayHash && essayHash !== prevCov.essayHash) ||
         (spkSig && (!prevCov || prevCov.speakingRecordingSig !== spkSig))
       );
-      const settleObs = (t) => { if (t >= 3 && !isMockMultiPartRoute(currentUrl)) stopResultDomObserver(true); else if (!activeObs.resultDom) clearTimer("resultDomStop"); };
       route.dispatchedFp = fp; clearTimer("autoCapture");
       if (!isManual && prevTier >= tier && !improved) {
         if (acceptedFingerprints.has(fp) || (aliasKey && acceptedAliases.has(aliasKey))) route.accepted = true;
@@ -1758,6 +1791,8 @@
         partKeys: unionPartKeys,
         questionCount: Math.max(prevCov?.questionCount || 0, cov.questionCount),
         essayHash: essayHash || prevCov?.essayHash || "", speakingRecordingSig: spkSig || prevCov?.speakingRecordingSig || "",
+        maxNetSeq: Math.max(prevCov?.maxNetSeq || 0, captured.maxNetSeq || 0),
+        sourceUrl: payload.source_url || prevCov?.sourceUrl || "",
       };
       touchDispatchedTierCov(fp, aliasKey, nextTier, nextCov);
       if (isManual || improved) lastPostedSnapshotHashByFp.delete(fp);
@@ -2640,39 +2675,58 @@
   };
   const cleanText = (raw) => String(raw || "").replace(RE_NBSP, " ").replace(RE_WS, " ").trim();
 
+  let activeCaptureVisibilityCache = null;
+
   const isNodeDirectlyHidden = (node, checkInlineStyleAttr) =>
     HIDDEN_TAG_NAMES.has(upperTag(node)) || hasHiddenDomAttr(node, true) || hasHiddenInlineStyle(node, checkInlineStyleAttr, false);
 
-  function isHiddenOrClutter(el) {
+  function isHiddenOrClutter(el, skipComputedStyle) {
     if (!isEl(el)) return false;
+    const cache = activeCaptureVisibilityCache;
+    if (cache && cache.has(el)) return cache.get(el);
     const d = doc();
+    let hidden = false;
     for (let cur = el, depth = 1; isEl(cur) && depth <= 12; depth += 1, cur = cur.parentElement) {
-      if (isNodeDirectlyHidden(cur, true)) return true;
-      if (depth === 1 && cur !== d?.body && cur !== d?.documentElement) {
-        const cs = safeComputedStyle(cur, true);
-        if (cs && (cs.display === "none" || cs.visibility === "hidden")) return true;
-      }
+      if (depth > 1 && cache && cache.get(cur) === true) { hidden = true; break; }
+      if (isNodeDirectlyHidden(cur, true)) { hidden = true; break; }
+    }
+    if (!hidden && !skipComputedStyle && el !== d?.body && el !== d?.documentElement && el.isConnected !== false) {
+      const cs = safeComputedStyle(el, true);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) hidden = true;
+    }
+    if (cache && !skipComputedStyle) cache.set(el, hidden);
+    return hidden;
+  }
+
+  const RE_CLONE_NOISE_CLASS = /style_(?:operate__|collect|star|vip-|dictionary)|translate|chinese|zhtext/;
+  const BLOCK_PARA_TAGS = new Set(["P", "DIV", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "TR", "SECTION", "ARTICLE"]);
+  const BLOCK_LINE_TAGS = new Set(["P", "DIV", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "TR"]);
+  const INLINE_FMT_TAGS = new Set(["STRONG", "B", "EM", "I", "U", "SPAN", "SUB", "SUP", "MARK", "FONT", "A", "SMALL"]);
+
+  const fastUpperTag = (el) => {
+    const t = el?.tagName;
+    if (typeof t !== "string" || !t) return "";
+    return t.charCodeAt(0) >= 97 ? t.toUpperCase() : t;
+  };
+
+  function isRichTextNoiseElement(el, tag) {
+    const t = tag || fastUpperTag(el);
+    if (HIDDEN_TAG_NAMES.has(t) || t === "BUTTON") return true;
+    if (el.hidden === true) return true;
+    const cls = typeof el.className === "string" ? el.className : (typeof el.getAttribute === "function" ? el.getAttribute("class") || "" : "");
+    if (cls && RE_CLONE_NOISE_CLASS.test(cls)) return true;
+    if (typeof el.hasAttributes === "function" && !el.hasAttributes()) return false;
+    if (typeof el.getAttribute === "function") {
+      if (el.getAttribute("data-ielts-wb-clutter") === "1" || el.getAttribute("hidden") !== null) return true;
+      const aria = el.getAttribute("aria-hidden");
+      if (aria && lower(aria) === "true") return true;
+      const role = el.getAttribute("role");
+      if (role && lower(role) === "button") return true;
     }
     return false;
   }
 
-  const CLONE_NOISE_SELECTOR = [
-    '[data-ielts-wb-clutter="1"]', "[hidden]", '[aria-hidden="true"]', "script", "style", "noscript", "template",
-    "button", '[role="button"]',
-    clsSel(["style_operate__", "style_collect", "style_star", "style_vip-", "style_dictionary", "translate", "chinese", "zhtext"]),
-  ].join(", ");
-
-  function stripHiddenAndClutterFromClone(el) {
-    if (!el || !isRealDomElement(el) || typeof el.cloneNode !== "function" || el.childElementCount === 0) return null;
-    if (tryRun(() => typeof el.querySelector === "function" && !el.querySelector(CLONE_NOISE_SELECTOR), false, "dom_clone_strip")) return null;
-    return tryRun(() => {
-      const clone = el.cloneNode(true);
-      for (const n of clone.querySelectorAll?.(CLONE_NOISE_SELECTOR) || []) n?.parentNode?.removeChild(n);
-      return clone;
-    }, null, "dom_clone_strip");
-  }
-
-  function fastText(el, maxChars) {
+  function fastText(el, maxChars, excludeNoise) {
     if (!el) return "";
     const limit = typeof maxChars === "number" && maxChars > 0 ? maxChars : 0;
     return tryRun(() => {
@@ -2681,7 +2735,7 @@
         const nf = typeof NodeFilter !== "undefined" ? NodeFilter : null;
         const walker = d.createTreeWalker(el, nf ? nf.SHOW_ELEMENT | nf.SHOW_TEXT : 5, {
           acceptNode: (n) => !n ? (nf ? nf.FILTER_SKIP : 3)
-            : isEl(n) ? (isNodeDirectlyHidden(n, false) ? (nf ? nf.FILTER_REJECT : 2) : (nf ? nf.FILTER_SKIP : 3))
+            : isEl(n) ? ((isNodeDirectlyHidden(n, false) || (excludeNoise && isRichTextNoiseElement(n))) ? (nf ? nf.FILTER_REJECT : 2) : (nf ? nf.FILTER_SKIP : 3))
             : n.nodeType === 3 ? (nf ? nf.FILTER_ACCEPT : 1) : (nf ? nf.FILTER_SKIP : 3),
         });
         const chunks = [];
@@ -2702,7 +2756,7 @@
     }, "", "dom_fast_text");
   }
 
-  const elementText = (el, maxChars) => (!el || isHiddenOrClutter(el) ? "" : cleanText(fastText(el, maxChars)));
+  const elementText = (el, maxChars, skipComputedStyle) => (!el || isHiddenOrClutter(el, skipComputedStyle) ? "" : cleanText(fastText(el, maxChars)));
 
   const JUNK_IMAGE_URL_PATTERN =
     /(?:^|[/_.-])(?:vip[-_]?0?\d*|qrcode|qr[-_]?code|avatar|logo|icon|emoji|banner|advert|loading|spinner|placeholder|badge|arrow|close|btn|star|collect|kefu|meiqia|mini[-_]?program)(?:[/_.-]|$)/i;
@@ -2949,12 +3003,12 @@
 
   const isRealDomElement = (el) => tryRun(() => typeof Element !== "undefined" && el instanceof Element, false);
 
-  function extractInnerClassText(el, className) {
+  function extractInnerClassText(el, className, skipComputedStyle) {
     if (!el) return "";
     if (isRealDomElement(el) && typeof el.querySelector === "function") {
       const found = tryRun(() => {
         const child = el.querySelector(`.${className}`);
-        return child ? elementText(child) : "";
+        return child ? elementText(child, 0, skipComputedStyle) : "";
       }, null, "dom_question_field");
       if (found !== null) return found;
     }
@@ -3013,11 +3067,12 @@
       seen.add(q_num); rows.push({ q_num, part, question_text, user_answer, correct_answer, transcript_excerpt });
     };
     safeQueryAll(".question-item").forEach((el, i) => tryRun(() => {
-      const qNum = parseIntMatch(dataAttr(el, "qnum") || extractInnerClassText(el, "q-num")) || (i + 1);
+      if (isHiddenOrClutter(el)) return;
+      const qNum = parseIntMatch(dataAttr(el, "qnum") || extractInnerClassText(el, "q-num", true)) || (i + 1);
       if (seen.has(qNum)) return;
       const partNum = parseInt(dataAttr(el, "part"), 10);
-      pushRow(qNum, extractInnerClassText(el, "user-answer"), extractInnerClassText(el, "correct-answer"),
-        Number.isFinite(partNum) && partNum > 0 ? partNum : 0, extractInnerClassText(el, "question-text"), extractInnerClassText(el, "transcript-excerpt"));
+      pushRow(qNum, extractInnerClassText(el, "user-answer", true), extractInnerClassText(el, "correct-answer", true),
+        Number.isFinite(partNum) && partNum > 0 ? partNum : 0, extractInnerClassText(el, "question-text", true), extractInnerClassText(el, "transcript-excerpt", true));
     }, undefined, "dom_question_rows"));
     const ansSel = clsSel(["right-answer", "correct", "standard"]);
     for (const input of safeQueryAll('.analysis-click-wrapper input[id^="titleNum"], input[id^="titleNum"]')) {
@@ -3104,46 +3159,52 @@
   }
 
   function extractDom() {
-    const d = doc(), pageTitle = cleanText(d?.title || "");
-    const headings = Array.from(new Set(safeQueryAll("h1, h2, h3").map((n) => elementText(n)).filter(Boolean))).slice(0, 20);
-    const transcriptCol = makeUniqueCollector(10);
-    const rawTNodes = safeQueryAll(clsSel(["lyric-wrap", "lyric-wrap-read", "transcript"])).filter((n) => !isHiddenOrClutter(n));
-    let leafTNodes = rawTNodes;
-    if (rawTNodes.length > 1) {
-      if (rawTNodes.some((n) => n?.parentElement != null)) {
-        const tNodeSet = new Set(rawTNodes), containers = new Set();
-        for (const n of rawTNodes) for (let cur = n?.parentElement, dep = 0; cur && dep < 64; dep += 1, cur = cur.parentElement) if (tNodeSet.has(cur)) containers.add(cur);
-        leafTNodes = rawTNodes.filter((n) => !containers.has(n));
-      } else {
-        const nodeContains = (p, c) => typeof p.contains === "function" && tryRun(() => p.contains(c), false);
-        leafTNodes = rawTNodes.filter((n) => !rawTNodes.some((o) => o !== n && nodeContains(n, o)));
+    const prevVisCache = activeCaptureVisibilityCache;
+    activeCaptureVisibilityCache = typeof WeakMap === "function" ? new WeakMap() : new Map();
+    try {
+      const d = doc(), pageTitle = cleanText(d?.title || "");
+      const headings = Array.from(new Set(safeQueryAll("h1, h2, h3").map((n) => elementText(n)).filter(Boolean))).slice(0, 20);
+      const transcriptCol = makeUniqueCollector(10);
+      const rawTNodes = safeQueryAll(clsSel(["lyric-wrap", "lyric-wrap-read", "transcript"])).filter((n) => !isHiddenOrClutter(n));
+      let leafTNodes = rawTNodes;
+      if (rawTNodes.length > 1) {
+        if (rawTNodes.some((n) => n?.parentElement != null)) {
+          const tNodeSet = new Set(rawTNodes), containers = new Set();
+          for (const n of rawTNodes) for (let cur = n?.parentElement, dep = 0; cur && dep < 64; dep += 1, cur = cur.parentElement) if (tNodeSet.has(cur)) containers.add(cur);
+          leafTNodes = rawTNodes.filter((n) => !containers.has(n));
+        } else {
+          const nodeContains = (p, c) => typeof p.contains === "function" && tryRun(() => p.contains(c), false);
+          leafTNodes = rawTNodes.filter((n) => !rawTNodes.some((o) => o !== n && nodeContains(n, o)));
+        }
       }
+      for (const node of leafTNodes) {
+        if (transcriptCol.items.length >= 10) break;
+        const txt = extractRichBlockText(node, false);
+        if (txt) transcriptCol.add(txt, txt.slice(0, 60000));
+      }
+      const nextDataQuestion = extractCurrentNextDataQuestion(), nextDataSpeakingList = extractCurrentNextDataSpeakingList();
+      const firstSpk = asArr(nextDataSpeakingList)[0] || null;
+      const resolvedDomTitle = inferSourceTestName(pageTitle, headings, nextDataQuestion || firstSpk) || (() => {
+        const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]')), paperTitle = elementText(safeQueryFirst(".paper-title"));
+        const areaTitle = elementText(safeQueryFirst('[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]'));
+        return cleanSourceTestTitle(nextDataQuestion?.ieltsName || nextDataQuestion?.questionName || firstSpk?.ieltsName || firstSpk?.questionName || bannerTitle || paperTitle || areaTitle || headings[0] || pageTitle) || bannerTitle || paperTitle || headings[0] || pageTitle;
+      })();
+      const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null, "dom_main_el"), nd = readRawNextData();
+      return {
+        title: resolvedDomTitle, headings,
+        breadcrumbs: safeQueryAll('[class*="breadcrumb"]').map((n) => elementText(n)).filter(Boolean).slice(0, 5),
+        score_summary: [".score-summary", '[class*="Result_banner-box__"]', '[class*="Result_banner__"]'].map((s) => elementText(safeQueryFirst(s))).find(Boolean) || "",
+        text_excerpt: mainEl ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "", "dom_text_excerpt") : "",
+        question_rows: extractQuestionRows(), transcripts: transcriptCol.items, observed_audio_urls: extractObservedAudioUrls(),
+        writing: extractWritingDom(), speaking: extractSpeakingDom(),
+        next_data_hint: isObj(nd) ? { page: String(nd.page || ""), query: isObj(nd.query) ? nd.query : {} } : null,
+        next_data_question: nextDataQuestion, next_data_speaking_list: nextDataSpeakingList,
+        iframe_count: tryRun(() => d?.getElementsByTagName?.("iframe")?.length || 0, 0, "dom_iframe_count"),
+        has_shadow_roots: tryRun(() => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main"), safeQueryFirst('[class*="result"]')].some((el) => el?.shadowRoot)), false, "dom_shadow_roots"),
+      };
+    } finally {
+      activeCaptureVisibilityCache = prevVisCache;
     }
-    for (const node of leafTNodes) {
-      if (transcriptCol.items.length >= 10) break;
-      const txt = extractRichBlockText(stripHiddenAndClutterFromClone(node) || node, false);
-      if (txt) transcriptCol.add(txt, txt.slice(0, 60000));
-    }
-    const nextDataQuestion = extractCurrentNextDataQuestion(), nextDataSpeakingList = extractCurrentNextDataSpeakingList();
-    const firstSpk = asArr(nextDataSpeakingList)[0] || null;
-    const resolvedDomTitle = inferSourceTestName(pageTitle, headings, nextDataQuestion || firstSpk) || (() => {
-      const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]')), paperTitle = elementText(safeQueryFirst(".paper-title"));
-      const areaTitle = elementText(safeQueryFirst('[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]'));
-      return cleanSourceTestTitle(nextDataQuestion?.ieltsName || nextDataQuestion?.questionName || firstSpk?.ieltsName || firstSpk?.questionName || bannerTitle || paperTitle || areaTitle || headings[0] || pageTitle) || bannerTitle || paperTitle || headings[0] || pageTitle;
-    })();
-    const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null, "dom_main_el"), nd = readRawNextData();
-    return {
-      title: resolvedDomTitle, headings,
-      breadcrumbs: safeQueryAll('[class*="breadcrumb"]').map((n) => elementText(n)).filter(Boolean).slice(0, 5),
-      score_summary: [".score-summary", '[class*="Result_banner-box__"]', '[class*="Result_banner__"]'].map((s) => elementText(safeQueryFirst(s))).find(Boolean) || "",
-      text_excerpt: mainEl ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "", "dom_text_excerpt") : "",
-      question_rows: extractQuestionRows(), transcripts: transcriptCol.items, observed_audio_urls: extractObservedAudioUrls(),
-      writing: extractWritingDom(), speaking: extractSpeakingDom(),
-      next_data_hint: isObj(nd) ? { page: String(nd.page || ""), query: isObj(nd.query) ? nd.query : {} } : null,
-      next_data_question: nextDataQuestion, next_data_speaking_list: nextDataSpeakingList,
-      iframe_count: tryRun(() => d?.getElementsByTagName?.("iframe")?.length || 0, 0, "dom_iframe_count"),
-      has_shadow_roots: tryRun(() => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main"), safeQueryFirst('[class*="result"]')].some((el) => el?.shadowRoot)), false, "dom_shadow_roots"),
-    };
   }
 
   const normalizeWritingParagraphText = (raw) => normalizeBlockPreservingNewlines(raw).replace(RE_MULTI_NL, "\n\n");
@@ -3210,15 +3271,89 @@
     return paragraphMode ? normalizeWritingParagraphText(decoded) : normalizeBlockPreservingNewlines(decoded);
   }
 
+  function extractRichBlockTextFromTreeWalker(el, paragraphMode) {
+    if (el.childElementCount === 0) {
+      const raw = typeof el.textContent === "string" ? el.textContent : strVal(el.innerText);
+      return paragraphMode ? normalizeWritingParagraphText(raw) : normalizeBlockPreservingNewlines(raw);
+    }
+    const d = doc();
+    const nf = typeof NodeFilter !== "undefined" ? NodeFilter : null;
+    const whatToShow = nf ? nf.SHOW_ELEMENT | nf.SHOW_TEXT : 5;
+    const blockTags = paragraphMode ? BLOCK_PARA_TAGS : BLOCK_LINE_TAGS;
+    const blockSep = paragraphMode ? "\n\n" : "\n";
+    const walker = d.createTreeWalker(el, whatToShow);
+    const canManualSkip = typeof walker.nextSibling === "function" && typeof walker.parentNode === "function";
+    const activeWalker = canManualSkip ? walker : d.createTreeWalker(el, whatToShow, {
+      acceptNode: (n) => {
+        if (!n) return nf ? nf.FILTER_SKIP : 3;
+        if (n.nodeType === 1) return isRichTextNoiseElement(n) ? (nf ? nf.FILTER_REJECT : 2) : (nf ? nf.FILTER_ACCEPT : 1);
+        return n.nodeType === 3 ? (nf ? nf.FILTER_ACCEPT : 1) : (nf ? nf.FILTER_SKIP : 3);
+      },
+    });
+    const chunks = [];
+    const openStack = [];
+    const openSeps = [];
+    for (let node = activeWalker.nextNode(); node; ) {
+      const parent = node.parentNode;
+      while (openStack.length > 0 && openStack[openStack.length - 1] !== parent) {
+        openStack.pop();
+        const sep = openSeps.pop();
+        if (sep) chunks.push(sep);
+      }
+      if (node.nodeType === 3) {
+        const val = node.nodeValue;
+        if (val) chunks.push(val);
+        node = activeWalker.nextNode();
+      } else if (node.nodeType === 1) {
+        const tag = fastUpperTag(node);
+        if (canManualSkip && isRichTextNoiseElement(node, tag)) {
+          let next = activeWalker.nextSibling();
+          while (!next) {
+            const up = activeWalker.parentNode();
+            if (!up || up === el) break;
+            next = activeWalker.nextSibling();
+          }
+          node = next;
+          continue;
+        }
+        if (tag === "BR") {
+          chunks.push("\n");
+        } else if (INLINE_FMT_TAGS.has(tag)) {
+          openStack.push(node);
+          openSeps.push("");
+        } else {
+          chunks.push(" ");
+          openStack.push(node);
+          openSeps.push(blockTags.has(tag) ? blockSep : " ");
+        }
+        node = activeWalker.nextNode();
+      } else {
+        node = activeWalker.nextNode();
+      }
+    }
+    while (openSeps.length > 0) {
+      const sep = openSeps.pop();
+      if (sep) chunks.push(sep);
+    }
+    const joined = chunks.join("");
+    return paragraphMode ? normalizeWritingParagraphText(joined) : normalizeBlockPreservingNewlines(joined);
+  }
+
   function extractRichBlockText(el, paragraphMode) {
     if (!el || isHiddenOrClutter(el)) return "";
-    return tryRun(() => {
-      const target = paragraphMode ? stripHiddenAndClutterFromClone(el) || el : el;
-      const html = strVal(target.innerHTML);
+    try {
+      const d = doc();
+      if (isRealDomElement(el) && typeof d?.createTreeWalker === "function") {
+        return extractRichBlockTextFromTreeWalker(el, paragraphMode);
+      }
+      const html = strVal(el.innerHTML);
       const isRich = paragraphMode ? RE_RICH_PARA_HINT.test(html) || html.includes("\n") || html.includes("\r") : RE_RICH_LINE_HINT.test(html);
       if (html && isRich) return htmlToNormalizedText(html, paragraphMode);
-      return paragraphMode ? normalizeWritingParagraphText(fastText(target)) : normalizeBlockPreservingNewlines(fastText(target));
-    }, paragraphMode ? normalizeWritingParagraphText(fastText(el)) : elementText(el), "dom_rich_text");
+      return paragraphMode ? normalizeWritingParagraphText(fastText(el)) : normalizeBlockPreservingNewlines(fastText(el));
+    } catch (err) {
+      recordBridgeError("dom_rich_text", err);
+      return paragraphMode ? normalizeWritingParagraphText(fastText(el)) : elementText(el);
+    }
   }
   const extractWritingBlockText = (el) => extractRichBlockText(el, true);
 
@@ -4469,7 +4604,7 @@
         const sem = blockEl.closest(`p, li, blockquote, td, th, dd, dt, h1, h2, h3, h4, ${cls}`);
         blockEl = (sem && sem !== d?.body ? sem : blockEl.closest("article, section, div")) || blockEl;
       }
-      let rawBlockText = blockEl ? fastText(stripHiddenAndClutterFromClone(blockEl) || blockEl) : strVal(containerNode?.textContent);
+      let rawBlockText = blockEl ? fastText(blockEl, 0, true) : strVal(containerNode?.textContent);
       if (!rawBlockText || cleanText(rawBlockText).length < selectedText.length) rawBlockText = selectedText;
       let preferredOffset;
       if (blockEl && range.startContainer && typeof d?.createRange === "function") {
@@ -6545,21 +6680,109 @@
     };
   }
 
-  function captureWithMetrics() {
+  function preparePreDomCapture() {
     const captureStartMs = safePerfNow();
     const sourceUrl = safeHref();
     const pageTitle = tryRun(() => cleanText(doc()?.title || ""), "", "capture_page_title");
-    const dom = extractDom();
-    const skillHint = inferSkillHint(sourceUrl, pageTitle, dom.headings);
     const routeCtx = buildCurrentRouteContext(sourceUrl);
-    const filteredNetworkRaw = networkCache.filter((e) => isNetworkEntryCompatibleWithRoute(e, skillHint, routeCtx));
+    const preSkillHint = inferSkillHint(sourceUrl, pageTitle, []);
+    const filteredNetworkRaw = networkCache.filter((e) => isNetworkEntryCompatibleWithRoute(e, preSkillHint, routeCtx));
     const pinnedRaw = getPinnedEntriesRaw(filteredNetworkRaw.map((e) => e.__seq));
     const pinnedResponses = pinnedRaw.map(serializeCacheEntry);
     const networkResponses = filteredNetworkRaw.map(serializeCacheEntry);
     const allRawForFp = pinnedRaw.concat(filteredNetworkRaw).sort((a, b) => (a.__seq || 0) - (b.__seq || 0));
+    let maxNetSeq = 0;
+    for (const e of allRawForFp) {
+      const seq = Number(e?.__seq) || 0;
+      if (seq > maxNetSeq) maxNetSeq = seq;
+    }
 
     const ssrResult = extractCurrentNextDataResult(sourceUrl);
-    if (ssrResult && !hasCachedResultResponse(route.enteredSeq)) {
+    const hasCachedResult = hasCachedResultResponse(route.enteredSeq);
+    const prePinnedResponses = pinnedResponses.slice();
+    const preAllRawForFp = allRawForFp.slice();
+    if (ssrResult && !hasCachedResult) {
+      const ssrSpec = ssrResult.kind === "objective"
+        ? ["getTestResultInfoByResultId", "testResultId", ssrResult.resultObj || ssrResult.resultList]
+        : ssrResult.kind === "writing" ? ["writing/report", "reportId", ssrResult.record] : null;
+      if (ssrSpec) {
+        const origin = resolveUrl(sourceUrl)?.origin || "https://liuxue.koolearn.com";
+        const [path, queryKey, data] = ssrSpec;
+        const ssrEntry = {
+          __seq: nextSequence, __passageKey: routeCtx.key || "", __requestPassageKey: routeCtx.key || "",
+          __entityId: routeCtx.entityId || "", __resultId: routeCtx.resultId || "",
+          url: `${origin}/__next_data__/${path}${routeCtx.resultId ? `?${queryKey}=${encodeURIComponent(routeCtx.resultId)}` : ""}`,
+          method: "SSR", status: 200, timestamp: new Date().toISOString(), body: { code: 0, data },
+        };
+        prePinnedResponses.push(serializeCacheEntry(ssrEntry));
+        preAllRawForFp.push(ssrEntry);
+      }
+    }
+
+    const nextDataQuestion = extractCurrentNextDataQuestion();
+    const nextDataSpeakingList = extractCurrentNextDataSpeakingList();
+    const nd = readRawNextData();
+    const preDom = {
+      title: pageTitle,
+      headings: [],
+      question_rows: [],
+      transcripts: [],
+      observed_audio_urls: [],
+      writing: null,
+      speaking: null,
+      next_data_hint: isObj(nd) ? { page: String(nd.page || ""), query: isObj(nd.query) ? nd.query : {} } : null,
+      next_data_question: nextDataQuestion,
+      next_data_speaking_list: nextDataSpeakingList,
+    };
+    const candidateFp = preSkillHint !== "unknown" ? computeSourceFingerprint(sourceUrl, preSkillHint, preDom, preAllRawForFp) : "";
+    const prePayload = {
+      source_url: sourceUrl,
+      page_title: pageTitle,
+      skill_hint: preSkillHint,
+      source_fingerprint: candidateFp,
+      route_context: {
+        passage_key: routeCtx.key, entity_id: routeCtx.entityId, result_id: routeCtx.resultId,
+        result_id_2: routeCtx.resultId2,
+        label_id: routeCtx.labelId, skill_seg: routeCtx.skillSeg, serial_number: routeCtx.serialNumber,
+      },
+      dom: preDom,
+      network_cache: networkResponses,
+      pinned_cache: prePinnedResponses,
+    };
+    return {
+      captureStartMs, sourceUrl, pageTitle, routeCtx, preSkillHint,
+      filteredNetworkRaw, pinnedRaw, pinnedResponses, networkResponses, allRawForFp,
+      maxNetSeq, ssrResult, hasCachedResult, candidateFp, prePayload,
+    };
+  }
+
+  function completeCaptureWithDom(pre) {
+    const { captureStartMs, sourceUrl, pageTitle, routeCtx } = pre;
+    const dom = extractDom();
+    const skillHint = inferSkillHint(sourceUrl, pageTitle, dom.headings);
+    let filteredNetworkRaw, pinnedRaw, pinnedResponses, networkResponses, allRawForFp, maxNetSeq;
+    if (skillHint === pre.preSkillHint) {
+      filteredNetworkRaw = pre.filteredNetworkRaw;
+      pinnedRaw = pre.pinnedRaw;
+      pinnedResponses = pre.pinnedResponses.slice();
+      networkResponses = pre.networkResponses;
+      allRawForFp = pre.allRawForFp.slice();
+      maxNetSeq = pre.maxNetSeq;
+    } else {
+      filteredNetworkRaw = networkCache.filter((e) => isNetworkEntryCompatibleWithRoute(e, skillHint, routeCtx));
+      pinnedRaw = getPinnedEntriesRaw(filteredNetworkRaw.map((e) => e.__seq));
+      pinnedResponses = pinnedRaw.map(serializeCacheEntry);
+      networkResponses = filteredNetworkRaw.map(serializeCacheEntry);
+      allRawForFp = pinnedRaw.concat(filteredNetworkRaw).sort((a, b) => (a.__seq || 0) - (b.__seq || 0));
+      maxNetSeq = 0;
+      for (const e of allRawForFp) {
+        const seq = Number(e?.__seq) || 0;
+        if (seq > maxNetSeq) maxNetSeq = seq;
+      }
+    }
+
+    const ssrResult = pre.ssrResult;
+    if (ssrResult && !pre.hasCachedResult) {
       const ssrSpec = ssrResult.kind === "objective"
         ? ["getTestResultInfoByResultId", "testResultId", ssrResult.resultObj || ssrResult.resultList]
         : ssrResult.kind === "writing" && !dom?.writing?.essay_text ? ["writing/report", "reportId", ssrResult.record] : null;
@@ -6595,7 +6818,11 @@
       completeness_tier: tier,
       js_capture_ms: roundMs(safePerfNow() - captureStartMs),
     });
-    return { payload, cov, tier };
+    return { payload, cov, tier, maxNetSeq };
+  }
+
+  function captureWithMetrics() {
+    return completeCaptureWithDom(preparePreDomCapture());
   }
 
   function capture() {
