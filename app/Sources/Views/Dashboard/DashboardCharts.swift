@@ -929,7 +929,7 @@ private struct TrendSeriesLabelsOverlay: View {
                         if placement.needsBackdrop {
                             label
                                 .padding(.horizontal, DS.Space.s1)
-                                .background(Capsule().fill(DS.Color.canvas))
+                                .background { Capsule().fill(DS.Color.canvas) }
                                 .position(x: plotRect.minX + placement.rect.midX, y: plotRect.minY + placement.rect.midY)
                         } else {
                             label
