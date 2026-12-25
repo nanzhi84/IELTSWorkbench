@@ -1566,11 +1566,14 @@ public final class KoolearnWebController: ObservableObject {
         return wv
     }
 
-    private func redirectMarketingEntryIfNeeded(url: URL, in webView: WKWebView?, checkThrottle: Bool = true) -> Bool {
+    public func redirectMarketingEntryIfNeeded(url: URL, in webView: WKWebView? = nil, checkThrottle: Bool = true) -> Bool {
         guard isPureModeEnabled && Self.shouldRedirectMarketingEntry(url: url) else { return false }
         if !checkThrottle || allowMarketingRedirect() {
+            recordNavigationPolicyEvent(entityId: "marketing_inpage_redirected", url: url, isMainFrame: true)
             if activeTab != .cambridge { activeTab = .cambridge }
             webView?.load(URLRequest(url: KoolearnPracticeTab.cambridge.url))
+        } else {
+            recordNavigationPolicyEvent(entityId: "marketing_inpage_redirect_throttled", url: url, isMainFrame: true)
         }
         return true
     }
@@ -3650,6 +3653,51 @@ public final class KoolearnWebController: ObservableObject {
         )
     }
 
+    public func evaluateMarketingRedirectPolicy(
+        url: URL?, isMainFrame: Bool, isPopup: Bool = false
+    ) -> Bool {
+        guard isPureModeEnabled, isMainFrame, Self.shouldRedirectMarketingEntry(url: url) else { return false }
+        if allowMarketingRedirect() {
+            recordNavigationPolicyEvent(
+                entityId: isPopup ? "marketing_popup_redirected" : "marketing_entry_redirected",
+                url: url, isMainFrame: isMainFrame, isPopup: isPopup
+            )
+            return true
+        }
+        recordNavigationPolicyEvent(
+            entityId: isPopup ? "marketing_popup_redirect_throttled" : "marketing_entry_redirect_throttled",
+            url: url, isMainFrame: isMainFrame, isPopup: isPopup
+        )
+        return false
+    }
+
+    public func recordMediaCaptureDeniedEvent(
+        protocol scheme: String, host: String, type: WKMediaCaptureType, reason: String, url: URL? = nil
+    ) {
+        let safeScheme = ObsSanitizer.sanitizeText(scheme.lowercased(), maxLength: 32)
+        let safeHost = ObsSanitizer.sanitizeText(host.lowercased(), maxLength: 180)
+        let safeReason = ObsSanitizer.sanitizeText(reason, maxLength: 64)
+        let captureType = Self.mediaCaptureTypeName(type)
+        ObsLog.web.warning(
+            "WebView media capture denied (reason=\(safeReason, privacy: .public), type=\(captureType, privacy: .public), scheme=\(safeScheme, privacy: .public), host=\(safeHost, privacy: .public))"
+        )
+        let recentMessage = "WebView media capture denied (\(safeReason), type=\(captureType), origin=\(safeScheme)://\(safeHost))"
+        recordWebHealthEvent(
+            entityType: "media_capture",
+            entityId: "media_capture_denied",
+            url: url,
+            meta: [
+                "event": "media_capture_denied",
+                "reason": safeReason,
+                "capture_type": captureType,
+                "origin_scheme": safeScheme,
+                "origin_host": safeHost,
+            ],
+            recentErrorCode: "media_capture_\(safeReason)",
+            recentErrorMessage: recentMessage
+        )
+    }
+
     nonisolated internal static func isAllowedPracticeURL(_ url: URL) -> Bool {
         WebSharedJSON.isHTTPURL(url) && url.host.map(isAllowedPracticeHost) == true
     }
@@ -3665,8 +3713,38 @@ public final class KoolearnWebController: ObservableObject {
         return (path.contains("/mock") || path.contains("/newmock") || path.contains("/paper")) ? .mock : .cambridge
     }
 
-    internal static func shouldGrantMediaCapture(protocol scheme: String, host: String, type: WKMediaCaptureType) -> Bool {
+    nonisolated public static func shouldGrantMediaCapture(protocol scheme: String, host: String, type: WKMediaCaptureType) -> Bool {
         type == .microphone && scheme.lowercased() == "https" && isAllowedPracticeHost(host)
+    }
+
+    nonisolated public static func mediaCaptureTypeName(_ type: WKMediaCaptureType) -> String {
+        switch type {
+        case .camera: return "camera"
+        case .microphone: return "microphone"
+        case .cameraAndMicrophone: return "camera_and_microphone"
+        @unknown default: return "unknown_\(type.rawValue)"
+        }
+    }
+
+    nonisolated public static func mediaCaptureDenialReason(
+        protocol scheme: String, host: String, type: WKMediaCaptureType,
+        authorizationStatus: AVAuthorizationStatus, requestAccessGranted: Bool? = nil
+    ) -> String? {
+        guard shouldGrantMediaCapture(protocol: scheme, host: host, type: type) else {
+            return "origin_or_type_denied"
+        }
+        switch authorizationStatus {
+        case .authorized:
+            return nil
+        case .notDetermined:
+            return requestAccessGranted == true ? nil : "av_access_denied"
+        case .denied:
+            return "av_status_denied"
+        case .restricted:
+            return "av_status_restricted"
+        @unknown default:
+            return "av_status_unknown"
+        }
     }
 
     internal static func shouldRedirectMarketingEntry(url: URL?) -> Bool {
@@ -4005,9 +4083,8 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
             controller.recordNavigationPolicyEvent(entityId: "ai_correct_policy_blocked", url: targetURL, isMainFrame: decisionIsMain)
             return decisionHandler(.cancel)
         }
-        if let controller, controller.isPureModeEnabled, isMain,
-           KoolearnWebController.shouldRedirectMarketingEntry(url: targetURL),
-           controller.allowMarketingRedirect() {
+        if let controller,
+           controller.evaluateMarketingRedirectPolicy(url: targetURL, isMainFrame: isMain, isPopup: false) {
             decisionHandler(.cancel)
             return controller.selectTab(.cambridge)
         }
@@ -4030,19 +4107,70 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
         )
     }
 
+    private static func logOrRecordMediaCaptureDenied(
+        controller: KoolearnWebController?, protocol scheme: String, host: String,
+        type: WKMediaCaptureType, reason: String, url: URL?
+    ) {
+        if let controller {
+            controller.recordMediaCaptureDeniedEvent(
+                protocol: scheme, host: host, type: type, reason: reason, url: url
+            )
+        } else {
+            let safeScheme = ObsSanitizer.sanitizeText(scheme.lowercased(), maxLength: 32)
+            let safeHost = ObsSanitizer.sanitizeText(host.lowercased(), maxLength: 180)
+            let safeReason = ObsSanitizer.sanitizeText(reason, maxLength: 64)
+            let captureType = KoolearnWebController.mediaCaptureTypeName(type)
+            ObsLog.web.warning(
+                "WebView media capture denied (reason=\(safeReason, privacy: .public), type=\(captureType, privacy: .public), scheme=\(safeScheme, privacy: .public), host=\(safeHost, privacy: .public), controller=deallocated)"
+            )
+        }
+    }
+
     func webView(
         _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
         initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        guard KoolearnWebController.shouldGrantMediaCapture(protocol: origin.protocol, host: origin.host, type: type) else {
+        let originScheme = origin.protocol
+        let originHost = origin.host
+        let pageURL = webView.url ?? frame.request.url
+        guard KoolearnWebController.shouldGrantMediaCapture(protocol: originScheme, host: originHost, type: type) else {
+            Self.logOrRecordMediaCaptureDenied(
+                controller: controller, protocol: originScheme, host: originHost,
+                type: type, reason: "origin_or_type_denied", url: pageURL
+            )
             return decisionHandler(.deny)
         }
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: decisionHandler(.grant)
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized:
+            decisionHandler(.grant)
         case .notDetermined:
-            Task { @MainActor in decisionHandler(await AVCaptureDevice.requestAccess(for: .audio) ? .grant : .deny) }
-        default: decisionHandler(.deny)
+            Task { @MainActor [weak self, weak webView] in
+                let granted = await AVCaptureDevice.requestAccess(for: .audio)
+                if !granted {
+                    Self.logOrRecordMediaCaptureDenied(
+                        controller: self?.controller, protocol: originScheme, host: originHost,
+                        type: type, reason: "av_access_denied", url: webView?.url ?? pageURL
+                    )
+                }
+                decisionHandler(granted ? .grant : .deny)
+            }
+        case .denied, .restricted:
+            let reason = KoolearnWebController.mediaCaptureDenialReason(
+                protocol: originScheme, host: originHost, type: type, authorizationStatus: status
+            ) ?? "av_status_unknown"
+            Self.logOrRecordMediaCaptureDenied(
+                controller: controller, protocol: originScheme, host: originHost,
+                type: type, reason: reason, url: pageURL
+            )
+            decisionHandler(.deny)
+        @unknown default:
+            Self.logOrRecordMediaCaptureDenied(
+                controller: controller, protocol: originScheme, host: originHost,
+                type: type, reason: "av_status_unknown", url: pageURL
+            )
+            decisionHandler(.deny)
         }
     }
 
@@ -4065,9 +4193,8 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
             if let controller, controller.isPureModeEnabled,
                KoolearnWebController.isBlockedAICorrectionURL(targetURL) {
                 controller.recordNavigationPolicyEvent(entityId: "ai_correct_popup_blocked", url: targetURL, isMainFrame: true, isPopup: true)
-            } else if let controller, controller.isPureModeEnabled,
-               KoolearnWebController.shouldRedirectMarketingEntry(url: targetURL),
-               controller.allowMarketingRedirect() {
+            } else if let controller,
+               controller.evaluateMarketingRedirectPolicy(url: targetURL, isMainFrame: true, isPopup: true) {
                 controller.selectTab(.cambridge)
             } else if navigationAction.targetFrame == nil || !(navigationAction.targetFrame?.isMainFrame ?? true) {
                 webView.load(navigationAction.request)
