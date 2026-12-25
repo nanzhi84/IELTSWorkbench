@@ -215,7 +215,7 @@ struct ParserPerfParityProbe {{
 
         blocks = [
             _dedent_swift_multiline(m.group(1), len(m.group(2)))
-            for m in re.finditer(r'"""\n(.*?)\n([ \t]*)"""', builder_section, flags=re.S)
+            for m in re.finditer(r'"""\n(.*?)\n([ \t]*)"""', builder_section, flags=re.DOTALL)
         ]
         assert len(blocks) == 3, f"Expected 3 multiline string literals in makeCachePruneScript, found {len(blocks)}"
         full_bridge_block, purifier_only_bridge_block, shared_template = blocks
