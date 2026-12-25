@@ -236,6 +236,43 @@ extension DatabaseManager {
         }
     }
 
+    public func fetchClippedTexts(skill: Skill, sourceTests: [String]) throws -> [String] {
+        guard !sourceTests.isEmpty else { return [] }
+        var normalizedSources: [String] = []
+        normalizedSources.reserveCapacity(sourceTests.count)
+        var seenSources = Set<String>()
+        seenSources.reserveCapacity(sourceTests.count)
+        for raw in sourceTests {
+            let trimmed = raw.trimmed
+            if seenSources.insert(trimmed).inserted {
+                normalizedSources.append(trimmed)
+            }
+        }
+        let cacheKey = ClippedTextsCacheKey(skill: skill, sourceTests: normalizedSources)
+        return try cachedRead(
+            domains: .studyClips,
+            lookup: { $0.clippedTextsBySource[cacheKey] },
+            store: { ReadCache.insertBounded($1, forKey: cacheKey, into: &$0.clippedTextsBySource) },
+            load: { conn in
+                let placeholders = Array(repeating: "?", count: normalizedSources.count).joined(separator: ", ")
+                let sql = """
+                    SELECT selected_text FROM study_clips
+                    WHERE skill = ? AND source_test IN (\(placeholders))
+                    ORDER BY created_at DESC, id DESC;
+                    """
+                var texts: [String] = []
+                var seenTexts = Set<String>()
+                try conn.forEachRow(sql, skill.rawValue, normalizedSources, cacheable: normalizedSources.count <= 4) { r in
+                    let text = r.str(0)
+                    if !text.isEmpty && seenTexts.insert(text).inserted {
+                        texts.append(text)
+                    }
+                }
+                return texts
+            }
+        )
+    }
+
     public func countClipsForConsolidation(filter: ClipNavigationFilter = .all) throws -> Int {
         try cachedRead(
             domains: .studyClips, lookup: { $0.clipCounts[filter] },
