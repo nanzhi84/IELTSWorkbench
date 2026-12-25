@@ -561,7 +561,6 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
     }
 
     func activePoints(for skill: Skill) -> [DashboardDailyTrendPoint] { pointsBySkill[skill] ?? [] }
-    func mutedPoints(for skill: Skill) -> [DashboardDailyTrendPoint] { mutedPointsBySkill[skill] ?? [] }
 
     func nearestPoint(to date: Date, preferredSkill: Skill) -> DashboardDailyTrendPoint? {
         let pool = activePoints(for: preferredSkill)

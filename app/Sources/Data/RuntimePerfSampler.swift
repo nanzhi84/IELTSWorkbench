@@ -484,10 +484,6 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         )
     }
 
-    internal static func sampleChildProcessFootprintBytes(parentPid: pid_t = getpid()) -> UInt64 {
-        sampleChildProcessFootprint(parentPid: parentPid).footprintBytes ?? 0
-    }
-
     public struct ChildRusageErrnoError: Error, Equatable, Hashable, Sendable {
         public let errnoCode: Int32
         public init(_ errnoCode: Int32) {
