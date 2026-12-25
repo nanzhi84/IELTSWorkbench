@@ -123,7 +123,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_sturns_session", "idx_sturns_session_qkey_uniq",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
-    "idx_clips_loop_summary_cover",
+    "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
     "idx_raw_captures_status_created",
     "idx_obs_sessions_started",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
@@ -185,7 +185,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 61
+            assert len(EXPECTED_INDEXES) == 63
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -247,6 +247,63 @@ class TestDatabaseInitialization:
             assert "TEMP B-TREE" not in review_drills_plan.upper(), (
                 f"Unexpected TEMP B-TREE in review_drills summary plan: {review_drills_plan}"
             )
+
+    def test_study_clips_normalized_expression_indexes_hit_explain_query_plan_and_allow_legacy_duplicates(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "clips_expr_idx.db"
+        init_db(db_path)
+
+        with _open(db_path) as conn:
+            # Simulate an existing v14 DB before the two new indexes existed, with legacy duplicate normalized rows.
+            conn.execute("DROP INDEX idx_clips_norm_text_ctx;")
+            conn.execute("DROP INDEX idx_clips_writing_norm_text;")
+            conn.executemany(
+                "INSERT INTO study_clips (selected_text, context_sentence, skill, source_test) VALUES (?, ?, ?, ?);",
+                [
+                    ("  Ubiquitous ", " Sensors are Ubiquitous today. ", "reading", "Cambridge 18 Test 1"),
+                    ("ubiquitous", "sensors are ubiquitous today.", "reading", "Cambridge 18 Test 1"),
+                    ("  Cohesive ", " Cohesive devices matter. ", "writing", "Task 2 Essay 1"),
+                    ("cohesive", "Cohesive devices matter.", "writing", "Task 2 Essay 1"),
+                ],
+            )
+            conn.commit()
+
+        # Re-initializing must auto-create both non-unique expression indexes without failing on duplicates or bumping user_version.
+        init_db(db_path)
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            indexes = db_indexes(conn)
+            assert "idx_clips_norm_text_ctx" in indexes
+            assert "idx_clips_writing_norm_text" in indexes
+
+            checks = [
+                (
+                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ? "
+                    "ORDER BY id ASC LIMIT 1;",
+                    ("ubiquitous", "sensors are ubiquitous today."),
+                    "idx_clips_norm_text_ctx",
+                ),
+                (
+                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?;",
+                    ("ubiquitous", "sensors are ubiquitous today."),
+                    "idx_clips_norm_text_ctx",
+                ),
+                (
+                    "SELECT id, source_test FROM study_clips WHERE skill = 'writing' AND source_test != '' "
+                    "AND LOWER(TRIM(selected_text)) = ?;",
+                    ("cohesive",),
+                    "idx_clips_writing_norm_text",
+                ),
+            ]
+            for sql, params, expected_index in checks:
+                plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+                assert (
+                    f"SEARCH study_clips USING INDEX {expected_index}" in plan
+                    or f"SEARCH study_clips USING COVERING INDEX {expected_index}" in plan
+                ), f"Expected indexed SEARCH via {expected_index} for {sql}, got: {plan}"
+                assert "SCAN study_clips" not in plan, f"Unexpected full-table SCAN for {sql}: {plan}"
+                assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE for {sql}: {plan}"
 
     def test_fresh_init_python_and_swift_produce_identical_v12_schema_parity(self, tmp_path: Path) -> None:
         fresh_py = tmp_path / "v12_fresh_py.db"

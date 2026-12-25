@@ -36,77 +36,6 @@ extension DatabaseManager {
         }
     }
 
-    internal func invalidateStudyClipDedupCacheUnlocked(keepingCapacity: Bool = true) {
-        studyClipDedupCache = nil
-        studyClipDedupById.removeAll(keepingCapacity: keepingCapacity)
-        studyClipDedupHasDuplicates = false
-        studyClipDedupBuiltWriterDV = nil
-    }
-
-    private static let studyClipDedupBuildSQL = "SELECT id, selected_text, context_sentence FROM study_clips ORDER BY id ASC;"
-
-    private func recordStudyClipDedupEntryUnlocked(id: Int64, selected: String, context: String) {
-        let key = StudyClipDedupKey(selected: Self.sqliteLowerTrim(selected), context: Self.sqliteLowerTrim(context))
-        if studyClipDedupCache?[key] == nil {
-            studyClipDedupCache?[key] = id
-            studyClipDedupById[id] = key
-        } else {
-            studyClipDedupHasDuplicates = true
-        }
-    }
-
-    private func ensureStudyClipDedupCacheUnlocked(on conn: SQLiteConnection) throws -> Bool {
-        let fileStampUnchanged = isExternalFileStampUnchanged()
-        let resetEpoch: UInt64 = cacheLock.withLock { studyClipDedupResetEpoch }
-        if studyClipDedupCache != nil && resetEpoch == studyClipDedupBuiltResetEpoch && fileStampUnchanged {
-            return true
-        }
-        let writerDV: Int64?
-        if isInMemoryDatabase {
-            writerDV = nil
-        } else {
-            do {
-                writerDV = try conn.queryDataVersion()
-            } catch {
-                writerDV = nil
-                recordNonFatalDatabaseError(
-                    code: "clips_data_version_probe_failed",
-                    context: "Study clip dedup cache PRAGMA data_version probe failed",
-                    error: error
-                )
-            }
-        }
-        if studyClipDedupCache != nil {
-            if resetEpoch == studyClipDedupBuiltResetEpoch
-                && (isInMemoryDatabase || (writerDV != nil && writerDV == studyClipDedupBuiltWriterDV)) { return true }
-            invalidateStudyClipDedupCacheUnlocked()
-        }
-        guard isInMemoryDatabase || writerDV != nil else {
-            invalidateStudyClipDedupCacheUnlocked()
-            return false
-        }
-        studyClipDedupCache = [:]
-        studyClipDedupById = [:]
-        studyClipDedupHasDuplicates = false
-        var count = 0
-        enum DedupCapHit: Error { case exceeded }
-        do {
-            try conn.forEachRow(Self.studyClipDedupBuildSQL) { r in
-                count += 1
-                if count > Self.maxStudyClipDedupEntries { throw DedupCapHit.exceeded }
-                recordStudyClipDedupEntryUnlocked(id: r.i64(0), selected: r.str(1), context: r.str(2))
-            }
-        } catch DedupCapHit.exceeded {
-            invalidateStudyClipDedupCacheUnlocked()
-            return false
-        }
-        studyClipDedupBuiltWriterDV = writerDV
-        studyClipDedupBuiltResetEpoch = resetEpoch
-        return true
-    }
-
-
-
     public func upsertStudyClip(
         selectedText: String, contextSentence: String, highlightStart: Int = 0, highlightEnd: Int = 0,
         note: String = "", meaning: String = "", priority: StudyClipPriority? = nil,
@@ -127,18 +56,12 @@ extension DatabaseManager {
         let normContext = Self.sqliteLowerTrim(cleanContext)
 
         return try performWrite(invalidating: .studyClips) { conn in
-            let result: ClipUpsertResult = try inTransaction(on: conn) {
-                let existingId: Int64?
-                if try ensureStudyClipDedupCacheUnlocked(on: conn), let cache = studyClipDedupCache {
-                    existingId = cache[StudyClipDedupKey(selected: normSelected, context: normContext)]
-                } else {
-                    let sql = """
-                    SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?
-                    ORDER BY id ASC LIMIT 1;
-                    """
-                    existingId = try conn.queryInt64(sql, normSelected, normContext)
-                }
-                if let existingId {
+            try inTransaction(on: conn) {
+                let existingSQL = """
+                SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?
+                ORDER BY id ASC LIMIT 1;
+                """
+                if let existingId = try conn.queryInt64(existingSQL, normSelected, normContext) {
                     let clip = try updateStudyClipFieldsUnlocked(
                         id: existingId, note: cleanNote.isEmpty ? nil : cleanNote,
                         meaning: cleanMeaning.isEmpty ? nil : cleanMeaning, priority: priority, on: conn
@@ -158,11 +81,6 @@ extension DatabaseManager {
                 )
                 return ClipUpsertResult(id: clip.id, inserted: true, clip: clip)
             }
-            if result.inserted, let count = studyClipDedupCache?.count {
-                if count >= Self.maxStudyClipDedupEntries { invalidateStudyClipDedupCacheUnlocked() }
-                else { recordStudyClipDedupEntryUnlocked(id: result.id, selected: cleanSelected, context: cleanContext) }
-            }
-            return result
         }
     }
 
@@ -763,13 +681,6 @@ extension DatabaseManager {
         try performConditionalWrite(invalidating: .studyClips) { conn in
             try conn.exec("DELETE FROM study_clips WHERE id = ?;", id)
             let deleted = sqlite3_changes(conn.handle) > 0
-            if deleted && studyClipDedupCache != nil {
-                if !studyClipDedupHasDuplicates, let removedKey = studyClipDedupById.removeValue(forKey: id) {
-                    studyClipDedupCache?.removeValue(forKey: removedKey)
-                } else {
-                    invalidateStudyClipDedupCacheUnlocked()
-                }
-            }
             return (deleted, deleted)
         }
     }
@@ -843,20 +754,6 @@ extension DatabaseManager {
                     if sqlite3_changes(conn.handle) > 0 { removed.append(id) }
                 }
                 return removed
-            }
-            if !deletedIds.isEmpty && studyClipDedupCache != nil {
-                if !studyClipDedupHasDuplicates {
-                    for id in deletedIds {
-                        if let removedKey = studyClipDedupById.removeValue(forKey: id) {
-                            studyClipDedupCache?.removeValue(forKey: removedKey)
-                        } else {
-                            invalidateStudyClipDedupCacheUnlocked()
-                            break
-                        }
-                    }
-                } else {
-                    invalidateStudyClipDedupCacheUnlocked()
-                }
             }
             return (deletedIds, !deletedIds.isEmpty)
         }
