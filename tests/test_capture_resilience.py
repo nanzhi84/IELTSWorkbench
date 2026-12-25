@@ -12,6 +12,7 @@ from conftest import (
     PURIFIER_SWIFT,
     REPO_ROOT,
     compile_and_run_swift,
+    has_swift_module,
     init_db,
     run_bridge_harness,
     run_cli_json,
@@ -1314,7 +1315,7 @@ struct MediaStage3Probe {{
         )
         assert _captures(q_only_res) == []
 
-        if (BUILD_DIR / "IELTSWeb.swiftmodule").exists():
+        if has_swift_module("IELTSWeb"):
             payload_path = tmp_path / "ssr_payload.json"
             payload_path.write_text(json.dumps(cap["payload"], ensure_ascii=False), encoding="utf-8")
             swift_src = f"""

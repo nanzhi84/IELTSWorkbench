@@ -13,7 +13,16 @@ from typing import Any
 
 import pytest
 
-from conftest import BRIDGE_HARNESS_JS, BRIDGE_JS, BUILD_DIR, FIXTURES_DIR, REPO_ROOT, init_db, run_bridge_harness
+from conftest import (
+    BRIDGE_HARNESS_JS,
+    BRIDGE_JS,
+    BUILD_DIR,
+    FIXTURES_DIR,
+    REPO_ROOT,
+    init_db,
+    resolve_swift_link_inputs,
+    run_bridge_harness,
+)
 
 FIXTURE_DIR = FIXTURES_DIR / "capture_regression"
 CASES_DIR = FIXTURE_DIR / "cases"
@@ -40,15 +49,23 @@ def _load_cases(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
     return cases
 
 def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
-    artifacts = [build_dir / f for f in ("IELTSWeb.swiftmodule", "IELTSData.swiftmodule", "libIELTSWeb.a", "libIELTSData.a")]
-    missing = [str(p) for p in artifacts if not p.exists()]
-    if missing:
-        raise RuntimeError(f"Missing compiled Swift artifacts ({', '.join(missing)}). Run `swift build --package-path app` first.")
+    try:
+        include_flags, link_flags, fingerprint_paths = resolve_swift_link_inputs(
+            ("IELTSWeb", "IELTSData"), build_dir=build_dir
+        )
+    except AssertionError as exc:
+        raise RuntimeError(str(exc)) from exc
 
     hasher = hashlib.sha256(SWIFT_LAYER2_SRC.read_bytes())
-    for lib in artifacts[2:]:
-        st = lib.stat()
-        hasher.update(f"{lib.name}:{st.st_size}:{st.st_mtime_ns}".encode())
+    for artifact in fingerprint_paths:
+        if artifact.is_file():
+            st = artifact.stat()
+            hasher.update(f"{artifact.name}:{st.st_size}:{st.st_mtime_ns}".encode())
+        elif artifact.is_dir():
+            for child in sorted(artifact.rglob("*")):
+                if child.is_file():
+                    st = child.stat()
+                    hasher.update(f"{child.relative_to(artifact)}:{st.st_size}:{st.st_mtime_ns}".encode())
     cache_key = hasher.hexdigest()[:16]
 
     cache_dir = Path(tempfile.gettempdir()) / "ielts-capture-regression-cache"
@@ -59,8 +76,7 @@ def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
 
     tmp_exe = cache_dir / f".swift_layer2_runner_{cache_key}.{os.getpid()}"
     cmd = [
-        "swiftc", "-parse-as-library", "-I", str(build_dir), "-L", str(build_dir),
-        "-lIELTSWeb", "-lIELTSData", "-lsqlite3",
+        "swiftc", "-parse-as-library", *include_flags, *link_flags, "-lsqlite3",
         "-framework", "WebKit", "-framework", "AppKit", "-framework", "AVFoundation",
         str(SWIFT_LAYER2_SRC), "-o", str(tmp_exe),
     ]

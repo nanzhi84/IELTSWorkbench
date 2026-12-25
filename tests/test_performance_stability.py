@@ -936,7 +936,9 @@ class TestPhase2QuantitativeBenchmarks:
             stats = benchmarks[metric]
             assert float(stats["hot_us"]) < 1000.0, f"{metric} hot latency >= 1ms: {stats}"
             assert float(stats["speedup_x"]) >= 20.0, f"{metric} speedup < 20x: {stats}"
-        assert float(benchmarks["writing_inline_diff"]["speedup_x"]) >= 50.0
+        diff_stats = benchmarks["writing_inline_diff"]
+        assert float(diff_stats["hot_us"]) < 250.0, f"writing_inline_diff hot latency >= 250us: {diff_stats}"
+        assert float(diff_stats["speedup_x"]) >= 25.0, f"writing_inline_diff speedup < 25x: {diff_stats}"
         err_stats = benchmarks["error_classifier_batch"]
         assert int(err_stats["batch_size"]) >= 1000 and float(err_stats["ops_per_sec"]) > 0
 

@@ -18,6 +18,7 @@ from conftest import (
     compile_and_run_swift,
     db_indexes,
     db_tables,
+    has_swift_module,
     init_db,
     open_conn,
     run_cli_raw,
@@ -808,7 +809,7 @@ class TestDatabasePathResolutionAndPackaging:
         assert 'APP_NAME="IELTSWorkbench"' in build_sh
 
     def test_swift_database_manager_resolve_database_path_precedence_and_fallback(self, tmp_path: Path) -> None:
-        if not (BUILD_DIR / "IELTSData.swiftmodule").exists():
+        if not has_swift_module("IELTSData"):
             pytest.skip("IELTSData.swiftmodule not built yet; run swift build --package-path app first")
 
         renamed_repo = tmp_path / "IELTSWorkbench"

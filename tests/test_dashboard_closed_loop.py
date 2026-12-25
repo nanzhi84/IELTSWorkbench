@@ -14,6 +14,7 @@ from conftest import (
     compile_and_run_swift,
     extract_brace_block,
     extract_method_body,
+    has_swift_module,
     init_db,
     open_conn,
     run_cli_json,
@@ -612,7 +613,7 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         ]
 
     def test_dashboard_cache_invalidates_on_drill_pass_and_clip_mutation(self, tmp_path: Path) -> None:
-        if not (BUILD_DIR / "IELTSData.swiftmodule").exists():
+        if not has_swift_module("IELTSData"):
             pytest.skip("IELTSData.swiftmodule not built yet")
         db_path = tmp_path / "cache_invalidation.db"
         init_db(db_path)
@@ -754,7 +755,7 @@ struct CacheProbe {{
             assert tok in open_body, f"openCambridgePractice missing {tok}"
 
     def test_cambridge_practice_skill_urls_and_cold_start_pending_navigation(self, tmp_path: Path) -> None:
-        if not (BUILD_DIR / "IELTSWeb.swiftmodule").exists():
+        if not has_swift_module("IELTSWeb"):
             pytest.skip("IELTSWeb.swiftmodule not built yet")
         db_path = tmp_path / "skill_jump_obs.db"
         init_db(db_path)

@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
 APP_SOURCES = APP_DIR / "Sources"
 VIEWS_DIR = APP_SOURCES / "Views"
-BUILD_DIR = APP_DIR / ".build" / "debug"
+BUILD_DIR = Path(os.environ.get("IELTS_SWIFT_BUILD_DIR") or (APP_DIR / ".build" / "debug"))
 SWIFT_TEST_CACHE_DIR = APP_DIR / ".build" / "pytest-swift-cache"
 CLI_BIN = Path(os.environ.get("IELTS_CLI_BIN") or (BUILD_DIR / "ielts-cli"))
 INIT_DB_SCRIPT = REPO_ROOT / "scripts" / "init_db.py"
@@ -376,6 +376,113 @@ def _cached_file_sha256(path: Path) -> str:
         _FILE_SHA_CACHE[memo_key] = digest
     return digest
 
+_SWIFT_MODULE_TRANSITIVE_DEPS: dict[str, tuple[str, ...]] = {
+    "IELTSAppCore": ("IELTSViews", "IELTSWeb", "IELTSData"),
+    "IELTSViews": ("IELTSWeb", "IELTSData"),
+    "IELTSWeb": ("IELTSData",),
+    "IELTSData": (),
+}
+
+def find_swift_module_path(mod: str, build_dir: Path = BUILD_DIR) -> Path | None:
+    """Locate a compiled SwiftPM module across SwiftBuild and native (llbuild) layouts."""
+    for candidate in (
+        build_dir / f"{mod}.swiftmodule",
+        build_dir / "Modules" / f"{mod}.swiftmodule",
+    ):
+        if candidate.exists():
+            return candidate
+    return None
+
+def has_swift_module(mod: str, build_dir: Path = BUILD_DIR) -> bool:
+    return find_swift_module_path(mod, build_dir) is not None
+
+def _expand_swift_modules(modules: tuple[str, ...]) -> tuple[str, ...]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _visit(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        ordered.append(name)
+        for dep in _SWIFT_MODULE_TRANSITIVE_DEPS.get(name, ()):
+            _visit(dep)
+
+    for mod in modules:
+        _visit(mod)
+    return tuple(ordered)
+
+def resolve_swift_link_inputs(
+    modules: tuple[str, ...],
+    build_dir: Path = BUILD_DIR,
+) -> tuple[list[str], list[str], list[Path]]:
+    """Return (include_flags, link_flags, fingerprint_paths) for either SwiftPM build layout.
+
+    - Swift 6.2+ SwiftBuild layout: `<build_dir>/<Mod>.swiftmodule` + `<build_dir>/lib<Mod>.a`.
+    - Swift 6.1 native/llbuild layout: `<build_dir>/Modules/<Mod>.swiftmodule` + `<build_dir>/<Mod>.build/*.o`.
+    """
+    include_dirs: list[Path] = []
+    seen_inc: set[Path] = set()
+    fingerprint_paths: list[Path] = []
+
+    def _add_inc(directory: Path) -> None:
+        if directory not in seen_inc and directory.is_dir():
+            seen_inc.add(directory)
+            include_dirs.append(directory)
+
+    _add_inc(build_dir)
+    if (build_dir / "Modules").is_dir():
+        _add_inc(build_dir / "Modules")
+
+    for mod in modules:
+        mod_path = find_swift_module_path(mod, build_dir)
+        assert mod_path is not None, (
+            f"{mod}.swiftmodule missing in {build_dir} (checked {build_dir / f'{mod}.swiftmodule'} "
+            f"and {build_dir / 'Modules' / f'{mod}.swiftmodule'}; run `swift build --package-path app` first)"
+        )
+        _add_inc(mod_path.parent)
+        fingerprint_paths.append(mod_path)
+
+    include_flags: list[str] = []
+    for inc in include_dirs:
+        include_flags.extend(["-I", str(inc)])
+
+    if all(
+        (build_dir / f"lib{mod}.a").is_file() or (build_dir / f"lib{mod}.dylib").is_file()
+        for mod in modules
+    ):
+        link_flags = ["-L", str(build_dir)]
+        for mod in modules:
+            link_flags.append(f"-l{mod}")
+            for lib_name in (f"lib{mod}.a", f"lib{mod}.dylib"):
+                lib_path = build_dir / lib_name
+                if lib_path.is_file():
+                    fingerprint_paths.append(lib_path)
+        return include_flags, link_flags, fingerprint_paths
+
+    link_flags = ["-L", str(build_dir)]
+    for mod in _expand_swift_modules(modules):
+        static_lib = build_dir / f"lib{mod}.a"
+        dylib = build_dir / f"lib{mod}.dylib"
+        if static_lib.is_file():
+            link_flags.append(str(static_lib))
+            fingerprint_paths.append(static_lib)
+            continue
+        if dylib.is_file():
+            link_flags.append(str(dylib))
+            fingerprint_paths.append(dylib)
+            continue
+        obj_dir = build_dir / f"{mod}.build"
+        objs = sorted(obj_dir.rglob("*.o")) if obj_dir.is_dir() else []
+        assert objs, (
+            f"Compiled library/objects for {mod} missing in {build_dir} "
+            f"(checked lib{mod}.a, lib{mod}.dylib, and {obj_dir}/*.o; run `swift build --package-path app` first)"
+        )
+        link_flags.extend(str(o) for o in objs)
+        fingerprint_paths.extend(objs)
+
+    return include_flags, link_flags, fingerprint_paths
+
 def _iter_build_fingerprint_files(build_dir: Path, modules: tuple[str, ...]) -> list[tuple[str, Path]]:
     found: dict[str, Path] = {}
 
@@ -387,12 +494,18 @@ def _iter_build_fingerprint_files(build_dir: Path, modules: tuple[str, ...]) -> 
                 if child.is_file():
                     found[str(child.relative_to(build_dir))] = child
 
-    for mod in modules:
-        for rel in (f"{mod}.swiftmodule", f"lib{mod}.a", f"lib{mod}.dylib"):
+    expanded = _expand_swift_modules(modules)
+    for mod in expanded:
+        for rel in (f"{mod}.swiftmodule", f"Modules/{mod}.swiftmodule", f"lib{mod}.a", f"lib{mod}.dylib"):
             _add_path(build_dir / rel)
+        if not ((build_dir / f"lib{mod}.a").is_file() or (build_dir / f"lib{mod}.dylib").is_file()):
+            obj_dir = build_dir / f"{mod}.build"
+            if obj_dir.is_dir():
+                for obj in sorted(obj_dir.rglob("*.o")):
+                    _add_path(obj)
     # Include all compiled SwiftPM module/library artifacts in build_dir so transitive
     # module rebuilds also invalidate cached test executables deterministically.
-    for pattern in ("*.swiftmodule", "lib*.a", "lib*.dylib"):
+    for pattern in ("*.swiftmodule", "Modules/*.swiftmodule", "lib*.a", "lib*.dylib"):
         for p in build_dir.glob(pattern):
             _add_path(p)
     return [(k, found[k]) for k in sorted(found)]
@@ -449,10 +562,7 @@ def compile_and_run_swift(
     run_timeout: float = 30.0,
     build_dir: Path = BUILD_DIR,
 ) -> str:
-    for mod in modules:
-        assert (build_dir / f"{mod}.swiftmodule").exists(), (
-            f"{mod}.swiftmodule missing in {build_dir} (run `swift build --package-path app` first)"
-        )
+    include_flags, link_flags, _ = resolve_swift_link_inputs(modules, build_dir=build_dir)
 
     use_cache = os.environ.get("IELTS_PYTEST_SWIFT_CACHE", "1").strip().lower() not in ("0", "false", "no", "off")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", name) or "swift_probe"
@@ -477,9 +587,8 @@ def compile_and_run_swift(
             cmd = ["swiftc"]
             if parse_as_library:
                 cmd.append("-parse-as-library")
-            cmd.extend(["-I", str(build_dir), "-L", str(build_dir)])
-            for mod in modules:
-                cmd.append(f"-l{mod}")
+            cmd.extend(include_flags)
+            cmd.extend(link_flags)
             cmd.append("-lsqlite3")
             for fw in frameworks:
                 cmd.extend(["-framework", fw])
@@ -527,9 +636,8 @@ def compile_and_run_swift(
         cmd = ["swiftc"]
         if parse_as_library:
             cmd.append("-parse-as-library")
-        cmd.extend(["-I", str(build_dir), "-L", str(build_dir)])
-        for mod in modules:
-            cmd.append(f"-l{mod}")
+        cmd.extend(include_flags)
+        cmd.extend(link_flags)
         cmd.append("-lsqlite3")
         for fw in frameworks:
             cmd.extend(["-framework", fw])
