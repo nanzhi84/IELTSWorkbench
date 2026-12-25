@@ -28,6 +28,7 @@ PURIFIER_SWIFT = APP_SOURCES / "Web" / "KoolearnPurifier.swift"
 WEBVIEW_SWIFT = APP_SOURCES / "Web" / "KoolearnWebView.swift"
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 BRIDGE_HARNESS_JS = FIXTURES_DIR / "capture_regression" / "bridge_harness.js"
+PURIFIER_DOM_HARNESS_JS = FIXTURES_DIR / "purifier_dom_harness.js"
 
 LINUX_FAST_TEST_FILES: tuple[str, ...] = (
     "test_docs_and_build_hygiene.py",
