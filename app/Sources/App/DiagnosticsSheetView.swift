@@ -457,6 +457,17 @@ struct DiagnosticsSheetView: View {
                 kvRow("obs_* 占比", obsInfo.summary, tabular: true)
                 kvRow("轨迹 / 性能拆分", obsInfo.breakdown, tabular: true)
                 ratioBar(ratio: obsInfo.share, caption: "无 TTL 全量留存（仅统计参考）")
+                HStack(spacing: DS.Space.s2) {
+                    DSTextButton(
+                        isLoading ? "校验中…" : "重新深度校验", icon: .rotateRight, muted: true,
+                        isDisabled: isLoading, flushRail: .leading,
+                        tooltip: "跳过缓存，立即执行 SQLite quick_check、外键校验与各表体积统计"
+                    ) {
+                        controller.recordClick(controlId: "diagnostics.deep_health_recheck", surface: "diagnostics_sheet", meta: ["tab": selectedTab.rawValue])
+                        Task { await reloadDiagnostics(forceDeepHealthCheck: true) }
+                    }
+                    Spacer(minLength: DS.Space.s2)
+                }
                 if !h.tables.isEmpty {
                     disclosureToggle(showTableDetails ? "收起各表行数明细" : "展开全部 \(h.tables.count) 张表行数与体积", controlId: "diagnostics.disclosure.tables", isOpen: $showTableDetails)
                     if showTableDetails {
@@ -575,7 +586,7 @@ struct DiagnosticsSheetView: View {
         }
     }
 
-    private func reloadDiagnostics() async {
+    private func reloadDiagnostics(forceDeepHealthCheck: Bool = false) async {
         isLoading = true
         let build = WorkbenchController.appBuildMetadata(), db = controller.databaseManager, recorder = controller.observabilityRecorder
         let dbPath = controller.databasePath, dbInitErr = controller.dbInitError
@@ -588,7 +599,9 @@ struct DiagnosticsSheetView: View {
         let dbResult: (health: DatabaseHealthReport?, runtime: DatabaseRuntimeMetrics?, slo: ObsSLOReport?, summary: ObsSummaryReport?, error: String?) = if let db {
             await Task.detached(priority: .userInitiated) {
                 do {
-                    let bundle = try db.fetchDiagnosticsBundle(topLimit: 8)
+                    let bundle = forceDeepHealthCheck
+                        ? try db.fetchDiagnosticsBundle(topLimit: 8, forceRefreshDeepHealth: true)
+                        : try db.fetchDiagnosticsBundle(topLimit: 8)
                     return (bundle.health, db.runtimeMetrics(), bundle.slo, bundle.summary, nil)
                 } catch {
                     return (nil, db.runtimeMetrics(), nil, nil, ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256))

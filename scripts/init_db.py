@@ -377,6 +377,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_audio_spans_log_part", "obs_audio_play_spans(log_id, part_index)", False),
     ("idx_obs_audio_spans_ts", "obs_audio_play_spans(ts)", False),
     ("idx_obs_audio_spans_session", "obs_audio_play_spans(session_id, ts)", False),
+    ("idx_obs_audio_spans_skill_ts", "obs_audio_play_spans(skill, ts, log_id, part_index)", False),
     ("idx_obs_audio_events_ts", "obs_audio_events(ts)", False),
     ("idx_obs_audio_events_session_ts", "obs_audio_events(session_id, ts)", False),
     ("idx_obs_audio_events_entity_ts", "obs_audio_events(entity_type, entity_id, ts)", False),

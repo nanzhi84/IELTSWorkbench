@@ -849,6 +849,18 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var inFlightObservabilityWrites: Int = 0
     internal var lastAllStudyClipCountHint: Int = 256
 
+    internal struct CachedDeepDatabaseHealth: Sendable {
+        let dataVersion: Int64
+        let cachedAtUptimeNs: UInt64
+        let quickCheckOK: Bool
+        let quickCheckMessages: [String]
+        let foreignKeyViolations: Int
+        let tables: [DatabaseHealthTableStat]
+        let rawCapturesByStatus: [String: Int]
+    }
+    internal static let deepHealthCacheTTLNs: UInt64 = 60_000_000_000
+    internal var cachedDeepDatabaseHealth: CachedDeepDatabaseHealth?
+
     private struct RuntimeMetricsState {
         var busyRetryCountValue: Int64 = 0
         var slowQueryCountValue: Int64 = 0
@@ -977,6 +989,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     internal func invalidateAllCacheLocked() {
         readCache.clearAll()
+        cachedDeepDatabaseHealth = nil
         mutationEpoch &+= 1
         domainEpochs.bump(.all)
         studyClipDedupResetEpoch &+= 1
@@ -994,6 +1007,7 @@ public final class DatabaseManager: @unchecked Sendable {
     public func purgeMemoryCaches(includeStaticCaches: Bool = true) {
         cacheLock.withLock {
             readCache.clearAll()
+            cachedDeepDatabaseHealth = nil
             domainEpochs.bump(.all)
             studyClipDedupResetEpoch &+= 1
         }
@@ -1361,6 +1375,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_session ON obs_audio_play_spans(session_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_skill_ts ON obs_audio_play_spans(skill, ts, log_id, part_index);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_ts ON obs_audio_events(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_session_ts ON obs_audio_events(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_entity_ts ON obs_audio_events(entity_type, entity_id, ts);

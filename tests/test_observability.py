@@ -75,7 +75,7 @@ class TestObservabilitySchema:
                 "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
                 "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
                 "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
-                "idx_obs_audio_spans_session",
+                "idx_obs_audio_spans_session", "idx_obs_audio_spans_skill_ts",
                 "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
                 "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
                 "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
@@ -2128,3 +2128,254 @@ struct BackpressureProbe {{
         with open_conn(db_path) as conn:
             ui_event_count = conn.execute("SELECT COUNT(*) FROM obs_ui_events;").fetchone()[0]
             assert ui_event_count == 0, f"Failing CLI commands must not write obs_ui_events rows, found {ui_event_count}"
+
+
+class TestObservabilityScanConsolidationAndHealthCaching:
+    def test_single_pass_ui_and_audio_scan_equivalence_and_source_contracts(self, tmp_path: Path) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        obs_swift = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager+Observability.swift").read_text(encoding="utf-8")
+        db_swift = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        diag_swift = (repo_root / "app" / "Sources" / "App" / "DiagnosticsSheetView.swift").read_text(encoding="utf-8")
+
+        assert "idx_obs_audio_spans_skill_ts ON obs_audio_play_spans(skill, ts, log_id, part_index)" in db_swift
+        assert "deepHealthCacheTTLNs: UInt64 = 60_000_000_000" in db_swift
+        assert "cachedDeepDatabaseHealth" in db_swift
+
+        summary_start = obs_swift.index("internal func fetchObservabilitySummaryUnlocked(")
+        summary_end = obs_swift.index("private struct EntityAgg {", summary_start)
+        summary_body = obs_swift[summary_start:summary_end]
+        assert summary_body.count("FROM obs_ui_events") == 1, "fetchObservabilitySummaryUnlocked must scan obs_ui_events once"
+        assert summary_body.count("FROM obs_audio_play_spans") == 1, "fetchObservabilitySummaryUnlocked must scan obs_audio_play_spans once"
+
+        slo_start = obs_swift.index("public func fetchSLOReport(")
+        slo_end = obs_swift.index("private func fetchSLOSummaryInputsUnlocked(", slo_start)
+        slo_body = obs_swift[slo_start:slo_end]
+        assert "fetchDiagnosticsBundle" not in slo_body, "fetchSLOReport must be decoupled from fetchDiagnosticsBundle"
+        assert "includeDeepChecks: false" in slo_body
+        assert "fetchPerfReportUnlocked(" in slo_body
+        assert "fetchCaptureAuditReportUnlocked(" in slo_body
+
+        health_start = obs_swift.index("internal func fetchDatabaseHealthUnlocked(")
+        health_end = obs_swift.index("private static func statFileBytes(", health_start)
+        health_body = obs_swift[health_start:health_end]
+        assert "includeDeepChecks: Bool = true" in health_body
+        assert 'quickCheckMsgs = ["skipped"]' in health_body
+        assert "PRAGMA data_version;" in health_body
+        assert "deepHealthCacheTTLNs" in health_body
+
+        assert "fetchDiagnosticsBundle(topLimit: 8)" in diag_swift
+        assert "forceRefreshDeepHealth: true" in diag_swift
+        assert "diagnostics.deep_health_recheck" in diag_swift
+
+        # Pure-Python SQLite equivalence check: legacy multi-query SQL vs single-pass aggregation
+        db_path = tmp_path / "scan_equiv.db"
+        init_db(db_path)
+        with open_conn(db_path) as conn:
+            conn.executemany(
+                """
+                INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("sess-a", "2026-12-10T10:00:00.000Z", "test_open", "listening", "log:1", 100, None),
+                    ("sess-a", "2026-12-10T10:05:00.000Z", "test_leave", "", "log:1", 450, None),
+                    ("sess-b", "2026-12-10T10:06:00.000Z", "test_leave", None, "log:2", 200, None),
+                    ("CLI-1", "2026-12-10T10:07:00.000Z", "question_click", "question", "q:1", 50, None),
+                    ("cli-2", "2026-12-10T10:08:00.000Z", "question_click", "question", "q:1", 70, None),
+                    ("sess-b", "2026-12-10T10:09:00.000Z", "clip_open", "clip", "clip:9", 30, None),
+                    ("sess-b", "2026-12-10T10:10:00.000Z", "clip_recall", "", "clip:9", 80, None),
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO obs_audio_play_spans (session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger, skill)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("sess-a", "2026-12-10T10:01:00.000Z", 1, 1, 10.0, 25.0, 1.0, "play_button", "listening"),
+                    ("sess-a", "2026-12-10T10:02:00.000Z", 1, 1, 20.0, 30.0, 1.5, "transcript_click", "listening"),
+                    ("sess-b", "2026-12-10T10:03:00.000Z", 2, 2, 5.0, 12.0, 1.25, "play_button", "listening"),
+                    ("sess-b", "2026-12-10T10:04:00.000Z", 99, 1, 0.0, 10.0, 1.0, "play_button", "speaking"),
+                ],
+            )
+            conn.commit()
+
+            # Legacy SQL results
+            legacy_by_type = dict(conn.execute("SELECT event_type, COUNT(*) FROM obs_ui_events GROUP BY event_type;").fetchall())
+            legacy_sessions = conn.execute(
+                "SELECT session_id, MIN(ts), MAX(ts), COUNT(*) FROM obs_ui_events "
+                "WHERE session_id NOT LIKE 'cli-%' GROUP BY session_id ORDER BY MAX(ts) DESC, session_id ASC;"
+            ).fetchall()
+            legacy_top_tests = conn.execute(
+                """
+                SELECT entity_id, COALESCE(NULLIF(MIN(NULLIF(entity_type, '')), ''), 'test'),
+                       CASE WHEN SUM(CASE WHEN event_type = 'test_open' THEN 1 ELSE 0 END) > 0
+                            THEN SUM(CASE WHEN event_type = 'test_open' THEN 1 ELSE 0 END) ELSE COUNT(*) END AS cnt,
+                       SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
+                FROM obs_ui_events
+                WHERE event_type IN ('test_open', 'test_leave') AND entity_id IS NOT NULL AND entity_id != ''
+                GROUP BY entity_id ORDER BY cnt DESC, total_dur DESC, entity_id ASC;
+                """
+            ).fetchall()
+            legacy_audio = conn.execute(
+                """
+                SELECT log_id, part_index, COUNT(*),
+                       ROUND(SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END), 3),
+                       ROUND(AVG(playback_rate), 3)
+                FROM obs_audio_play_spans WHERE skill = 'listening'
+                GROUP BY log_id, part_index
+                ORDER BY COUNT(*) DESC, SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END) DESC, log_id ASC, part_index ASC;
+                """
+            ).fetchall()
+
+            # Single-pass in-memory aggregation matching Swift implementation
+            sp_by_type: dict[str, int] = {}
+            sp_sessions: dict[str, list[Any]] = {}
+            sp_tests: dict[str, list[Any]] = {}
+            for sid, ts, ev, et, eid, dur in conn.execute(
+                "SELECT session_id, ts, event_type, entity_type, entity_id, duration_ms FROM obs_ui_events;"
+            ).fetchall():
+                sp_by_type[ev] = sp_by_type.get(ev, 0) + 1
+                if not sid.lower().startswith("cli-"):
+                    if sid not in sp_sessions:
+                        sp_sessions[sid] = [ts, ts, 1]
+                    else:
+                        sp_sessions[sid][0] = min(sp_sessions[sid][0], ts)
+                        sp_sessions[sid][1] = max(sp_sessions[sid][1], ts)
+                        sp_sessions[sid][2] += 1
+                if ev in ("test_open", "test_leave") and eid:
+                    cur = sp_tests.setdefault(eid, [None, 0, 0, 0])
+                    if et:
+                        cur[0] = et if cur[0] is None else min(cur[0], et)
+                    cur[1] += 1
+                    if ev == "test_open":
+                        cur[2] += 1
+                    if dur and dur > 0:
+                        cur[3] += dur
+
+            sp_sessions_sorted = sorted(
+                [(sid, v[0], v[1], v[2]) for sid, v in sp_sessions.items()],
+                key=lambda x: x[0],
+            )
+            sp_sessions_sorted.sort(key=lambda x: x[2], reverse=True)
+            sp_tests_sorted = sorted(
+                [
+                    (eid, v[0] or "test", v[2] if v[2] > 0 else v[1], v[3])
+                    for eid, v in sp_tests.items()
+                ],
+                key=lambda x: (-x[2], -x[3], x[0]),
+            )
+
+            sp_audio: dict[tuple[int, int], list[Any]] = {}
+            for lid, part, s_sec, e_sec, rate, _trig in conn.execute(
+                "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger "
+                "FROM obs_audio_play_spans WHERE skill = 'listening';"
+            ).fetchall():
+                cur = sp_audio.setdefault((lid, part), [0, 0.0, 0.0])
+                cur[0] += 1
+                cur[1] += max(0.0, e_sec - s_sec)
+                cur[2] += rate
+            sp_audio_sorted = [
+                (k[0], k[1], v[0], round(v[1], 3), round(v[2] / v[0], 3))
+                for k, v in sorted(sp_audio.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0][0], kv[0][1]))
+            ]
+
+            assert sp_by_type == legacy_by_type
+            assert [tuple(r) for r in legacy_sessions] == sp_sessions_sorted
+            assert [tuple(r) for r in legacy_top_tests] == sp_tests_sorted
+            assert [tuple(r) for r in legacy_audio] == sp_audio_sorted
+
+    def test_swift_summary_bundle_slo_parity_and_deep_health_caching(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "swift_obs_consolidation.db"
+        init_db(db_path)
+        with open_conn(db_path) as conn:
+            log_id = int(
+                conn.execute(
+                    """
+                    INSERT INTO practice_logs (skill, practiced_date, test_name, raw_score, band_score)
+                    VALUES ('listening', '2026-12-12', '剑18 Test 2', 34, 7.5);
+                    """
+                ).lastrowid
+            )
+            conn.execute(
+                """
+                INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
+                VALUES (?, 1, 'Part 1', ?);
+                """,
+                (
+                    log_id,
+                    json.dumps([{"id": "b1", "label": "S1", "text": "Welcome to the library orientation.", "startSec": 10, "endSec": 25}]),
+                ),
+            )
+            conn.commit()
+
+        probe = f"""
+import Foundation
+import IELTSData
+
+@main
+struct Probe {{
+    static func main() throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        defer {{ db.close() }}
+
+        let logId: Int64 = {log_id}
+        let ts = ObsTimestamp.nowISO8601()
+        _ = try db.insertObservabilityBatch(ObsBatch(
+            uiEvents: [
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "test_open", entityType: "listening", entityId: "log:\\(logId)", durationMs: 120),
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "test_leave", entityType: "", entityId: "log:\\(logId)", durationMs: 480),
+                ObsUIEventDraft(sessionId: "cli-probe", ts: ts, rawEventType: "question_click", entityType: "question", entityId: "q:1", durationMs: 40),
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "clip_open", entityType: "clip", entityId: "clip:7", durationMs: 90),
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "drill_session", entityType: "listening", entityId: "d1", metaJSON: #"{{"outcome":"passed"}}"#),
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "audio_recording", entityType: "speaking", entityId: "r1", metaJSON: #"{{"outcome":"recorded"}}"#),
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "optimistic_update", entityType: "clip", entityId: "clip:7", metaJSON: #"{{"outcome":"committed"}}"#),
+                ObsUIEventDraft(sessionId: "sess-1", ts: ts, rawEventType: "ui_error", entityType: "network", entityId: "e1", metaJSON: #"{{"category":"timeout"}}"#),
+            ],
+            audioSpans: [
+                ObsAudioPlaySpanDraft(sessionId: "sess-1", ts: ts, logId: logId, partIndex: 1, startSec: 12, endSec: 22, playbackRate: 1.25, trigger: "play_button", skill: "listening"),
+                ObsAudioPlaySpanDraft(sessionId: "sess-1", ts: ts, logId: logId, partIndex: 1, startSec: 15, endSec: 20, playbackRate: 1.0, trigger: "transcript_click", skill: "listening"),
+                ObsAudioPlaySpanDraft(sessionId: "sess-1", ts: ts, logId: logId, partIndex: 1, startSec: 0, endSec: 10, playbackRate: 1.0, trigger: "play_button", skill: "speaking"),
+            ],
+            captureRuns: [
+                ObsCaptureRunDraft(runId: "r-ok", sessionId: "sess-1", ts: ts, sourceUrl: "https://ielts.koolearn.com/a", pageKind: "listening", outcome: .saved, parseMs: 25, mediaMs: 50, dbMs: 10, attemptGroupID: "grp-1", parseSource: "api_json"),
+            ]
+        ))
+
+        let summary = try db.fetchObservabilitySummary(sinceTS: nil, topLimit: 8)
+        let bundle1 = try db.fetchDiagnosticsBundle(topLimit: 8, sinceTS: nil)
+        let bundle2 = try db.fetchDiagnosticsBundle(topLimit: 8, sinceTS: nil)
+        let bundleForced = try db.fetchDiagnosticsBundle(topLimit: 8, sinceTS: nil, forceRefreshDeepHealth: true)
+        let sloDirect = try db.fetchSLOReport(sinceTS: nil)
+        let directHealth = try db.fetchDatabaseHealth()
+
+        precondition(summary == bundle1.summary)
+        precondition(bundle1.summary.ui_events.total_events == 8)
+        precondition(bundle1.summary.ui_events.session_count == 1)
+        precondition(bundle1.summary.ui_events.top_tests.first?.count == 1)
+        precondition(bundle1.summary.ui_events.top_tests.first?.total_duration_ms == 600)
+        precondition(bundle1.summary.audio_play_spans.total_spans == 2)
+        precondition(bundle1.summary.audio_play_spans.transcript_block_heat.first?.hit_count == 2)
+        precondition(bundle1.summary.review_drills_summary?.session_passed_count == 1)
+        precondition(bundle1.summary.ux_telemetry?.optimistic_committed == 1)
+        precondition(bundle1.health.quick_check_ok && bundle2.health.quick_check_ok && bundleForced.health.quick_check_ok)
+        precondition(bundle1.health.tables == bundle2.health.tables)
+        precondition(directHealth.quick_check_ok && directHealth.tables.count == 18)
+
+        // Decoupled fetchSLOReport matches bundle SLO on all non-deep-health metrics without false critical alerts
+        precondition(sloDirect.overall_status == bundle1.slo.overall_status)
+        precondition(sloDirect.error_rate == bundle1.slo.error_rate)
+        precondition(sloDirect.optimistic_rollback_rate == bundle1.slo.optimistic_rollback_rate)
+        precondition(sloDirect.capture_effective_success_rate == bundle1.slo.capture_effective_success_rate)
+        precondition(sloDirect.capture_dedup_rate == bundle1.slo.capture_dedup_rate)
+        let walCheck = sloDirect.checks.first(where: {{ $0.id == "sqlite_wal_health" }})
+        precondition(walCheck?.status == .healthy)
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "obs_consolidation_probe", probe, modules=("IELTSData",), parse_as_library=True, run_timeout=30.0
+        )
+        assert out.strip() == "OK"
+

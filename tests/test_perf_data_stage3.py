@@ -390,6 +390,11 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "idx_obs_audio_spans_session",
             ),
             (
+                "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger "
+                "FROM obs_audio_play_spans WHERE ts >= '2026-12-01T00:00:00.000Z' AND skill = 'listening';",
+                "idx_obs_audio_spans_skill_ts",
+            ),
+            (
                 "SELECT id, status, created_at FROM raw_captures WHERE status = 'pending' ORDER BY created_at DESC, id DESC;",
                 "idx_raw_captures_status_created",
             ),
@@ -423,6 +428,34 @@ class TestSchemaIndexPruningAndQueryPlans:
             ):
                 plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + agg_sql).fetchall())
                 assert "idx_obs_ui_events_type_ts" in plan, f"obs_ui_events summary did not hit idx_obs_ui_events_type_ts:\n{plan}"
+
+    def test_audio_spans_skill_ts_composite_index_hits_explain_query_plan(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "audio_skill_ts_plan.db"
+        init_db(db_path, timeout=15.0)
+        with open_conn(db_path) as conn:
+            indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            for idx_name in (
+                "idx_obs_audio_spans_log_part",
+                "idx_obs_audio_spans_ts",
+                "idx_obs_audio_spans_session",
+                "idx_obs_audio_spans_skill_ts",
+            ):
+                assert idx_name in indexes, f"Missing audio span index: {idx_name}"
+
+            for sql in (
+                "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger "
+                "FROM obs_audio_play_spans WHERE ts >= '2026-12-01T00:00:00.000Z' AND skill = 'listening';",
+                "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger "
+                "FROM obs_audio_play_spans WHERE ts >= '2026-12-01T00:00:00.000Z' AND ts <= '2026-12-31T23:59:59.999Z' AND skill = 'listening';",
+            ):
+                plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+                assert "idx_obs_audio_spans_skill_ts" in plan, f"Query did not use idx_obs_audio_spans_skill_ts:\n{sql}\nPlan: {plan}"
+                assert "USE TEMP B-TREE" not in plan, f"Unexpected TEMP B-TREE for:\n{sql}\nPlan: {plan}"
 
     def test_v90_review_drills_partial_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v90_review_drills_plans.db"
