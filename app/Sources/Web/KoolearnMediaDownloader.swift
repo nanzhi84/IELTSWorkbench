@@ -1805,7 +1805,7 @@ public enum KoolearnMediaDownloader {
                 "host": hp.host,
                 "path": hp.path,
                 "retries": "\(retries)",
-                "cookie_refresh_count": "\(cookieRefreshCount)",
+                "auth_refresh_count": "\(cookieRefreshCount)",
                 "transient_retry_count": "\(transientRetryCount)",
                 "backoff_ms": String(format: "%.2f", totalBackoffMs),
             ]

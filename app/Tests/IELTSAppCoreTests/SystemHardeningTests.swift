@@ -2412,7 +2412,7 @@ final class SystemHardeningTests: XCTestCase {
             retryMetas.contains {
                 $0.contains(#""recovery":"retry""#)
                     && $0.contains(#""outcome":"succeeded""#)
-                    && $0.contains(#""cookie_refresh_count":"1""#)
+                    && $0.contains(#""auth_refresh_count":"1""#)
             },
             "Expected cookie refresh retry telemetry in: \(retryMetas)"
         )
