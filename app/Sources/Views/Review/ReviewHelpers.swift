@@ -395,19 +395,15 @@ public final class ReviewTelemetryCoordinator {
         recorder: ObservabilityRecorder?,
         completeNavigation: Bool = true
     ) {
-        recordDetailPerfSample(
+        recordDetailMetrics(
             segment: segment,
             recordId: recordId,
             durationMs: 0,
             cacheOutcome: .hit,
             status: .ok,
-            recorder: recorder
-        )
-        recordCacheMetricsIfNonEmpty(
-            segment: segment,
-            hits: cacheHits,
-            misses: cacheMisses,
-            evictions: cacheEvictions,
+            cacheHits: cacheHits,
+            cacheMisses: cacheMisses,
+            cacheEvictions: cacheEvictions,
             recorder: recorder
         )
         if completeNavigation {
@@ -425,19 +421,15 @@ public final class ReviewTelemetryCoordinator {
         cacheEvictions: Int64,
         recorder: ObservabilityRecorder?
     ) {
-        recordDetailPerfSample(
+        recordDetailMetrics(
             segment: segment,
             recordId: recordId,
             durationMs: durationMs,
             cacheOutcome: cacheOutcome,
             status: .ok,
-            recorder: recorder
-        )
-        recordCacheMetricsIfNonEmpty(
-            segment: segment,
-            hits: cacheHits,
-            misses: cacheMisses,
-            evictions: cacheEvictions,
+            cacheHits: cacheHits,
+            cacheMisses: cacheMisses,
+            cacheEvictions: cacheEvictions,
             recorder: recorder
         )
         completeRecordNavigation(segment: segment, recordId: recordId, recorder: recorder)
@@ -453,29 +445,18 @@ public final class ReviewTelemetryCoordinator {
         cacheEvictions: Int64,
         recorder: ObservabilityRecorder?
     ) {
-        clearPendingNavigationIfMatching(segment: segment, recordId: recordId)
-        recordDetailPerfSample(
+        recordDetailFailureOutcome(
             segment: segment,
             recordId: recordId,
             durationMs: durationMs,
             cacheOutcome: cacheOutcome,
             status: .missing,
+            errorCode: "detail_record_missing",
+            errorMessage: "missing_\(segment.rawValue)_detail_\(recordId)",
+            cacheHits: cacheHits,
+            cacheMisses: cacheMisses,
+            cacheEvictions: cacheEvictions,
             recorder: recorder
-        )
-        recordCacheMetricsIfNonEmpty(
-            segment: segment,
-            hits: cacheHits,
-            misses: cacheMisses,
-            evictions: cacheEvictions,
-            recorder: recorder
-        )
-        recorder?.recordErrorAndRecovery(
-            category: .database,
-            source: "review_detail",
-            code: "detail_record_missing",
-            message: "missing_\(segment.rawValue)_detail_\(recordId)",
-            recovery: nil,
-            extra: ["skill": segment.rawValue, "record_id": "\(recordId)"]
         )
     }
 
@@ -490,29 +471,18 @@ public final class ReviewTelemetryCoordinator {
         cacheEvictions: Int64,
         recorder: ObservabilityRecorder?
     ) {
-        clearPendingNavigationIfMatching(segment: segment, recordId: recordId)
-        recordDetailPerfSample(
+        recordDetailFailureOutcome(
             segment: segment,
             recordId: recordId,
             durationMs: durationMs,
             cacheOutcome: cacheOutcome,
             status: .error,
+            errorCode: "detail_load_failed",
+            errorMessage: ObsSanitizer.sanitizeText(errorMessage, maxLength: 256),
+            cacheHits: cacheHits,
+            cacheMisses: cacheMisses,
+            cacheEvictions: cacheEvictions,
             recorder: recorder
-        )
-        recordCacheMetricsIfNonEmpty(
-            segment: segment,
-            hits: cacheHits,
-            misses: cacheMisses,
-            evictions: cacheEvictions,
-            recorder: recorder
-        )
-        recorder?.recordErrorAndRecovery(
-            category: .database,
-            source: "review_detail",
-            code: "detail_load_failed",
-            message: ObsSanitizer.sanitizeText(errorMessage, maxLength: 256),
-            recovery: nil,
-            extra: ["skill": segment.rawValue, "record_id": "\(recordId)"]
         )
     }
 
@@ -546,6 +516,69 @@ public final class ReviewTelemetryCoordinator {
               pending.awaitingRecordId == nil || pending.awaitingRecordId == recordId else { return }
         navigationGeneration &+= 1
         pendingNavigation = nil
+    }
+
+    private func recordDetailMetrics(
+        segment: ReviewSegment,
+        recordId: Int64,
+        durationMs: Double,
+        cacheOutcome: ReviewDetailCacheOutcome,
+        status: ReviewDetailLoadStatus,
+        cacheHits: Int64,
+        cacheMisses: Int64,
+        cacheEvictions: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        recordDetailPerfSample(
+            segment: segment,
+            recordId: recordId,
+            durationMs: durationMs,
+            cacheOutcome: cacheOutcome,
+            status: status,
+            recorder: recorder
+        )
+        recordCacheMetricsIfNonEmpty(
+            segment: segment,
+            hits: cacheHits,
+            misses: cacheMisses,
+            evictions: cacheEvictions,
+            recorder: recorder
+        )
+    }
+
+    private func recordDetailFailureOutcome(
+        segment: ReviewSegment,
+        recordId: Int64,
+        durationMs: Double,
+        cacheOutcome: ReviewDetailCacheOutcome,
+        status: ReviewDetailLoadStatus,
+        errorCode: String,
+        errorMessage: String,
+        cacheHits: Int64,
+        cacheMisses: Int64,
+        cacheEvictions: Int64,
+        recorder: ObservabilityRecorder?
+    ) {
+        clearPendingNavigationIfMatching(segment: segment, recordId: recordId)
+        recordDetailMetrics(
+            segment: segment,
+            recordId: recordId,
+            durationMs: durationMs,
+            cacheOutcome: cacheOutcome,
+            status: status,
+            cacheHits: cacheHits,
+            cacheMisses: cacheMisses,
+            cacheEvictions: cacheEvictions,
+            recorder: recorder
+        )
+        recorder?.recordErrorAndRecovery(
+            category: .database,
+            source: "review_detail",
+            code: errorCode,
+            message: errorMessage,
+            recovery: nil,
+            extra: ["skill": segment.rawValue, "record_id": "\(recordId)"]
+        )
     }
 
     private func recordDetailPerfSample(
@@ -1098,31 +1131,24 @@ extension ReviewSentenceExpansionStore {
             return collapsed
         }
         guard !expandableIndices.isEmpty else { return false }
+        let stepAction: (delta: Int, actionId: String)
         if prefs.matches(.nextItem, event: event) {
-            beforeStep()
-            let target = step(delta: 1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
-            if !surface.isEmpty {
-                var meta = entityMeta ?? [:]
-                if let target { meta["sentence_index"] = "\(target)" }
-                WindowKeyDownMonitor.recordHandledShortcut(
-                    actionId: "sentence_next", surface: surface, event: event, meta: meta
-                )
-            }
-            return true
+            stepAction = (delta: 1, actionId: "sentence_next")
+        } else if prefs.matches(.previousItem, event: event) {
+            stepAction = (delta: -1, actionId: "sentence_prev")
+        } else {
+            return false
         }
-        if prefs.matches(.previousItem, event: event) {
-            beforeStep()
-            let target = step(delta: -1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
-            if !surface.isEmpty {
-                var meta = entityMeta ?? [:]
-                if let target { meta["sentence_index"] = "\(target)" }
-                WindowKeyDownMonitor.recordHandledShortcut(
-                    actionId: "sentence_prev", surface: surface, event: event, meta: meta
-                )
-            }
-            return true
+        beforeStep()
+        let target = step(delta: stepAction.delta, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+        if !surface.isEmpty {
+            var meta = entityMeta ?? [:]
+            if let target { meta["sentence_index"] = "\(target)" }
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: stepAction.actionId, surface: surface, event: event, meta: meta
+            )
         }
-        return false
+        return true
     }
 }
 
