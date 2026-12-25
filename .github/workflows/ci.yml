@@ -23,26 +23,20 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Cache uv
-        uses: actions/cache@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            uv-${{ runner.os }}-${{ runner.arch }}-
+          enable-cache: true
 
       - name: Cache SwiftPM build and pytest Swift probe cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app/.build
           key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'app/Tests/**', 'tests/**') }}
@@ -63,8 +57,6 @@ jobs:
         run: swift test --package-path app
 
       - name: Run pytest suite
-        env:
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
         run: uv run --frozen pytest tests/ -v
 
   package-app:
@@ -73,12 +65,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Cache SwiftPM release build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app/.build
           key: swift-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}

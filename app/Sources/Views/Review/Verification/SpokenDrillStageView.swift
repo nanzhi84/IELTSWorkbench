@@ -387,10 +387,10 @@ struct SpokenDrillStageView: View {
             }
             .padding(.horizontal, DS.Space.s4)
             .frame(height: DS.Space.primaryButtonHeight)
-            .background(shape.fill(bg).overlay(shape.fill(overlayFill)))
-            .overlay(
+            .background { shape.fill(bg).overlay { shape.fill(overlayFill) } }
+            .overlay {
                 shape.strokeBorder(isRecording ? DS.Color.accent : .clear, lineWidth: 1.5)
-            )
+            }
             .contentShape(shape)
             .dsHoverOpacity(isDisabled: isDisabled, isHovered: isMicButtonHovered, reduceMotion: reduceMotion)
         }

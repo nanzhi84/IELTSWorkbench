@@ -387,6 +387,17 @@ public struct StudyClipLoopProjection: Sendable {
     }
 }
 
+private protocol ConsolidationSummaryClip {
+    var isMastered: Bool { get }
+    var recallStreak: Int { get }
+    var lastRecalledAt: String? { get }
+    var masteredAt: String? { get }
+    var updatedAt: String { get }
+}
+
+extension StudyClip: ConsolidationSummaryClip {}
+extension StudyClipLoopProjection: ConsolidationSummaryClip {}
+
 public struct PreparedClipConsolidationMetadata: Hashable, Sendable {
     public let display: ResolvedClipDisplay
     public let isFullSentence: Bool
@@ -1148,8 +1159,8 @@ public enum StudyClipConsolidationEngine {
         }
     }
 
-    public static func computeConsolidationSummary(
-        from clips: [StudyClip], now: Date = Date(), calendar: Calendar = .current
+    private static func computeConsolidationSummaryInternal<Clip: ConsolidationSummaryClip>(
+        from clips: [Clip], now: Date, calendar: Calendar
     ) -> StudyClipConsolidationSummary {
         guard !clips.isEmpty else { return .empty }
         let clock = DayClock(now: now, calendar: calendar)
@@ -1170,24 +1181,15 @@ public enum StudyClipConsolidationEngine {
     }
 
     public static func computeConsolidationSummary(
+        from clips: [StudyClip], now: Date = Date(), calendar: Calendar = .current
+    ) -> StudyClipConsolidationSummary {
+        computeConsolidationSummaryInternal(from: clips, now: now, calendar: calendar)
+    }
+
+    public static func computeConsolidationSummary(
         from clips: [StudyClipLoopProjection], now: Date = Date(), calendar: Calendar = .current
     ) -> StudyClipConsolidationSummary {
-        guard !clips.isEmpty else { return .empty }
-        let clock = DayClock(now: now, calendar: calendar)
-        var readyDue = 0
-        var coolingDown = 0
-        var earliest: Int?
-        for clip in clips {
-            accumulateConsolidationSummary(
-                isMastered: clip.isMastered, recallStreak: clip.recallStreak,
-                lastRecalledAt: clip.lastRecalledAt, masteredAt: clip.masteredAt, updatedAt: clip.updatedAt,
-                clock: clock, readyDue: &readyDue, coolingDown: &coolingDown, earliest: &earliest
-            )
-        }
-        return StudyClipConsolidationSummary(
-            totalCount: clips.count, readyDueCount: readyDue,
-            coolingDownCount: coolingDown, earliestNextReadyDays: earliest
-        )
+        computeConsolidationSummaryInternal(from: clips, now: now, calendar: calendar)
     }
 
     public static func daysSinceLastVerification(for clip: StudyClip, now: Date = Date(), calendar: Calendar = .current) -> Int? {

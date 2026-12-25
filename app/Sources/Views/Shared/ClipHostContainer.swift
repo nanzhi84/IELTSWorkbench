@@ -89,10 +89,10 @@ public struct ClipHostContainer<Content: View>: View {
                 onBeginOptimisticSave: onBeginOptimisticSave, onBeginOptimisticRemove: onBeginOptimisticRemove
             )
         }
-        .background(
+        .background {
             ReviewOverlayCoordinateAnchor(anchorRef: anchorRef, hoverSink: host, clipTargetContext: clipTargetContext)
                 .allowsHitTesting(false)
-        )
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

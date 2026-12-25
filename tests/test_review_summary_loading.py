@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 import statistics
 import time
 from pathlib import Path

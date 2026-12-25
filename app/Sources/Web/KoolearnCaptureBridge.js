@@ -612,6 +612,33 @@
     }, null, stage);
   }
 
+  function createMemoizedJsonParser(getRawText) {
+    let parsed = false;
+    let value = null;
+    let parseErr = null;
+    let hasErr = false;
+    return (stage) => {
+      if (!parsed) {
+        parsed = true;
+        const rawText = getRawText();
+        if (typeof rawText === "string" && rawText.length && rawText.length <= MAX_PAYLOAD_BYTES) {
+          const trimmed = rawText.trim();
+          if (trimmed && (trimmed[0] === "{" || trimmed[0] === "[")) {
+            try {
+              const obj = JSON.parse(trimmed);
+              value = isObj(obj) ? obj : null;
+            } catch (err) {
+              parseErr = err;
+              hasErr = true;
+            }
+          }
+        }
+      }
+      if (hasErr && stage) recordBridgeError(stage, parseErr);
+      return value;
+    };
+  }
+
   function parseRequestBody(rawBody) {
     if (rawBody == null) return null;
     const collect = (iter, stringOnly, requireKey) => {
@@ -2384,9 +2411,9 @@
     return true;
   }
 
-  function sniffNonRelevantAuthText(authParsedUrl, authKind, status, rawText) {
+  function sniffNonRelevantAuthText(authParsedUrl, authKind, status, rawText, parseJson) {
     if (authKind === "chuguo_api" && String(rawText || "").length > AUTH_CHUGUO_SNIFF_MAX_BYTES) return;
-    const authJson = tryParseJson(rawText);
+    const authJson = typeof parseJson === "function" ? parseJson() : tryParseJson(rawText);
     if (authJson !== null) inspectAuthJsonBody(authParsedUrl, authKind, status, authJson);
   }
 
@@ -2413,6 +2440,28 @@
       (authKind === "auth_info" || authKind === "chuguo_api") && status >= 200 && status < 300 && isJsonContentType(contentType)) {
       onSniffAuth(authUrl, authKind);
     }
+  }
+
+  function createFetchResponseReader(response) {
+    let initiated = false;
+    let bodyPromise = null;
+    return () => {
+      if (!initiated) {
+        initiated = true;
+        try {
+          const cloned = response.clone();
+          if (typeof cloned?.text === "function") {
+            bodyPromise = Promise.resolve(cloned.text()).then((text) => ({
+              text,
+              parseJson: createMemoizedJsonParser(() => text),
+            }));
+          }
+        } catch (err) {
+          bodyPromise = Promise.reject(err);
+        }
+      }
+      return bodyPromise;
+    };
   }
 
   if (isAuthSignalOrigin && typeof window.fetch === "function" && !window.fetch.__ieltsWbWrapped) {
@@ -2442,26 +2491,29 @@
       const resultPromise = originalFetch.apply(this, arguments);
       resultPromise?.then?.((response) => safeRun(() => {
         if (typeof response?.clone !== "function") return;
+        const readResponseBody = createFetchResponseReader(response);
         if (isKoolearnOrigin && hasPracticeActivityHandler()) {
-          safeRun(() => shadowTapFetchResponse(response, reqUrl, reqMethod, reqBody, reqBodyPromise), "activity_fetch_tap");
+          safeRun(() => shadowTapFetchResponse(response, reqUrl, reqMethod, reqBody, reqBodyPromise, readResponseBody), "activity_fetch_tap");
         }
         inspectNetworkResponse(
           response.url || reqUrl, response.status, response.headers?.get?.("content-type") || "",
           (authUrl, authKind) => {
             const len = Number(response.headers?.get?.("content-length") || 0);
             if (authKind === "chuguo_api" && Number.isFinite(len) && len > AUTH_CHUGUO_SNIFF_MAX_BYTES) return;
-            response.clone()?.text?.().then((t) => sniffNonRelevantAuthText(authUrl, authKind, response.status, t))
+            const bodyPromise = readResponseBody();
+            if (!bodyPromise) return;
+            bodyPromise.then(({ text, parseJson }) => sniffNonRelevantAuthText(authUrl, authKind, response.status, text, parseJson))
               .catch((err) => recordBridgeError("fetch_auth_sniff", err));
           },
           (parsedUrl, authUrl, authKind) => {
-            const cloned = response.clone();
-            if (typeof cloned?.text !== "function") return;
+            const bodyPromise = readResponseBody();
+            if (!bodyPromise) return;
             const info = makeInterceptInfo(reqMethod, null, reqKey, authUrl, authKind, prefetch, reqSeq);
-            const finish = (text, finalReq) =>
-              commitInterceptedResponse(parsedUrl, response.status, tryParseJson(text, "net_parse_json"), { ...info, reqBody: finalReq });
+            const finish = (entry, finalReq) =>
+              commitInterceptedResponse(parsedUrl, response.status, entry.parseJson("net_parse_json"), { ...info, reqBody: finalReq });
             (reqBodyPromise !== null
-              ? Promise.all([cloned.text(), reqBodyPromise]).then(([t, r]) => finish(t, r || reqBody))
-              : cloned.text().then((t) => finish(t, reqBody))
+              ? Promise.all([bodyPromise, reqBodyPromise]).then(([entry, r]) => finish(entry, r || reqBody))
+              : bodyPromise.then((entry) => finish(entry, reqBody))
             ).catch((err) => recordBridgeError("fetch_read_body", err));
           }
         );
@@ -2530,21 +2582,30 @@
           this.__ieltsWbListenerAttached = true;
           this.addEventListener("load", function onBridgeLoad() {
             safeRun(() => {
-              const respType = String(this.responseType || ""), safeXhrText = () => tryRun(() => String(this.responseText || ""), "");
+              const respType = String(this.responseType || "");
+              let hasXhrText = false, cachedXhrText = "";
+              const safeXhrText = () => {
+                if (!hasXhrText) {
+                  hasXhrText = true;
+                  cachedXhrText = tryRun(() => String(this.responseText || ""), "");
+                }
+                return cachedXhrText;
+              };
+              const parseXhrJson = createMemoizedJsonParser(safeXhrText);
               if (isKoolearnOrigin && hasPracticeActivityHandler()) {
-                safeRun(() => shadowTapXhrResponse(this, respType, safeXhrText), "activity_xhr_tap");
+                safeRun(() => shadowTapXhrResponse(this, respType, safeXhrText, parseXhrJson), "activity_xhr_tap");
               }
               inspectNetworkResponse(
                 this.responseURL || this.__ieltsWbUrl || "", this.status, this.getResponseHeader?.("content-type") || "",
                 (authUrl, authKind) => {
                   if (respType === "json" && isObj(this.response)) inspectAuthJsonBody(authUrl, authKind, this.status, this.response);
-                  else if (respType === "" || respType === "text") sniffNonRelevantAuthText(authUrl, authKind, this.status, safeXhrText());
+                  else if (respType === "" || respType === "text") sniffNonRelevantAuthText(authUrl, authKind, this.status, safeXhrText(), parseXhrJson);
                 },
                 (parsedUrl, authUrl, authKind) => {
                   let jsonBody = null;
                   if (respType === "json" && isObj(this.response)) {
                     try { jsonBody = cloneResponseDeep(this.response); } catch (err) { recordBridgeError("xhr_clone_response", err); }
-                  } else if (respType === "" || respType === "text") jsonBody = tryParseJson(safeXhrText(), "net_parse_json");
+                  } else if (respType === "" || respType === "text") jsonBody = parseXhrJson("net_parse_json");
                   commitInterceptedResponse(parsedUrl, this.status, jsonBody, makeInterceptInfo(
                     this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null, this.__ieltsWbRequestPassageKey || "",
                     authUrl, authKind, false, this.__ieltsWbRequestSeq || 0
@@ -6118,14 +6179,16 @@
     flushActivityQueue();
   }
 
-  function shadowTapFetchResponse(response, reqUrl, reqMethod, reqBody, reqBodyPromise) {
+  function shadowTapFetchResponse(response, reqUrl, reqMethod, reqBody, reqBodyPromise, readResponseBody) {
     const match = matchActivitySubmitEndpoint(response?.url || reqUrl);
     if (!match || isActivityBlockedNow()) return;
-    const tapClone = typeof response?.clone === "function" ? tryRun(() => response.clone(), null) : null;
-    const textPromise = typeof tapClone?.text === "function" ? tapClone.text().catch(() => "") : Promise.resolve("");
+    const bodyPromise = typeof readResponseBody === "function"
+      ? readResponseBody()
+      : typeof response?.clone === "function" ? createFetchResponseReader(response)() : null;
+    const jsonPromise = bodyPromise ? bodyPromise.then((entry) => entry.parseJson(), () => null) : Promise.resolve(null);
     const reqPromise = reqBodyPromise !== null ? reqBodyPromise.catch(() => reqBody) : Promise.resolve(reqBody);
-    Promise.all([textPromise, reqPromise]).then(([rawText, finalReq]) => safeRun(() => {
-      emitShadowSubmitEvent(match, reqMethod, response.status, finalReq || reqBody, tryParseJson(rawText));
+    Promise.all([jsonPromise, reqPromise]).then(([respJson, finalReq]) => safeRun(() => {
+      emitShadowSubmitEvent(match, reqMethod, response.status, finalReq || reqBody, respJson);
     }, "activity_fetch_submit")).catch(() => {});
   }
 
@@ -6138,12 +6201,14 @@
     }, "activity_fetch_submit_err")).catch(() => {});
   }
 
-  function shadowTapXhrResponse(xhr, respType, safeXhrText) {
+  function shadowTapXhrResponse(xhr, respType, safeXhrText, parseXhrJson) {
     const match = matchActivitySubmitEndpoint(xhr?.responseURL || xhr?.__ieltsWbUrl || "");
     if (!match || isActivityBlockedNow()) return;
     let respJson = null;
     if (respType === "json" && isObj(xhr.response)) respJson = xhr.response;
-    else if (respType === "" || respType === "text") respJson = tryParseJson(safeXhrText());
+    else if (respType === "" || respType === "text") {
+      respJson = typeof parseXhrJson === "function" ? parseXhrJson() : tryParseJson(safeXhrText());
+    }
     emitShadowSubmitEvent(match, xhr.__ieltsWbMethod || "GET", xhr.status, xhr.__ieltsWbRequestBody || null, respJson);
   }
 

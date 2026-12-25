@@ -513,11 +513,11 @@ private struct PracticeSkillRow: View, Equatable {
             .padding(.leading, DS.Space.s3)
             .padding(.trailing, DS.Space.s2)
             .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
-            .background(
+            .background {
                 shape.fill(fill)
                     .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
-            )
+            }
             .contentShape(shape)
         }
         .dsTrackHover($isHovered)
@@ -551,11 +551,11 @@ private struct ClosedLoopInteractiveRow<Content: View>: View {
             }
             .padding(.leading, DS.Space.s3).padding(.trailing, DS.Space.s2)
             .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
-            .background(
+            .background {
                 shape.fill(fill)
                     .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
-            )
+            }
             .contentShape(shape)
         }
         .dsTrackHover($isHovered)

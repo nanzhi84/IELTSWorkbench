@@ -430,14 +430,14 @@ public struct VocabClipsView: View {
         .obsScreen("clips.browse")
         .obsEntityContext(browseEntityContext)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: inlineErrorBanner != nil)
-        .background(
+        .background {
             WindowKeyDownMonitor(isActive: isActive && !isConsolidating && pendingDeleteRequest == nil) { event in
                 MainActor.assumeIsolated {
                     handleBrowseKeyDown(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window))
                 }
             }
             .frame(width: 0, height: 0)
-        )
+        }
     }
 
     private func cancelSearchCoalesce() {

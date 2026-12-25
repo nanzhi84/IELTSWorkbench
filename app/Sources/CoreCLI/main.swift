@@ -3,7 +3,6 @@ import CoreMedia
 import Foundation
 import IELTSData
 import IELTSWeb
-import os
 import SQLite3
 
 private enum CLIError: Error, LocalizedError {
