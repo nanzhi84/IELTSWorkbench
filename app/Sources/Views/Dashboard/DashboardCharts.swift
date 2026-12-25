@@ -500,170 +500,6 @@ public enum DashboardTrendLabelLayout {
     }
 }
 
-public final class DashboardTrendLabelLayoutCache {
-    public struct GeometryKey: Equatable {
-        public let prepared: DashboardPreparedTrendData
-        public let plotSize: CGSize
-
-        public init(prepared: DashboardPreparedTrendData, plotSize: CGSize) {
-            self.prepared = prepared
-            self.plotSize = plotSize
-        }
-    }
-
-    public struct PlacementKey: Equatable {
-        public let prepared: DashboardPreparedTrendData
-        public let selectedSkill: Skill
-        public let showAllActiveDots: Bool
-        public let plotSize: CGSize
-
-        public init(
-            prepared: DashboardPreparedTrendData,
-            selectedSkill: Skill,
-            showAllActiveDots: Bool,
-            plotSize: CGSize
-        ) {
-            self.prepared = prepared
-            self.selectedSkill = selectedSkill
-            self.showAllActiveDots = showAllActiveDots
-            self.plotSize = plotSize
-        }
-    }
-
-    private struct CachedSeriesGeometry {
-        let skill: Skill
-        let mappedPoints: [CGPoint]
-        let sampledPoints: [CGPoint]
-        let lastAnchor: CGPoint
-        let isAtTrailingEdge: Bool
-    }
-
-    private struct CachedGeometry {
-        let key: GeometryKey
-        let series: [CachedSeriesGeometry]
-        let targetLineY: CGFloat?
-    }
-
-    private struct CachedPlacement {
-        let key: PlacementKey
-        let placements: [DashboardTrendLabelPlacement]
-    }
-
-    private var cachedGeometry: CachedGeometry?
-    private var cachedPlacement: CachedPlacement?
-
-    public init() {}
-
-    public func placements(
-        prepared: DashboardPreparedTrendData,
-        selectedSkill: Skill,
-        showAllActiveDots: Bool,
-        plotSize: CGSize,
-        positionX: (Date) -> CGFloat?,
-        positionY: (Double) -> CGFloat?,
-        measureLabel: (Skill, Bool) -> CGSize,
-        sampler: ([CGPoint]) -> [CGPoint] = { DashboardTrendLabelLayout.sampleMonotonePolyline($0) },
-        resolver: (
-            [DashboardTrendLabelRequest],
-            [DashboardTrendPolyline],
-            [CGPoint],
-            CGRect,
-            CGFloat?
-        ) -> [DashboardTrendLabelPlacement] = { requests, polylines, dots, bounds, targetLineY in
-            DashboardTrendLabelLayout.resolve(
-                requests: requests,
-                polylines: polylines,
-                dots: dots,
-                bounds: bounds,
-                targetLineY: targetLineY
-            )
-        }
-    ) -> [DashboardTrendLabelPlacement] {
-        guard plotSize.width.isFinite, plotSize.height.isFinite, plotSize.width > 0, plotSize.height > 0 else {
-            return []
-        }
-
-        let placementKey = PlacementKey(
-            prepared: prepared,
-            selectedSkill: selectedSkill,
-            showAllActiveDots: showAllActiveDots,
-            plotSize: plotSize
-        )
-        if let cachedPlacement, cachedPlacement.key == placementKey {
-            return cachedPlacement.placements
-        }
-
-        let geometryKey = GeometryKey(prepared: prepared, plotSize: plotSize)
-        let geometry: CachedGeometry
-        if let cachedGeometry, cachedGeometry.key == geometryKey {
-            geometry = cachedGeometry
-        } else {
-            var series: [CachedSeriesGeometry] = []
-            series.reserveCapacity(Skill.allCases.count)
-            for skill in Skill.allCases {
-                guard let skillPoints = prepared.pointsBySkill[skill], !skillPoints.isEmpty else { continue }
-                let mapped: [CGPoint] = skillPoints.compactMap { point in
-                    guard let px = positionX(point.date), let py = positionY(point.bandScore) else {
-                        return nil
-                    }
-                    return CGPoint(x: px, y: py)
-                }
-                guard let lastAnchor = mapped.last, let lastPoint = prepared.lastPointBySkill[skill] else { continue }
-                let sampled = mapped.count >= 2 ? sampler(mapped) : []
-                let isTrailing = prepared.latestDate.map { $0 == lastPoint.date } ?? true
-                series.append(CachedSeriesGeometry(
-                    skill: skill,
-                    mappedPoints: mapped,
-                    sampledPoints: sampled,
-                    lastAnchor: lastAnchor,
-                    isAtTrailingEdge: isTrailing
-                ))
-            }
-            let computed = CachedGeometry(
-                key: geometryKey,
-                series: series,
-                targetLineY: positionY(prepared.clampedTargetBand)
-            )
-            self.cachedGeometry = computed
-            geometry = computed
-        }
-
-        var polylines: [DashboardTrendPolyline] = []
-        polylines.reserveCapacity(geometry.series.count)
-        var dots: [CGPoint] = []
-        var requests: [DashboardTrendLabelRequest] = []
-        requests.reserveCapacity(geometry.series.count)
-
-        for entry in geometry.series {
-            let isSelected = entry.skill == selectedSkill
-            if !entry.sampledPoints.isEmpty {
-                polylines.append(DashboardTrendPolyline(
-                    skill: entry.skill,
-                    points: entry.sampledPoints,
-                    isSelected: isSelected
-                ))
-            }
-            if isSelected && showAllActiveDots {
-                dots.append(contentsOf: entry.mappedPoints)
-            } else {
-                dots.append(entry.lastAnchor)
-            }
-            requests.append(DashboardTrendLabelRequest(
-                skill: entry.skill,
-                anchor: entry.lastAnchor,
-                size: measureLabel(entry.skill, isSelected),
-                isSelected: isSelected,
-                isAtTrailingEdge: entry.isAtTrailingEdge
-            ))
-        }
-
-        let bounds = CGRect(x: 4, y: 0, width: max(0, plotSize.width - 4), height: max(0, plotSize.height - 2))
-        let resolved = resolver(requests, polylines, dots, bounds, geometry.targetLineY)
-        self.cachedPlacement = CachedPlacement(key: placementKey, placements: resolved)
-        return resolved
-    }
-}
-
 public struct DashboardPreparedTrendData: Equatable, Sendable {
     public let dailyPoints: [DashboardDailyTrendPoint]
     public let pointsBySkill: [Skill: [DashboardDailyTrendPoint]]
@@ -1172,7 +1008,6 @@ private struct TrendSeriesLabelsOverlay: View {
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
     let showAllActiveDots: Bool
-    @StateObject private var layoutCacheBox = UnobservedBox(DashboardTrendLabelLayoutCache())
 
     var body: some View {
         GeometryReader { geo in
@@ -1215,14 +1050,48 @@ private struct TrendSeriesLabelsOverlay: View {
     }
 
     private func computePlacements(plotRect: CGRect) -> [DashboardTrendLabelPlacement] {
-        layoutCacheBox.value.placements(
-            prepared: prepared,
-            selectedSkill: selectedSkill,
-            showAllActiveDots: showAllActiveDots,
-            plotSize: plotRect.size,
-            positionX: { proxy.position(forX: $0) },
-            positionY: { proxy.position(forY: $0) },
-            measureLabel: { TrendLabelMetricsCache.size(for: $0, isSelected: $1) }
+        var polylines: [DashboardTrendPolyline] = []
+        var dots: [CGPoint] = []
+        var requests: [DashboardTrendLabelRequest] = []
+        for skill in Skill.allCases {
+            guard let skillPoints = prepared.pointsBySkill[skill], !skillPoints.isEmpty else { continue }
+            let isSelected = skill == selectedSkill
+            let mapped: [CGPoint] = skillPoints.compactMap { point in
+                guard let px = proxy.position(forX: point.date), let py = proxy.position(forY: point.bandScore) else {
+                    return nil
+                }
+                return CGPoint(x: px, y: py)
+            }
+            guard let lastAnchor = mapped.last, let lastPoint = prepared.lastPointBySkill[skill] else { continue }
+            if mapped.count >= 2 {
+                polylines.append(DashboardTrendPolyline(
+                    skill: skill,
+                    points: DashboardTrendLabelLayout.sampleMonotonePolyline(mapped),
+                    isSelected: isSelected
+                ))
+            }
+            if isSelected && showAllActiveDots {
+                dots.append(contentsOf: mapped)
+            } else {
+                dots.append(lastAnchor)
+            }
+            let isTrailing = prepared.latestDate.map { $0 == lastPoint.date } ?? true
+            requests.append(DashboardTrendLabelRequest(
+                skill: skill,
+                anchor: lastAnchor,
+                size: TrendLabelMetricsCache.size(for: skill, isSelected: isSelected),
+                isSelected: isSelected,
+                isAtTrailingEdge: isTrailing
+            ))
+        }
+        let bounds = CGRect(x: 4, y: 0, width: max(0, plotRect.width - 4), height: max(0, plotRect.height - 2))
+        let targetLineY = proxy.position(forY: prepared.clampedTargetBand)
+        return DashboardTrendLabelLayout.resolve(
+            requests: requests,
+            polylines: polylines,
+            dots: dots,
+            bounds: bounds,
+            targetLineY: targetLineY
         )
     }
 }

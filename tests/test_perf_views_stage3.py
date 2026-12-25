@@ -153,12 +153,6 @@ class TestStage3ViewsStaticContracts:
         assert "queryBox" in resolve_body
         assert "let startIdx = lo" in resolve_body and "let endExclusive = lo2" in resolve_body
 
-        overlay_match = re.search(r"\bprivate\s+struct\s+TrendSeriesLabelsOverlay\s*:\s*View\s*\{", dc_code)
-        assert overlay_match is not None
-        overlay_body = extract_brace_block(dc_code, overlay_match.end() - 1)
-        assert "UnobservedBox(DashboardTrendLabelLayoutCache())" in overlay_body
-        assert "plotSize: plotRect.size" in overlay_body
-
         pair_body = extract_method_body(dv_code, r"\bprivate\s+func\s+diagnosticChartPair\b[^{]*\{")
         for removed in ("onSelect", "onSelectListeningError", "onSelectReadingError", "onSelectSkillReview"):
             assert removed not in pair_body
