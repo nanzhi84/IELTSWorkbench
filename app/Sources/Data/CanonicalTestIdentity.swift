@@ -295,36 +295,20 @@ public enum CanonicalTestIdentity {
             unitSortOrder = Int.max
         }
 
-        let finalTestKey: String
-        if !parsed.canonicalTestKey.isEmpty {
-            finalTestKey = parsed.canonicalTestKey
-        } else if !entityId.isEmpty {
-            finalTestKey = "koolearn:\(skill.rawValue):entity:\(entityId)"
-        } else {
-            finalTestKey = ""
-        }
+        let fallback = resolveEntityTestIdentity(parsed: parsed, skill: skill, entityId: entityId)
 
-        return CanonicalTestIdentityResult(
+        return makeResult(
+            from: parsed,
             skill: skill,
-            series: parsed.series ?? (!entityId.isEmpty ? .entity : nil),
-            bookNumber: parsed.bookNumber,
-            bookLabel: parsed.bookLabel,
-            testNumber: parsed.testNumber,
-            customTestPrefix: parsed.customTestPrefix,
-            mockNumber: parsed.mockNumber,
+            series: fallback.series,
             isMock: isFullMock,
-            inlineTaskType: nil,
             sectionPart: resolvedSectionPart,
             coveredParts: isFullMock ? Set(validRange) : effectiveParts,
-            subtitle: parsed.subtitle,
             sourceEntityId: entityId,
-            canonicalTestKey: finalTestKey,
+            canonicalTestKey: fallback.canonicalTestKey,
             canonicalUnitKey: canonicalUnitKey,
-            canonicalTestTitle: parsed.canonicalTestTitle,
-            canonicalBookOrSeriesTitle: parsed.canonicalBookOrSeriesTitle,
             unitDisplayLabel: unitDisplayLabel,
-            unitSortOrder: unitSortOrder,
-            bookSortOrder: parsed.bookSortOrder
+            unitSortOrder: unitSortOrder
         )
     }
 
@@ -351,36 +335,19 @@ public enum CanonicalTestIdentity {
             ? (effectiveTask == .task1 ? 0 : 1)
             : (effectiveTask == .task1 ? 10 : 11)
 
-        let finalTestKey: String
-        if !parsed.canonicalTestKey.isEmpty {
-            finalTestKey = parsed.canonicalTestKey
-        } else if !entityId.isEmpty {
-            finalTestKey = "koolearn:writing:entity:\(entityId)"
-        } else {
-            finalTestKey = ""
-        }
+        let fallback = resolveEntityTestIdentity(parsed: parsed, skill: .writing, entityId: entityId)
 
-        return CanonicalTestIdentityResult(
+        return makeResult(
+            from: parsed,
             skill: .writing,
-            series: parsed.series ?? (!entityId.isEmpty ? .entity : nil),
-            bookNumber: parsed.bookNumber,
-            bookLabel: parsed.bookLabel,
-            testNumber: parsed.testNumber,
-            customTestPrefix: parsed.customTestPrefix,
-            mockNumber: parsed.mockNumber,
+            series: fallback.series,
             isMock: isMock,
             inlineTaskType: parsed.inlineTaskType,
-            sectionPart: nil,
-            coveredParts: [],
-            subtitle: parsed.subtitle,
             sourceEntityId: entityId,
-            canonicalTestKey: finalTestKey,
+            canonicalTestKey: fallback.canonicalTestKey,
             canonicalUnitKey: canonicalUnitKey,
-            canonicalTestTitle: parsed.canonicalTestTitle,
-            canonicalBookOrSeriesTitle: parsed.canonicalBookOrSeriesTitle,
             unitDisplayLabel: unitDisplayLabel,
-            unitSortOrder: unitSortOrder,
-            bookSortOrder: parsed.bookSortOrder
+            unitSortOrder: unitSortOrder
         )
     }
 
@@ -477,27 +444,18 @@ public enum CanonicalTestIdentity {
             }
         }
 
-        return CanonicalTestIdentityResult(
+        return makeResult(
+            from: parsed,
             skill: .speaking,
             series: finalSeries,
-            bookNumber: parsed.bookNumber,
-            bookLabel: parsed.bookLabel,
-            testNumber: parsed.testNumber,
-            customTestPrefix: parsed.customTestPrefix,
-            mockNumber: parsed.mockNumber,
             isMock: isFullMock,
-            inlineTaskType: nil,
             sectionPart: resolvedParts.count == 1 ? resolvedParts.first : nil,
             coveredParts: resolvedParts,
-            subtitle: parsed.subtitle,
             sourceEntityId: entityId,
             canonicalTestKey: finalTestKey,
             canonicalUnitKey: canonicalUnitKey,
-            canonicalTestTitle: parsed.canonicalTestTitle,
-            canonicalBookOrSeriesTitle: parsed.canonicalBookOrSeriesTitle,
             unitDisplayLabel: unitDisplayLabel,
-            unitSortOrder: unitSortOrder,
-            bookSortOrder: parsed.bookSortOrder
+            unitSortOrder: unitSortOrder
         )
     }
 
@@ -512,14 +470,15 @@ public enum CanonicalTestIdentity {
         case nil:
             let norm = normalizeWidthAndWhitespace(raw)
             let p = parseCoreTestHeader(norm, skill: nil, allowWritingTaskStrip: allowWritingTaskStrip, compactPartLabel: "Part")
-            return CanonicalTestIdentityResult(
-                skill: nil, series: p.series, bookNumber: p.bookNumber, bookLabel: p.bookLabel,
-                testNumber: p.testNumber, customTestPrefix: p.customTestPrefix, mockNumber: p.mockNumber,
-                isMock: p.hasMockMarker || p.hasExplicitFullRange, inlineTaskType: p.inlineTaskType,
-                sectionPart: p.sectionPart, coveredParts: p.parsedParts, subtitle: p.subtitle, sourceEntityId: "",
-                canonicalTestKey: p.canonicalTestKey, canonicalUnitKey: "",
-                canonicalTestTitle: p.canonicalTestTitle, canonicalBookOrSeriesTitle: p.canonicalBookOrSeriesTitle,
-                unitDisplayLabel: "", unitSortOrder: Int.max, bookSortOrder: p.bookSortOrder
+            return makeResult(
+                from: p,
+                skill: nil,
+                series: p.series,
+                isMock: p.hasMockMarker || p.hasExplicitFullRange,
+                inlineTaskType: p.inlineTaskType,
+                sectionPart: p.sectionPart,
+                coveredParts: p.parsedParts,
+                canonicalTestKey: p.canonicalTestKey
             )
         }
     }
@@ -692,6 +651,74 @@ public enum CanonicalTestIdentity {
         var canonicalBookOrSeriesTitle: String? = nil
         var bookSortOrder: Int = 4500
         var hasTestLevel: Bool { testNumber != nil || mockNumber != nil }
+    }
+
+    private static func makeResult(
+        from parsed: CoreParsedHeader,
+        skill: Skill?,
+        series: CanonicalTestSeries?,
+        isMock: Bool,
+        inlineTaskType: WritingTaskType? = nil,
+        sectionPart: Int? = nil,
+        coveredParts: Set<Int> = [],
+        sourceEntityId: String = "",
+        canonicalTestKey: String,
+        canonicalUnitKey: String = "",
+        unitDisplayLabel: String = "",
+        unitSortOrder: Int = Int.max
+    ) -> CanonicalTestIdentityResult {
+        CanonicalTestIdentityResult(
+            skill: skill,
+            series: series,
+            bookNumber: parsed.bookNumber,
+            bookLabel: parsed.bookLabel,
+            testNumber: parsed.testNumber,
+            customTestPrefix: parsed.customTestPrefix,
+            mockNumber: parsed.mockNumber,
+            isMock: isMock,
+            inlineTaskType: inlineTaskType,
+            sectionPart: sectionPart,
+            coveredParts: coveredParts,
+            subtitle: parsed.subtitle,
+            sourceEntityId: sourceEntityId,
+            canonicalTestKey: canonicalTestKey,
+            canonicalUnitKey: canonicalUnitKey,
+            canonicalTestTitle: parsed.canonicalTestTitle,
+            canonicalBookOrSeriesTitle: parsed.canonicalBookOrSeriesTitle,
+            unitDisplayLabel: unitDisplayLabel,
+            unitSortOrder: unitSortOrder,
+            bookSortOrder: parsed.bookSortOrder
+        )
+    }
+
+    private static func resolveEntityTestIdentity(
+        parsed: CoreParsedHeader, skill: Skill, entityId: String
+    ) -> (canonicalTestKey: String, series: CanonicalTestSeries?) {
+        let finalTestKey: String
+        if !parsed.canonicalTestKey.isEmpty {
+            finalTestKey = parsed.canonicalTestKey
+        } else if !entityId.isEmpty {
+            finalTestKey = "koolearn:\(skill.rawValue):entity:\(entityId)"
+        } else {
+            finalTestKey = ""
+        }
+        let finalSeries = parsed.series ?? (!entityId.isEmpty ? .entity : nil)
+        return (finalTestKey, finalSeries)
+    }
+
+    private static func singlePartRegex(for skill: Skill?) -> NSRegularExpression? {
+        switch skill {
+        case .reading?: return readingSinglePassageRegex
+        case .listening?: return listeningSinglePartRegex
+        default: return anyObjectiveSinglePartRegex
+        }
+    }
+
+    private static func spanEndIndex(
+        in working: String, from start: String.Index, tail: String, matchRange: Range<String.Index>
+    ) -> String.Index {
+        let off = tail.distance(from: tail.startIndex, to: matchRange.upperBound)
+        return working.index(start, offsetBy: off)
     }
 
     private static func normalizeWidthAndWhitespace(_ raw: String) -> String {
@@ -915,33 +942,22 @@ public enum CanonicalTestIdentity {
                 for p in a...b { out.parsedParts.insert(p) }
                 if (a == 1 && b == validMax) { out.hasExplicitFullRange = true }
                 out.sectionPart = nil
-                let off = tail.distance(from: tail.startIndex, to: r.upperBound)
-                spanEndAfterUnit = working.index(partSearchStart, offsetBy: off)
+                spanEndAfterUnit = spanEndIndex(in: working, from: partSearchStart, tail: tail, matchRange: r)
             } else if out.sectionPart == nil {
-                let singleRx: NSRegularExpression? = switch skill {
-                case .reading?: readingSinglePassageRegex
-                case .listening?: listeningSinglePartRegex
-                default: anyObjectiveSinglePartRegex
-                }
-                if let sm = DataDomainUtil.firstMatch(singleRx, in: tail),
+                if let sm = DataDomainUtil.firstMatch(singlePartRegex(for: skill), in: tail),
                    let p = extractPartInt(from: sm, in: tail, validRange: 1...validMax),
                    let r = Range(sm.range(at: 0), in: tail)
                 {
                     out.sectionPart = p
                     out.parsedParts.insert(p)
-                    let off = tail.distance(from: tail.startIndex, to: r.upperBound)
-                    spanEndAfterUnit = working.index(partSearchStart, offsetBy: off)
+                    spanEndAfterUnit = spanEndIndex(in: working, from: partSearchStart, tail: tail, matchRange: r)
                 }
             } else if let p = out.sectionPart {
                 // Compact code expanded e.g. `剑16 Test 1 Part 1 ...` — advance span past unit label
-                let unitRx: NSRegularExpression? = switch skill {
-                case .reading?: readingSinglePassageRegex
-                case .listening?: listeningSinglePartRegex
-                default: anyObjectiveSinglePartRegex
-                }
-                if let sm = DataDomainUtil.firstMatch(unitRx, in: tail), let r = Range(sm.range(at: 0), in: tail) {
-                    let off = tail.distance(from: tail.startIndex, to: r.upperBound)
-                    spanEndAfterUnit = working.index(partSearchStart, offsetBy: off)
+                if let sm = DataDomainUtil.firstMatch(singlePartRegex(for: skill), in: tail),
+                   let r = Range(sm.range(at: 0), in: tail)
+                {
+                    spanEndAfterUnit = spanEndIndex(in: working, from: partSearchStart, tail: tail, matchRange: r)
                 }
                 out.parsedParts.insert(p)
             }
@@ -951,8 +967,7 @@ public enum CanonicalTestIdentity {
             for (rx, slots) in speakingMultiPartRules {
                 if let m = DataDomainUtil.firstMatch(rx, in: tail), let r = Range(m.range(at: 0), in: tail) {
                     out.parsedParts = slots
-                    let off = tail.distance(from: tail.startIndex, to: r.upperBound)
-                    matchedUnitEnd = working.index(partSearchStart, offsetBy: off)
+                    matchedUnitEnd = spanEndIndex(in: working, from: partSearchStart, tail: tail, matchRange: r)
                     break
                 }
             }
@@ -964,8 +979,7 @@ public enum CanonicalTestIdentity {
             {
                 out.sectionPart = p
                 out.parsedParts = [p]
-                let off = tail.distance(from: tail.startIndex, to: r.upperBound)
-                matchedUnitEnd = working.index(partSearchStart, offsetBy: off)
+                matchedUnitEnd = spanEndIndex(in: working, from: partSearchStart, tail: tail, matchRange: r)
             }
             if let endIdx = matchedUnitEnd { spanEndAfterUnit = endIdx }
         }
