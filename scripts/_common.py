@@ -201,6 +201,23 @@ def strip_stale_app_env(base_env: dict[str, str] | None = None) -> dict[str, str
     return env
 
 
+def path_size_bytes(path: Path, *, skip_root_symlink: bool = False) -> int:
+    if (skip_root_symlink and path.is_symlink()) or not path.exists():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    total = 0
+    for root, _, files in os.walk(path):
+        for fname in files:
+            fpath = Path(root) / fname
+            try:
+                if not fpath.is_symlink():
+                    total += fpath.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
 def app_bundle_dir_for_binary(binary_or_bundle: Path) -> Path | None:
     resolved = binary_or_bundle.expanduser().resolve()
     if resolved.suffix == ".app" and resolved.is_dir():

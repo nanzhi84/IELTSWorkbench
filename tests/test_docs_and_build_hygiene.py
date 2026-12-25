@@ -472,6 +472,96 @@ class TestSharedPlumbingAndWorkspacePruner:
         for rel, before_sha in data_hashes_before.items():
             assert hashlib.sha256((ws / rel).read_bytes()).hexdigest() == before_sha
 
+    def test_path_size_bytes_behavior_and_shared_import_hygiene(self, tmp_path: Path) -> None:
+        # 1) Missing path, single file, nested directories, nested file symlinks, and root symlinks
+        missing = tmp_path / "does_not_exist"
+
+        single_file = tmp_path / "single.bin"
+        single_file.write_bytes(b"1234567")
+
+        nested_dir = tmp_path / "tree"
+        (nested_dir / "sub" / "deep").mkdir(parents=True)
+        (nested_dir / "a.bin").write_bytes(b"abcd")
+        (nested_dir / "sub" / "b.bin").write_bytes(b"12345")
+        (nested_dir / "sub" / "deep" / "c.bin").write_bytes(b"xyz")
+        external_target = tmp_path / "external.bin"
+        external_target.write_bytes(b"0" * 100)
+        (nested_dir / "sub" / "link_to_external.bin").symlink_to(external_target)
+
+        root_file_link = tmp_path / "root_file_link"
+        root_file_link.symlink_to(single_file)
+
+        root_dir_link = tmp_path / "root_dir_link"
+        root_dir_link.symlink_to(nested_dir)
+
+        broken_link = tmp_path / "broken_link"
+        broken_link.symlink_to(tmp_path / "nonexistent_target")
+
+        probe = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "from _common import path_size_bytes\n"
+            "paths = [Path(p) for p in sys.argv[1:]]\n"
+            "out = [\n"
+            "    [path_size_bytes(p), path_size_bytes(p, skip_root_symlink=False), path_size_bytes(p, skip_root_symlink=True)]\n"
+            "    for p in paths\n"
+            "]\n"
+            "print(json.dumps(out))\n"
+        )
+        env = dict(os.environ)
+        scripts_dir = str(REPO_ROOT / "scripts")
+        env["PYTHONPATH"] = f"{scripts_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else scripts_dir
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                probe,
+                str(missing),
+                str(single_file),
+                str(nested_dir),
+                str(root_file_link),
+                str(root_dir_link),
+                str(broken_link),
+            ],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        assert res.returncode == 0, res.stderr
+        results = json.loads(res.stdout)
+        assert results == [
+            [0, 0, 0],       # missing path
+            [7, 7, 7],       # single regular file
+            [12, 12, 12],    # nested directory (skips nested file symlink)
+            [7, 7, 0],       # root symlink to file
+            [12, 12, 0],     # root symlink to directory
+            [0, 0, 0],       # broken root symlink
+        ]
+
+        # 2) Both benchmark_perf.py and prune_workspace.py import path_size_bytes from _common
+        #    and no longer define duplicate recursive size helpers
+        for script_path in (BENCH_SCRIPT, PRUNE_SCRIPT):
+            tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
+            imported_from_common: set[str] = set()
+            defined_funcs: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "_common":
+                    imported_from_common.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.FunctionDef):
+                    defined_funcs.add(node.name)
+            assert "path_size_bytes" in imported_from_common, (
+                f"{script_path.name} must import path_size_bytes from _common"
+            )
+            assert "directory_size_bytes" not in defined_funcs, (
+                f"{script_path.name} must not redefine directory_size_bytes"
+            )
+            assert "_entry_size_bytes" not in defined_funcs, (
+                f"{script_path.name} must not redefine _entry_size_bytes"
+            )
+
 
 class TestPytestSwiftCompilerCache:
     def test_swift_cache_key_is_deterministic_and_invalidates_on_any_input_change(self, tmp_path: Path) -> None:
