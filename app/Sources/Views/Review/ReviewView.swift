@@ -350,135 +350,177 @@ public struct ReviewView: View {
     }
 
     public var body: some View {
-        let browseVisible = isBrowseVisible
-        let browseActive = isBrowseActive
-        let verificationActive = isActive && activeVerification != nil
+        applyFilterObservers(
+            to: applyNavigationObservers(
+                to: applyLifecycleObservers(to: reviewRootStack)
+            )
+        )
+    }
 
+    private var reviewRootStack: some View {
         ZStack {
-            VStack(spacing: 0) {
-                toolbar
-                    .obsScreen("review.shell")
-                    .obsEntityContext(activeRecordEntityContext)
-                contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .background(DS.Color.canvas)
-            .obsScreen("review.shell")
-            .opacity(browseVisible ? 1 : 0)
-            .allowsHitTesting(browseVisible)
-            .accessibilityHidden(!browseVisible)
-            .environment(\.isIntentRevealActive, browseActive)
-            .zIndex(0)
-
-            ZStack {
-                if let request = activeVerification {
-                    ReviewVerificationSprintView(
-                        databaseManager: databaseManager,
-                        request: request,
-                        isActive: verificationActive,
-                        observabilityRecorder: observabilityRecorder,
-                        onProgressChanged: { handleVerificationProgressChanged(for: request.segment) },
-                        onShowNotice: onShowNotice,
-                        onExit: exitVerification
-                    )
-                    .id(request.id)
-                    .environment(\.isIntentRevealActive, verificationActive)
-                    .transition(.opacity)
-                }
-            }
-            .allowsHitTesting(activeVerification != nil)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: activeVerification != nil)
-            .zIndex(1)
+            browseLayer
+            verificationOverlayLayer
         }
         .background(DS.Color.canvas)
         .environment(\.observabilityRecorder, observabilityRecorder)
-        .onAppear {
-            mountedSegments.insert(selectedSegment)
-            if memoryEvictionBox.value == nil {
-                memoryEvictionBox.value = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler {
-                    if mountedSegments.count > 1 || mountedSegments != [selectedSegment] { mountedSegments = [selectedSegment] }
-                    writingDetailCache.removeAll()
-                    speakingDetailCache.removeAll()
-                    if selectedSegment != .writing {
-                        loadedWritingSubmission = nil
-                        writingDetailFailedId = nil
-                    }
-                    if selectedSegment != .speaking {
-                        loadedSpeakingSession = nil
-                        speakingDetailFailedId = nil
-                    }
+    }
+
+    private var browseLayer: some View {
+        let browseVisible = isBrowseVisible
+        let browseActive = isBrowseActive
+        return VStack(spacing: 0) {
+            toolbar
+                .obsScreen("review.shell")
+                .obsEntityContext(activeRecordEntityContext)
+            contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(DS.Color.canvas)
+        .obsScreen("review.shell")
+        .opacity(browseVisible ? 1 : 0)
+        .allowsHitTesting(browseVisible)
+        .accessibilityHidden(!browseVisible)
+        .environment(\.isIntentRevealActive, browseActive)
+        .zIndex(0)
+    }
+
+    private var verificationOverlayLayer: some View {
+        let verificationActive = isActive && activeVerification != nil
+        return ZStack {
+            if let request = activeVerification {
+                ReviewVerificationSprintView(
+                    databaseManager: databaseManager,
+                    request: request,
+                    isActive: verificationActive,
+                    observabilityRecorder: observabilityRecorder,
+                    onProgressChanged: { handleVerificationProgressChanged(for: request.segment) },
+                    onShowNotice: onShowNotice,
+                    onExit: exitVerification
+                )
+                .id(request.id)
+                .environment(\.isIntentRevealActive, verificationActive)
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(activeVerification != nil)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: activeVerification != nil)
+        .zIndex(1)
+    }
+
+    private func applyLifecycleObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear(perform: handleAppear)
+            .onDisappear(perform: handleDisappear)
+            .onChange(of: navigationRequest) { _, next in applyNavigationRequestIfNeeded(next) }
+            .onChange(of: isActive) { _, active in handleActiveChange(active) }
+            .onChange(of: refreshToken) { _, _ in handleRefreshTokenChange() }
+    }
+
+    private func applyNavigationObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: selectedSegment) { oldSegment, newSegment in
+                handleSegmentChange(from: oldSegment, to: newSegment)
+            }
+            .onChange(of: activeRecordKey) { oldKey, newKey in
+                handleActiveRecordKeyChange(from: oldKey, to: newKey)
+            }
+            .onChange(of: activeVerification) { _, next in
+                syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
+            }
+            .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
+            .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
+    }
+
+    private func applyFilterObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
+            .onChange(of: listeningOnlyWrong) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: false) }
+            .onChange(of: readingErrorFilter) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
+            .onChange(of: readingOnlyWrong) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: false) }
+    }
+
+    private func handleAppear() {
+        mountedSegments.insert(selectedSegment)
+        if memoryEvictionBox.value == nil {
+            memoryEvictionBox.value = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler {
+                if mountedSegments.count > 1 || mountedSegments != [selectedSegment] { mountedSegments = [selectedSegment] }
+                writingDetailCache.removeAll()
+                speakingDetailCache.removeAll()
+                if selectedSegment != .writing {
+                    loadedWritingSubmission = nil
+                    writingDetailFailedId = nil
+                }
+                if selectedSegment != .speaking {
+                    loadedSpeakingSession = nil
+                    speakingDetailFailedId = nil
                 }
             }
-            dwellTracker.attach(recorder: observabilityRecorder)
-            applyNavigationRequestIfNeeded(navigationRequest)
-            if isActive {
-                if needsSegmentReload(selectedSegment) { reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true) }
-            } else {
-                pendingRefreshWhenActive = true
-                dirtySegments.insert(selectedSegment)
-            }
-            syncActiveRecordDwell(reason: "appear")
         }
-        .onDisappear {
-            memoryEvictionBox.value?.cancel()
-            memoryEvictionBox.value = nil
-            dwellTracker.detach()
-            telemetryCoordinator.cancelPendingNavigation()
-            taskGates.values.forEach { $0.cancel() }
-            taskGates.removeAll()
+        dwellTracker.attach(recorder: observabilityRecorder)
+        applyNavigationRequestIfNeeded(navigationRequest)
+        if isActive {
+            if needsSegmentReload(selectedSegment) { reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true) }
+        } else {
+            pendingRefreshWhenActive = true
+            dirtySegments.insert(selectedSegment)
         }
-        .onChange(of: navigationRequest) { _, next in applyNavigationRequestIfNeeded(next) }
-        .onChange(of: isActive) { _, active in
-            syncActiveRecordDwell(reason: active ? "tab_active" : "tab_inactive")
-            guard active else {
-                dismissTransientOverlays()
-                return
-            }
-            mountedSegments.insert(selectedSegment)
-            applyNavigationRequestIfNeeded(navigationRequest)
-            activateSegmentIfNeeded(selectedSegment, consumePendingRefresh: true)
-        }
-        .onChange(of: refreshToken) { _, _ in
-            writingDetailCache.removeAll()
-            speakingDetailCache.removeAll()
-            markInactiveLoadedSegmentsDirty(except: selectedSegment)
-            pendingRefreshWhenActive = !isActive
-            if isActive {
-                childRefreshToken &+= 1
-                reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: false)
-            } else { dirtySegments.insert(selectedSegment) }
-        }
-        .onChange(of: selectedSegment) { oldSegment, newSegment in
-            telemetryCoordinator.beginSegmentNavigation(from: oldSegment, to: newSegment)
-            mountedSegments.insert(newSegment)
+        syncActiveRecordDwell(reason: "appear")
+    }
+
+    private func handleDisappear() {
+        memoryEvictionBox.value?.cancel()
+        memoryEvictionBox.value = nil
+        dwellTracker.detach()
+        telemetryCoordinator.cancelPendingNavigation()
+        taskGates.values.forEach { $0.cancel() }
+        taskGates.removeAll()
+    }
+
+    private func handleActiveChange(_ active: Bool) {
+        syncActiveRecordDwell(reason: active ? "tab_active" : "tab_inactive")
+        guard active else {
             dismissTransientOverlays()
-            if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
-            syncActiveRecordDwell(reason: "segment_switch")
-            guard isActive else {
-                telemetryCoordinator.cancelPendingNavigation()
-                pendingRefreshWhenActive = true
-                return
-            }
-            activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
+            return
         }
-        .onChange(of: activeRecordKey) { oldKey, newKey in
-            if let oldKey, let newKey, oldKey.segment == newKey.segment, oldKey.recordId != newKey.recordId,
-               newKey.segment == .listening || newKey.segment == .reading {
-                telemetryCoordinator.beginRecordNavigation(
-                    segment: newKey.segment, fromRecordId: oldKey.recordId, toRecordId: newKey.recordId
-                )
-                scheduleDeferredPendingNavigationCompletion(segment: newKey.segment, recordId: newKey.recordId)
-            }
-            syncActiveRecordDwell(reason: "record_switch")
+        mountedSegments.insert(selectedSegment)
+        applyNavigationRequestIfNeeded(navigationRequest)
+        activateSegmentIfNeeded(selectedSegment, consumePendingRefresh: true)
+    }
+
+    private func handleRefreshTokenChange() {
+        writingDetailCache.removeAll()
+        speakingDetailCache.removeAll()
+        markInactiveLoadedSegmentsDirty(except: selectedSegment)
+        pendingRefreshWhenActive = !isActive
+        if isActive {
+            childRefreshToken &+= 1
+            reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: false)
+        } else { dirtySegments.insert(selectedSegment) }
+    }
+
+    private func handleSegmentChange(from oldSegment: ReviewSegment, to newSegment: ReviewSegment) {
+        telemetryCoordinator.beginSegmentNavigation(from: oldSegment, to: newSegment)
+        mountedSegments.insert(newSegment)
+        dismissTransientOverlays()
+        if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
+        syncActiveRecordDwell(reason: "segment_switch")
+        guard isActive else {
+            telemetryCoordinator.cancelPendingNavigation()
+            pendingRefreshWhenActive = true
+            return
         }
-        .onChange(of: activeVerification) { _, next in
-            syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
+        activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
+    }
+
+    private func handleActiveRecordKeyChange(from oldKey: ActiveReviewRecord?, to newKey: ActiveReviewRecord?) {
+        if let oldKey, let newKey, oldKey.segment == newKey.segment, oldKey.recordId != newKey.recordId,
+           newKey.segment == .listening || newKey.segment == .reading {
+            telemetryCoordinator.beginRecordNavigation(
+                segment: newKey.segment, fromRecordId: oldKey.recordId, toRecordId: newKey.recordId
+            )
+            scheduleDeferredPendingNavigationCompletion(segment: newKey.segment, recordId: newKey.recordId)
         }
-        .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
-        .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
-        .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
-        .onChange(of: listeningOnlyWrong) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: false) }
-        .onChange(of: readingErrorFilter) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
-        .onChange(of: readingOnlyWrong) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: false) }
+        syncActiveRecordDwell(reason: "record_switch")
     }
 
     private func activateSegmentIfNeeded(_ segment: ReviewSegment, consumePendingRefresh: Bool) {
