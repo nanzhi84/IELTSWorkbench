@@ -53,10 +53,10 @@ internal extension View {
         fill: Color, leadingOutset: CGFloat = 0, trailingOutset: CGFloat = 0,
         verticalOutset: CGFloat = 0, cornerRadius: CGFloat = DS.Radius.r8
     ) -> some View {
-        background(
+        background {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
                 .padding(.leading, -leadingOutset).padding(.trailing, -trailingOutset).padding(.vertical, -verticalOutset)
-        )
+        }
         .contentShape(DSOutsetRoundedRectShape(
             cornerRadius: cornerRadius, leadingOutset: leadingOutset,
             trailingOutset: trailingOutset, verticalOutset: verticalOutset
@@ -79,7 +79,7 @@ internal func dsIconPill(
 ) -> some View {
     let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
     return Reicon(icon, size: iconSize, color: foreground).frame(width: hitSize, height: hitSize)
-        .background(shape.fill(fill)).contentShape(shape)
+        .background { shape.fill(fill) }.contentShape(shape)
         .dsHoverOpacity(isDisabled: isDisabled, isHovered: isHovered, reduceMotion: reduceMotion)
 }
 
@@ -343,7 +343,7 @@ private struct DSFilledButton: View {
             }
             .padding(.leading, icon != nil ? DS.Space.s3 : DS.Space.s4).padding(.trailing, DS.Space.s4)
             .frame(height: compact ? DS.Space.buttonHeight : DS.Space.primaryButtonHeight)
-            .background(shape.fill(base).overlay(shape.fill(ov))).contentShape(shape)
+            .background { shape.fill(base).overlay { shape.fill(ov) } }.contentShape(shape)
             .dsHoverOpacity(isDisabled: isDisabled, isHovered: isHovered, reduceMotion: reduceMotion)
         }
         .dsInteractiveControl(isDisabled: isDisabled, isHovered: $isHovered, label: title, tooltip: tooltip)

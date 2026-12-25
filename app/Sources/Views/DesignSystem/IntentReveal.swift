@@ -180,9 +180,11 @@ public struct IntentRevealContainer<Content: View>: View {
 
     public var body: some View {
         content(isSelectedOrActive || (!isSuppressed && isSurfaceActive && (isHovered || isPointerNear)))
-            .background(PointerProximityMonitor(proximityOutset: proximityOutset, isEnabled: !isSuppressed && isSurfaceActive) {
-                if isPointerNear != $0 { isPointerNear = $0 }
-            })
+            .background {
+                PointerProximityMonitor(proximityOutset: proximityOutset, isEnabled: !isSuppressed && isSurfaceActive) {
+                    if isPointerNear != $0 { isPointerNear = $0 }
+                }
+            }
             .onHover { if (isSurfaceActive || !$0) && isHovered != $0 { isHovered = $0 } }
             .onChange(of: isSurfaceActive) { _, active in
                 guard !active else { return }

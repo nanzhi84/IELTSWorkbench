@@ -66,7 +66,7 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
         HStack(alignment: .top, spacing: DS.Space.s3) {
             headwordAndPhonetic
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .background(SystemDictionaryLookupAnchor(term: headword, triggerToken: $dictionaryLookupToken).allowsHitTesting(false))
+                .background { SystemDictionaryLookupAnchor(term: headword, triggerToken: $dictionaryLookupToken).allowsHitTesting(false) }
             if actionsPlacement == .inline {
                 HStack(alignment: .center, spacing: DS.Space.s4) {
                     controls

@@ -766,11 +766,13 @@ public struct SelectionClipHostOverlay: View {
 
 private extension View {
     func onSizeChange(key: String = "", _ handler: @escaping (CGSize) -> Void) -> some View {
-        background(GeometryReader { proxy in
-            Color.clear.allowsHitTesting(false)
-                .onAppear { handler(proxy.size) }
-                .onChange(of: proxy.size) { _, newSize in handler(newSize) }
-                .onChange(of: key) { _, _ in handler(proxy.size) }
-        })
+        background {
+            GeometryReader { proxy in
+                Color.clear.allowsHitTesting(false)
+                    .onAppear { handler(proxy.size) }
+                    .onChange(of: proxy.size) { _, newSize in handler(newSize) }
+                    .onChange(of: key) { _, _ in handler(proxy.size) }
+            }
+        }
     }
 }
