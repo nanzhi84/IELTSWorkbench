@@ -583,4 +583,67 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         let slo = try db.fetchSLOReport(sinceTS: nil, sessionID: sessionId)
         XCTAssertGreaterThan(slo.error_rate, 0)
     }
+
+    @MainActor
+    func testTelemetryCoordinatorDeferredTokenCompletionAndStaleTokenSuppression() async throws {
+        let dbURL = tempDir.appendingPathComponent("telemetry_deferred_token.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "review-telemetry-deferred-token"
+        let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
+
+        var nowNs: UInt64 = 2_000_000_000
+        let coordinator = ReviewTelemetryCoordinator(clockNs: { nowNs })
+
+        XCTAssertNil(coordinator.pendingNavigationToken)
+
+        // 1. Synchronous objective record switch defers completion until token fires on next runloop tick
+        coordinator.beginRecordNavigation(segment: .listening, fromRecordId: 10, toRecordId: 11)
+        let firstToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        nowNs += 4_000_000
+
+        // Superseded before deferred callback fires -> old token becomes stale
+        coordinator.beginRecordNavigation(segment: .listening, fromRecordId: 11, toRecordId: 12)
+        let secondToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        XCTAssertNotEqual(firstToken, secondToken)
+
+        nowNs += 6_000_000
+        coordinator.completePendingNavigation(token: firstToken, recorder: recorder)
+        XCTAssertEqual(coordinator.pendingNavigationToken, secondToken, "Stale token must not complete newer navigation")
+
+        coordinator.completePendingNavigation(token: secondToken, recorder: recorder)
+        XCTAssertNil(coordinator.pendingNavigation)
+        XCTAssertNil(coordinator.pendingNavigationToken)
+
+        // 2. Cached subjective hit with completeNavigation: false keeps pending nav open for deferred render commit
+        coordinator.beginRecordNavigation(segment: .writing, fromRecordId: 1, toRecordId: 2)
+        let cachedToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        coordinator.recordDetailCacheHit(
+            segment: .writing,
+            recordId: 2,
+            cacheHits: 1,
+            cacheMisses: 0,
+            cacheEvictions: 0,
+            recorder: recorder,
+            completeNavigation: false
+        )
+        XCTAssertEqual(coordinator.pendingNavigationToken, cachedToken)
+        nowNs += 7_000_000
+        coordinator.completePendingNavigation(token: cachedToken, recorder: recorder)
+        XCTAssertNil(coordinator.pendingNavigation)
+
+        // 3. Cancellation invalidates deferred token
+        coordinator.beginSegmentNavigation(from: .writing, to: .reading)
+        let cancelledToken = try XCTUnwrap(coordinator.pendingNavigationToken)
+        coordinator.cancelPendingNavigation()
+        nowNs += 9_000_000
+        coordinator.completePendingNavigation(token: cancelledToken, recorder: recorder)
+
+        _ = await recorder.flushNow()
+        let perf = try db.fetchPerfReport(sessionID: sessionId)
+        let navAgg = try XCTUnwrap(
+            perf.by_category[ObsPerfSampleKind.fluidity.rawValue]?.first { $0.metric_name == ObsPerfMetricName.navSwitchMs }
+        )
+        XCTAssertEqual(navAgg.count, 2, "Only the active deferred objective and cached subjective switches should emit nav_switch_ms")
+        XCTAssertEqual(navAgg.latest, 7.0, accuracy: 0.01)
+    }
 }

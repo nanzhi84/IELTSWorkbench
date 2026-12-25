@@ -325,7 +325,7 @@ public struct ReviewView: View {
             if writingStore.contains(id) {
                 if loadedWritingSubmission?.id == id {
                     taskGates["detail-writing"]?.cancel()
-                    telemetryCoordinator.completeRecordNavigation(segment: .writing, recordId: id, recorder: observabilityRecorder)
+                    scheduleDeferredPendingNavigationCompletion(segment: .writing, recordId: id)
                 } else {
                     loadWritingDetailAsync(for: id)
                 }
@@ -340,7 +340,7 @@ public struct ReviewView: View {
             if speakingStore.contains(id) {
                 if loadedSpeakingSession?.id == id {
                     taskGates["detail-speaking"]?.cancel()
-                    telemetryCoordinator.completeRecordNavigation(segment: .speaking, recordId: id, recorder: observabilityRecorder)
+                    scheduleDeferredPendingNavigationCompletion(segment: .speaking, recordId: id)
                 } else {
                     loadSpeakingDetailAsync(for: id)
                 }
@@ -466,9 +466,7 @@ public struct ReviewView: View {
                 telemetryCoordinator.beginRecordNavigation(
                     segment: newKey.segment, fromRecordId: oldKey.recordId, toRecordId: newKey.recordId
                 )
-                telemetryCoordinator.completeRecordNavigation(
-                    segment: newKey.segment, recordId: newKey.recordId, recorder: observabilityRecorder
-                )
+                scheduleDeferredPendingNavigationCompletion(segment: newKey.segment, recordId: newKey.recordId)
             }
             syncActiveRecordDwell(reason: "record_switch")
         }
@@ -497,41 +495,48 @@ public struct ReviewView: View {
         } else {
             switch segment {
             case .listening, .reading:
-                telemetryCoordinator.completeSegmentNavigationIfReady(
-                    for: segment, selectedRecordId: nil, detailReady: true, recorder: observabilityRecorder
-                )
+                scheduleDeferredPendingNavigationCompletion(segment: segment)
             case .writing:
                 if let id = writingStore.selected?.id {
                     if loadedWritingSubmission?.id != id {
                         loadWritingDetailAsync(for: id)
                     } else {
-                        telemetryCoordinator.completeSegmentNavigationIfReady(
-                            for: .writing, selectedRecordId: id, detailReady: true, recorder: observabilityRecorder
-                        )
+                        scheduleDeferredPendingNavigationCompletion(segment: .writing, recordId: id)
                     }
                 } else {
-                    telemetryCoordinator.completeSegmentNavigationIfReady(
-                        for: .writing, selectedRecordId: nil, detailReady: true, recorder: observabilityRecorder
-                    )
+                    scheduleDeferredPendingNavigationCompletion(segment: .writing)
                 }
             case .speaking:
                 if let id = speakingStore.selected?.id {
                     if loadedSpeakingSession?.id != id {
                         loadSpeakingDetailAsync(for: id)
                     } else {
-                        telemetryCoordinator.completeSegmentNavigationIfReady(
-                            for: .speaking, selectedRecordId: id, detailReady: true, recorder: observabilityRecorder
-                        )
+                        scheduleDeferredPendingNavigationCompletion(segment: .speaking, recordId: id)
                     }
                 } else {
-                    telemetryCoordinator.completeSegmentNavigationIfReady(
-                        for: .speaking, selectedRecordId: nil, detailReady: true, recorder: observabilityRecorder
-                    )
+                    scheduleDeferredPendingNavigationCompletion(segment: .speaking)
                 }
             }
             if let pending = pendingNavigationRequest, pending.segment == segment {
                 scheduleDeferredPendingNavigationClear(nonce: pending.nonce, segment: pending.segment)
             }
+        }
+    }
+
+    private func scheduleDeferredPendingNavigationCompletion(
+        segment: ReviewSegment,
+        recordId: Int64? = nil
+    ) {
+        guard let pending = telemetryCoordinator.pendingNavigation,
+              pending.segment == segment,
+              let token = telemetryCoordinator.pendingNavigationToken else { return }
+        if let recordId, let awaiting = pending.awaitingRecordId, awaiting != recordId {
+            return
+        }
+        let coordinator = telemetryCoordinator
+        let recorder = observabilityRecorder
+        DispatchQueue.main.async {
+            coordinator.completePendingNavigation(token: token, recorder: recorder)
         }
     }
 
@@ -1080,8 +1085,10 @@ public struct ReviewView: View {
                 cacheHits: writingDetailCache.hits,
                 cacheMisses: writingDetailCache.misses,
                 cacheEvictions: writingDetailCache.evictions,
-                recorder: observabilityRecorder
+                recorder: observabilityRecorder,
+                completeNavigation: false
             )
+            scheduleDeferredPendingNavigationCompletion(segment: .writing, recordId: targetId)
             return
         }
         let cacheOutcome: ReviewDetailCacheOutcome = forceReload ? .forceReload : .miss
@@ -1154,8 +1161,10 @@ public struct ReviewView: View {
                 cacheHits: speakingDetailCache.hits,
                 cacheMisses: speakingDetailCache.misses,
                 cacheEvictions: speakingDetailCache.evictions,
-                recorder: observabilityRecorder
+                recorder: observabilityRecorder,
+                completeNavigation: false
             )
+            scheduleDeferredPendingNavigationCompletion(segment: .speaking, recordId: targetId)
             return
         }
         let cacheOutcome: ReviewDetailCacheOutcome = forceReload ? .forceReload : .miss

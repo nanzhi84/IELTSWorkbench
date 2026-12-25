@@ -254,7 +254,12 @@ public final class ReviewTelemetryCoordinator {
     public static let detailLoadMetricName = "review_detail_load_ms"
 
     private let clockNs: () -> UInt64
+    private var navigationGeneration: UInt64 = 0
     public private(set) var pendingNavigation: ReviewPendingNavigation?
+
+    public var pendingNavigationToken: UInt64? {
+        pendingNavigation == nil ? nil : navigationGeneration
+    }
 
     public init(clockNs: @escaping () -> UInt64 = { RuntimePerfSampler.monotonicUptimeNanoseconds() }) {
         self.clockNs = clockNs
@@ -266,6 +271,7 @@ public final class ReviewTelemetryCoordinator {
 
     public func beginSegmentNavigation(from oldSegment: ReviewSegment, to newSegment: ReviewSegment) {
         guard oldSegment != newSegment else { return }
+        navigationGeneration &+= 1
         pendingNavigation = ReviewPendingNavigation(
             from: "review.\(oldSegment.rawValue)",
             to: "review.\(newSegment.rawValue)",
@@ -277,6 +283,7 @@ public final class ReviewTelemetryCoordinator {
 
     public func beginRecordNavigation(segment: ReviewSegment, fromRecordId: Int64, toRecordId: Int64) {
         guard fromRecordId != toRecordId else { return }
+        navigationGeneration &+= 1
         pendingNavigation = ReviewPendingNavigation(
             from: "review.\(segment.rawValue):\(fromRecordId)",
             to: "review.\(segment.rawValue):\(toRecordId)",
@@ -332,7 +339,17 @@ public final class ReviewTelemetryCoordinator {
         finishNavigation(pending, recorder: recorder)
     }
 
+    public func completePendingNavigation(
+        token: UInt64,
+        recorder: ObservabilityRecorder?
+    ) {
+        guard navigationGeneration == token, let pending = pendingNavigation else { return }
+        finishNavigation(pending, recorder: recorder)
+    }
+
     public func cancelPendingNavigation() {
+        guard pendingNavigation != nil else { return }
+        navigationGeneration &+= 1
         pendingNavigation = nil
     }
 
@@ -342,6 +359,7 @@ public final class ReviewTelemetryCoordinator {
         recorder: ObservabilityRecorder?
     ) {
         if pendingNavigation?.segment == segment {
+            navigationGeneration &+= 1
             pendingNavigation = nil
         }
         recorder?.recordErrorAndRecovery(
@@ -374,7 +392,8 @@ public final class ReviewTelemetryCoordinator {
         cacheHits: Int64,
         cacheMisses: Int64,
         cacheEvictions: Int64,
-        recorder: ObservabilityRecorder?
+        recorder: ObservabilityRecorder?,
+        completeNavigation: Bool = true
     ) {
         recordDetailPerfSample(
             segment: segment,
@@ -391,7 +410,9 @@ public final class ReviewTelemetryCoordinator {
             evictions: cacheEvictions,
             recorder: recorder
         )
-        completeRecordNavigation(segment: segment, recordId: recordId, recorder: recorder)
+        if completeNavigation {
+            completeRecordNavigation(segment: segment, recordId: recordId, recorder: recorder)
+        }
     }
 
     public func recordDetailLoadSuccess(
@@ -511,6 +532,7 @@ public final class ReviewTelemetryCoordinator {
     }
 
     private func finishNavigation(_ pending: ReviewPendingNavigation, recorder: ObservabilityRecorder?) {
+        navigationGeneration &+= 1
         pendingNavigation = nil
         let nowNs = clockNs()
         let deltaNs = nowNs >= pending.startNs ? (nowNs - pending.startNs) : 0
@@ -522,6 +544,7 @@ public final class ReviewTelemetryCoordinator {
         guard let pending = pendingNavigation,
               pending.segment == segment,
               pending.awaitingRecordId == nil || pending.awaitingRecordId == recordId else { return }
+        navigationGeneration &+= 1
         pendingNavigation = nil
     }
 
