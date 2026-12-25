@@ -357,6 +357,12 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "idx_writing_date_id",
             ),
             ("SELECT id FROM practice_logs WHERE capture_fingerprint = 'fp-1' LIMIT 1;", "idx_logs_capture_fingerprint"),
+            (
+                "SELECT session_id, part, "
+                "MAX(CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END) "
+                "FROM speaking_turns GROUP BY session_id, part;",
+                "COVERING INDEX idx_sturns_closed_loop_cover",
+            ),
         ]
         with open_conn(db_path) as conn:
             for sql, expected_index in checks:
@@ -647,7 +653,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            assert len(after_indexes) == 63
+            assert len(after_indexes) == 64
             assert "idx_review_drills_writing" not in after_indexes
             assert "idx_review_drills_speaking" not in after_indexes
             assert "idx_review_drills_writing_cover" in after_indexes
@@ -714,7 +720,7 @@ print(String(data: data, encoding: .utf8)!)
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            assert len(indexes) == 63
+            assert len(indexes) == 64
             assert "idx_review_drills_writing" not in indexes
             assert "idx_review_drills_speaking" not in indexes
             assert "idx_review_drills_writing_cover" in indexes

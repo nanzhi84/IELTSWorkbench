@@ -120,7 +120,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_writing_status_active_date", "idx_writing_active_canonical",
     "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
     "idx_speaking_status_active_date", "idx_speaking_active_canonical",
-    "idx_sturns_session", "idx_sturns_session_qkey_uniq",
+    "idx_sturns_session", "idx_sturns_session_qkey_uniq", "idx_sturns_closed_loop_cover",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
     "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
@@ -185,7 +185,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 63
+            assert len(EXPECTED_INDEXES) == 64
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -247,6 +247,63 @@ class TestDatabaseInitialization:
             assert "TEMP B-TREE" not in review_drills_plan.upper(), (
                 f"Unexpected TEMP B-TREE in review_drills summary plan: {review_drills_plan}"
             )
+            sturns_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT session_id, part, "
+                    "MAX(CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END) "
+                    "FROM speaking_turns "
+                    "GROUP BY session_id, part;"
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_sturns_closed_loop_cover" in sturns_plan, (
+                f"Unexpected speaking_turns closed-loop plan: {sturns_plan}"
+            )
+            assert "TEMP B-TREE" not in sturns_plan.upper(), (
+                f"Unexpected TEMP B-TREE in speaking_turns closed-loop plan: {sturns_plan}"
+            )
+
+    def test_speaking_turns_closed_loop_covering_index_auto_created_on_v14_upgrade(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "sturns_cover_upgrade.db"
+        init_db(db_path)
+
+        with _open(db_path) as conn:
+            conn.execute("DROP INDEX idx_sturns_closed_loop_cover;")
+            sid = int(conn.execute(
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status) "
+                "VALUES ('2026-12-20', 'Upgrade Test', 'part1_2_3', 'graded');"
+            ).lastrowid)
+            conn.executemany(
+                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, analysis_json) "
+                "VALUES (?, ?, ?, ?, ?, ?);",
+                [
+                    (sid, 1, 1, "Q1", "A1", "{}"),
+                    (sid, 2, 1, "Q2", "A2", '{"summary":"good"}'),
+                    (sid, 3, 1, "Q3", "A3", "   "),
+                ],
+            )
+            conn.commit()
+            assert "idx_sturns_closed_loop_cover" not in db_indexes(conn)
+
+        # Re-initializing an existing v14 DB must create idx_sturns_closed_loop_cover without bumping user_version.
+        init_db(db_path)
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert "idx_sturns_closed_loop_cover" in db_indexes(conn)
+            sql = (
+                "SELECT session_id, part, "
+                "MAX(CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END) "
+                "FROM speaking_turns "
+                "GROUP BY session_id, part;"
+            )
+            plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+            assert "COVERING INDEX idx_sturns_closed_loop_cover" in plan, f"Unexpected plan: {plan}"
+            assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE: {plan}"
+            rows = conn.execute(sql).fetchall()
+            assert rows == [(sid, 1, 0), (sid, 2, 1), (sid, 3, 0)]
 
     def test_study_clips_normalized_expression_indexes_hit_explain_query_plan_and_allow_legacy_duplicates(
         self, tmp_path: Path
