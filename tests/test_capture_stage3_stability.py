@@ -232,13 +232,13 @@ const vm = require("vm");
 const fullScript = process.argv[1];
 const purifierOnlyScript = process.argv[2];
 
-function runScenario(script, { throwBridge = false, throwPurifier = false, throwObserver = false } = {}) {
+function runScenario(script, { throwBridge = false, throwPurifier = false, throwObserver = false, longErr = false } = {}) {
   let pruneBridgeCalls = 0;
   let prunePurifierCalls = 0;
   globalThis.window = {
     __ieltsWorkbenchBridge: {
       getCacheStats() {
-        if (throwBridge) throw new Error("bridge boom");
+        if (throwBridge) throw new Error(longErr ? "bridge\n\t " + "b".repeat(200) : "bridge boom");
         return { ringCount: 12, pinnedEntryCount: 3, totalApproxBytes: 4096 };
       },
       pruneMemoryCaches() {
@@ -259,6 +259,10 @@ function runScenario(script, { throwBridge = false, throwPurifier = false, throw
         observerCallbacks: 19,
         totalRunMs: 12.3456,
         pausedSwipersCount: 1,
+        clutterMarked: 11,
+        aiCorrectMarked: 4,
+        modalsHidden: 2,
+        tabsAutoSwitched: 1,
         errors: 0,
         lastError: "x".repeat(200),
       };
@@ -283,10 +287,12 @@ console.log(JSON.stringify({
   purifierOnly: runScenario(purifierOnlyScript),
   fullBridgeErr: runScenario(fullScript, { throwBridge: true }),
   purifierOnlyBridgeErr: runScenario(purifierOnlyScript, { throwBridge: true }),
+  fullBridgeLongErr: runScenario(fullScript, { throwBridge: true, longErr: true }),
   fullPurifierErr: runScenario(fullScript, { throwPurifier: true }),
   purifierOnlyPurifierErr: runScenario(purifierOnlyScript, { throwPurifier: true }),
   fullObserverErr: runScenario(fullScript, { throwObserver: true }),
   purifierOnlyObserverErr: runScenario(purifierOnlyScript, { throwObserver: true }),
+  allErr: runScenario(fullScript, { throwBridge: true, throwPurifier: true, throwObserver: true }),
 }));
 """
         res = subprocess.run(
@@ -308,6 +314,10 @@ console.log(JSON.stringify({
             "observerCallbacks",
             "totalRunMs",
             "pausedSwipersCount",
+            "clutterMarked",
+            "aiCorrectMarked",
+            "modalsHidden",
+            "tabsAutoSwitched",
             "errors",
             "lastError",
         }
@@ -318,6 +328,8 @@ console.log(JSON.stringify({
         assert purifier_only["prunePurifierCalls"] == 1
 
         assert "skipped_bridge_cache_prune" not in full["parsed"]
+        assert "prune_errors" not in full["parsed"]
+        assert "prune_errors" not in purifier_only["parsed"]
         assert purifier_only["parsed"]["skipped_bridge_cache_prune"] is True
         assert set(purifier_only["parsed"].keys()) - {"skipped_bridge_cache_prune"} == set(full["parsed"].keys())
 
@@ -332,6 +344,10 @@ console.log(JSON.stringify({
         assert set(full["parsed"]["purifier"].keys()) == expected_purifier_keys
         assert full["parsed"]["purifier"] == purifier_only["parsed"]["purifier"]
         assert full["parsed"]["purifier"]["totalRunMs"] == 12.35
+        assert full["parsed"]["purifier"]["clutterMarked"] == 11
+        assert full["parsed"]["purifier"]["aiCorrectMarked"] == 4
+        assert full["parsed"]["purifier"]["modalsHidden"] == 2
+        assert full["parsed"]["purifier"]["tabsAutoSwitched"] == 1
         assert len(full["parsed"]["purifier"]["lastError"]) == 120
         assert full["parsed"]["dom_observer"] == purifier_only["parsed"]["dom_observer"] == {
             "bodySubtreeSubscribers": 2,
@@ -344,16 +360,28 @@ console.log(JSON.stringify({
             assert "cache_before" not in out and "cache_after" not in out
             assert set(out["purifier"].keys()) == expected_purifier_keys
             assert out["dom_observer"]["containerTargets"] == 4
+            assert out["prune_errors"] == ["bridge:bridge boom"]
+        long_err_entry = data["fullBridgeLongErr"]["parsed"]["prune_errors"][0]
+        assert long_err_entry.startswith("bridge:bridge b")
+        assert "\n" not in long_err_entry and "\t" not in long_err_entry
+        assert len(long_err_entry) == 120
         for key in ("fullPurifierErr", "purifierOnlyPurifierErr"):
             out = data[key]["parsed"]
             assert "purifier" not in out
             assert "cache_before" in out and "cache_after" in out
             assert out["dom_observer"]["containerTargets"] == 4
+            assert out["prune_errors"] == ["purifier:purifier boom"]
         for key in ("fullObserverErr", "purifierOnlyObserverErr"):
             out = data[key]["parsed"]
             assert "dom_observer" not in out
             assert "cache_before" in out and "cache_after" in out
             assert set(out["purifier"].keys()) == expected_purifier_keys
+            assert out["prune_errors"] == ["dom_observer:observer boom"]
+        assert data["allErr"]["parsed"]["prune_errors"] == [
+            "bridge:bridge boom",
+            "purifier:purifier boom",
+            "dom_observer:observer boom",
+        ]
 
     def test_practice_auto_capture_richness_upgrade_decisions_end_to_end(self, tmp_path: Path) -> None:
         db_path = tmp_path / "wave2_richness_e2e.db"

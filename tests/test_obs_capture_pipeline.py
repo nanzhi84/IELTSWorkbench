@@ -1752,6 +1752,182 @@ process.stdout.write(JSON.stringify({
         assert getter["errors"] == live["errors"]
         assert "corrupt_selector_boom" in live["lastError"] or "swiper_stop_boom" in live["lastError"]
         assert ":" in live["lastError"]
+        for counter_key in ("clutterMarked", "aiCorrectMarked", "modalsHidden", "tabsAutoSwitched"):
+            assert live[counter_key] == 0
+            assert getter[counter_key] == 0
+
+    def test_purifier_stats_action_counters_increment_once_without_double_counting(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None, "node executable not found"
+        src = PURIFIER_SWIFT.read_text(encoding="utf-8")
+        obs_fn = src.index("public static func makeObserverUserScript(initiallyEnabled: Bool) -> WKUserScript {")
+        os_ = src.index('#"""\n', obs_fn) + len('#"""\n')
+        observer_js = src[os_ : src.index('\n        """#', os_)].replace("__INITIAL_ENABLED__", "true")
+
+        probe_js = r"""
+const vm = require("vm");
+const observerSource = process.argv[1];
+
+function makeNode({ tagName = "DIV", className = "", textContent = "", matchTokens = [], parent = null, children = [], queryMap = {}, onClick = null } = {}) {
+  const attrs = Object.create(null);
+  const node = {
+    nodeType: 1,
+    tagName,
+    id: "",
+    isConnected: true,
+    className,
+    textContent,
+    childElementCount: children.length,
+    children,
+    parentElement: parent,
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    removeAttribute(k) { delete attrs[k]; },
+    matches(sel) { return matchTokens.some((tok) => sel.includes(tok)); },
+    closest() { return null; },
+    querySelector(sel) {
+      for (const [k, v] of Object.entries(queryMap)) {
+        if (sel.includes(k)) return Array.isArray(v) ? (v[0] || null) : v;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      for (const [k, v] of Object.entries(queryMap)) {
+        if (sel.includes(k)) return Array.isArray(v) ? v : [v];
+      }
+      return [];
+    },
+    click() { if (onClick) onClick(); },
+  };
+  return node;
+}
+
+const aiBtn = makeNode({
+  tagName: "BUTTON",
+  className: "liuxue-button",
+  textContent: "AI写作批改",
+  matchTokens: ["liuxue-button"],
+});
+const answerSearchBar = makeNode({
+  tagName: "DIV",
+  className: "style_answer-search__abc",
+  matchTokens: ["style_answer-search__"],
+  queryMap: { "style_correct-status-btn__": makeNode({ tagName: "SPAN" }) },
+});
+const modalMask = makeNode({
+  tagName: "DIV",
+  className: "style_modal-mask__abc",
+});
+const modalPortal = makeNode({
+  tagName: "DIV",
+  className: "portal-host",
+  queryMap: { "style_modal-mask__": modalMask },
+});
+const promoModal = makeNode({
+  tagName: "DIV",
+  className: "ant-modal-root",
+  textContent: "立即开通VIP解锁高分范文",
+  matchTokens: [".ant-modal-root"],
+  parent: modalPortal,
+  queryMap: { "VipQuickBuyModal_": makeNode({ tagName: "DIV" }) },
+});
+let myTabClicks = 0;
+const vipTab = makeNode({
+  tagName: "DIV",
+  className: "style_answer-frame-nav__1 style_active__1",
+  textContent: "高分范文",
+});
+const myTab = makeNode({
+  tagName: "DIV",
+  className: "style_answer-frame-nav__2",
+  textContent: "我的作答",
+  onClick() { myTabClicks += 1; },
+});
+const answerWarp = makeNode({
+  tagName: "DIV",
+  className: "style_answer-warp__abc",
+  matchTokens: ["style_answer-warp__"],
+  queryMap: { "style_answer-frame-nav__": [vipTab, myTab] },
+});
+
+const failingVipTab = makeNode({
+  tagName: "DIV",
+  className: "style_answer-frame-nav__3 style_active__2",
+  textContent: "AI批改报告",
+});
+const failingMyTab = makeNode({
+  tagName: "DIV",
+  className: "style_answer-frame-nav__4",
+  textContent: "我的作答",
+  onClick() { throw new Error("tab_click_boom"); },
+});
+const failingAnswerWarp = makeNode({
+  tagName: "DIV",
+  className: "style_answer-warp__fail",
+  matchTokens: ["style_answer-warp__"],
+  queryMap: { "style_answer-frame-nav__": [failingVipTab, failingMyTab] },
+});
+
+const body = makeNode({
+  tagName: "BODY",
+  children: [aiBtn, answerSearchBar, modalPortal, answerWarp, failingAnswerWarp],
+  queryMap: {
+    "style_course-desc__": [aiBtn, answerSearchBar, promoModal],
+    "style_answer-warp__": [answerWarp, failingAnswerWarp],
+  },
+});
+modalPortal.parentElement = body;
+aiBtn.parentElement = body;
+answerSearchBar.parentElement = body;
+answerWarp.parentElement = body;
+failingAnswerWarp.parentElement = body;
+
+const docEl = { classList: { _s: new Set(["ielts-wb-pure"]), toggle(c, f) { f ? this._s.add(c) : this._s.delete(c); }, contains(c) { return this._s.has(c); } } };
+const sandbox = {
+  URL, console, performance: { now: () => 10 },
+  setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {},
+  location: { href: "https://liuxue.koolearn.com/ielts/write/result/?id=123", hostname: "liuxue.koolearn.com", pathname: "/ielts/write/result/" },
+  document: { readyState: "complete", visibilityState: "visible", documentElement: docEl, body, addEventListener() {} },
+  __ieltsWorkbenchDomObserver: { subscribeBodySubtree() {}, unsubscribeBodySubtree() {} },
+  addEventListener() {},
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(observerSource, sandbox);
+const firstStats = sandbox.__ieltsWorkbenchGetPurifierStats();
+
+// Trigger a second full scan via path change to verify already-marked nodes are not double-counted.
+sandbox.location.pathname = "/ielts/write/result/2";
+sandbox.__ieltsWorkbenchSetPureMode(true);
+const secondStats = sandbox.__ieltsWorkbenchGetPurifierStats();
+
+process.stdout.write(JSON.stringify({ firstStats, secondStats, myTabClicks }));
+"""
+        res = subprocess.run(
+            [node_bin, "-e", probe_js, observer_js],
+            capture_output=True, text=True, timeout=15.0,
+        )
+        assert res.returncode == 0, f"Node purifier action counters probe failed:\n{res.stderr}"
+        out = json.loads(res.stdout)
+        first = out["firstStats"]
+        second = out["secondStats"]
+
+        # Marked nodes: aiBtn (1), answerSearchBar (1), promoModal (1), modalMask (1), vipTab (1), failingVipTab (1) = 6
+        assert first["clutterMarked"] == 6, f"Unexpected clutterMarked: {first}"
+        assert first["aiCorrectMarked"] == 2, f"Unexpected aiCorrectMarked: {first}"
+        assert first["modalsHidden"] == 1, f"Unexpected modalsHidden: {first}"
+        assert first["tabsAutoSwitched"] == 1, f"Unexpected tabsAutoSwitched: {first}"
+        assert first["errors"] == 1, f"Expected 1 auto_switch_tab error, got {first}"
+        assert "auto_switch_tab:tab_click_boom" in first["lastError"]
+        assert out["myTabClicks"] == 1
+
+        # Re-scanning already-marked nodes must not double-count any counter.
+        assert second["fullScans"] == first["fullScans"] + 1
+        assert second["clutterMarked"] == first["clutterMarked"]
+        assert second["aiCorrectMarked"] == first["aiCorrectMarked"]
+        assert second["modalsHidden"] == first["modalsHidden"]
+        assert second["tabsAutoSwitched"] == first["tabsAutoSwitched"]
 
 
 class TestCaptureStageTimingsAndDedupObservability:

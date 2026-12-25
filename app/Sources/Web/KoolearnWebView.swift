@@ -767,7 +767,7 @@ public final class KoolearnWebController: ObservableObject {
                 const b = window.__ieltsWorkbenchBridge;
                 if (typeof b?.getCacheStats === "function") out.cache_before = b.getCacheStats();
                 if (typeof b?.pruneMemoryCaches === "function") out.cache_after = b.pruneMemoryCaches();
-              } catch (_) {}
+              } catch (err) { recordPruneErr("bridge", err); }
             """
         } else {
             bridgeCacheBlock = """
@@ -779,11 +779,20 @@ public final class KoolearnWebController: ObservableObject {
                   out.cache_before = stats;
                   out.cache_after = stats;
                 }
-              } catch (_) {}
+              } catch (err) { recordPruneErr("bridge", err); }
             """
         }
         return """
         (() => {
+          const pruneErrors = [];
+          const wsRe = new RegExp("[" + String.fromCharCode(9, 10, 11, 12, 13, 32) + "]+", "g");
+          const recordPruneErr = (stage, err) => {
+            if (pruneErrors.length >= 6) return;
+            const raw = err && typeof err === "object" && err.message ? String(err.message) : String(err || "");
+            const clean = raw.replace(wsRe, " ").trim();
+            const entry = clean ? `${stage}:${clean}` : String(stage || "unknown");
+            pruneErrors.push(entry.slice(0, 120));
+          };
         \(bridgeCacheBlock)
           try {
             window.__ieltsWorkbenchPrunePurifierCaches?.();
@@ -791,10 +800,14 @@ public final class KoolearnWebController: ObservableObject {
             if (p && typeof p === "object") out.purifier = {
               totalRuns: Number(p.totalRuns || 0), fullScans: Number(p.fullScans || 0), incrementalScans: Number(p.incrementalScans || 0),
               observerCallbacks: Number(p.observerCallbacks || 0), totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
-              pausedSwipersCount: Number(p.pausedSwipersCount || 0), errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
+              pausedSwipersCount: Number(p.pausedSwipersCount || 0),
+              clutterMarked: Number(p.clutterMarked || 0), aiCorrectMarked: Number(p.aiCorrectMarked || 0),
+              modalsHidden: Number(p.modalsHidden || 0), tabsAutoSwitched: Number(p.tabsAutoSwitched || 0),
+              errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
             };
-          } catch (_) {}
-          try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (_) {}
+          } catch (err) { recordPruneErr("purifier", err); }
+          try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (err) { recordPruneErr("dom_observer", err); }
+          if (pruneErrors.length) out.prune_errors = pruneErrors;
           return JSON.stringify(out);
         })();
         """
@@ -816,6 +829,11 @@ public final class KoolearnWebController: ObservableObject {
             return true
         }
         return false
+    }
+
+    public static func surfaceLeaveTelemetryTrigger(for url: URL?, hasActiveAutoCaptureParseTasks: Bool = false) -> String {
+        let preserveMockBridgeCaches = isMockOrMultiPartPracticeURL(url) || hasActiveAutoCaptureParseTasks
+        return preserveMockBridgeCaches ? "surface_leave_mock_preserved" : "surface_leave"
     }
 
     public func handleMemoryPressure() {
@@ -847,16 +865,16 @@ public final class KoolearnWebController: ObservableObject {
             let activeURL = webView.url ?? self.currentURL
             let preserveMockBridgeCaches = Self.isMockOrMultiPartPracticeURL(activeURL)
                 || !self.activeAutoCaptureParseTasks.isEmpty
+            let trigger = Self.surfaceLeaveTelemetryTrigger(
+                for: activeURL, hasActiveAutoCaptureParseTasks: !self.activeAutoCaptureParseTasks.isEmpty
+            )
             if !preserveMockBridgeCaches { KoolearnMediaDownloader.clearResolvedURLCache() }
             let script = preserveMockBridgeCaches ? Self.prunePurifierOnlyCachesScript : Self.pruneTransientJSCachesScript
             do {
                 let rawStats = try await webView.evaluateJavaScript(script)
-                self.recordWebRuntimeTelemetry(
-                    trigger: preserveMockBridgeCaches ? "surface_leave_mock_preserved" : "surface_leave",
-                    rawResult: rawStats, error: nil, url: activeURL
-                )
+                self.recordWebRuntimeTelemetry(trigger: trigger, rawResult: rawStats, error: nil, url: activeURL)
             } catch {
-                self.recordWebRuntimeTelemetry(trigger: "surface_leave", rawResult: nil, error: error, url: activeURL)
+                self.recordWebRuntimeTelemetry(trigger: trigger, rawResult: nil, error: error, url: activeURL)
             }
             guard !Task.isCancelled, !self.isPracticeSurfaceVisible, !preserveMockBridgeCaches else { return }
             await WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
@@ -1779,11 +1797,14 @@ public final class KoolearnWebController: ObservableObject {
 
     private func syncPureModeStateIfNeeded(in webView: WKWebView) {
         let current = webView.url
+        let enabled = isPureModeEnabled
         if lastSyncedPureMode.gen == navigationGeneration && lastSyncedPureMode.url == current
-            && lastSyncedPureMode.enabled == isPureModeEnabled { return }
-        lastSyncedPureMode = (navigationGeneration, current, isPureModeEnabled)
-        evalJS(KoolearnPurifier.togglePureModeJS(enabled: isPureModeEnabled), in: webView) { _, _, _, error in
-            if let error { KoolearnPurifier.logPurifierScriptError("syncPureMode: \(error.localizedDescription)") }
+            && lastSyncedPureMode.enabled == enabled { return }
+        lastSyncedPureMode = (navigationGeneration, current, enabled)
+        evalJS(KoolearnPurifier.togglePureModeJS(enabled: enabled), in: webView) { this, wv, _, error in
+            if let error {
+                this.handlePureModeScriptError(error, source: "syncPureMode", enabled: enabled, url: wv.url ?? current)
+            }
         }
     }
 
@@ -2362,11 +2383,34 @@ public final class KoolearnWebController: ObservableObject {
         )
     }
 
-    private func recordWebRuntimeTelemetry(trigger: String, rawResult: Any?, error: Error?, url: URL?) {
+    public func handlePureModeScriptError(_ error: Error, source: String, enabled: Bool, url: URL? = nil) {
+        let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 180)
+        KoolearnPurifier.logPurifierScriptError("\(source): \(desc)")
+        let entityId = "\(source)_failed"
+        recordWebHealthEvent(
+            entityType: "pure_mode",
+            entityId: entityId,
+            url: url,
+            meta: [
+                "event": "pure_mode_script_failed",
+                "source": source,
+                "enabled": enabled ? "true" : "false",
+                "error_detail": desc,
+            ],
+            recentErrorCode: entityId,
+            recentErrorMessage: "Pure mode script failed (\(source), enabled=\(enabled)): \(desc)"
+        )
+    }
+
+    public func recordWebRuntimeTelemetry(trigger: String, rawResult: Any?, error: Error?, url: URL?) {
         var meta: [String: String] = ["event": "js_runtime_stats", "trigger": trigger]
+        var recentErrorCode: String?
+        var recentErrorMessage: String?
         if let error {
             let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 180)
             meta["eval_error"] = desc
+            recentErrorCode = "eval_error"
+            recentErrorMessage = "JS runtime stats eval failed (\(trigger)): \(desc)"
             Self.logger.warning("JS runtime stats read failed (trigger=\(trigger, privacy: .public)): \(desc, privacy: .public)")
         } else if let dict = rawResult.flatMap(WebSharedJSON.decodeDict(from:)) {
             func copyInts(_ src: [String: Any]?, _ mapping: [(String, String)]) {
@@ -2378,6 +2422,8 @@ public final class KoolearnWebController: ObservableObject {
                     ("totalRuns", "purifier_runs"), ("fullScans", "purifier_full_scans"),
                     ("incrementalScans", "purifier_inc_scans"), ("observerCallbacks", "purifier_obs_callbacks"),
                     ("pausedSwipersCount", "purifier_paused_swipers"),
+                    ("clutterMarked", "purifier_clutter_marked"), ("aiCorrectMarked", "purifier_ai_correct_marked"),
+                    ("modalsHidden", "purifier_modals_hidden"), ("tabsAutoSwitched", "purifier_tabs_auto_switched"),
                 ])
                 if let v = WebSharedJSON.doubleValue(p["totalRunMs"]) { meta["purifier_total_ms"] = String(format: "%.2f", v) }
                 if let errs = WebSharedJSON.intValue(p["errors"]) {
@@ -2386,8 +2432,21 @@ public final class KoolearnWebController: ObservableObject {
                         let lastErr = ObsSanitizer.sanitizeText((p["lastError"] as? String) ?? "", maxLength: 120)
                         if !lastErr.isEmpty { meta["purifier_last_error"] = lastErr }
                         KoolearnPurifier.logPurifierScriptError("trigger=\(trigger) errors=\(errs) last=\(lastErr)")
+                        recentErrorCode = "purifier_errors"
+                        let detail = lastErr.isEmpty ? "count=\(errs)" : "\(lastErr) (count=\(errs))"
+                        recentErrorMessage = "Purifier runtime errors (\(trigger)): \(detail)"
                     }
                 }
+            }
+            let pruneErrors = WebSharedJSON.stringArray(dict["prune_errors"])
+                .map { ObsSanitizer.sanitizeText($0, maxLength: 120) }
+                .filter { !$0.isEmpty }
+            if !pruneErrors.isEmpty {
+                let joined = ObsSanitizer.sanitizeText(pruneErrors.joined(separator: "; "), maxLength: 240)
+                meta["prune_errors"] = joined
+                Self.logger.warning("JS cache prune reported errors (trigger=\(trigger, privacy: .public)): \(joined, privacy: .public)")
+                recentErrorCode = "prune_errors"
+                recentErrorMessage = "JS cache prune errors (\(trigger)): \(joined)"
             }
             copyInts(dict["cache_before"] as? [String: Any], [
                 ("ringCount", "cache_ring_before"), ("pinnedEntryCount", "cache_pinned_before"), ("totalApproxBytes", "cache_bytes_before"),
@@ -2398,9 +2457,29 @@ public final class KoolearnWebController: ObservableObject {
             copyInts(dict["dom_observer"] as? [String: Any], [
                 ("bodySubtreeSubscribers", "dom_obs_body_subs"), ("bodyPortalSubscribers", "dom_obs_portal_subs"), ("containerTargets", "dom_obs_containers"),
             ])
+        } else {
+            let reason: String
+            if let rawResult {
+                if rawResult is NSNull {
+                    reason = "empty_result"
+                } else if let str = rawResult as? String, str.webTrimmed.isEmpty {
+                    reason = "empty_result"
+                } else {
+                    reason = "invalid_json"
+                }
+            } else {
+                reason = "empty_result"
+            }
+            meta["parse_error"] = reason
+            recentErrorCode = "parse_error"
+            recentErrorMessage = "JS runtime stats parse failed (\(trigger)): \(reason)"
+            Self.logger.warning("JS runtime stats parse failed (trigger=\(trigger, privacy: .public)): \(reason, privacy: .public)")
         }
         guard meta.count > 2 else { return }
-        recordWebHealthEvent(entityType: "js_runtime", entityId: trigger, url: url, meta: meta)
+        recordWebHealthEvent(
+            entityType: "js_runtime", entityId: trigger, url: url, meta: meta,
+            recentErrorCode: recentErrorCode, recentErrorMessage: recentErrorMessage
+        )
     }
 
     private static func shortRouteHashHex(_ input: String) -> String {
@@ -3225,9 +3304,12 @@ public final class KoolearnWebController: ObservableObject {
         guard let webView else { return }
         let ucc = webView.configuration.userContentController
         installUserScripts(on: ucc, pureModeEnabled: enabled)
-        lastSyncedPureMode = (navigationGeneration, webView.url, enabled)
-        evalJS(KoolearnPurifier.togglePureModeJS(enabled: enabled), in: webView) { _, _, _, error in
-            if let error { KoolearnPurifier.logPurifierScriptError("applyPureMode: \(error.localizedDescription)") }
+        let current = webView.url
+        lastSyncedPureMode = (navigationGeneration, current, enabled)
+        evalJS(KoolearnPurifier.togglePureModeJS(enabled: enabled), in: webView) { this, wv, _, error in
+            if let error {
+                this.handlePureModeScriptError(error, source: "applyPureMode", enabled: enabled, url: wv.url ?? current)
+            }
         }
         if enabled {
             attachPureModeRuleListIfNeeded(to: webView)
