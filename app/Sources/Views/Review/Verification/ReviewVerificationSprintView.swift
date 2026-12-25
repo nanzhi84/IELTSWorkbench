@@ -609,9 +609,8 @@ struct ReviewVerificationSprintView: View {
                     speakKeyDownUptime = ProcessInfo.processInfo.systemUptime
                     speakKeyStartedRecording = true
                     session.beginSpokenRecording(autoStartAfterPermission: false, trigger: "space_hold")
-                    let delayNs = UInt64(Self.smartSpaceHoldThresholdSec * 1_000_000_000)
                     holdIndicatorTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: delayNs)
+                        try? await Task.sleep(for: .seconds(Self.smartSpaceHoldThresholdSec), clock: .suspending)
                         guard !Task.isCancelled,
                               heldSpeakKeyCode == code,
                               speakKeyStartedRecording,

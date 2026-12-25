@@ -1228,7 +1228,7 @@ final class SystemHardeningTests: XCTestCase {
         while Date() < deadline {
             landed = (try? db.fetchObservabilityInputEvents(sessionID: "sess-eager").count) ?? 0
             if landed >= 3 { break }
-            try? await Task.sleep(nanoseconds: 30_000_000)
+            try? await Task.sleep(for: .milliseconds(30), clock: .suspending)
         }
         XCTAssertGreaterThanOrEqual(landed, 3, "Expected >=64KB staged input events to trigger eager flush")
     }

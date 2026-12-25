@@ -6,8 +6,8 @@ public struct VocabClipsView: View {
     private static let clipsSprintNotification = Notification.Name("IELTSCaptureSetClipsSprint")
     private static let clipsHoverNotification = Notification.Name("IELTSCaptureClipsHover")
     private static let searchCoalesceThreshold = 200
-    private static let searchCoalesceDelayNs: UInt64 = 45_000_000
-    private static let searchObsDebounceDelayNs: UInt64 = 600_000_000
+    private static let searchCoalesceDelay: Duration = .milliseconds(45)
+    private static let searchObsDebounceDelay: Duration = .milliseconds(600)
     private static let priorityEmptyTitles: [ClipPriorityFilter: String] = [
         .high: "暂无高频词句", .medium: "暂无中频词句", .low: "暂无低频词句", .unrated: "暂无待标词句",
     ]
@@ -769,7 +769,7 @@ public struct VocabClipsView: View {
             return
         }
         searchCoalesceTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: Self.searchCoalesceDelayNs)
+            try? await Task.sleep(for: Self.searchCoalesceDelay, clock: .suspending)
             guard !Task.isCancelled else { return }
             searchCoalesceTask = nil
             recomputeFilteredRows()
@@ -782,7 +782,7 @@ public struct VocabClipsView: View {
         let targetQuery = searchQuery.dsTrimmed
         if targetQuery.isEmpty && obsBox.lastLoggedSearchQuery.isEmpty { return }
         obsBox.searchInputLogTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: Self.searchObsDebounceDelayNs)
+            try? await Task.sleep(for: Self.searchObsDebounceDelay, clock: .suspending)
             guard !Task.isCancelled, isActive, !isConsolidating else { return }
             guard !WindowKeyDownMonitor.hasMarkedText(in: NSApp.keyWindow) else { return }
             obsBox.searchInputLogTask = nil

@@ -87,13 +87,13 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     private func waitUntil(
         timeout: TimeInterval = 5.0,
-        pollNs: UInt64 = 15_000_000,
+        pollInterval: Duration = .milliseconds(15),
         _ predicate: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if predicate() { return true }
-            try? await Task.sleep(nanoseconds: pollNs)
+            try? await Task.sleep(for: pollInterval, clock: .suspending)
         }
         return predicate()
     }
@@ -197,7 +197,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
                 sql: "SELECT meta_json FROM obs_perf_samples WHERE metric_name = 'warm_resume_ms' ORDER BY id ASC;"
             )
             if !warmRows.isEmpty { break }
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
         }
         XCTAssertEqual(warmRows.count, 1, "Expected 1 warm_resume_ms sample for local-mutation check")
         XCTAssertEqual(controller.clipsStore.refreshVersion, baselineClipsVersion, "Local me: mutation must NOT trigger false clips reload")
@@ -222,7 +222,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
                 sql: "SELECT meta_json FROM obs_perf_samples WHERE metric_name = 'warm_resume_ms' ORDER BY id ASC;"
             )
             if warmRows.count >= 2 { break }
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
         }
         XCTAssertGreaterThanOrEqual(warmRows.count, 2)
         XCTAssertTrue(warmRows.last?[0]?.contains("\"db_changed\":\"1\"") == true, "Expected db_changed=1, got \(warmRows.last?[0] ?? "nil")")
@@ -246,9 +246,9 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertTrue(initialImpressions.isEmpty, "Launch must not emit dwell-less duplicate screen_impression")
 
         controller.selectedTab = .review
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        try? await Task.sleep(for: .milliseconds(30), clock: .suspending)
         controller.selectedTab = .clips
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        try? await Task.sleep(for: .milliseconds(30), clock: .suspending)
         controller.selectedTab = .settings
 
         var tabSwitchRows: [[String?]] = []
@@ -259,7 +259,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
                 sql: "SELECT entity_id, duration_ms, meta_json FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
             )
             if tabSwitchRows.count >= 3 { break }
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
         }
 
         XCTAssertEqual(tabSwitchRows.count, 3)
@@ -400,7 +400,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertTrue(ready)
 
         controller.selectTab(.review, trigger: "menu_shortcut")
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(for: .milliseconds(100), clock: .suspending)
         if let recorder = controller.observabilityRecorder {
             _ = await recorder.flushNow()
         }

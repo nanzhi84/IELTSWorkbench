@@ -464,7 +464,7 @@ struct ClipDetailPaneView: View, Equatable {
         cancelSavedClear()
         noteSaveStatus = .saved
         savedClearTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            try? await Task.sleep(for: .milliseconds(1600), clock: .suspending)
             guard !Task.isCancelled else { return }
             if noteSaveStatus == .saved { noteSaveStatus = .idle }
         }
@@ -529,7 +529,7 @@ struct ClipDetailPaneView: View, Equatable {
     private func scheduleDebouncedNoteSave(for clipId: Int64) {
         cancelNoteDebounce()
         noteDebounceTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(for: .milliseconds(300), clock: .suspending)
             guard !Task.isCancelled, loadedClipId == clipId else { return }
             guard !WindowKeyDownMonitor.hasMarkedText(in: NSApp.keyWindow) else { return }
             flushPendingNoteIfNeeded(for: clipId, trigger: .debounce)

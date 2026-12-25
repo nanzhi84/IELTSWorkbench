@@ -105,9 +105,9 @@ final class WorkbenchToastStore: ObservableObject {
         dismissTask?.cancel()
         let toast = WorkbenchToast(message: trimmed, kind: kind, actionTitle: actionTitle, onAction: onAction)
         activeToast = toast
-        let delayNs: UInt64 = (kind == .error || actionTitle != nil) ? 7_000_000_000 : 4_500_000_000
+        let delay: Duration = (kind == .error || actionTitle != nil) ? .seconds(7) : .milliseconds(4500)
         dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: delay, clock: .suspending)
             guard !Task.isCancelled, let self, self.activeToast?.id == toast.id else { return }
             self.activeToast = nil
         }
@@ -968,7 +968,7 @@ public final class WorkbenchController: ObservableObject {
         guard isObsSmokeMode, !hasScheduledObsSmokeExit else { return }
         hasScheduledObsSmokeExit = true
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(for: .seconds(1), clock: .suspending)
             guard let self else { return }
             if let recorder = self.observabilityRecorder {
                 _ = await recorder.flushNow()
@@ -1197,7 +1197,7 @@ public final class WorkbenchController: ObservableObject {
                             self.setDatabaseLifecycle(manager: nil, error: msg, isLoading: false)
                             if self.isObsSmokeMode {
                                 Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 500_000_000)
+                                    try? await Task.sleep(for: .milliseconds(500), clock: .suspending)
                                     Self.requestCleanAppTerminationOnRunLoop()
                                 }
                             }

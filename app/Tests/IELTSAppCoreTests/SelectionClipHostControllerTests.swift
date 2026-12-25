@@ -88,13 +88,13 @@ final class SelectionClipHostControllerTests: XCTestCase {
     @MainActor
     private func waitUntil(
         timeout: TimeInterval = 5.0,
-        pollNs: UInt64 = 15_000_000,
+        pollInterval: Duration = .milliseconds(15),
         _ predicate: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if predicate() { return true }
-            try? await Task.sleep(nanoseconds: pollNs)
+            try? await Task.sleep(for: pollInterval, clock: .suspending)
         }
         return predicate()
     }

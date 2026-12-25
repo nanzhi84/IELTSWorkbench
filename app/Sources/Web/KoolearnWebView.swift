@@ -230,7 +230,7 @@ public final class KoolearnWebController: ObservableObject {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
         + "(KHTML, like Gecko) Version/17.6 Safari/605.1.15"
     private static let logger = ObsLog.logger(category: "KoolearnWebController")
-    private static let processCrashBackoffNanoseconds: [UInt64] = [250_000_000, 1_000_000_000, 2_500_000_000]
+    private static let processCrashBackoffMs: [Int] = [250, 1000, 2500]
     private static let explicitFingerprintRegex =
         try? NSRegularExpression(pattern: #""source_fingerprint"\s*:\s*("(?:[^"\\]|\\.)*")"#)
     private static let explicitAttemptGroupRegex =
@@ -856,7 +856,7 @@ public final class KoolearnWebController: ObservableObject {
         guard !isPracticeSurfaceVisible, webView != nil else { return }
         flushPracticeActivityInWebView()
         scheduleManagedTask(.surfaceLeaveTrim) { [weak self] in
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(for: .milliseconds(350), clock: .suspending)
             guard !Task.isCancelled, let self, !self.isPracticeSurfaceVisible,
                   let webView = self.webView, !webView.isLoading else { return }
             let now = ProcessInfo.processInfo.systemUptime
@@ -897,7 +897,7 @@ public final class KoolearnWebController: ObservableObject {
             clearLoginAuthConfirmation()
         }
         scheduleManagedTask(.awaitingLoginReset) { [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            try? await Task.sleep(for: .seconds(120), clock: .suspending)
             guard !Task.isCancelled, let self else { return }
             self.isAwaitingLoginCompletion = false
             self.cancelManagedTask(.cookieRecheck)
@@ -926,7 +926,7 @@ public final class KoolearnWebController: ObservableObject {
         guard !wv.isHidden else { return }
         if !isWindowVisible || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return wv.isHidden = true }
         scheduleManagedTask(.visibilityHide) { [weak self, weak wv] in
-            try? await Task.sleep(nanoseconds: 160_000_000)
+            try? await Task.sleep(for: .milliseconds(160), clock: .suspending)
             if !Task.isCancelled, let self, let wv, !self.isEffectiveWebViewVisible { wv.isHidden = true }
         }
     }
@@ -1510,7 +1510,7 @@ public final class KoolearnWebController: ObservableObject {
             parseResult: parseResult, context: context, fp: resolvedFp, payloadData: payloadData, persistRaw: false
         )
         _ = traceSpan?.end(status: isInvalidJSON ? .error : .ok, attributes: ["page_kind": parseResult.pageKind])
-        scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
+        scheduleProactiveMediaClone(for: parseResult.draft, dwell: .zero)
         return (parseResult.draft, context)
     }
 
@@ -1825,11 +1825,11 @@ public final class KoolearnWebController: ObservableObject {
         contentProcessCrashTimestamps.removeAll { now.timeIntervalSince($0) > 30.0 }
         let attemptIndex = contentProcessCrashTimestamps.count
         let recentCrashCount = attemptIndex + 1
-        let triggeredManualRecovery = attemptIndex >= Self.processCrashBackoffNanoseconds.count
+        let triggeredManualRecovery = attemptIndex >= Self.processCrashBackoffMs.count
         let targetURL = recoveryTargetURL(for: webView)
         let sanitizedURL = ObsSanitizer.sanitizeURL(targetURL.absoluteString)
         let hp = Self.hostPath(for: targetURL)
-        let backoffMs = triggeredManualRecovery ? 0 : Int(Self.processCrashBackoffNanoseconds[attemptIndex] / 1_000_000)
+        let backoffMs = triggeredManualRecovery ? 0 : Self.processCrashBackoffMs[attemptIndex]
 
         Self.logger.error(
             "WKWebContent process terminated (crashes_in_30s=\(recentCrashCount), manual_recovery=\(triggeredManualRecovery), url=\(sanitizedURL, privacy: .public))"
@@ -1866,9 +1866,8 @@ public final class KoolearnWebController: ObservableObject {
             return
         }
         contentProcessCrashTimestamps.append(now)
-        let backoffNs = Self.processCrashBackoffNanoseconds[attemptIndex]
         scheduleManagedTask(.processRecovery) { [weak self, weak webView] in
-            if backoffNs > 0 { try? await Task.sleep(nanoseconds: backoffNs) }
+            if backoffMs > 0 { try? await Task.sleep(for: .milliseconds(backoffMs), clock: .suspending) }
             guard !Task.isCancelled, let self, let webView else { return }
             self.prepareWebViewForRecovery(webView)
             await self.ensureAndAttachPureModeRuleListIfNeeded(to: webView)
@@ -3160,18 +3159,18 @@ public final class KoolearnWebController: ObservableObject {
         }
         if !canonicalDedupKey.isEmpty { recordRecentAutoCaptureReceipt(receiptToStore) }
         _ = traceSpan?.end(status: .ok, attributes: ["page_kind": runContext.pageKind, "dedup_outcome": dedupOutcome.rawValue])
-        scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
+        scheduleProactiveMediaClone(for: parseResult.draft, dwell: .zero)
         handlerWithContext(parseResult.draft, resolvedFp, runContext)
     }
 
-    private func scheduleProactiveTask(dwellNanoseconds: UInt64, work: @escaping @Sendable () async -> Void) {
+    private func scheduleProactiveTask(dwell: Duration, work: @escaping @Sendable () async -> Void) {
         let taskId = UUID()
         let task = Task(priority: .utility) { [weak self] in
             defer {
                 self?.activeProactivePrefetchTasks.removeValue(forKey: taskId)
                 self?.teardownBox.removeTask(id: taskId)
             }
-            if dwellNanoseconds > 0 { try? await Task.sleep(nanoseconds: dwellNanoseconds) }
+            if dwell > .zero { try? await Task.sleep(for: dwell, clock: .suspending) }
             guard !Task.isCancelled else { return }
             await work()
         }
@@ -3197,17 +3196,17 @@ public final class KoolearnWebController: ObservableObject {
         }
         let store = resolvedAttachmentStore()
         let recorder = observabilityRecorder
-        scheduleProactiveTask(dwellNanoseconds: 1_500_000_000) {
+        scheduleProactiveTask(dwell: .milliseconds(1500)) {
             await KoolearnMediaDownloader.prefetchMedia(
                 urls: items, sourceUrl: sourceUrl, attachmentStore: store, observabilityRecorder: recorder
             )
         }
     }
 
-    private func scheduleProactiveMediaClone(for draft: CaptureDraft, dwellNanoseconds: UInt64 = 1_500_000_000) {
+    private func scheduleProactiveMediaClone(for draft: CaptureDraft, dwell: Duration = .milliseconds(1500)) {
         let store = resolvedAttachmentStore()
         let recorder = observabilityRecorder
-        scheduleProactiveTask(dwellNanoseconds: dwellNanoseconds) {
+        scheduleProactiveTask(dwell: dwell) {
             await KoolearnMediaDownloader.prefetchMediaFromDraft(
                 draft, attachmentStore: store, observabilityRecorder: recorder
             )
@@ -3397,7 +3396,7 @@ public final class KoolearnWebController: ObservableObject {
         guard isAwaitingLoginCompletion, isEffectiveWebViewVisible, let wv = webView,
               let url = wv.url, Self.isAllowedPracticeURL(url) else { return }
         scheduleManagedTask(.cookieRecheck) { [weak self, weak wv] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(for: .milliseconds(500), clock: .suspending)
             guard !Task.isCancelled, let self, let wv,
                   self.isAwaitingLoginCompletion, self.isEffectiveWebViewVisible else { return }
             self.scheduleLoginStateChecks(in: wv, awaitingLogin: true)
@@ -3499,13 +3498,13 @@ public final class KoolearnWebController: ObservableObject {
         cancelManagedTask(.loginState)
         guard let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
         let expectedGen = navigationGeneration
-        let delays: [UInt64] = awaitingLogin
-            ? [0, 600_000_000, 1_200_000_000, 1_700_000_000]
-            : [250_000_000, 750_000_000, 1_300_000_000, 1_700_000_000]
+        let delays: [Duration] = awaitingLogin
+            ? [.zero, .milliseconds(600), .milliseconds(1200), .milliseconds(1700)]
+            : [.milliseconds(250), .milliseconds(750), .milliseconds(1300), .milliseconds(1700)]
         scheduleManagedTask(.loginState) { [weak self, weak webView] in
             var lastReason = ""
-            for (index, delayNs) in delays.enumerated() {
-                if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+            for (index, delay) in delays.enumerated() {
+                if delay > .zero { try? await Task.sleep(for: delay, clock: .suspending) }
                 guard !Task.isCancelled, let self, self.isEffectiveWebViewVisible,
                       let activeWV = self.webView ?? webView else { return }
                 let alreadySettled: Bool
@@ -3660,7 +3659,7 @@ public final class KoolearnWebController: ObservableObject {
                 catch { throw KoolearnWebError.captureEvaluationFailed(error.localizedDescription) }
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: 10_000_000_000)
+                try await Task.sleep(for: .seconds(10), clock: .suspending)
                 throw KoolearnWebError.captureEvaluationFailed("页面抓取超时（10 秒），请刷新页面后重试。")
             }
             defer { group.cancelAll() }

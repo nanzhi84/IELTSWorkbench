@@ -135,9 +135,9 @@ public struct DSInputField: View {
             debounceTask?.cancel()
             debounceTask = nil
             guard newValue != lastCommittedValue else { return }
-            let delayNs = UInt64(obsDebounceMs) * 1_000_000
+            let debounceDelay = Duration.milliseconds(obsDebounceMs)
             debounceTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: delayNs)
+                try? await Task.sleep(for: debounceDelay, clock: .suspending)
                 guard !Task.isCancelled else { return }
                 commitInputIfChanged(trigger: "debounce", action: "commit")
             }

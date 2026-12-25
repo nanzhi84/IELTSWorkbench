@@ -571,7 +571,7 @@ public struct DSLoadingState: View {
         .opacity(isVisible ? 1 : 0).padding(DS.Space.s6).frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityLabel(message?.dsNonEmpty ?? "加载中")
         .task {
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(for: .milliseconds(120), clock: .suspending)
             guard !Task.isCancelled else { return }
             dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.reveal) { isVisible = true }
         }

@@ -24,13 +24,13 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
     @MainActor
     private func waitUntil(
         timeout: TimeInterval = 5.0,
-        pollNs: UInt64 = 15_000_000,
+        pollInterval: Duration = .milliseconds(15),
         _ predicate: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if predicate() { return true }
-            try? await Task.sleep(nanoseconds: pollNs)
+            try? await Task.sleep(for: pollInterval, clock: .suspending)
         }
         return predicate()
     }
@@ -421,7 +421,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         let draftCancel = makeListeningDraft(resultId: 9301)
         coord.handleAutoCaptureDetected(draft: .objectiveTest(draftCancel), fingerprint: draftCancel.captureFingerprint)
         coord.cancelPendingWork()
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        try? await Task.sleep(for: .milliseconds(80), clock: .suspending)
         XCTAssertTrue(presented.isEmpty, "Cancelled richness evaluation must not present a sheet")
         XCTAssertEqual(coord.pendingQueueCount, 0)
 
@@ -437,7 +437,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         let presentedB = await waitUntil { presented.count == 1 }
         XCTAssertTrue(presentedB, "Unrelated route B must still complete and present")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        try? await Task.sleep(for: .milliseconds(80), clock: .suspending)
         XCTAssertEqual(presented.count, 1, "Reloaded route A must stay cancelled and never present")
         XCTAssertEqual(coord.pendingQueueCount, 0)
         if case .objectiveTest(let obj) = presented[0].1 {
