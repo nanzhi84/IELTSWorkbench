@@ -115,15 +115,124 @@ extension DatabaseManager {
         userVersion >= 1400 ? canonicalTableNames : canonicalBaseTableNames
     }
 
-    private struct AttachmentHashCacheKey: Hashable, Sendable {
-        let path: String
-        let mtimeSec: Int
-        let mtimeNsec: Int
-        let sizeBytes: Int64
+    public struct AttachmentHashCacheKey: Hashable, Sendable {
+        public let path: String
+        public let mtimeSec: Int
+        public let mtimeNsec: Int
+        public let sizeBytes: Int64
+
+        public init(path: String, mtimeSec: Int, mtimeNsec: Int, sizeBytes: Int64) {
+            self.path = path
+            self.mtimeSec = mtimeSec
+            self.mtimeNsec = mtimeNsec
+            self.sizeBytes = sizeBytes
+        }
     }
 
-    private static let attachmentHashCacheMaxEntries = 4096
-    private static let attachmentHashCache = OSAllocatedUnfairLock<[AttachmentHashCacheKey: String]>(initialState: [:])
+    public struct AttachmentHashCacheEntry: Sendable {
+        public let digest: String
+        public var lastUsedSeq: UInt64
+    }
+
+    public struct AttachmentHashCacheState: Sendable {
+        public var entries: [AttachmentHashCacheKey: AttachmentHashCacheEntry] = [:]
+        public var accessSequence: UInt64 = 0
+
+        public init() {}
+
+        public mutating func lookup(_ key: AttachmentHashCacheKey) -> String? {
+            guard var item = entries[key] else { return nil }
+            accessSequence &+= 1
+            item.lastUsedSeq = accessSequence
+            entries[key] = item
+            return item.digest
+        }
+
+        public mutating func insertBatch(_ items: [(AttachmentHashCacheKey, String)], maxEntries: Int) {
+            guard !items.isEmpty else { return }
+            for (key, digest) in items {
+                accessSequence &+= 1
+                entries[key] = AttachmentHashCacheEntry(digest: digest, lastUsedSeq: accessSequence)
+            }
+            if entries.count > maxEntries {
+                let targetCount = max(1, (maxEntries * 3) / 4)
+                evictOldest(keeping: targetCount)
+            }
+        }
+
+        public mutating func removeAll() {
+            entries.removeAll(keepingCapacity: false)
+            accessSequence = 0
+        }
+
+        private mutating func evictOldest(keeping targetCount: Int) {
+            let excess = entries.count - targetCount
+            guard excess > 0 else { return }
+            let sortedByAge = entries.sorted { $0.value.lastUsedSeq < $1.value.lastUsedSeq }
+            for (key, _) in sortedByAge.prefix(excess) {
+                entries.removeValue(forKey: key)
+            }
+        }
+    }
+
+    internal struct PendingBackupSnapshot: Sendable {
+        let createdAtISO: String
+        let cleanPrefix: String
+        let dbParentURL: URL
+        let backupDirURL: URL
+        let finalURL: URL
+        let keepCount: Int
+    }
+
+    private struct AttachmentHashCandidate: Sendable {
+        let fileURL: URL
+        let resolvedPath: String
+        let relPath: String
+        let size: Int64
+        let mtime: String
+        let cacheKey: AttachmentHashCacheKey?
+    }
+
+    private enum AttachmentHashOutcome: Sendable {
+        case hashed(entry: AttachmentManifestEntry, cacheKey: AttachmentHashCacheKey?)
+        case failed(relPath: String, errorDescription: String)
+    }
+
+    public static let attachmentHashCacheMaxEntries = 4096
+    public static let attachmentHashMaxWorkers = 4
+    private static let attachmentHashCache = OSAllocatedUnfairLock<AttachmentHashCacheState>(
+        initialState: AttachmentHashCacheState()
+    )
+    private static let attachmentHashQueue = DispatchQueue(
+        label: "com.ieltsworkbench.backup.attachment-hash",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    public static func clearAttachmentHashCacheForTesting() {
+        attachmentHashCache.withLock { $0.removeAll() }
+    }
+
+    public static func attachmentHashCacheCountForTesting() -> Int {
+        attachmentHashCache.withLock { $0.entries.count }
+    }
+
+    public func acquireAllReadPoolSlotsForTesting(timeoutSeconds: Double = 2.0) -> Bool {
+        guard !isInMemoryDatabase else { return true }
+        let deadline = DispatchTime.now() + timeoutSeconds
+        var acquired = 0
+        for _ in 0..<Self.readPoolCapacity {
+            if readSemaphore.wait(timeout: deadline) == .success {
+                acquired += 1
+            } else {
+                break
+            }
+        }
+        for _ in 0..<acquired {
+            readSemaphore.signal()
+        }
+        return acquired == Self.readPoolCapacity
+    }
 
     public static func attachmentsManifestPath(forBackup backupPath: String) -> String {
         backupPath + ".attachments_manifest.json"
@@ -134,20 +243,35 @@ extension DatabaseManager {
         prefix: String = "ielts-backup",
         keepCount: Int = 7
     ) throws -> DatabaseBackupSnapshotResult {
+        try createBackupSnapshot(
+            toDirectory: toDirectory,
+            prefix: prefix,
+            keepCount: keepCount,
+            onBeforeBuildManifest: nil
+        )
+    }
+
+    public func createBackupSnapshot(
+        toDirectory: String? = nil,
+        prefix: String = "ielts-backup",
+        keepCount: Int = 7,
+        onBeforeBuildManifest: (() -> Void)?
+    ) throws -> DatabaseBackupSnapshotResult {
         if isInMemoryDatabase {
             throw DatabaseError.backupFailed(path: databasePath, message: "Cannot create file backup snapshot for an in-memory database.")
         }
-        return try performRead { conn in
-            try createBackupSnapshotUnlocked(from: conn, toDirectory: toDirectory, prefix: prefix, keepCount: keepCount)
+        let pending = try performRead { conn in
+            try createSQLiteBackupSnapshotUnlocked(from: conn, toDirectory: toDirectory, prefix: prefix, keepCount: keepCount)
         }
+        return try finalizeBackupSnapshot(pending, onBeforeBuildManifest: onBeforeBuildManifest)
     }
 
-    internal func createBackupSnapshotUnlocked(
+    internal func createSQLiteBackupSnapshotUnlocked(
         from srcConn: SQLiteConnection,
         toDirectory: String? = nil,
         prefix: String = "ielts-backup",
         keepCount: Int = 7
-    ) throws -> DatabaseBackupSnapshotResult {
+    ) throws -> PendingBackupSnapshot {
         let fm = FileManager.default
         let cleanPrefix = Self.sanitizeBackupPrefix(prefix)
         let dbParentURL = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
@@ -185,16 +309,33 @@ extension DatabaseManager {
             )
         }
 
-        let manifest = Self.buildAttachmentsManifest(
-            createdAt: createdAtISO,
-            databasePath: databasePath,
-            backupPath: finalURL.path,
+        return PendingBackupSnapshot(
+            createdAtISO: createdAtISO,
+            cleanPrefix: cleanPrefix,
             dbParentURL: dbParentURL,
-            attachmentsRootURL: attachmentStore.attachmentsDirectoryURL
-        ) { code, message in
-            self.notifyDatabaseErrorCallback(code: code, message: message)
-        }
-        let manifestPath = Self.attachmentsManifestPath(forBackup: finalURL.path)
+            backupDirURL: backupDirURL,
+            finalURL: finalURL,
+            keepCount: keepCount
+        )
+    }
+
+    internal func finalizeBackupSnapshot(
+        _ pending: PendingBackupSnapshot,
+        onBeforeBuildManifest: (() -> Void)? = nil
+    ) throws -> DatabaseBackupSnapshotResult {
+        onBeforeBuildManifest?()
+        let fm = FileManager.default
+        let manifest = Self.buildAttachmentsManifest(
+            createdAt: pending.createdAtISO,
+            databasePath: databasePath,
+            backupPath: pending.finalURL.path,
+            dbParentURL: pending.dbParentURL,
+            attachmentsRootURL: attachmentStore.attachmentsDirectoryURL,
+            onError: { code, message in
+                self.notifyDatabaseErrorCallback(code: code, message: message)
+            }
+        )
+        let manifestPath = Self.attachmentsManifestPath(forBackup: pending.finalURL.path)
         let manifestTmpPath = manifestPath + ".\(getpid()).tmp"
         defer { try? fm.removeItem(atPath: manifestTmpPath) }
         let encoder = JSONEncoder()
@@ -210,20 +351,20 @@ extension DatabaseManager {
         }
 
         var backupStat = Darwin.stat()
-        let backupBytes: Int64 = stat(finalURL.path, &backupStat) == 0 ? Int64(backupStat.st_size) : 0
-        let pruned = Self.pruneOldBackups(in: backupDirURL, prefix: cleanPrefix, keepCount: keepCount) { code, message in
+        let backupBytes: Int64 = stat(pending.finalURL.path, &backupStat) == 0 ? Int64(backupStat.st_size) : 0
+        let pruned = Self.pruneOldBackups(in: pending.backupDirURL, prefix: pending.cleanPrefix, keepCount: pending.keepCount) { code, message in
             self.notifyDatabaseErrorCallback(code: code, message: message)
         }
 
         return DatabaseBackupSnapshotResult(
             source_database_path: databasePath,
-            backup_path: finalURL.path,
+            backup_path: pending.finalURL.path,
             manifest_path: manifestPath,
             backup_size_bytes: backupBytes,
             attachment_count: manifest.file_count,
             attachment_total_bytes: manifest.total_bytes,
             pruned_old_backups: pruned,
-            created_at: createdAtISO
+            created_at: pending.createdAtISO
         )
     }
 
@@ -461,13 +602,13 @@ extension DatabaseManager {
         return true
     }
 
-    private static func sha256Hex(ofFileAt url: URL) throws -> String {
+    public static func sha256Hex(ofFileAt url: URL) throws -> String {
         let fh = try FileHandle(forReadingFrom: url)
         defer { try? fh.close() }
         var hasher = SHA256()
         while true {
             let hasMore: Bool = try autoreleasepool {
-                guard let chunk = try fh.read(upToCount: 65_536), !chunk.isEmpty else { return false }
+                guard let chunk = try fh.read(upToCount: 262_144), !chunk.isEmpty else { return false }
                 hasher.update(data: chunk)
                 return true
             }
@@ -484,40 +625,46 @@ extension DatabaseManager {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func cachedSHA256Hex(ofFileAt url: URL, resolvedPath: String, sizeBytes: Int64) throws -> String {
+    private static func makeAttachmentHashCacheKey(resolvedPath: String, sizeBytes: Int64) -> AttachmentHashCacheKey? {
         var st = Darwin.stat()
-        let key: AttachmentHashCacheKey? = (stat(resolvedPath, &st) == 0)
-            ? AttachmentHashCacheKey(
-                path: resolvedPath,
-                mtimeSec: Int(st.st_mtimespec.tv_sec),
-                mtimeNsec: Int(st.st_mtimespec.tv_nsec),
-                sizeBytes: sizeBytes
-            )
-            : nil
-        if let key, let cached = attachmentHashCache.withLock({ $0[key] }), isValidSHA256Hex(cached) {
-            return cached
-        }
-        let computed = try sha256Hex(ofFileAt: url)
-        guard isValidSHA256Hex(computed) else {
-            throw DatabaseError.backupFailed(path: resolvedPath, message: "Computed malformed SHA-256 digest.")
-        }
-        if let key {
-            attachmentHashCache.withLock { entries in
-                if entries.count >= attachmentHashCacheMaxEntries {
-                    entries.removeAll(keepingCapacity: true)
-                }
-                entries[key] = computed
-            }
-        }
-        return computed
+        guard stat(resolvedPath, &st) == 0 else { return nil }
+        return AttachmentHashCacheKey(
+            path: resolvedPath,
+            mtimeSec: Int(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int(st.st_mtimespec.tv_nsec),
+            sizeBytes: sizeBytes
+        )
     }
 
-    private static func buildAttachmentsManifest(
+    private static func hashCandidate(
+        _ item: AttachmentHashCandidate,
+        hashFile: @Sendable (URL) throws -> String
+    ) -> AttachmentHashOutcome {
+        do {
+            let digest = try hashFile(item.fileURL)
+            guard isValidSHA256Hex(digest) else {
+                throw DatabaseError.backupFailed(path: item.resolvedPath, message: "Computed malformed SHA-256 digest.")
+            }
+            let entry = AttachmentManifestEntry(
+                relative_path: item.relPath,
+                size_bytes: item.size,
+                mtime_iso: item.mtime,
+                sha256: digest
+            )
+            return .hashed(entry: entry, cacheKey: item.cacheKey)
+        } catch {
+            return .failed(relPath: item.relPath, errorDescription: error.localizedDescription)
+        }
+    }
+
+    public static func buildAttachmentsManifest(
         createdAt: String,
         databasePath: String,
         backupPath: String,
         dbParentURL: URL,
         attachmentsRootURL: URL,
+        maxWorkers: Int = min(ProcessInfo.processInfo.activeProcessorCount, attachmentHashMaxWorkers),
+        hashFile: @escaping @Sendable (URL) throws -> String = { try Self.sha256Hex(ofFileAt: $0) },
         onError: ((_ code: String, _ message: String) -> Void)? = nil
     ) -> AttachmentBackupManifest {
         let fm = FileManager.default
@@ -525,15 +672,14 @@ extension DatabaseManager {
         var totalBytes: Int64 = 0
         var skippedCount = 0
         var skippedFiles: [String] = []
-        let basePrefix = dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path.hasSuffix("/")
-            ? dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path
-            : dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let resolvedBasePath = dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let basePrefix = resolvedBasePath.hasSuffix("/") ? resolvedBasePath : resolvedBasePath + "/"
 
-        func recordSkipped(relPath: String, code: String, error: Error) {
+        func recordSkipped(relPath: String, code: String, errorDescription: String) {
             skippedCount += 1
             let sanitizedRel = ObsSanitizer.sanitizeText(relPath, maxLength: 160)
             if skippedFiles.count < 20 { skippedFiles.append(sanitizedRel) }
-            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+            let detail = ObsSanitizer.sanitizeText(errorDescription, maxLength: 200)
             let msg = ObsSanitizer.sanitizeText(
                 "Attachment manifest skipped '\(sanitizedRel)' (\(code)): \(detail)",
                 maxLength: 256
@@ -543,7 +689,9 @@ extension DatabaseManager {
         }
 
         var isDir: ObjCBool = false
-        var enumErrors: [(relPath: String, error: Error)] = []
+        var enumErrors: [(relPath: String, errorDescription: String)] = []
+        var statErrors: [(relPath: String, errorDescription: String)] = []
+        var candidates: [AttachmentHashCandidate] = []
         if fm.fileExists(atPath: attachmentsRootURL.path, isDirectory: &isDir), isDir.boolValue,
            let enumerator = fm.enumerator(
                at: attachmentsRootURL,
@@ -552,7 +700,7 @@ extension DatabaseManager {
                errorHandler: { url, error in
                    let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
                    let rel = resolved.hasPrefix(basePrefix) ? String(resolved.dropFirst(basePrefix.count)) : url.lastPathComponent
-                   enumErrors.append((rel, error))
+                   enumErrors.append((rel, error.localizedDescription))
                    return true
                }
            )
@@ -568,25 +716,119 @@ extension DatabaseManager {
                 do {
                     rv = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
                 } catch {
-                    recordSkipped(relPath: relPath, code: "attachment_manifest_stat_failed", error: error)
+                    statErrors.append((relPath, error.localizedDescription))
                     continue
                 }
                 guard rv.isRegularFile == true else { continue }
                 let size = Int64(rv.fileSize ?? 0)
                 let mtime = rv.contentModificationDate.map(ObsTimestamp.formatISO8601) ?? ""
-                let digest: String
-                do {
-                    digest = try cachedSHA256Hex(ofFileAt: fileURL, resolvedPath: resolvedPath, sizeBytes: size)
-                } catch {
-                    recordSkipped(relPath: relPath, code: "attachment_manifest_hash_failed", error: error)
-                    continue
-                }
-                entries.append(AttachmentManifestEntry(relative_path: relPath, size_bytes: size, mtime_iso: mtime, sha256: digest))
-                totalBytes += size
+                let cacheKey = makeAttachmentHashCacheKey(resolvedPath: resolvedPath, sizeBytes: size)
+                candidates.append(
+                    AttachmentHashCandidate(
+                        fileURL: fileURL,
+                        resolvedPath: resolvedPath,
+                        relPath: relPath,
+                        size: size,
+                        mtime: mtime,
+                        cacheKey: cacheKey
+                    )
+                )
             }
         }
-        for item in enumErrors {
-            recordSkipped(relPath: item.relPath, code: "attachment_manifest_enum_failed", error: item.error)
+
+        for item in statErrors.sorted(by: { $0.relPath < $1.relPath }) {
+            recordSkipped(relPath: item.relPath, code: "attachment_manifest_stat_failed", errorDescription: item.errorDescription)
+        }
+
+        var cacheMisses: [AttachmentHashCandidate] = []
+        if !candidates.isEmpty {
+            entries.reserveCapacity(candidates.count)
+            cacheMisses.reserveCapacity(candidates.count)
+            attachmentHashCache.withLock { cache in
+                for item in candidates {
+                    if let key = item.cacheKey, let cached = cache.lookup(key), isValidSHA256Hex(cached) {
+                        entries.append(
+                            AttachmentManifestEntry(
+                                relative_path: item.relPath,
+                                size_bytes: item.size,
+                                mtime_iso: item.mtime,
+                                sha256: cached
+                            )
+                        )
+                        totalBytes += item.size
+                    } else {
+                        cacheMisses.append(item)
+                    }
+                }
+            }
+        }
+
+        if !cacheMisses.isEmpty {
+            cacheMisses.sort { $0.relPath < $1.relPath }
+            let boundedWorkers = max(1, min(maxWorkers, attachmentHashMaxWorkers, cacheMisses.count))
+            let outcomes: [AttachmentHashOutcome]
+            if boundedWorkers == 1 {
+                outcomes = cacheMisses.map { hashCandidate($0, hashFile: hashFile) }
+            } else {
+                let immutableMisses = cacheMisses
+                let nextIndexLock = OSAllocatedUnfairLock<Int>(initialState: 0)
+                let outcomesLock = OSAllocatedUnfairLock<[AttachmentHashOutcome?]>(
+                    initialState: Array(repeating: nil, count: immutableMisses.count)
+                )
+                let group = DispatchGroup()
+                for _ in 0..<boundedWorkers {
+                    group.enter()
+                    attachmentHashQueue.async {
+                        defer { group.leave() }
+                        while true {
+                            let idx = nextIndexLock.withLock { current -> Int in
+                                guard current < immutableMisses.count else { return -1 }
+                                let claimed = current
+                                current += 1
+                                return claimed
+                            }
+                            if idx < 0 { break }
+                            let outcome = Self.hashCandidate(immutableMisses[idx], hashFile: hashFile)
+                            outcomesLock.withLock { slots in
+                                slots[idx] = outcome
+                            }
+                        }
+                    }
+                }
+                group.wait()
+                outcomes = outcomesLock.withLock { slots in
+                    slots.enumerated().map { idx, slot in
+                        slot ?? .failed(
+                            relPath: immutableMisses[idx].relPath,
+                            errorDescription: "Attachment hash worker did not produce an outcome."
+                        )
+                    }
+                }
+            }
+
+            var newCacheEntries: [(AttachmentHashCacheKey, String)] = []
+            newCacheEntries.reserveCapacity(outcomes.count)
+            for outcome in outcomes {
+                switch outcome {
+                case .hashed(let entry, let cacheKey):
+                    entries.append(entry)
+                    totalBytes += entry.size_bytes
+                    if let cacheKey {
+                        newCacheEntries.append((cacheKey, entry.sha256))
+                    }
+                case .failed(let relPath, let errorDescription):
+                    recordSkipped(relPath: relPath, code: "attachment_manifest_hash_failed", errorDescription: errorDescription)
+                }
+            }
+            if !newCacheEntries.isEmpty {
+                attachmentHashCache.withLock { cache in
+                    cache.insertBatch(newCacheEntries, maxEntries: attachmentHashCacheMaxEntries)
+                }
+            }
+        }
+
+        for item in enumErrors.sorted(by: { $0.relPath < $1.relPath }) {
+            recordSkipped(relPath: item.relPath, code: "attachment_manifest_enum_failed", errorDescription: item.errorDescription)
         }
         entries.sort { $0.relative_path < $1.relative_path }
         return AttachmentBackupManifest(

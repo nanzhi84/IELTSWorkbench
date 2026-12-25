@@ -4,7 +4,7 @@ import SQLite3
 
 extension DatabaseManager {
     internal func openAndInitialize() throws {
-        try writeQueue.sync {
+        let pendingPreMigrationBackup: PendingBackupSnapshot? = try writeQueue.sync {
             if !isInMemoryDatabase {
                 let parentDir = URL(fileURLWithPath: databasePath).deletingLastPathComponent()
                 var st = Darwin.stat()
@@ -42,7 +42,7 @@ extension DatabaseManager {
                     if probe.isWAL, probe.userVersion == Self.currentUserVersion, probe.schemaReady {
                         self.lastWriteConnDataVersion = probe.dataVersion
                         self.hasWriteConnDataVersion = true
-                        return
+                        return nil
                     }
                 }
                 if !isInMemoryDatabase && (probe == nil || probe?.userVersion == 0) {
@@ -68,7 +68,7 @@ extension DatabaseManager {
                     }
                 }
                 if probe?.isWAL != true { try executeRaw(Self.journalModeWALPragmaSQL, on: conn) }
-                try ensureSchemaUnlocked(on: conn, knownUserVersion: probe?.userVersion, knownSchemaReady: probe?.schemaReady)
+                let pendingBackup = try ensureSchemaUnlocked(on: conn, knownUserVersion: probe?.userVersion, knownSchemaReady: probe?.schemaReady)
                 do {
                     if let writerDV = try conn.queryDataVersion() {
                         self.lastWriteConnDataVersion = writerDV
@@ -81,9 +81,21 @@ extension DatabaseManager {
                         error: error
                     )
                 }
+                return pendingBackup
             } catch {
                 conn.close()
                 self.writeConn = nil
+                throw error
+            }
+        }
+        if let pendingPreMigrationBackup {
+            do {
+                let snap = try finalizeBackupSnapshot(pendingPreMigrationBackup)
+                ObsLog.database.info(
+                    "Finalized pre-migration snapshot manifest: \(snap.manifest_path, privacy: .public)"
+                )
+            } catch {
+                close()
                 throw error
             }
         }
@@ -175,9 +187,10 @@ extension DatabaseManager {
         try ensureSchemaUnlocked(on: closedConn)
     }
 
+    @discardableResult
     internal func ensureSchemaUnlocked(
         on conn: SQLiteConnection, knownUserVersion: Int64? = nil, knownSchemaReady: Bool? = nil
-    ) throws {
+    ) throws -> PendingBackupSnapshot? {
         let uv: Int64
         if let knownUserVersion {
             uv = knownUserVersion
@@ -200,18 +213,20 @@ extension DatabaseManager {
             } else {
                 ready = (try conn.queryInt64(Self.fastSchemaReadySQL, cacheable: false) ?? 0) == 1
             }
-            if ready { return }
+            if ready { return nil }
         }
 
+        var pendingBackup: PendingBackupSnapshot? = nil
         if !isInMemoryDatabase && uv > 0 && uv < Self.currentUserVersion {
-            let snap = try createBackupSnapshotUnlocked(
+            let pending = try createSQLiteBackupSnapshotUnlocked(
                 from: conn,
                 toDirectory: nil,
                 prefix: "pre-v\(Self.currentUserVersion)",
                 keepCount: 7
             )
+            pendingBackup = pending
             ObsLog.database.info(
-                "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(snap.backup_path, privacy: .public)"
+                "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(pending.finalURL.path, privacy: .public)"
             )
         }
 
@@ -238,6 +253,7 @@ extension DatabaseManager {
         }
         try executeRaw("PRAGMA foreign_keys = ON;", on: conn)
         conn.clearStatementCache()
+        return pendingBackup
     }
 
     private func tableColumnNamesUnlocked(table: String, on conn: SQLiteConnection) throws -> Set<String> {
