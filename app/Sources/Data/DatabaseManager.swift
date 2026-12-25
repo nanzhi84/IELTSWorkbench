@@ -848,6 +848,7 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var externalChangeEpoch: Int64 = 0
     internal var readCache = ReadCache()
     internal var mutationEpoch: UInt64 = 1
+    internal var observabilityWriteEpoch: UInt64 = 0
     internal var domainEpochs = DomainEpochs()
     internal var domainInFlight = DomainInFlight()
     internal var attachmentWriteEpoch: UInt64 = 0
@@ -855,8 +856,16 @@ public final class DatabaseManager: @unchecked Sendable {
     internal var inFlightObservabilityWrites: Int = 0
     internal var lastAllStudyClipCountHint: Int = 256
 
+    internal struct DeepHealthEpochSnapshot: Equatable, Sendable {
+        let mutationEpoch: UInt64
+        let externalChangeEpoch: Int64
+        let observabilityWriteEpoch: UInt64
+    }
+
     internal struct CachedDeepDatabaseHealth: Sendable {
-        let dataVersion: Int64
+        let mutationEpoch: UInt64
+        let externalChangeEpoch: Int64
+        let observabilityWriteEpoch: UInt64
         let cachedAtUptimeNs: UInt64
         let quickCheckOK: Bool
         let quickCheckMessages: [String]

@@ -2152,21 +2152,34 @@ extension DatabaseManager {
             tableStats = []
             rawByStatus = [:]
         } else {
-            let currentDataVersion = try conn.queryInt64("PRAGMA data_version;", cacheable: false)
+            _ = refreshExternalDataVersionIfNeeded()
             let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-            var cachedHit: CachedDeepDatabaseHealth? = nil
-            if allowCachedDeepChecks, let dv = currentDataVersion {
-                cachedHit = cacheLock.withLock { () -> CachedDeepDatabaseHealth? in
-                    guard let cached = cachedDeepDatabaseHealth,
-                          cached.dataVersion == dv,
-                          nowNs >= cached.cachedAtUptimeNs,
-                          (nowNs - cached.cachedAtUptimeNs) < Self.deepHealthCacheTTLNs
-                    else { return nil }
-                    return cached
+            let preRead: (
+                hit: CachedDeepDatabaseHealth?,
+                epochs: DeepHealthEpochSnapshot,
+                canCache: Bool
+            ) = cacheLock.withLock {
+                let epochs = DeepHealthEpochSnapshot(
+                    mutationEpoch: mutationEpoch,
+                    externalChangeEpoch: externalChangeEpoch,
+                    observabilityWriteEpoch: observabilityWriteEpoch
+                )
+                let writesInFlight = (inFlightWrites > 0 || inFlightObservabilityWrites > 0)
+                if allowCachedDeepChecks,
+                   !writesInFlight,
+                   let cached = cachedDeepDatabaseHealth,
+                   cached.mutationEpoch == epochs.mutationEpoch,
+                   cached.externalChangeEpoch == epochs.externalChangeEpoch,
+                   cached.observabilityWriteEpoch == epochs.observabilityWriteEpoch,
+                   nowNs >= cached.cachedAtUptimeNs,
+                   (nowNs - cached.cachedAtUptimeNs) < Self.deepHealthCacheTTLNs
+                {
+                    return (cached, epochs, false)
                 }
+                return (nil, epochs, !writesInFlight)
             }
 
-            if let cachedHit {
+            if let cachedHit = preRead.hit {
                 quickCheckOK = cachedHit.quickCheckOK
                 quickCheckMsgs = cachedHit.quickCheckMessages
                 fkViolations = cachedHit.foreignKeyViolations
@@ -2218,9 +2231,11 @@ extension DatabaseManager {
                 tableStats = freshTableStats
                 rawByStatus = freshRawByStatus
 
-                if let dv = currentDataVersion {
+                if preRead.canCache, !refreshExternalDataVersionIfNeeded() {
                     let entry = CachedDeepDatabaseHealth(
-                        dataVersion: dv,
+                        mutationEpoch: preRead.epochs.mutationEpoch,
+                        externalChangeEpoch: preRead.epochs.externalChangeEpoch,
+                        observabilityWriteEpoch: preRead.epochs.observabilityWriteEpoch,
                         cachedAtUptimeNs: RuntimePerfSampler.monotonicUptimeNanoseconds(),
                         quickCheckOK: freshQuickCheckOK,
                         quickCheckMessages: freshQuickCheckMsgs,
@@ -2229,6 +2244,12 @@ extension DatabaseManager {
                         rawCapturesByStatus: freshRawByStatus
                     )
                     cacheLock.withLock {
+                        guard inFlightWrites == 0,
+                              inFlightObservabilityWrites == 0,
+                              mutationEpoch == preRead.epochs.mutationEpoch,
+                              externalChangeEpoch == preRead.epochs.externalChangeEpoch,
+                              observabilityWriteEpoch == preRead.epochs.observabilityWriteEpoch
+                        else { return }
                         cachedDeepDatabaseHealth = entry
                     }
                 }

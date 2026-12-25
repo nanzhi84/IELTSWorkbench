@@ -2450,11 +2450,15 @@ class TestObservabilityScanConsolidationAndHealthCaching:
         repo_root = Path(__file__).resolve().parents[1]
         obs_swift = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager+Observability.swift").read_text(encoding="utf-8")
         db_swift = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        pool_swift = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager+ConnectionPool.swift").read_text(encoding="utf-8")
         diag_swift = (repo_root / "app" / "Sources" / "App" / "DiagnosticsSheetView.swift").read_text(encoding="utf-8")
 
         assert "idx_obs_audio_spans_skill_ts ON obs_audio_play_spans(skill, ts, log_id, part_index)" in db_swift
         assert "deepHealthCacheTTLNs: UInt64 = 60_000_000_000" in db_swift
         assert "cachedDeepDatabaseHealth" in db_swift
+        assert "observabilityWriteEpoch" in db_swift
+        assert "observabilityWriteEpoch &+= 1" in pool_swift
+        assert "cachedDeepDatabaseHealth = nil" in pool_swift
 
         summary_start = obs_swift.index("internal func fetchObservabilitySummaryUnlocked(")
         summary_end = obs_swift.index("private struct EntityAgg {", summary_start)
@@ -2476,7 +2480,9 @@ class TestObservabilityScanConsolidationAndHealthCaching:
         health_body = obs_swift[health_start:health_end]
         assert "includeDeepChecks: Bool = true" in health_body
         assert 'quickCheckMsgs = ["skipped"]' in health_body
-        assert "PRAGMA data_version;" in health_body
+        assert "PRAGMA data_version;" not in health_body
+        assert "refreshExternalDataVersionIfNeeded()" in health_body
+        assert "observabilityWriteEpoch" in health_body
         assert "deepHealthCacheTTLNs" in health_body
 
         assert "fetchDiagnosticsBundle(topLimit: 8)" in diag_swift
