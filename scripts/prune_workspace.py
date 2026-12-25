@@ -24,7 +24,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from _common import REPO_ROOT
+from _common import REPO_ROOT, path_size_bytes
 
 
 def _assert_safe_prune_target(target: Path, repo_root: Path) -> None:
@@ -48,23 +48,6 @@ def _assert_safe_prune_target(target: Path, repo_root: Path) -> None:
 
     if candidate.name == ".gitkeep":
         raise ValueError(f"Refusing to delete .gitkeep: {candidate}")
-
-
-def _entry_size_bytes(path: Path) -> int:
-    if path.is_symlink() or not path.exists():
-        return 0
-    if path.is_file():
-        return path.stat().st_size
-    total = 0
-    for root, _, files in os.walk(path):
-        for fname in files:
-            fpath = Path(root) / fname
-            try:
-                if not fpath.is_symlink():
-                    total += fpath.stat().st_size
-            except OSError:
-                pass
-    return total
 
 
 def find_stale_artifacts(repo_root: Path, *, keep_latest: int = 5) -> list[Path]:
@@ -162,7 +145,9 @@ def prune_workspace(
     orphan_pyc = find_orphan_test_pyc(resolved_root)
     stale_swift_cache = find_stale_swift_test_cache(resolved_root)
 
-    reclaimable_bytes = sum(_entry_size_bytes(p) for p in (*stale_artifacts, *orphan_pyc, *stale_swift_cache))
+    reclaimable_bytes = sum(
+        path_size_bytes(p, skip_root_symlink=True) for p in (*stale_artifacts, *orphan_pyc, *stale_swift_cache)
+    )
     deleted: list[str] = []
     errors: list[str] = []
 

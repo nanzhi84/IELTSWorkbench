@@ -34,6 +34,7 @@ from _common import (
     StaleBinaryError,
     collect_git_metadata,
     compile_window_probe,
+    path_size_bytes,
     resolve_workbench_binaries,
     strip_stale_app_env,
 )
@@ -714,22 +715,6 @@ def parse_macho_segments(binary_path: Path) -> dict[str, int]:
         for line in res.stdout.splitlines()
         if (m := re.match(r"^Segment\s+(__[A-Z0-9_]+):\s*(\d+)", line.strip()))
     }
-
-def directory_size_bytes(path: Path) -> int:
-    if not path.exists():
-        return 0
-    if path.is_file():
-        return path.stat().st_size
-    total = 0
-    for root, _, files in os.walk(path):
-        for fname in files:
-            fpath = Path(root) / fname
-            try:
-                if not fpath.is_symlink():
-                    total += fpath.stat().st_size
-            except OSError:
-                pass
-    return total
 
 def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
     state = "unknown"
@@ -1926,8 +1911,8 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         app_bin, cli_bin, bundle_dir = bin_info["app_binary"], bin_info["cli_binary"], bin_info["app_bundle_dir"]
         app_bin_size = app_bin.stat().st_size if app_bin else 0
         cli_bin_size = cli_bin.stat().st_size if cli_bin else 0
-        bundle_size = directory_size_bytes(bundle_dir) if bundle_dir else 0
-        fonts_size = directory_size_bytes(APP_SOURCES / "Views" / "Resources" / "Fonts")
+        bundle_size = path_size_bytes(bundle_dir) if bundle_dir else 0
+        fonts_size = path_size_bytes(APP_SOURCES / "Views" / "Resources" / "Fonts")
         scaled_db_size = scaled_db.stat().st_size if scaled_db.is_file() else 0
 
         bench_metrics = cli_data["bench"].get("benchmarks", {})
