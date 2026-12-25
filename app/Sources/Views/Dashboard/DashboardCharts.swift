@@ -155,6 +155,45 @@ public enum DashboardTrendLabelLayout {
         targetLineY: CGFloat?
     ) -> [DashboardTrendLabelPlacement] {
         guard !requests.isEmpty, bounds.width > 0, bounds.height > 0 else { return [] }
+
+        struct IndexedPolyline {
+            let polyline: DashboardTrendPolyline
+            let minX: CGFloat
+            let maxX: CGFloat
+            let minY: CGFloat
+            let maxY: CGFloat
+            let isMonotonicX: Bool
+        }
+
+        var indexedPolylines: [IndexedPolyline] = []
+        indexedPolylines.reserveCapacity(polylines.count)
+        for poly in polylines where poly.points.count >= 2 {
+            let pts = poly.points
+            var minX = pts[0].x
+            var maxX = pts[0].x
+            var minY = pts[0].y
+            var maxY = pts[0].y
+            var isMonotonicX = true
+            var prevX = pts[0].x
+            for i in 1..<pts.count {
+                let pt = pts[i]
+                if pt.x < minX { minX = pt.x }
+                if pt.x > maxX { maxX = pt.x }
+                if pt.y < minY { minY = pt.y }
+                if pt.y > maxY { maxY = pt.y }
+                if !(pt.x >= prevX) { isMonotonicX = false }
+                prevX = pt.x
+            }
+            indexedPolylines.append(IndexedPolyline(
+                polyline: poly,
+                minX: minX,
+                maxX: maxX,
+                minY: minY,
+                maxY: maxY,
+                isMonotonicX: isMonotonicX
+            ))
+        }
+
         let ordered = requests.sorted { lhs, rhs in
             if lhs.isSelected != rhs.isSelected { return lhs.isSelected }
             if abs(lhs.anchor.x - rhs.anchor.x) > 0.5 { return lhs.anchor.x > rhs.anchor.x }
@@ -274,21 +313,78 @@ public enum DashboardTrendLabelLayout {
                     needsBackdrop = true
                 }
 
-                for poly in polylines where poly.points.count >= 2 {
+                for entry in indexedPolylines {
+                    let poly = entry.polyline
                     let hitBox = poly.isSelected ? activeBox : mutedBox
+                    let queryBox = poly.isSelected ? activeNearBox : mutedBox
+                    if entry.maxX < queryBox.minX || entry.minX > queryBox.maxX
+                        || entry.maxY < queryBox.minY || entry.minY > queryBox.maxY
+                    {
+                        continue
+                    }
+
+                    let pts = poly.points
+                    let segmentCount = pts.count - 1
                     var hit = false
                     var nearActive = false
-                    for i in 0..<(poly.points.count - 1) {
-                        let p0 = poly.points[i]
-                        let p1 = poly.points[i + 1]
-                        if segmentIntersectsRect(p0, p1, rect: hitBox) {
-                            hit = true
-                            break
+
+                    if entry.isMonotonicX {
+                        var lo = 0
+                        var hi = segmentCount
+                        while lo < hi {
+                            let mid = lo + (hi - lo) / 2
+                            if pts[mid + 1].x < queryBox.minX {
+                                lo = mid + 1
+                            } else {
+                                hi = mid
+                            }
                         }
-                        if poly.isSelected && !nearActive && segmentIntersectsRect(p0, p1, rect: activeNearBox) {
-                            nearActive = true
+                        let startIdx = lo
+
+                        var lo2 = startIdx
+                        var hi2 = segmentCount
+                        while lo2 < hi2 {
+                            let mid = lo2 + (hi2 - lo2) / 2
+                            if pts[mid].x <= queryBox.maxX {
+                                lo2 = mid + 1
+                            } else {
+                                hi2 = mid
+                            }
+                        }
+                        let endExclusive = lo2
+
+                        if startIdx < endExclusive {
+                            for i in startIdx..<endExclusive {
+                                let p0 = pts[i]
+                                let p1 = pts[i + 1]
+                                if segmentIntersectsRect(p0, p1, rect: hitBox) {
+                                    hit = true
+                                    break
+                                }
+                                if poly.isSelected && !nearActive && segmentIntersectsRect(p0, p1, rect: activeNearBox) {
+                                    nearActive = true
+                                }
+                            }
+                        }
+                    } else {
+                        for i in 0..<segmentCount {
+                            let p0 = pts[i]
+                            let p1 = pts[i + 1]
+                            if max(p0.x, p1.x) < queryBox.minX || min(p0.x, p1.x) > queryBox.maxX
+                                || max(p0.y, p1.y) < queryBox.minY || min(p0.y, p1.y) > queryBox.maxY
+                            {
+                                continue
+                            }
+                            if segmentIntersectsRect(p0, p1, rect: hitBox) {
+                                hit = true
+                                break
+                            }
+                            if poly.isSelected && !nearActive && segmentIntersectsRect(p0, p1, rect: activeNearBox) {
+                                nearActive = true
+                            }
                         }
                     }
+
                     if hit {
                         if poly.isSelected {
                             score += 20_000
@@ -363,31 +459,43 @@ public enum DashboardTrendLabelLayout {
         return (start, end)
     }
 
+    @inline(__always)
+    private static func clipLiangBarskyEdge(
+        _ p: CGFloat,
+        _ q: CGFloat,
+        t0: inout CGFloat,
+        t1: inout CGFloat
+    ) -> Bool {
+        if abs(p) < 1e-9 {
+            return q >= 0
+        }
+        let r = q / p
+        if p < 0 {
+            if r > t1 { return false }
+            if r > t0 { t0 = r }
+        } else {
+            if r < t0 { return false }
+            if r < t1 { t1 = r }
+        }
+        return true
+    }
+
     private static func segmentIntersectsRect(_ a: CGPoint, _ b: CGPoint, rect: CGRect) -> Bool {
+        let segMinX = min(a.x, b.x)
+        let segMaxX = max(a.x, b.x)
+        if segMaxX < rect.minX || segMinX > rect.maxX { return false }
+        let segMinY = min(a.y, b.y)
+        let segMaxY = max(a.y, b.y)
+        if segMaxY < rect.minY || segMinY > rect.maxY { return false }
+
         let dx = b.x - a.x
         let dy = b.y - a.y
         var t0: CGFloat = 0
         var t1: CGFloat = 1
-        let edges: [(CGFloat, CGFloat)] = [
-            (-dx, a.x - rect.minX),
-            (dx, rect.maxX - a.x),
-            (-dy, a.y - rect.minY),
-            (dy, rect.maxY - a.y),
-        ]
-        for (p, q) in edges {
-            if abs(p) < 1e-9 {
-                if q < 0 { return false }
-            } else {
-                let r = q / p
-                if p < 0 {
-                    if r > t1 { return false }
-                    if r > t0 { t0 = r }
-                } else {
-                    if r < t0 { return false }
-                    if r < t1 { t1 = r }
-                }
-            }
-        }
+        if !clipLiangBarskyEdge(-dx, a.x - rect.minX, t0: &t0, t1: &t1) { return false }
+        if !clipLiangBarskyEdge(dx, rect.maxX - a.x, t0: &t0, t1: &t1) { return false }
+        if !clipLiangBarskyEdge(-dy, a.y - rect.minY, t0: &t0, t1: &t1) { return false }
+        if !clipLiangBarskyEdge(dy, rect.maxY - a.y, t0: &t0, t1: &t1) { return false }
         return t0 <= t1
     }
 }

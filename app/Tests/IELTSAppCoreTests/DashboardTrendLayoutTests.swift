@@ -317,4 +317,60 @@ final class DashboardTrendLayoutTests: XCTestCase {
             }
         }
     }
+
+    func testLabelLayoutHandlesDenseMonotonicPolylinesWithoutCollisions() {
+        let bounds = CGRect(x: 4, y: 0, width: 356, height: 202)
+        let size = CGSize(width: 30, height: 20)
+        var polylines: [DashboardTrendPolyline] = []
+        var requests: [DashboardTrendLabelRequest] = []
+        var dots: [CGPoint] = []
+        for (skillIdx, skill) in Skill.allCases.enumerated() {
+            let raw = (0..<120).map { i in
+                let x = 28 + CGFloat(i) / 119.0 * 280.0
+                let y = 42 + CGFloat(skillIdx) * 34 + sin(CGFloat(i) * 0.25 + CGFloat(skillIdx)) * 14
+                return CGPoint(x: x, y: y)
+            }
+            let sampled = DashboardTrendLabelLayout.sampleMonotonePolyline(raw)
+            let anchor = raw.last!
+            polylines.append(DashboardTrendPolyline(skill: skill, points: sampled, isSelected: skill == .writing))
+            requests.append(DashboardTrendLabelRequest(skill: skill, anchor: anchor, size: size, isSelected: skill == .writing, isAtTrailingEdge: true))
+            dots.append(anchor)
+        }
+        let placements = DashboardTrendLabelLayout.resolve(requests: requests, polylines: polylines, dots: dots, bounds: bounds, targetLineY: 88)
+        XCTAssertEqual(placements.count, 4)
+        for i in 0..<placements.count {
+            XCTAssertTrue(bounds.insetBy(dx: -0.01, dy: -0.01).contains(placements[i].rect))
+            for j in (i + 1)..<placements.count {
+                let inter = placements[i].rect.insetBy(dx: -4, dy: -2).intersection(placements[j].rect)
+                XCTAssertTrue(inter.isNull || inter.isEmpty)
+            }
+            for poly in polylines {
+                for seg in 0..<(poly.points.count - 1) {
+                    XCTAssertFalse(segmentIntersectsRect(poly.points[seg], poly.points[seg + 1], rect: placements[i].rect))
+                }
+            }
+        }
+    }
+
+    func testLabelLayoutFallsBackToLinearScanForNonMonotonicPolyline() {
+        let bounds = CGRect(x: 4, y: 0, width: 356, height: 202)
+        let anchor = CGPoint(x: 200, y: 100)
+        let nonMonotonicPoints = [
+            CGPoint(x: 260, y: 100),
+            CGPoint(x: 215, y: 100),
+            CGPoint(x: 245, y: 100),
+            CGPoint(x: 170, y: 100),
+            anchor,
+        ]
+        let polylines = [DashboardTrendPolyline(skill: .writing, points: nonMonotonicPoints, isSelected: true)]
+        let requests = [
+            DashboardTrendLabelRequest(skill: .writing, anchor: anchor, size: CGSize(width: 30, height: 20), isSelected: true, isAtTrailingEdge: true),
+        ]
+        let placements = DashboardTrendLabelLayout.resolve(requests: requests, polylines: polylines, dots: [anchor], bounds: bounds, targetLineY: nil)
+        XCTAssertEqual(placements.count, 1)
+        XCTAssertTrue(bounds.insetBy(dx: -0.01, dy: -0.01).contains(placements[0].rect))
+        for seg in 0..<(nonMonotonicPoints.count - 1) {
+            XCTAssertFalse(segmentIntersectsRect(nonMonotonicPoints[seg], nonMonotonicPoints[seg + 1], rect: placements[0].rect))
+        }
+    }
 }
