@@ -256,17 +256,56 @@ public final class AudioPlaybackTelemetryTracker {
         endReason: String = "pause",
         contextOverride: AudioTrackContext? = nil
     ) {
+        flushAndEmitStopOrPause(
+            action: .pause,
+            at: positionSec,
+            wasPlaying: wasPlaying,
+            trigger: trigger,
+            endReason: endReason,
+            contextOverride: contextOverride
+        ) {
+            activePlaySessionId ?? ensurePlaySessionId()
+        }
+    }
+
+    public func recordStop(
+        at positionSec: Double,
+        wasPlaying: Bool,
+        trigger: String = "stop",
+        endReason: String = "stop",
+        contextOverride: AudioTrackContext? = nil
+    ) {
+        flushAndEmitStopOrPause(
+            action: .stop,
+            at: positionSec,
+            wasPlaying: wasPlaying,
+            trigger: trigger,
+            endReason: endReason,
+            contextOverride: contextOverride
+        ) {
+            (wasPlaying || activePlaySessionId != nil) ? (activePlaySessionId ?? "") : nil
+        }
+        resetPlaySessionState()
+    }
+
+    private func flushAndEmitStopOrPause(
+        action: ObsAudioEventAction,
+        at positionSec: Double,
+        wasPlaying: Bool,
+        trigger: String,
+        endReason: String,
+        contextOverride: AudioTrackContext?,
+        resolvePlaySessionId: () -> String?
+    ) {
         let ctx = resolvedContext(contextOverride)
         let safePos = Self.safeSec(positionSec)
         flushSpan(endSec: safePos, endReason: endReason)
-        guard let ctx else { return }
-        let playSession = activePlaySessionId ?? ensurePlaySessionId()
-        var meta: [String: String]? = nil
-        if maxReachedSec > 0 {
-            meta = ["max_reached_sec": Self.formatSec(maxReachedSec)]
-        }
+        guard let ctx, let playSession = resolvePlaySessionId() else { return }
+        let meta: [String: String]? = maxReachedSec > 0
+            ? ["max_reached_sec": Self.formatSec(maxReachedSec)]
+            : nil
         emitEvent(
-            action: .pause,
+            action: action,
             context: ctx,
             playSessionId: playSession,
             fromSec: safePos,
@@ -279,40 +318,6 @@ public final class AudioPlaybackTelemetryTracker {
             endReason: endReason,
             meta: meta
         )
-    }
-
-    public func recordStop(
-        at positionSec: Double,
-        wasPlaying: Bool,
-        trigger: String = "stop",
-        endReason: String = "stop",
-        contextOverride: AudioTrackContext? = nil
-    ) {
-        let ctx = resolvedContext(contextOverride)
-        let safePos = Self.safeSec(positionSec)
-        flushSpan(endSec: safePos, endReason: endReason)
-        if let ctx, wasPlaying || activePlaySessionId != nil {
-            let playSession = activePlaySessionId ?? ""
-            var meta: [String: String]? = nil
-            if maxReachedSec > 0 {
-                meta = ["max_reached_sec": Self.formatSec(maxReachedSec)]
-            }
-            emitEvent(
-                action: .stop,
-                context: ctx,
-                playSessionId: playSession,
-                fromSec: safePos,
-                toSec: safePos,
-                deltaSec: 0,
-                fromRate: nil,
-                toRate: nil,
-                wasPlaying: wasPlaying,
-                trigger: trigger,
-                endReason: endReason,
-                meta: meta
-            )
-        }
-        resetPlaySessionState()
     }
 
     public func recordComplete(
@@ -359,28 +364,17 @@ public final class AudioPlaybackTelemetryTracker {
         let action: ObsAudioEventAction = requestedDelta < 0 ? .skipBackward : .skipForward
         let safeFrom = Self.safeSec(fromSec)
         let safeTo = Self.safeSec(toSec)
-        if wasPlaying {
-            flushSpan(endSec: safeFrom, endReason: action.rawValue)
-        }
-        guard let ctx = resolvedContext(contextOverride) else { return }
-        let playSession = ensurePlaySessionId()
         let actualDelta = ((safeTo - safeFrom) * 1000.0).rounded() / 1000.0
-        var meta: [String: String]? = nil
-        if abs(actualDelta - requestedDelta) > 0.05 {
-            meta = ["requested_delta_sec": Self.formatSec(requestedDelta)]
-        }
-        emitEvent(
-            action: action,
-            context: ctx,
-            playSessionId: playSession,
+        let meta: [String: String]? = abs(actualDelta - requestedDelta) > 0.05
+            ? ["requested_delta_sec": Self.formatSec(requestedDelta)]
+            : nil
+        recordSeek(
             fromSec: safeFrom,
             toSec: safeTo,
-            deltaSec: actualDelta,
-            fromRate: nil,
-            toRate: nil,
             wasPlaying: wasPlaying,
             trigger: trigger,
-            endReason: wasPlaying ? action.rawValue : "",
+            action: action,
+            contextOverride: contextOverride,
             meta: meta
         )
     }
