@@ -259,51 +259,21 @@ public struct SettingsView: View {
             let conflictNames = conflicts.map(\.title).joined(separator: "、")
             DSInlineBanner("「\(binding.displayText)」与「\(conflictNames)」存在冲突", icon: .warning, style: .compact) {
                 DSTextButton("交换", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
-                    let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                    let previous = preferences.shortcuts
-                    let previousBinding = previous.binding(for: action).displayText
-                    let ok = preferences.assignShortcutResolvingConflicts(binding, for: action)
-                    let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
                     let conflictIds = conflicts.map(\.rawValue).joined(separator: ",")
-                    if ok {
-                        resolvedRecorder?.recordOptimisticUpdate(
-                            action: "shortcut_swap", entityType: "shortcut", entityId: action.rawValue,
-                            outcome: .committed, durationMs: ms, extra: ["binding": binding.displayText]
-                        )
-                        resolvedRecorder?.recordUIEvent(
-                            type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
-                            meta: [
-                                "action": "shortcut_swap",
-                                "binding": binding.displayText,
-                                "previous_binding": previousBinding,
-                                "conflicts": conflictIds,
-                            ],
-                            surface: "settings", controlId: "shortcut_conflict_swap"
-                        )
-                        resolvedRecorder?.recordInputEvent(
-                            surface: "settings", fieldName: "shortcut_binding", action: "swap",
-                            contentText: binding.displayText, previousText: previousBinding,
-                            entityType: "shortcut", entityId: action.rawValue,
-                            trigger: "conflict_swap", outcome: "committed",
-                            meta: ["conflicts": conflictIds]
-                        )
-                        setNotice(
-                            .applied(message: "已将「\(action.title)」设为 \(binding.displayText) 并调整冲突键位", undoConfiguration: previous),
-                            autoDismissSeconds: 6.0
-                        )
-                    } else {
-                        resolvedRecorder?.recordOptimisticUpdate(
-                            action: "shortcut_swap", entityType: "shortcut", entityId: action.rawValue,
-                            outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: "multi_conflict"
-                        )
-                        resolvedRecorder?.recordInputEvent(
-                            surface: "settings", fieldName: "shortcut_binding", action: "swap",
-                            contentText: binding.displayText, previousText: previousBinding,
-                            entityType: "shortcut", entityId: action.rawValue,
-                            trigger: "conflict_swap", outcome: "rejected",
-                            meta: ["conflicts": conflictIds, "reason": "multi_conflict"]
-                        )
-                        setNotice(.rejected(action: action, message: "该快捷键存在多重冲突，请换用其他按键"))
+                    applyShortcutAssignment(
+                        action: action,
+                        binding: binding,
+                        optimisticAction: "shortcut_swap",
+                        inputAction: "swap",
+                        trigger: "conflict_swap",
+                        controlId: "shortcut_conflict_swap",
+                        extraMeta: ["conflicts": conflictIds],
+                        failureReason: "multi_conflict",
+                        appliedMessage: "已将「\(action.title)」设为 \(binding.displayText) 并调整冲突键位",
+                        autoDismissSeconds: 6.0,
+                        rejectedMessage: "该快捷键存在多重冲突，请换用其他按键"
+                    ) {
+                        preferences.assignShortcutResolvingConflicts(binding, for: action)
                     }
                 }
                 .obsControlId("shortcut_conflict_swap")
@@ -458,7 +428,6 @@ public struct SettingsView: View {
             setNotice(.rejected(action: action, message: message))
             return true
         case .captured(let candidate):
-            let previousBinding = preferences.binding(for: action).displayText
             recordingAction = nil
             if candidate == preferences.binding(for: action) {
                 resolvedRecorder?.recordUIEvent(
@@ -471,48 +440,22 @@ public struct SettingsView: View {
             }
             let conflicts = preferences.conflicts(for: candidate, assigningTo: action)
             if conflicts.isEmpty {
-                let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                let previous = preferences.shortcuts
-                let ok = preferences.setShortcut(candidate, for: action)
-                let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-                if ok {
-                    resolvedRecorder?.recordOptimisticUpdate(
-                        action: "shortcut_assign", entityType: "shortcut", entityId: action.rawValue,
-                        outcome: .committed, durationMs: ms, extra: ["binding": candidate.displayText]
-                    )
-                    resolvedRecorder?.recordUIEvent(
-                        type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
-                        meta: [
-                            "action": "shortcut_assign",
-                            "binding": candidate.displayText,
-                            "previous_binding": previousBinding,
-                        ],
-                        surface: "settings", controlId: "shortcut_record_\(action.rawValue)"
-                    )
-                    resolvedRecorder?.recordInputEvent(
-                        surface: "settings", fieldName: "shortcut_binding", action: "assign",
-                        contentText: candidate.displayText, previousText: previousBinding,
-                        entityType: "shortcut", entityId: action.rawValue,
-                        trigger: "key_record", outcome: "committed"
-                    )
-                    setNotice(
-                        .applied(message: "已将「\(action.title)」设为 \(candidate.displayText)", undoConfiguration: previous),
-                        autoDismissSeconds: 5.0
-                    )
-                } else {
-                    resolvedRecorder?.recordOptimisticUpdate(
-                        action: "shortcut_assign", entityType: "shortcut", entityId: action.rawValue,
-                        outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: "apply_failed"
-                    )
-                    resolvedRecorder?.recordInputEvent(
-                        surface: "settings", fieldName: "shortcut_binding", action: "assign",
-                        contentText: candidate.displayText, previousText: previousBinding,
-                        entityType: "shortcut", entityId: action.rawValue,
-                        trigger: "key_record", outcome: "rejected", meta: ["reason": "apply_failed"]
-                    )
-                    setNotice(.rejected(action: action, message: "未能应用该按键，请重试或换用其他按键"))
+                applyShortcutAssignment(
+                    action: action,
+                    binding: candidate,
+                    optimisticAction: "shortcut_assign",
+                    inputAction: "assign",
+                    trigger: "key_record",
+                    controlId: "shortcut_record_\(action.rawValue)",
+                    failureReason: "apply_failed",
+                    appliedMessage: "已将「\(action.title)」设为 \(candidate.displayText)",
+                    autoDismissSeconds: 5.0,
+                    rejectedMessage: "未能应用该按键，请重试或换用其他按键"
+                ) {
+                    preferences.setShortcut(candidate, for: action)
                 }
             } else {
+                let previousBinding = preferences.binding(for: action).displayText
                 let conflictIds = conflicts.map(\.rawValue).joined(separator: ",")
                 resolvedRecorder?.recordUIEvent(
                     type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
@@ -534,6 +477,72 @@ public struct SettingsView: View {
                 setNotice(.conflict(action: action, binding: candidate, conflicts: conflicts))
             }
             return true
+        }
+    }
+
+    private func applyShortcutAssignment(
+        action: WorkbenchShortcutAction,
+        binding: ShortcutBinding,
+        optimisticAction: String,
+        inputAction: String,
+        trigger: String,
+        controlId: String,
+        extraMeta: [String: String] = [:],
+        failureReason: String,
+        appliedMessage: String,
+        autoDismissSeconds: Double,
+        rejectedMessage: String,
+        apply: () -> Bool
+    ) {
+        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let previous = preferences.shortcuts
+        let previousBinding = previous.binding(for: action).displayText
+        let ok = apply()
+        let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+        if ok {
+            resolvedRecorder?.recordOptimisticUpdate(
+                action: optimisticAction, entityType: "shortcut", entityId: action.rawValue,
+                outcome: .committed, durationMs: ms, extra: ["binding": binding.displayText]
+            )
+            var uiMeta: [String: String] = [
+                "action": optimisticAction,
+                "binding": binding.displayText,
+                "previous_binding": previousBinding,
+            ]
+            for (key, value) in extraMeta {
+                uiMeta[key] = value
+            }
+            resolvedRecorder?.recordUIEvent(
+                type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                meta: uiMeta,
+                surface: "settings", controlId: controlId
+            )
+            resolvedRecorder?.recordInputEvent(
+                surface: "settings", fieldName: "shortcut_binding", action: inputAction,
+                contentText: binding.displayText, previousText: previousBinding,
+                entityType: "shortcut", entityId: action.rawValue,
+                trigger: trigger, outcome: "committed",
+                meta: extraMeta.isEmpty ? nil : extraMeta
+            )
+            setNotice(
+                .applied(message: appliedMessage, undoConfiguration: previous),
+                autoDismissSeconds: autoDismissSeconds
+            )
+        } else {
+            resolvedRecorder?.recordOptimisticUpdate(
+                action: optimisticAction, entityType: "shortcut", entityId: action.rawValue,
+                outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: failureReason
+            )
+            var rejectedMeta = extraMeta
+            rejectedMeta["reason"] = failureReason
+            resolvedRecorder?.recordInputEvent(
+                surface: "settings", fieldName: "shortcut_binding", action: inputAction,
+                contentText: binding.displayText, previousText: previousBinding,
+                entityType: "shortcut", entityId: action.rawValue,
+                trigger: trigger, outcome: "rejected",
+                meta: rejectedMeta
+            )
+            setNotice(.rejected(action: action, message: rejectedMessage))
         }
     }
 
