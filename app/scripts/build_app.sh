@@ -51,6 +51,9 @@ resolve_git_metadata
 
 echo "==> Building ${APP_NAME} (${CONFIG}, build=${BUILD_NUMBER}, git=${GIT_SHA})..."
 SWIFT_BUILD_FLAGS=(-Xswiftc -warnings-as-errors)
+if [[ "$CONFIG" == "release" || "${CI:-}" == "true" ]]; then
+    SWIFT_BUILD_FLAGS+=(--disable-index-store)
+fi
 if [[ "$CONFIG" == "release" ]]; then
     SWIFT_BUILD_FLAGS+=(-Xswiftc -Osize -Xswiftc -cross-module-optimization -Xswiftc -g -Xlinker -dead_strip)
 fi

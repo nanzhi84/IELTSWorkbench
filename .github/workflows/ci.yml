@@ -77,29 +77,57 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Cache SwiftPM build and pytest Swift probe cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/.build
-          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'app/Tests/**', 'tests/**') }}
-          restore-keys: |
-            swift-build-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Print toolchain versions
+      - name: Print toolchain versions and compute Swift version hash
+        id: swift-version
         run: |
-          swift --version
+          set -euo pipefail
+          swift_ver="$(swift --version)"
+          printf '%s\n' "$swift_ver"
+          swift_hash="$(printf '%s' "$swift_ver" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
+          echo "swift_version_hash=${swift_hash}" >> "$GITHUB_OUTPUT"
+          echo "Swift version hash: ${swift_hash}"
           python3 --version
           uv --version
           node --version
 
+      - name: Restore SwiftPM build and pytest Swift probe cache
+        id: cache-swift-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/.build
+          key: swift-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'app/Tests/**') }}
+          restore-keys: |
+            swift-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-
+
       - name: Build Swift package (warnings as errors)
-        run: swift build --package-path app -Xswiftc -warnings-as-errors
+        run: swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors
 
       - name: Run SwiftPM unit tests
-        run: swift test --package-path app
+        run: swift test --package-path app --disable-index-store
 
       - name: Run pytest suite
-        run: uv run --frozen pytest tests/ -v
+        run: |
+          set -euo pipefail
+          touch "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker"
+          uv run --frozen pytest tests/ -v
+
+      - name: Prune index stores and stale pytest Swift probe binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-swift-build.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [ -d app/.build ]; then
+            find app/.build -type d -path '*/index/store' -prune -exec rm -rf {} +
+          fi
+          if [ -d app/.build/pytest-swift-cache ] && [ -f "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker" ]; then
+            find app/.build/pytest-swift-cache -type f ! -newer "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker" -delete
+          fi
+
+      - name: Save SwiftPM build and pytest Swift probe cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-swift-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/.build
+          key: ${{ steps.cache-swift-build.outputs.cache-primary-key }}
 
   package-app:
     name: Package & Verify macOS App
@@ -118,16 +146,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Cache SwiftPM release build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Print Swift version and compute version hash
+        id: swift-version
+        run: |
+          set -euo pipefail
+          swift_ver="$(swift --version)"
+          printf '%s\n' "$swift_ver"
+          swift_hash="$(printf '%s' "$swift_ver" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
+          echo "swift_version_hash=${swift_hash}" >> "$GITHUB_OUTPUT"
+          echo "Swift version hash: ${swift_hash}"
+
+      - name: Restore SwiftPM release build cache
+        id: cache-swift-release
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app/.build
-          key: swift-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}
+          key: swift-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}
           restore-keys: |
-            swift-release-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Print Swift version
-        run: swift --version
+            swift-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-
 
       - name: Build and ad-hoc sign macOS app bundle
         env:
@@ -142,3 +178,18 @@ jobs:
           mic_desc="$(plutil -extract NSMicrophoneUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist)"
           test -n "$mic_desc"
           echo "Verified NSMicrophoneUsageDescription: $mic_desc"
+
+      - name: Prune release index stores before cache save
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-swift-release.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [ -d app/.build ]; then
+            find app/.build -type d -path '*/index/store' -prune -exec rm -rf {} +
+          fi
+
+      - name: Save SwiftPM release build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-swift-release.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/.build
+          key: ${{ steps.cache-swift-release.outputs.cache-primary-key }}
