@@ -3,11 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from conftest import (
     APP_SOURCES,
+    PURIFIER_SWIFT,
     REPO_ROOT,
     VIEWS_DIR,
     extract_brace_block,
@@ -439,6 +442,480 @@ class TestPhase2StaticPerformanceContracts:
         assert bar is not None
         assert re.search(r"position\s*:\s*fixed\s*!important", bar.group(1))
         assert re.search(r"bottom\s*:\s*0\s*!important", bar.group(1))
+
+    def test_koolearn_purifier_consolidated_selectors_mutation_collapse_and_load_dedup(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None, "node executable not found"
+        src = PURIFIER_SWIFT.read_text(encoding="utf-8")
+        obs_fn = src.index("public static func makeObserverUserScript(initiallyEnabled: Bool) -> WKUserScript {")
+        os_ = src.index('#"""\n', obs_fn) + len('#"""\n')
+        observer_js = src[os_ : src.index('\n        """#', os_)].replace("__INITIAL_ENABLED__", "true")
+
+        probe_js = r"""
+const vm = require("vm");
+const observerSource = process.argv[1];
+
+function matchCompound(el, compound) {
+  let rest = compound.trim();
+  if (!rest || !el || el.nodeType !== 1) return false;
+  const tag = rest.match(/^([a-zA-Z0-9]+)/);
+  if (tag) {
+    if (el.tagName !== tag[1].toUpperCase()) return false;
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest.length > 0) {
+    let m;
+    if ((m = rest.match(/^#([a-zA-Z0-9_-]+)/))) {
+      if (el.id !== m[1]) return false;
+    } else if ((m = rest.match(/^\.([a-zA-Z0-9_-]+)/))) {
+      if (!(el.className || "").split(/\s+/).includes(m[1])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\*=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").includes(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\^=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").startsWith(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)=["']([^"']*)["']\]/))) {
+      if (String(el.getAttribute(m[1]) || "") !== m[2]) return false;
+    } else if ((m = rest.match(/^:not\(([^)]+)\)/))) {
+      if (matchCompound(el, m[1])) return false;
+    } else {
+      return false;
+    }
+    rest = rest.slice(m[0].length);
+  }
+  return true;
+}
+
+function tokenizeComplex(sel) {
+  const tokens = [];
+  const s = sel.trim();
+  let i = 0;
+  while (i < s.length) {
+    if (/\s/.test(s[i])) {
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      if (i < s.length && ">~+".includes(s[i])) {
+        tokens.push(s[i++]);
+        while (i < s.length && /\s/.test(s[i])) i += 1;
+      } else if (tokens.length > 0) {
+        tokens.push(" ");
+      }
+      continue;
+    }
+    if (">~+".includes(s[i])) {
+      tokens.push(s[i++]);
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      continue;
+    }
+    const start = i;
+    let br = 0;
+    let pa = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "[") br++;
+      else if (ch === "]") br = Math.max(0, br - 1);
+      else if (ch === "(") pa++;
+      else if (ch === ")") pa = Math.max(0, pa - 1);
+      else if (br === 0 && pa === 0 && (/\s/.test(ch) || ">~+".includes(ch))) break;
+      i++;
+    }
+    tokens.push(s.slice(start, i));
+  }
+  return tokens;
+}
+
+function matchComplex(el, sel) {
+  const tokens = tokenizeComplex(sel);
+  if (!tokens.length) return false;
+  function matchAt(node, idx) {
+    if (!node || !matchCompound(node, tokens[idx])) return false;
+    if (idx === 0) return true;
+    const comb = tokens[idx - 1];
+    if (comb === ">") return matchAt(node.parentElement, idx - 2);
+    if (comb === " ") {
+      for (let c = node.parentElement; c; c = c.parentElement) {
+        if (matchAt(c, idx - 2)) return true;
+      }
+      return false;
+    }
+    if (comb === "~") {
+      const p = node.parentElement;
+      if (!p) return false;
+      for (let k = p.children.indexOf(node) - 1; k >= 0; k--) {
+        if (matchAt(p.children[k], idx - 2)) return true;
+      }
+    }
+    return false;
+  }
+  return matchAt(el, tokens.length - 1);
+}
+
+function matchesSelectorList(el, list) {
+  return String(list)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .some((s) => matchComplex(el, s));
+}
+
+function createHarness({ pathname, readyState = "interactive", visibilityState = "visible", withBody = true }) {
+  const counters = { bodyQsa: 0, totalQsa: 0, closest: 0 };
+  const makeEl = (tagName, { id = "", className = "", text = "", attrs = {}, onClick = null } = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      id,
+      className,
+      _text: text,
+      children: [],
+      parentElement: null,
+      isConnected: true,
+      attributes: { ...attrs },
+      get childElementCount() { return this.children.length; },
+      get textContent() {
+        if (this.children.length === 0) return this._text;
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      getAttribute(k) {
+        if (k === "class") return this.className;
+        if (k === "id") return this.id;
+        return k in this.attributes ? this.attributes[k] : null;
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      removeAttribute(k) { delete this.attributes[k]; },
+      hasAttribute(k) { return k in this.attributes; },
+      appendChild(child) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      click() { if (onClick) onClick(); },
+      matches(sel) { return matchesSelectorList(this, sel); },
+      closest(sel) {
+        counters.closest += 1;
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (matchesSelectorList(cur, sel)) return cur;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        counters.totalQsa += 1;
+        if (this.tagName === "BODY") counters.bodyQsa += 1;
+        const out = [];
+        (function walk(node) {
+          for (const ch of node.children) {
+            if (matchesSelectorList(ch, sel)) out.push(ch);
+            walk(ch);
+          }
+        })(this);
+        return out;
+      },
+      querySelector(sel) {
+        const out = [];
+        (function walk(node) {
+          for (const ch of node.children) {
+            if (out.length) return;
+            if (matchesSelectorList(ch, sel)) { out.push(ch); return; }
+            walk(ch);
+          }
+        })(this);
+        return out[0] || null;
+      },
+    };
+    return el;
+  };
+
+  const body = withBody ? makeEl("body") : null;
+  const docEl = {
+    classList: {
+      _s: new Set(["ielts-wb-pure"]),
+      toggle(c, f) { f ? this._s.add(c) : this._s.delete(c); },
+      contains(c) { return this._s.has(c); },
+    },
+  };
+  const winListeners = {};
+  const docListeners = {};
+  let nextTimerId = 1;
+  const timers = new Map();
+  let subscriberCb = null;
+  const loc = {
+    href: `https://liuxue.koolearn.com${pathname}`,
+    hostname: "liuxue.koolearn.com",
+    pathname,
+  };
+  const doc = {
+    readyState,
+    visibilityState,
+    documentElement: docEl,
+    body,
+    addEventListener(ev, fn) { (docListeners[ev] ||= []).push(fn); },
+  };
+  const sandbox = {
+    URL,
+    console,
+    performance: { now: () => 10 },
+    setTimeout(fn, delay) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    location: loc,
+    document: doc,
+    __ieltsWorkbenchDomObserver: {
+      subscribeBodySubtree(_id, cb) { subscriberCb = cb; },
+      unsubscribeBodySubtree() { subscriberCb = null; },
+    },
+    addEventListener(ev, fn) { (winListeners[ev] ||= []).push(fn); },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+
+  return {
+    makeEl,
+    body,
+    doc,
+    loc,
+    counters,
+    sandbox,
+    run() { vm.runInContext(observerSource, sandbox); },
+    fireWin(ev) { for (const fn of winListeners[ev] || []) fn(); },
+    fireDoc(ev) { for (const fn of docListeners[ev] || []) fn(); },
+    flushTimers() {
+      const pending = Array.from(timers.entries());
+      timers.clear();
+      for (const [, t] of pending) t.fn();
+    },
+    mutate(addedNodes) { if (subscriberCb) subscriberCb([{ addedNodes }]); },
+  };
+}
+
+// 1. Catalog route: <= 2 body QSA calls, window.load skipped
+const catalog = createHarness({ pathname: "/ielts/practice/" });
+catalog.body.appendChild(catalog.makeEl("div", { id: "__next" }))
+  .appendChild(catalog.makeEl("a", { className: "style_vip-btn__1", text: "开通VIP" }));
+catalog.run();
+const catalogAfterInit = {
+  bodyQsa: catalog.counters.bodyQsa,
+  fullScans: catalog.sandbox.__ieltsWbPurifierStats.fullScans,
+};
+catalog.fireWin("load");
+const catalogAfterLoad = {
+  bodyQsa: catalog.counters.bodyQsa,
+  fullScans: catalog.sandbox.__ieltsWbPurifierStats.fullScans,
+};
+
+// 2. Non-catalog non-lyric route: <= 3 body QSA calls, ordering, multi-rule, collapse on 64 mutations
+const nonCatalog = createHarness({ pathname: "/ielts/read/result" });
+const nextRoot = nonCatalog.body.appendChild(nonCatalog.makeEl("div", { id: "__next" }));
+const navLi = nextRoot
+  .appendChild(nonCatalog.makeEl("div", { className: "style_nav-menu-wrap__1" }))
+  .appendChild(nonCatalog.makeEl("li"));
+navLi.appendChild(nonCatalog.makeEl("a", { className: "style_nav-label__1", text: "课程" }));
+const upsellBtn = nextRoot.appendChild(nonCatalog.makeEl("button", { className: "style_vip-btn__1", text: "开通VIP" }));
+const protectedBtn = nextRoot
+  .appendChild(nonCatalog.makeEl("div", { className: "style_answer-footer__1" }))
+  .appendChild(nonCatalog.makeEl("button", { text: "立即领取" }));
+const vipAnswerCon = nextRoot.appendChild(nonCatalog.makeEl("div", { className: "style_answer-con__1" }));
+const vipAnalysis = vipAnswerCon.appendChild(nonCatalog.makeEl("div", { className: "style_analysis__1" }));
+vipAnalysis.appendChild(nonCatalog.makeEl("span", { className: "style_vip-mark__1", text: "VIP" }));
+const okAnswerCon = nextRoot.appendChild(nonCatalog.makeEl("div", { className: "style_answer-con__2" }));
+okAnswerCon.appendChild(nonCatalog.makeEl("div", { className: "style_answer-list__1" }));
+const resultLeft = nextRoot.appendChild(nonCatalog.makeEl("div", { className: "result-left" }));
+const appTool = nextRoot
+  .appendChild(nonCatalog.makeEl("div", { className: "style_top-bar__1" }))
+  .appendChild(nonCatalog.makeEl("div", { className: "style_tools__1" }))
+  .appendChild(nonCatalog.makeEl("div", { text: "下载App" }));
+const freshTipMulti = nextRoot.appendChild(
+  nonCatalog.makeEl("div", { className: "style_nav-item-tip__1 style_vip-label__1", text: "更新至10月" })
+);
+let myTabClicks = 0;
+const answerWarp = nextRoot.appendChild(nonCatalog.makeEl("div", { className: "style_answer-warp__1" }));
+const vipTab = answerWarp.appendChild(
+  nonCatalog.makeEl("div", { className: "style_answer-frame-nav__1 style_active__1", text: "高分范文" })
+);
+answerWarp.appendChild(
+  nonCatalog.makeEl("div", {
+    className: "style_answer-frame-nav__2",
+    text: "我的作答",
+    onClick: () => { myTabClicks += 1; },
+  })
+);
+const lateAnswerCon = nextRoot.appendChild(nonCatalog.makeEl("div", { className: "style_answer-con__late" }));
+const lateAnalysis = lateAnswerCon.appendChild(nonCatalog.makeEl("div", { className: "style_analysis__late" }));
+
+nonCatalog.run();
+nonCatalog.flushTimers();
+const nonCatalogInit = {
+  bodyQsa: nonCatalog.counters.bodyQsa,
+  fullScans: nonCatalog.sandbox.__ieltsWbPurifierStats.fullScans,
+};
+nonCatalog.fireWin("load");
+const nonCatalogAfterLoad = {
+  bodyQsa: nonCatalog.counters.bodyQsa,
+  fullScans: nonCatalog.sandbox.__ieltsWbPurifierStats.fullScans,
+};
+const tagging = {
+  navLi: navLi.getAttribute("data-ielts-wb-clutter"),
+  upsellBtn: upsellBtn.getAttribute("data-ielts-wb-clutter"),
+  protectedBtn: protectedBtn.getAttribute("data-ielts-wb-clutter"),
+  vipAnalysis: vipAnalysis.getAttribute("data-ielts-wb-clutter"),
+  vipAnswerCon: vipAnswerCon.getAttribute("data-ielts-wb-clutter"),
+  okAnswerCon: okAnswerCon.getAttribute("data-ielts-wb-clutter"),
+  resultLeftEmpty: resultLeft.getAttribute("data-ielts-wb-empty-left"),
+  appTool: appTool.getAttribute("data-ielts-wb-clutter"),
+  freshTipMulti: freshTipMulti.getAttribute("data-ielts-wb-clutter"),
+  vipTab: vipTab.getAttribute("data-ielts-wb-clutter"),
+  myTabClicks,
+};
+
+// 64 sibling mutations collapse to 1 full scan + short-circuit subsequent callbacks
+nonCatalog.counters.bodyQsa = 0;
+nonCatalog.counters.totalQsa = 0;
+nonCatalog.counters.closest = 0;
+const siblings = Array.from({ length: 64 }, (_, i) =>
+  nextRoot.appendChild(nonCatalog.makeEl("div", { className: `card_${i}` }))
+);
+nonCatalog.mutate(siblings);
+const closestAfterCollapse = nonCatalog.counters.closest;
+const extraNodes = Array.from({ length: 10 }, (_, i) =>
+  nextRoot.appendChild(nonCatalog.makeEl("div", { className: `extra_${i}` }))
+);
+nonCatalog.mutate(extraNodes);
+const closestAfterShortCircuit = nonCatalog.counters.closest;
+nonCatalog.flushTimers();
+const burstStats = {
+  bodyQsa: nonCatalog.counters.bodyQsa,
+  totalQsa: nonCatalog.counters.totalQsa,
+  fullScans: nonCatalog.sandbox.__ieltsWbPurifierStats.fullScans,
+  incrementalScans: nonCatalog.sandbox.__ieltsWbPurifierStats.incrementalScans,
+  lastRootCount: nonCatalog.sandbox.__ieltsWbPurifierStats.lastRootCount,
+  closestAfterCollapse,
+  closestDeltaOnShortCircuit: closestAfterShortCircuit - closestAfterCollapse,
+};
+
+// Incremental scan (< 10 roots) with ancestor deduplication & late analysis->answer-con ordering
+const incParent = nextRoot.appendChild(nonCatalog.makeEl("div", { className: "inc_parent" }));
+const incChild = incParent.appendChild(nonCatalog.makeEl("div", { className: "inc_child" }));
+const lateMark = lateAnalysis.appendChild(nonCatalog.makeEl("span", { className: "style_vip-mark__late" }));
+nonCatalog.mutate([incParent, incChild, lateMark]);
+nonCatalog.flushTimers();
+const incrementalResult = {
+  incrementalScans: nonCatalog.sandbox.__ieltsWbPurifierStats.incrementalScans,
+  lastRootCount: nonCatalog.sandbox.__ieltsWbPurifierStats.lastRootCount,
+  lateAnalysisClutter: lateAnalysis.getAttribute("data-ielts-wb-clutter"),
+  lateAnswerConClutter: lateAnswerCon.getAttribute("data-ielts-wb-clutter"),
+};
+
+// 3. Lyric route: <= 4 body QSA calls, lyric collect tagged, play protected
+const lyric = createHarness({ pathname: "/ielts/listen/lyric" });
+const lyricWrap = lyric.body
+  .appendChild(lyric.makeEl("div", { id: "__next" }))
+  .appendChild(lyric.makeEl("div", { className: "lyric-wrap" }));
+const collectBtn = lyricWrap.appendChild(lyric.makeEl("button", { className: "collect-btn", text: "收藏" }));
+const playBtn = lyricWrap.appendChild(lyric.makeEl("button", { className: "play-btn", text: "播放" }));
+lyric.run();
+const lyricResult = {
+  bodyQsa: lyric.counters.bodyQsa,
+  collectClutter: collectBtn.getAttribute("data-ielts-wb-clutter"),
+  playClutter: playBtn.getAttribute("data-ielts-wb-clutter"),
+};
+
+// 4. rescanOnReady edge cases: hidden at init, missing body at init, route change before load
+const hiddenCase = createHarness({ pathname: "/ielts/read/result", visibilityState: "hidden" });
+hiddenCase.run();
+const hiddenBeforeLoad = hiddenCase.sandbox.__ieltsWbPurifierStats.fullScans;
+hiddenCase.doc.visibilityState = "visible";
+hiddenCase.fireWin("load");
+const hiddenAfterLoad = hiddenCase.sandbox.__ieltsWbPurifierStats.fullScans;
+
+const noBodyCase = createHarness({ pathname: "/ielts/read/result", readyState: "loading", withBody: false });
+noBodyCase.run();
+const noBodyBeforeDcl = noBodyCase.sandbox.__ieltsWbPurifierStats.fullScans;
+noBodyCase.doc.body = noBodyCase.makeEl("body");
+noBodyCase.fireDoc("DOMContentLoaded");
+const noBodyAfterDcl = noBodyCase.sandbox.__ieltsWbPurifierStats.fullScans;
+
+const routeChangeCase = createHarness({ pathname: "/ielts/practice/" });
+routeChangeCase.run();
+const routeChangeBefore = routeChangeCase.sandbox.__ieltsWbPurifierStats.fullScans;
+routeChangeCase.loc.pathname = "/ielts/read/result";
+routeChangeCase.fireWin("load");
+const routeChangeAfter = routeChangeCase.sandbox.__ieltsWbPurifierStats.fullScans;
+
+process.stdout.write(JSON.stringify({
+  catalogAfterInit,
+  catalogAfterLoad,
+  nonCatalogInit,
+  nonCatalogAfterLoad,
+  tagging,
+  burstStats,
+  incrementalResult,
+  lyricResult,
+  edgeRescans: {
+    hiddenBeforeLoad, hiddenAfterLoad,
+    noBodyBeforeDcl, noBodyAfterDcl,
+    routeChangeBefore, routeChangeAfter,
+  },
+}));
+"""
+        res = subprocess.run(
+            [node_bin, "-e", probe_js, observer_js],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        assert res.returncode == 0, f"Purifier perf probe failed:\n{res.stderr}"
+        out = json.loads(res.stdout)
+
+        assert out["catalogAfterInit"] == {"bodyQsa": 2, "fullScans": 1}
+        assert out["catalogAfterLoad"] == {"bodyQsa": 2, "fullScans": 1}
+
+        assert out["nonCatalogInit"] == {"bodyQsa": 3, "fullScans": 1}
+        assert out["nonCatalogAfterLoad"] == {"bodyQsa": 3, "fullScans": 1}
+
+        assert out["tagging"] == {
+            "navLi": "1",
+            "upsellBtn": "1",
+            "protectedBtn": None,
+            "vipAnalysis": "1",
+            "vipAnswerCon": "1",
+            "okAnswerCon": None,
+            "resultLeftEmpty": "1",
+            "appTool": "1",
+            "freshTipMulti": None,
+            "vipTab": "1",
+            "myTabClicks": 1,
+        }
+
+        burst = out["burstStats"]
+        assert burst["fullScans"] == 2
+        assert burst["incrementalScans"] == 0
+        assert burst["lastRootCount"] == 1
+        assert burst["bodyQsa"] <= 3
+        assert burst["totalQsa"] <= 12
+        assert burst["closestDeltaOnShortCircuit"] == 0
+
+        inc = out["incrementalResult"]
+        assert inc["incrementalScans"] == 1
+        assert inc["lastRootCount"] == 2
+        assert inc["lateAnalysisClutter"] == "1"
+        assert inc["lateAnswerConClutter"] == "1"
+
+        assert out["lyricResult"] == {
+            "bodyQsa": 4,
+            "collectClutter": "1",
+            "playClutter": None,
+        }
+
+        assert out["edgeRescans"] == {
+            "hiddenBeforeLoad": 0,
+            "hiddenAfterLoad": 1,
+            "noBodyBeforeDcl": 0,
+            "noBodyAfterDcl": 1,
+            "routeChangeBefore": 1,
+            "routeChangeAfter": 2,
+        }
 
 class TestPhase2QuantitativeBenchmarks:
     def test_cli_bench_achieves_target_speedups_and_zero_concurrency_errors(self, tmp_path: Path) -> None:

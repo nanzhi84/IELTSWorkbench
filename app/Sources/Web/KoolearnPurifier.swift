@@ -329,7 +329,31 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const UPSELL_SELECTOR = 'a, button, [role="button"], [class*="vip-label"], [class*="vip-btn"], [class*="advert"]';
           const SWIPER_SELECTOR = '.swiper[class*="style_advert-carousel__"], .swiper[class*="style_banner__"]';
           const COURSE_DESC_SELECTOR = '[class*="style_course-desc__"], [class*="style_course-price__"]';
+          const WARP_SELECTOR = '[class*="style_warp__"][class*="style_ielts__"]';
+          const NAV_LI_SELECTOR = '[class*="style_nav-menu-wrap__"] li';
+          const MODAL_SELECTOR = ".ant-modal-root";
+          const NAV_TIP_SELECTOR = '[class*="style_nav-item-tip__"]';
+          const POPOVER_SELECTOR = ".ant-popover";
+          const SHARED_CLUTTER_SELECTOR = [
+            WARP_SELECTOR, NAV_LI_SELECTOR, COURSE_DESC_SELECTOR, VIP_IMG_SELECTOR,
+            SCOPED_STATIC_SELECTOR, UPSELL_SELECTOR, MODAL_SELECTOR, NAV_TIP_SELECTOR, POPOVER_SELECTOR
+          ].join(", ");
+          const SHARED_ANCESTOR_SELECTOR = [WARP_SELECTOR, MODAL_SELECTOR, POPOVER_SELECTOR].join(", ");
           const LYRIC_SCOPE_SELECTOR = '[class*="lyric-wrap"], [class*="lyric-list"]';
+          const ANSWER_WARP_SELECTOR = '[class*="style_answer-warp__"]';
+          const RESULT_LEFT_SELECTOR = ".result-left";
+          const ANALYSIS_SELECTOR = '[class*="style_analysis__"]';
+          const ANSWER_CON_SELECTOR = '[class*="style_answer-con__"]';
+          const TOP_BAR_TOOL_SELECTOR = '[class*="style_top-bar__"] [class*="style_tools__"] > div';
+          const NON_CATALOG_CLUTTER_SELECTOR = [
+            LYRIC_SCOPE_SELECTOR, ANSWER_WARP_SELECTOR, RESULT_LEFT_SELECTOR,
+            ANALYSIS_SELECTOR, ANSWER_CON_SELECTOR, TOP_BAR_TOOL_SELECTOR
+          ].join(", ");
+          const ALL_ANCESTOR_SELECTOR = [
+            SHARED_ANCESTOR_SELECTOR, LYRIC_SCOPE_SELECTOR, ANSWER_WARP_SELECTOR,
+            RESULT_LEFT_SELECTOR, ANALYSIS_SELECTOR, ANSWER_CON_SELECTOR
+          ].join(", ");
+          const PENDING_ROOTS_FULL_SCAN_CAP = 10;
           const RE_WS = /\s+/g;
           const RE_FRESHNESS = /\d+\s*[-–~至]\s*\d+\s*月|\d+\s*月\s*\d+\s*日/;
           const RE_LYRIC_SAFE = /play|pause|audio|sound|volume|speed|rate|loop|repeat|seek|prev|next|progress|slider|translate|caption|subtit/;
@@ -429,28 +453,66 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
             const isWriteResult = path.includes("/ielts/write/result") || path.includes("/analysis/write");
             const isFullScan = scanRoots.length === 1 && scanRoots[0] === docBody;
             const seenByKey = Object.create(null);
+            const runOnce = (key, el, fn) => {
+              const seen = (seenByKey[key] ||= new Set());
+              if (seen.has(el)) return;
+              seen.add(el);
+              fn(el);
+            };
+            const handleWarp = (warp) => {
+              if (!isClutter(warp) && warp.querySelector('.zixun, [class*="style_consult__"]')) markClutter(warp);
+            };
+            const handleModal = (modal) => {
+              const hasPromo = Boolean(modal.querySelector(PROMO_MODAL_CHILD_SELECTOR)) ||
+                containsAny((modal.textContent || "").slice(0, 600), MODAL_UPSELL_PHRASES);
+              if (!hasPromo) return;
+              if (isProtectedBy(modal, PROTECTED_SELECTOR) || modal.querySelector(PROTECTED_SELECTOR)) clearClutter(modal);
+              else markClutter(modal);
+            };
+            const handlePopover = (pop) => {
+              if (!isClutter(pop) && (pop.querySelector('[class*="style_dictionary"], [class*="style_dict-"]') ||
+                containsAny((pop.textContent || "").slice(0, 300), DICTIONARY_POPUP_PHRASES))) markClutter(pop, true);
+            };
+            const handleAnswerWarp = (bar) => {
+              let vipTab = null;
+              let myTab = null;
+              for (const nav of bar.querySelectorAll('[class*="style_answer-frame-nav__"]')) {
+                const label = (nav.textContent || "").replace(RE_WS, "").trim();
+                if (label === "高分范文") markClutter((vipTab = nav));
+                else if (label === "我的作答") myTab = nav;
+              }
+              if (vipTab && String(vipTab.className || "").includes("style_active__") && myTab && !autoSwitchedTabs.has(myTab)) {
+                autoSwitchedTabs.add(myTab);
+                const targetTab = myTab;
+                window.setTimeout(() => {
+                  if (window.__ieltsWbPureDesired && targetTab.isConnected) try { targetTab.click(); } catch (err) { recordPurifierError("auto_switch_tab", err); }
+                }, 0);
+              }
+            };
+            const handleResultLeft = (leftEl) => {
+              if (leftEl.querySelector('[class*="style_my-answer-list__"]')) leftEl.removeAttribute("data-ielts-wb-empty-left");
+              else if (!isWriteResult || leftEl.querySelector('[class*="style_no-answer-box__"], [class*="style_no-login-warp__"]')) {
+                leftEl.setAttribute("data-ielts-wb-empty-left", "1");
+              }
+            };
+            const handleAnalysis = (el) => {
+              if (el.querySelector(VIP_ANALYSIS_MARKER_SELECTOR)) markClutter(el, true);
+            };
+            const handleAnswerCon = (el) => {
+              if (el.querySelector('[class*="style_answer-list__"]')) clearClutter(el);
+              else if (el.querySelector('[class*="style_analysis__"][data-ielts-wb-clutter="1"]')) markClutter(el, true);
+            };
 
             try {
               pruneDetachedSwipers();
               for (const root of scanRoots) {
                 if (!root || root.nodeType !== 1 || !root.isConnected || isClutter(root)) continue;
                 const isDocBody = root === docBody;
-                const onMatches = (sel, fn) => collectMatches(root, sel).forEach(fn);
-                const onAnc = (sel, key, fn) => {
-                  const items = collectMatches(root, sel);
-                  const anc = !isDocBody ? root.closest?.(sel) : null;
-                  if (anc) items.push(anc);
-                  const seen = key ? (seenByKey[key] ||= new Set()) : null;
-                  for (const item of items) {
-                    if (seen) {
-                      if (seen.has(item)) continue;
-                      seen.add(item);
-                    }
-                    fn(item);
-                  }
-                };
+                let insideLyric = false;
+                const answerCons = [];
+                const queueAnswerCon = (el) => answerCons.push(el);
 
-                onMatches(SWIPER_SELECTOR, (sw) => {
+                for (const sw of collectMatches(root, SWIPER_SELECTOR)) {
                   try {
                     const ap = sw.isConnected && sw.swiper?.autoplay;
                     if (typeof ap?.stop === "function" && ap.running !== false) {
@@ -458,44 +520,64 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                       pausedSwipers.add(sw);
                     }
                   } catch (err) { recordPurifierError("pause_swiper", err); }
-                });
+                }
                 stats.pausedSwipersCount = pausedSwipers.size;
 
-                onAnc('[class*="style_warp__"][class*="style_ielts__"]', "w", (warp) => {
-                  if (!isClutter(warp) && warp.querySelector('.zixun, [class*="style_consult__"]')) markClutter(warp);
-                });
-                onMatches('[class*="style_nav-menu-wrap__"] li', (li) => {
-                  const lbl = (li.querySelector('[class*="style_nav-label__"], a')?.textContent || "").trim();
-                  if (!isClutter(li) && MARKETING_NAV_LABELS.has(lbl)) markClutter(li);
-                });
-                onMatches(COURSE_DESC_SELECTOR, (n) =>
-                  markClutter(n.closest('[class*="course"]') || n.parentElement)
-                );
-                onMatches(VIP_IMG_SELECTOR, (img) => markClutter(img));
-                onMatches(SCOPED_STATIC_SELECTOR, (node) => markClutter(node, true));
-                onMatches(UPSELL_SELECTOR, (el) => {
-                  if (inspectedNodes.has(el)) return;
-                  inspectedNodes.add(el);
-                  const raw = el.childElementCount <= 3 ? el.textContent || "" : "";
-                  const text = raw.length > 0 && raw.length <= 160 ? raw.replace(RE_WS, " ").trim() : "";
-                  if (text.length > 0 && text.length <= 48 && containsAny(text, UPSELL_PHRASES)) markClutter(el);
-                });
-                onAnc(".ant-modal-root", "m", (modal) => {
-                  const hasPromo = Boolean(modal.querySelector(PROMO_MODAL_CHILD_SELECTOR)) ||
-                    containsAny((modal.textContent || "").slice(0, 600), MODAL_UPSELL_PHRASES);
-                  if (!hasPromo) return;
-                  if (isProtectedBy(modal, PROTECTED_SELECTOR) || modal.querySelector(PROTECTED_SELECTOR)) clearClutter(modal);
-                  else markClutter(modal);
-                });
-                onMatches('[class*="style_nav-item-tip__"]', (tip) => (isFreshnessTip(tip, path) ? clearClutter(tip) : markClutter(tip)));
-                onAnc(".ant-popover", "p", (pop) => {
-                  if (!isClutter(pop) && (pop.querySelector('[class*="style_dictionary"], [class*="style_dict-"]') ||
-                    containsAny((pop.textContent || "").slice(0, 300), DICTIONARY_POPUP_PHRASES))) markClutter(pop, true);
-                });
+                if (!isDocBody) {
+                  const ancSel = isCatalog ? SHARED_ANCESTOR_SELECTOR : ALL_ANCESTOR_SELECTOR;
+                  for (let anc = root.parentElement?.closest?.(ancSel); anc; anc = anc.parentElement?.closest?.(ancSel)) {
+                    if (anc.matches?.(WARP_SELECTOR)) runOnce("w", anc, handleWarp);
+                    if (anc.matches?.(MODAL_SELECTOR)) runOnce("m", anc, handleModal);
+                    if (anc.matches?.(POPOVER_SELECTOR)) runOnce("p", anc, handlePopover);
+                    if (!isCatalog) {
+                      if (anc.matches?.(LYRIC_SCOPE_SELECTOR)) insideLyric = true;
+                      if (anc.matches?.(ANSWER_WARP_SELECTOR)) runOnce("aw", anc, handleAnswerWarp);
+                      if (anc.matches?.(RESULT_LEFT_SELECTOR)) runOnce("l", anc, handleResultLeft);
+                      if (anc.matches?.(ANALYSIS_SELECTOR)) runOnce("a", anc, handleAnalysis);
+                      if (anc.matches?.(ANSWER_CON_SELECTOR)) runOnce("c", anc, queueAnswerCon);
+                    }
+                  }
+                }
+
+                for (const node of collectMatches(root, SHARED_CLUTTER_SELECTOR)) {
+                  if (node.matches?.(WARP_SELECTOR)) runOnce("w", node, handleWarp);
+                  if (node.tagName === "LI" && node.matches?.(NAV_LI_SELECTOR)) {
+                    const lbl = (node.querySelector('[class*="style_nav-label__"], a')?.textContent || "").trim();
+                    if (!isClutter(node) && MARKETING_NAV_LABELS.has(lbl)) markClutter(node);
+                  }
+                  if (node.matches?.(COURSE_DESC_SELECTOR)) {
+                    markClutter(node.closest('[class*="course"]') || node.parentElement);
+                  }
+                  if (node.tagName === "IMG" && node.matches?.(VIP_IMG_SELECTOR)) markClutter(node);
+                  if (node.matches?.(SCOPED_STATIC_SELECTOR)) markClutter(node, true);
+                  if (node.matches?.(UPSELL_SELECTOR)) {
+                    if (!inspectedNodes.has(node)) {
+                      inspectedNodes.add(node);
+                      const raw = node.childElementCount <= 3 ? node.textContent || "" : "";
+                      const text = raw.length > 0 && raw.length <= 160 ? raw.replace(RE_WS, " ").trim() : "";
+                      if (text.length > 0 && text.length <= 48 && containsAny(text, UPSELL_PHRASES)) markClutter(node);
+                    }
+                  }
+                  if (node.matches?.(MODAL_SELECTOR)) runOnce("m", node, handleModal);
+                  if (node.matches?.(NAV_TIP_SELECTOR)) {
+                    isFreshnessTip(node, path) ? clearClutter(node) : markClutter(node);
+                  }
+                  if (node.matches?.(POPOVER_SELECTOR)) runOnce("p", node, handlePopover);
+                }
 
                 if (isCatalog) continue;
-                const insideLyric = !isDocBody && root.closest?.(LYRIC_SCOPE_SELECTOR);
-                const lyricScopes = isLyric || insideLyric ? [root] : collectMatches(root, LYRIC_SCOPE_SELECTOR);
+                const lyricScopes = isLyric || insideLyric ? [root] : [];
+                for (const node of collectMatches(root, NON_CATALOG_CLUTTER_SELECTOR)) {
+                  if (!isLyric && !insideLyric && node.matches?.(LYRIC_SCOPE_SELECTOR)) lyricScopes.push(node);
+                  if (node.matches?.(ANSWER_WARP_SELECTOR)) runOnce("aw", node, handleAnswerWarp);
+                  if (node.matches?.(RESULT_LEFT_SELECTOR)) runOnce("l", node, handleResultLeft);
+                  if (node.matches?.(ANALYSIS_SELECTOR)) runOnce("a", node, handleAnalysis);
+                  if (node.matches?.(ANSWER_CON_SELECTOR)) runOnce("c", node, queueAnswerCon);
+                  if (node.tagName === "DIV" && node.matches?.(TOP_BAR_TOOL_SELECTOR)) {
+                    if (!isClutter(node) && containsAny(normText(node), ["下载App", "扫码下载"])) markClutter(node, true);
+                  }
+                }
+                for (const el of answerCons) handleAnswerCon(el);
                 for (const scope of lyricScopes) {
                   for (const ctrl of collectMatches(scope, LYRIC_COLLECT_CANDIDATE_SELECTOR)) {
                     if (inspectedLyricNodes.has(ctrl)) continue;
@@ -505,38 +587,6 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                     markClutter(pBtn && pBtn !== ctrl && isLyricCollectButton(pBtn) ? pBtn : ctrl, true);
                   }
                 }
-                onAnc('[class*="style_answer-warp__"]', null, (bar) => {
-                  let vipTab = null;
-                  let myTab = null;
-                  for (const nav of bar.querySelectorAll('[class*="style_answer-frame-nav__"]')) {
-                    const label = (nav.textContent || "").replace(RE_WS, "").trim();
-                    if (label === "高分范文") markClutter((vipTab = nav));
-                    else if (label === "我的作答") myTab = nav;
-                  }
-                  if (vipTab && String(vipTab.className || "").includes("style_active__") && myTab && !autoSwitchedTabs.has(myTab)) {
-                    autoSwitchedTabs.add(myTab);
-                    const targetTab = myTab;
-                    window.setTimeout(() => {
-                      if (window.__ieltsWbPureDesired && targetTab.isConnected) try { targetTab.click(); } catch (err) { recordPurifierError("auto_switch_tab", err); }
-                    }, 0);
-                  }
-                });
-                onAnc(".result-left", "l", (leftEl) => {
-                  if (leftEl.querySelector('[class*="style_my-answer-list__"]')) leftEl.removeAttribute("data-ielts-wb-empty-left");
-                  else if (!isWriteResult || leftEl.querySelector('[class*="style_no-answer-box__"], [class*="style_no-login-warp__"]')) {
-                    leftEl.setAttribute("data-ielts-wb-empty-left", "1");
-                  }
-                });
-                onAnc('[class*="style_analysis__"]', "a", (el) => {
-                  if (el.querySelector(VIP_ANALYSIS_MARKER_SELECTOR)) markClutter(el, true);
-                });
-                onAnc('[class*="style_answer-con__"]', "c", (el) => {
-                  if (el.querySelector('[class*="style_answer-list__"]')) clearClutter(el);
-                  else if (el.querySelector('[class*="style_analysis__"][data-ielts-wb-clutter="1"]')) markClutter(el, true);
-                });
-                onMatches('[class*="style_top-bar__"] [class*="style_tools__"] > div', (tool) => {
-                  if (!isClutter(tool) && containsAny(normText(tool), ["下载App", "扫码下载"])) markClutter(tool, true);
-                });
               }
             } catch (err) { recordPurifierError("tag_clutter", err); }
 
@@ -599,6 +649,14 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
             Boolean(node.parentElement?.closest?.('[data-ielts-wb-clutter="1"]')) ||
             (node.childElementCount === 0 && typeof node.className === "string" && IGNORED_LEAF_MUTATION_RE.test(node.className));
 
+          const hasPendingAncestor = (node) => {
+            if (!pendingRoots.size) return false;
+            for (let p = node.parentElement; p; p = p.parentElement) {
+              if (pendingRoots.has(p)) return true;
+            }
+            return false;
+          };
+
           function onPurifierMutations(records) {
             if (!window.__ieltsWbPureDesired) return;
             stats.observerCallbacks += 1;
@@ -609,17 +667,20 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
               pendingRoots.clear();
               return scheduleFlush();
             }
+            if (state.fullScan) return scheduleFlush();
             let addedAny = false;
             for (const rec of records) {
               for (const node of rec.addedNodes || []) {
-                if (node?.nodeType !== 1 || isIgnoredTransientLeafMutation(node)) continue;
-                if (!state.fullScan) {
-                  if (pendingRoots.size >= 64) {
-                    state.fullScan = true;
-                    pendingRoots.clear();
-                  } else pendingRoots.add(node);
-                }
+                if (node?.nodeType !== 1) continue;
+                if (pendingRoots.has(node) || hasPendingAncestor(node)) continue;
+                if (isIgnoredTransientLeafMutation(node)) continue;
                 addedAny = true;
+                if (pendingRoots.size >= PENDING_ROOTS_FULL_SCAN_CAP) {
+                  state.fullScan = true;
+                  pendingRoots.clear();
+                  return scheduleFlush();
+                }
+                pendingRoots.add(node);
               }
             }
             if (addedAny) scheduleFlush();
@@ -674,6 +735,15 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const rescanOnReady = () => {
             if (!window.__ieltsWbPureDesired) return;
             setPurifierObserverAttached(true);
+            if (
+              state.scannedPath &&
+              getCurrentPath() === state.lastPath &&
+              !state.rescanVisible &&
+              !state.fullScan &&
+              pendingRoots.size === 0
+            ) {
+              return;
+            }
             runFullScan();
           };
           if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", rescanOnReady, { once: true });
