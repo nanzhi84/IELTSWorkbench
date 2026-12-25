@@ -227,6 +227,7 @@ struct ParserPerfParityProbe {{
         assert node_bin is not None, "node executable not found"
 
         probe_js = r"""
+const vm = require("vm");
 const fullScript = process.argv[1];
 const purifierOnlyScript = process.argv[2];
 
@@ -268,7 +269,7 @@ function runScenario(script, { throwBridge = false, throwPurifier = false, throw
       },
     },
   };
-  const raw = eval(script);
+  const raw = vm.runInThisContext(script);
   return {
     parsed: JSON.parse(raw),
     pruneBridgeCalls,
