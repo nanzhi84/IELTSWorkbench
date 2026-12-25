@@ -290,6 +290,18 @@ final class SystemHardeningTests: XCTestCase {
             ),
             .allow
         )
+
+        XCTAssertTrue(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/score/buy")))
+        XCTAssertTrue(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/score/buy/")))
+        XCTAssertTrue(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/score/success?orderId=1")))
+        XCTAssertTrue(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://ielts.koolearn.com/ielts/write/score/buy?scene=ielts")))
+        XCTAssertTrue(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/mock/success/writePay")))
+        XCTAssertFalse(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/4194.html?tab=my")))
+        XCTAssertFalse(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/result/?id=4194")))
+        XCTAssertFalse(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/answer/?id=4194")))
+        XCTAssertFalse(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/write/report/990202")))
+        XCTAssertFalse(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://liuxue.koolearn.com/ielts/newmock/result/?testResultId=123")))
+        XCTAssertFalse(KoolearnWebController.isBlockedAICorrectionURL(URL(string: "https://example.com/ielts/write/score/buy")))
     }
 
     func testAdBlockRulesContentHashIdentifierAndADR0002Compliance() throws {

@@ -11,7 +11,7 @@ html.ielts-wb-pure #meiqia-sdk, html.ielts-wb-pure #jg-plus-helping-2, html.ielt
 html.ielts-wb-pure #footer,
 html.ielts-wb-pure #footer[class*="style_footer-warp__"], html.ielts-wb-pure :is([class*="style_header-wrap__"], [class*="style_head-warp__"], .ant-breadcrumb, [class*="style_breadcrumb__"], [class*="style_breadcrumb-ielts__"], [class*="style_breadcrumb-greAi__"], [class*="style_breadcrumb-newToefl__"], [class*="Breadcrumb"], [class*="style_hot-course-wrap__"], [class*="style_teacher-wrap__"], [class*="style_learn-community-wrap__"], [class*="style_activity-camp-wrap__"], [class*="style_public-course-wrap__"], [class*="style_xdf__"], [class*="style_honor__"], .swiper[class*="style_banner__"], [class*="style_tips-for-high-grades__"], [class*="List_banner__"], [class*="List_sider__"], [class*="List_wechat-qrcode__"], [class*="List_speak-box__"], [class*="Question_speaking__"], [class*="Result_pop-card__"], [class*="Result_free-modal__"], [class*="style_nav-item-tip__"], [class*="style_tag-icon__"], [class*="style_new-tag__"], [class*="style_hot-tag__"], [class*="style_badge__"], [class*="style_ui-question-type-nav-item-indicator__"], [class*="style_head-border__"], [class*="style_head-border-vip__"], [class*="style_question-item-border__"], [class*="style_question-item-opacity__"], [class*="style_table-jump__"] span, [class*="List_test-title__"] em), html.ielts-wb-pure [class*="style_write__"] [class*="style_result-content__"] > .result-left[data-ielts-wb-empty-left="1"], html.ielts-wb-pure [class*="List_test-title__"]::before, html.ielts-wb-pure [class*="style_write__"] [class*="style_result-content__"] > div::after { display: none !important; }
 html.ielts-wb-pure [class*="style_home-wrapper__"] :is([class*="style_banner-wrap__"], [class*="style_banner-wrap-zj__"], [class*="style_nav-btn__"], [class*="style_pop-up__"]), html.ielts-wb-pure :is([class*="style_filter-box__"], [class*="style_home-wrapper-right__"], [class*="style_right-advert__"], [class*="style_advert-carousel__"], [class*="style_advert__"], .home-wrapper-right-bottom, [class*="style_test-tool__"], [class*="style_test-tool-card__"], [class*="style_test-tool-pop__"], .test-tool-card-ielts, .test-tool-card-ielts_mini_program) { display: none !important; animation: none !important; transition: none !important; }
-html.ielts-wb-pure :is([class*="style_vip-label__"], [class*="style_vip-label-style__"], .vip-equity, [class*="style_vip-bg__"], [class*="style_vip-card__"], [class*="style_vip-create__"], [class*="style_vip-mark__"], [class*="style_vip-wrap__"], [class*="style_vip-equity"], [class*="style_vip-title__"], [class*="style_vip-btn__"], [class*="style_vip-endTime__"], [class*="style_card-list__"], [class*="style_analysis-btn__"], [class*="style_high-score__"], [class*="style_high-score-vip__"], [class*="style_no-high-score__"], [class*="style_teacher__"], [class*="style_isTeacher-vip__"], [class*="style_real-subject__"], [class*="style_subject-vip__"], [class*="style_record-wrap-bg__"], [class*="style_result-wrap-bg__"], [class*="style_analysis-title-vip__"], [class*="style_analysis-title-vip-noauthority__"], [class*="style_analysis-con-vip__"], [class*="style_audio-warp-vip__"], [class*="style_isTeacherVip__"], [class*="style_Operate-vip__"], [class*="style_buyVipPop__"], [class*="VipExpireTip_"], [class*="VipQuickBuyModal_"], [class*="WriteScoreModal_score-modal__"], [class*="CorrectModalWrap_"], [class*="AiCorrectGuideModal_"], [class*="TeacherCorrectGuideModal_"], [class*="WritingButton_pop-card__"], a[href*="/ielts/vip"], a[href*="vip.koolearn"], [class*="style_sider-app-qrcode__"], [class*="style_speak-sider__"], [class*="style_write-sider__"], [class*="style_sider__"], [class*="style_top-bar__"] [class*="style_download__"], [class*="style_dictionary__"], [class*="style_dictionary-pop__"], [class*="style_dictionary-pop__"] [class*="style_search__"], [class*="style_dictionary-right__"], [class*="style_isDictionaryTop__"], [class*="style_dictionary-btn__"], [class*="style_dict-"], [class*="style_collect-sentence"], [class*="style_sentence-collect"], [class*="style_collect-btn__"], [class*="style_star-icon__"], [class*="collectSentence"], .style_control__R6Au8, .style_mask__JizDr, .style_note__8_QYk, .style_mask__rrg9H, .style_control__pDWPw, .style_mask__vbtAu), html.ielts-wb-pure [class*="lyric"] :is([class*="collect"], [class*="star-btn"], [class*="star-icon"], [class*="shoucang"]), html.ielts-wb-pure :is([class*="style_full-lyric-wrap__"], [class*="style_simple-lyric-wrap__"]) [class*="style_operate__"] [class*="style_collect"], html.ielts-wb-pure body > div:not(#__next):not(.dxlogin-root):not([class*="geetest"]) > :is([class*="style_control__"], [class*="style_note__"], [class*="style_mask__"]) { display: none !important; visibility: hidden !important; pointer-events: none !important; }
+html.ielts-wb-pure :is([class*="style_vip-label__"], [class*="style_vip-label-style__"], .vip-equity, [class*="style_vip-bg__"], [class*="style_vip-card__"], [class*="style_vip-create__"], [class*="style_vip-mark__"], [class*="style_vip-wrap__"], [class*="style_vip-equity"], [class*="style_vip-title__"], [class*="style_vip-btn__"], [class*="style_vip-endTime__"], [class*="style_card-list__"], [class*="style_analysis-btn__"], [class*="style_high-score__"], [class*="style_high-score-vip__"], [class*="style_no-high-score__"], [class*="style_teacher__"], [class*="style_isTeacher-vip__"], [class*="style_real-subject__"], [class*="style_subject-vip__"], [class*="style_record-wrap-bg__"], [class*="style_result-wrap-bg__"], [class*="style_analysis-title-vip__"], [class*="style_analysis-title-vip-noauthority__"], [class*="style_analysis-con-vip__"], [class*="style_audio-warp-vip__"], [class*="style_isTeacherVip__"], [class*="style_Operate-vip__"], [class*="style_buyVipPop__"], [class*="VipExpireTip_"], [class*="VipQuickBuyModal_"], [class*="WriteScoreTextView_"], [class*="WriteScoreModal_"], [class*="UserCorrectTicketsModal_"], [class*="CorrectModalWrap_"], [class*="AiCorrectGuideModal_"], [class*="TeacherCorrectGuideModal_"], [class*="AiPurchase_"], [class*="TeacherPurchase_"], [class*="AiIntro_"], [class*="SubmitPanel_"], [class*="WritingButton_pop-card__"], [class*="WritingButton_btn-start__"], [class*="WritingButton_btn-ai-correcting__"], [class*="WritingButton_btn-ai-failed__"], [class*="WritingButton_btn-teacher-correcting__"], [class*="WritingButton_btn-buy__"], [class*="WritingButton_count-badge__"], [class*="WritingButton_writing-analysis__"], [class*="WritingButton_loading-bg__"], [class*="Question_pigai-tips__"], [class*="style_writing-btn__"][class*="style_isAiCorrect__"], [class*="style_correct-btn-wrap__"], [class*="style_correctBtn__"], [class*="style_remaining__"], [class*="style_correct-fail__"], [class*="style_answer-search__"]:has([class*="style_correct-status-btn__"]), a[href*="/ielts/vip"], a[href*="vip.koolearn"], a[href*="/ielts/write/score"], a[href*="aiWritingCorrect"], a[href*="aiCorrect"], [class*="style_sider-app-qrcode__"], [class*="style_speak-sider__"], [class*="style_write-sider__"], [class*="style_sider__"], [class*="style_top-bar__"] [class*="style_download__"], [class*="style_dictionary__"], [class*="style_dictionary-pop__"], [class*="style_dictionary-pop__"] [class*="style_search__"], [class*="style_dictionary-right__"], [class*="style_isDictionaryTop__"], [class*="style_dictionary-btn__"], [class*="style_dict-"], [class*="style_collect-sentence"], [class*="style_sentence-collect"], [class*="style_collect-btn__"], [class*="style_star-icon__"], [class*="collectSentence"], .style_control__R6Au8, .style_mask__JizDr, .style_note__8_QYk, .style_mask__rrg9H, .style_control__pDWPw, .style_mask__vbtAu), html.ielts-wb-pure [class*="style_write__"] [class*="style_title-action__"], html.ielts-wb-pure [class*="Result_wrap__"]:not([class*="Result_paper-wrap__"]) [class*="Result_writing-btn__"]:not([class*="Result_teacher__"]) [class*="Result_btn-left__"], html.ielts-wb-pure [class*="lyric"] :is([class*="collect"], [class*="star-btn"], [class*="star-icon"], [class*="shoucang"]), html.ielts-wb-pure :is([class*="style_full-lyric-wrap__"], [class*="style_simple-lyric-wrap__"]) [class*="style_operate__"] [class*="style_collect"], html.ielts-wb-pure body > div:not(#__next):not(.dxlogin-root):not([class*="geetest"]) > :is([class*="style_control__"], [class*="style_note__"], [class*="style_mask__"]) { display: none !important; visibility: hidden !important; pointer-events: none !important; }
 html.ielts-wb-pure { color-scheme: light; --ink: #181818; --ink-2: #6A6A6A; --canvas: #FFFFFF; --surface: #F5F5F7; --fill-hover: rgba(24, 24, 24, 0.04); --fill-selected: rgba(24, 24, 24, 0.06); --fill-pressed: rgba(24, 24, 24, 0.08); --hairline: #E8E8ED; --floating-hairline: rgba(24, 24, 24, 0.08); --chart-muted: #D2D2D7; --accent: #0071E3; --accent-hover: color-mix(in srgb, var(--accent) 90%, var(--ink)); --accent-tint: rgba(0, 113, 227, 0.08); --accent-highlight: rgba(0, 113, 227, 0.15); --page-w-narrow: min(960px, calc(100% - 48px)); --page-w-wide: min(1160px, calc(100% - 48px)); --wb-chevron-down: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%3E%3Cpath%20d%3D%27M4%204L8%208L12%204M4%208.5L8%2012.5L12%208.5%27%20stroke%3D%27black%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27/%3E%3C/svg%3E") center / contain no-repeat; --wb-chevron-up: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%3E%3Cpath%20d%3D%27M4%207.5L8%203.5L12%207.5M4%2012L8%208L12%2012%27%20stroke%3D%27black%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27/%3E%3C/svg%3E") center / contain no-repeat; --wb-mic-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%3E%3Crect%20x%3D%279%27%20y%3D%273%27%20width%3D%276%27%20height%3D%2711%27%20rx%3D%273%27%20stroke%3D%27black%27%20stroke-width%3D%271.8%27/%3E%3Cpath%20d%3D%27M6%2011a6%206%200%200%200%2012%200M12%2017v4M9%2021h6%27%20stroke%3D%27black%27%20stroke-width%3D%271.8%27%20stroke-linecap%3D%27round%27/%3E%3C/svg%3E") center / contain no-repeat; }
 html.ielts-wb-pure, html.ielts-wb-pure body, html.ielts-wb-pure #__next { background: var(--canvas) !important; color: var(--ink) !important; }
 html.ielts-wb-pure, html.ielts-wb-pure :is(body, #__next, button, input, select, textarea) { font-family: "Geist", -apple-system, "PingFang SC", "Helvetica Neue", sans-serif !important; }
@@ -87,7 +87,7 @@ html.ielts-wb-pure :is([class*="List_start-btn__"], [class*="List_report-btn__"]
 html.ielts-wb-pure [class*="List_again-btn__"]:hover, html.ielts-wb-pure [class*="style_liuxue-button__"]:hover, html.ielts-wb-pure [class*="style_liuxue-button__"]:is([class*="style_button-default__"], [class*="style_button-info__"], [class*="style_button-tag__"]):hover, html.ielts-wb-pure [class*="style_title-num-analysis__"] [class*="style_title-num-list__"] [class*="style_normal__"]:hover, html.ielts-wb-pure [class*="style_write-sheet__"][class*="style_title-num-list__"] [class*="style_normal__"]:hover { background: var(--fill-pressed) !important; color: var(--ink) !important; }
 html.ielts-wb-pure [class*="Question_score__"] { flex: 1 !important; width: auto !important; margin-right: 0 !important; }
 html.ielts-wb-pure [class*="style_question-header-bar__"] { padding: 16px 0 !important; }
-html.ielts-wb-pure [class*="style_liuxue-button__"], html.ielts-wb-pure [class*="List_again-btn__"], html.ielts-wb-pure [class*="style_write__"] [class*="style_title-right__"] [class*="style_writing-btn__"] span, html.ielts-wb-pure [class*="style_content-area__"] [class*="style_title__"] [class*="style_text3__"], html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_answer-btn__"] span:last-child, html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_writing-btn__"] span[class*="Result_btn-right__"] { background: var(--surface) !important; border: none !important; border-radius: 8px !important; color: var(--ink) !important; }
+html.ielts-wb-pure [class*="style_liuxue-button__"], html.ielts-wb-pure [class*="List_again-btn__"], html.ielts-wb-pure [class*="style_write__"] [class*="style_title-right__"] [class*="style_writing-btn__"] span, html.ielts-wb-pure [class*="style_content-area__"] [class*="style_title__"] [class*="style_text3__"], html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_answer-btn__"] span:last-child, html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_writing-btn__"] span[class*="Result_btn-right__"], html.ielts-wb-pure [class*="WritingButton_writing-btn__"]:not([class*="WritingButton_writing-analysis__"]) > span:last-child { background: var(--surface) !important; border: none !important; border-radius: 8px !important; color: var(--ink) !important; }
 html.ielts-wb-pure [class*="style_liuxue-button__"] { transition: background-color 0.14s ease, color 0.14s ease !important; }
 html.ielts-wb-pure [class*="style_liuxue-button__"]:hover, html.ielts-wb-pure [class*="style_liuxue-button__"]:is([class*="style_button-default__"], [class*="style_button-info__"], [class*="style_button-tag__"]):hover { border: none !important; }
 html.ielts-wb-pure [class*="style_contral__"] { background: var(--accent) !important; transition: background-color 0.14s ease !important; }
@@ -104,7 +104,6 @@ html.ielts-wb-pure [class*="style_write-wrap__"], html.ielts-wb-pure [class*="st
 html.ielts-wb-pure [class*="style_write-main__"] > div, html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_report__"] { box-shadow: none !important; border-radius: 0 !important; }
 html.ielts-wb-pure [class*="style_write__"] [class*="style_result-title__"] { width: 100% !important; border-radius: 0 !important; overflow: visible !important; }
 html.ielts-wb-pure [class*="style_write__"] [class*="style_title__"], html.ielts-wb-pure [class*="style_speak-main__"] [class*="style_title__"] { box-sizing: border-box !important; width: 100% !important; padding: 16px 0 !important; border-bottom: 1px solid var(--hairline) !important; border-radius: 0 !important; background: var(--canvas) !important; }
-html.ielts-wb-pure [class*="style_write__"] [class*="style_title-action__"] { right: 0 !important; }
 html.ielts-wb-pure [class*="style_write__"] [class*="style_stem__"] { width: 100% !important; padding: 24px 0 !important; box-sizing: border-box !important; border-radius: 0 !important; }
 html.ielts-wb-pure :is([class*="style_write__"], [class*="style_result-stem__"]) [class*="style_stem-question__"] { margin: 0 !important; line-height: 1.75 !important; color: var(--ink) !important; }
 html.ielts-wb-pure [class*="style_write__"] [class*="style_stem-question__"], html.ielts-wb-pure [class*="style_main-wrap__"] [class*="style_audio-warp-w__"] { padding: 0 !important; }
@@ -208,9 +207,9 @@ html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_report-table__"] :is
 html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_writing-list__"] { gap: 24px !important; }
 html.ielts-wb-pure :is([class*="style_practice-list__"] [class*="style_nav__"] [class*="style_nav-item__"], [class*="style_ui-label-search__"] [class*="style_label__"], [class*="style_ui-label-search__"] [class*="style_expand-operation__"], [class*="style_ui-label-search__"] [class*="style_expand-operation__"][class*="style_vip__"], [class*="style_status-search-text__"], [class*="style_question-header-bar__"] [class*="style_back-view__"], [class*="style_question-header-bar__"] [class*="style_operate-item__"], [class*="style_speak-main__"] [class*="style_user__"] [class*="style_tag__"] i, [class*="style_answer-con__"] [class*="style_analysis-title__"]) { color: var(--ink-2) !important; }
 html.ielts-wb-pure [class*="style_ui-question-type-nav__"] [class*="style_ui-question-type-nav-item__"]:not([class*="style_active__"]):hover [class*="style_ui-question-type-nav-item-text__"], html.ielts-wb-pure [class*="style_write__"] [class*="style_title-left__"] span, html.ielts-wb-pure :is(.ant-pagination-item:hover a, [class*="style_practice-list__"] [class*="style_nav__"] [class*="style_nav-item__"][class*="style_nav-item-active__"], [class*="style_practice-list__"] [class*="style_nav__"] [class*="style_nav-item__"]:hover, [class*="style_ui-label-search__"] [class*="style_expand-operation__"]:hover, [class*="style_ui-label-search__"] [class*="style_expand-operation__"][class*="style_vip__"]:hover, [class*="style_search-table-head__"] [class*="style_head-name__"], [class*="style_question-header-bar__"] [class*="style_back-view__"]:hover, [class*="style_question-header-bar__"] [class*="style_operate-item__"]:hover, [class*="style_answer-frame__"] [class*="style_answer-frame-nav__"][class*="style_active__"] a, [class*="style_answer-frame__"] [class*="style_answer-frame-nav__"]:hover a, [class*="style_my-answer-list__"] [class*="style_answer__"] [class*="style_text-box__"], [class*="style_nav-item__"]:hover [class*="style_type__"], [class*="style_nav-item__"][class*="style_active__"] [class*="style_type__"], [class*="style_speak-main__"] [class*="style_user__"] [class*="style_name__"], [class*="style_answer-con__"] [class*="style_analysis-title__"]:hover, [class*="Result_wrap__"] [class*="Result_report-tab__"] span:hover, [class*="Result_wrap__"] [class*="Result_report-tab__"] span[class*="Result_active__"]), html.ielts-wb-pure :is([class*="style_question-item__"], [class*="style_question-item-vip__"]):hover :is([class*="style_question-name__"], [class*="style_table-record-text__"], [class*="style_table-jump-text__"]), html.ielts-wb-pure [class*="style_question-item-vip__"]:hover [class*="style_question-item-content__"] :is([class*="style_question-name__"], [class*="style_table-record-text__"], [class*="style_table-jump-text__"]) { color: var(--ink) !important; }
-html.ielts-wb-pure :is([class*="style_nologin__"] a, [class*="WriteScoreTextView_score-num__"], [class*="WriteScoreTextView_num__"], [class*="WriteScoreTextView_score-text__"], [class*="WriteScoreTextView_score-text-ing__"], [class*="style_speak-answer__"] [class*="style_update-text__"][class*="style_unupdate__"], [class*="style_speak-answer__"] [class*="style_update-text__"][class*="style_error__"] > span span, [class*="style_title-num__"] [class*="style_part-expand__"] [class*="style_normal__"]:hover, [class*="style_section__"]:hover, [class*="style_single-checked2__"], [class*="style_multiple-checked2__"], [class*="style_gap-filing-title__"] input, [class*="style_drag-filing__"] input, [class*="style_speedList__"] li:hover, [class*="style_speedList__"] li[class*="style_active__"], [class*="Result_wrap__"] [class*="Result_writing-box__"] p:first-child span, [class*="Result_wrap__"] [class*="Result_writing-box__"] p:nth-child(2) span), html.ielts-wb-pure [class*="style_section__"]:is([class*="style_active__"], :hover) :is([class*="style_cn1__"], [class*="style_cn2__"]), html.ielts-wb-pure [class*="style_left-wrap__"] ul li:is(:hover, [class*="style_active__"], [class*="style_pause__"]) i, html.ielts-wb-pure [class*="style_full-lyric-wrap__"] [class*="style_item__"]:hover :is([class*="style_english__"], [class*="style_chinese__"], [class*="style_defaultText__"]), html.ielts-wb-pure [class*="style_full-lyric-wrap__"] [class*="style_item__"][class*="style_active__"] :is([class*="style_english__"], [class*="style_chinese__"]), html.ielts-wb-pure [class*="style_simple-lyric-wrap__"] :is([class*="style_english__"], [class*="style_chinese__"], [class*="style_defaultText__"]) { color: var(--accent) !important; }
+html.ielts-wb-pure :is([class*="style_nologin__"] a, [class*="style_speak-answer__"] [class*="style_update-text__"][class*="style_unupdate__"], [class*="style_speak-answer__"] [class*="style_update-text__"][class*="style_error__"] > span span, [class*="style_title-num__"] [class*="style_part-expand__"] [class*="style_normal__"]:hover, [class*="style_section__"]:hover, [class*="style_single-checked2__"], [class*="style_multiple-checked2__"], [class*="style_gap-filing-title__"] input, [class*="style_drag-filing__"] input, [class*="style_speedList__"] li:hover, [class*="style_speedList__"] li[class*="style_active__"], [class*="Result_wrap__"] [class*="Result_writing-box__"] p:first-child span, [class*="Result_wrap__"] [class*="Result_writing-box__"] p:nth-child(2) span), html.ielts-wb-pure [class*="style_section__"]:is([class*="style_active__"], :hover) :is([class*="style_cn1__"], [class*="style_cn2__"]), html.ielts-wb-pure [class*="style_left-wrap__"] ul li:is(:hover, [class*="style_active__"], [class*="style_pause__"]) i, html.ielts-wb-pure [class*="style_full-lyric-wrap__"] [class*="style_item__"]:hover :is([class*="style_english__"], [class*="style_chinese__"], [class*="style_defaultText__"]), html.ielts-wb-pure [class*="style_full-lyric-wrap__"] [class*="style_item__"][class*="style_active__"] :is([class*="style_english__"], [class*="style_chinese__"]), html.ielts-wb-pure [class*="style_simple-lyric-wrap__"] :is([class*="style_english__"], [class*="style_chinese__"], [class*="style_defaultText__"]) { color: var(--accent) !important; }
 html.ielts-wb-pure [class*="style_speak-main__"] [class*="style_record-list__"] [class*="style_audio__"][class*="style_isPause__"] [class*="style_progress__"] a, html.ielts-wb-pure [class*="style_speak-main__"] [class*="style_record-list__"] [class*="style_audio__"][class*="style_isPause__"] [class*="style_progress__"] a::after, html.ielts-wb-pure :is([class*="style_question-item__"], [class*="style_question-item-vip__"]):hover [class*="style_table-jump__"]:hover, html.ielts-wb-pure :is([class*="style_progress__"], [class*="style_volume-content-progress__"]) [class*="style_pass__"], html.ielts-wb-pure [class*="style_footer-page__"] > div ul li:hover, html.ielts-wb-pure :is([class*="style_table-jump__"]:hover, [class*="style_switch__"][class*="style_checked__"]), html.ielts-wb-pure [class*="style_single-checked__"] > div, html.ielts-wb-pure :is([class*="style_multiple-checked__"], [class*="style_checkbox-checked__"]) { background: var(--accent) !important; }
-html.ielts-wb-pure :is([class*="style_write__"] [class*="style_title-right__"] [class*="style_writing-btn__"] span:hover, [class*="style_speak-answer__"] [class*="style_question-header__"] [class*="style_switch-stem__"]:hover, [class*="style_content-area__"] [class*="style_title__"] [class*="style_text3__"]:hover, [class*="Result_wrap__"] [class*="Result_answer-btn__"] span:last-child:hover, [class*="Result_wrap__"] [class*="Result_writing-btn__"] span[class*="Result_btn-right__"]:hover) { background: var(--fill-pressed) !important; }
+html.ielts-wb-pure :is([class*="style_write__"] [class*="style_title-right__"] [class*="style_writing-btn__"] span:hover, [class*="style_speak-answer__"] [class*="style_question-header__"] [class*="style_switch-stem__"]:hover, [class*="style_content-area__"] [class*="style_title__"] [class*="style_text3__"]:hover, [class*="Result_wrap__"] [class*="Result_answer-btn__"] span:last-child:hover, [class*="Result_wrap__"] [class*="Result_writing-btn__"] span[class*="Result_btn-right__"]:hover, [class*="WritingButton_writing-btn__"]:not([class*="WritingButton_writing-analysis__"]) > span:last-child:hover) { background: var(--fill-pressed) !important; }
 html.ielts-wb-pure :is([class*="style_search-btn__"], [class*="style_category-btn-item__"]):not([class*="style_active__"]):hover, html.ielts-wb-pure :is([class*="style_search-btn__"], [class*="style_category-btn-item__"])[class*="style_vip__"]:not([class*="style_active__"]):hover, html.ielts-wb-pure [class*="List_menus__"] a:hover, html.ielts-wb-pure [class*="style_speak-main__"] [class*="style_star__"]:hover, html.ielts-wb-pure [class*="style_top-bar__"] [class*="style_tabs__"] li:hover { background: var(--fill-hover) !important; color: var(--ink) !important; }
 html.ielts-wb-pure :is([class*="style_search-btn__"], [class*="style_category-btn-item__"])[class*="style_active__"], html.ielts-wb-pure :is([class*="style_search-btn__"], [class*="style_category-btn-item__"])[class*="style_vip__"][class*="style_active__"], html.ielts-wb-pure [class*="List_menus__"] a:is([class*="List_active__"], [class*="List_active__"]:hover), html.ielts-wb-pure [class*="style_top-bar__"] [class*="style_tabs__"] li:is([class*="style_active__"], [class*="style_active__"]:hover) { background: var(--surface) !important; color: var(--ink) !important; font-weight: 500 !important; }
 html.ielts-wb-pure :is([class*="style_nologin__"], [class*="style_my-answer-list__"] [class*="style_answer__"], [class*="style_speak-main__"] [class*="style_record-list__"] [class*="style_audio__"], [class*="style_speak-main__"] [class*="style_text-warp__"], [class*="style_content-area__"] [class*="style_audio__"], [class*="style_content-area__"] [class*="style_audio__"][class*="style_audioResult__"], [class*="style_simple-lyric-wrap__"] [class*="style_lyric-warp__"], [class*="style_answer-con__"], [class*="Result_wrap__"] [class*="Result_answer-box__"]) { background: var(--surface) !important; border-radius: 12px !important; }
@@ -299,11 +298,19 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const SHARED_UPSELL = [
             "享无限解析", "开通VIP", "续费VIP", "升级VIP", "VIP尊享", "VIP专享", "VIP可免费查看", "开通VIP查看范文", "免费领PDF"
           ];
+          const AI_CORRECT_PHRASES = [
+            "AI批改", "ai批改", "AI写作批改", "AI精批", "写作AI精批", "写作 AI 精批",
+            "AI写作陪练", "AI口语模考", "什么是AI批改", "查看AI批改报告", "AI报告",
+            "AI批改中", "AI批改失败", "立即批改", "去批改", "购买更多批改次数", "剩余评分"
+          ];
           const UPSELL_PHRASES = SHARED_UPSELL.concat([
             "购买VIP", "前往VIP中心", "尊享更多权益", "微信扫码添加",
             "专业教师1v1", "新东方雅思Pro", "下载App练习", "扫码下载手机版", "备考工具", "立即领取"
+          ], AI_CORRECT_PHRASES);
+          const MODAL_UPSELL_PHRASES = SHARED_UPSELL.concat([
+            "购买更多批改次数", "微信扫码添加助教", "AI批改", "什么是AI批改", "我的批改次数", "提交批改",
+            "写作批改提交成功", "AI批改中", "AI批改失败"
           ]);
-          const MODAL_UPSELL_PHRASES = SHARED_UPSELL.concat(["购买更多批改次数", "微信扫码添加助教"]);
           const DICTIONARY_POPUP_PHRASES = ["加入单词本", "加入生词本", "新东方雅思Pro", "扫码下载新东方", "查词结果"];
           const COLLECT_UPLOAD_LABELS = new Set(["收藏", "已收藏", "收藏句子", "取消收藏", "收藏本句", "加入生词本", "加入单词本"]);
           const LYRIC_COLLECT_CANDIDATE_SELECTOR = [
@@ -312,7 +319,8 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           ].join(", ");
           const PROMO_MODAL_CHILD_SELECTOR = cls([
             "VipQuickBuyModal_", "Result_pop-card__", "Result_free-modal__", "CorrectModalWrap_",
-            "AiCorrectGuideModal_", "TeacherCorrectGuideModal_", "WriteScoreModal_score-modal__", "style_buyVipPop__"
+            "AiCorrectGuideModal_", "TeacherCorrectGuideModal_", "WriteScoreModal_", "UserCorrectTicketsModal_",
+            "AiPurchase_", "TeacherPurchase_", "SubmitPanel_", "style_buyVipPop__"
           ]);
           const VIP_ANALYSIS_MARKER_SELECTOR = cls([
             "style_vip-mark__", "style_analysis-title-vip", "style_analysis-con-vip",
@@ -321,24 +329,52 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const PORTAL_HOST = 'body > div:not(#__next):not(.dxlogin-root):not([class*="geetest"]) > ';
           const SCOPED_STATIC_SELECTOR = [
             cls(["style_dictionary__", "style_dictionary-pop__", "style_dictionary-right__", "style_isDictionaryTop__",
-              "style_dictionary-btn__", "style_dict-"]),
+              "style_dictionary-btn__", "style_dict-", "WriteScoreTextView_", "WriteScoreModal_",
+              "UserCorrectTicketsModal_", "AiPurchase_", "TeacherPurchase_", "AiIntro_", "SubmitPanel_",
+              "WritingButton_btn-start__", "WritingButton_btn-ai-correcting__", "WritingButton_btn-ai-failed__",
+              "WritingButton_btn-teacher-correcting__", "WritingButton_btn-buy__", "WritingButton_count-badge__",
+              "WritingButton_writing-analysis__", "WritingButton_loading-bg__", "Question_pigai-tips__",
+              "style_title-action__", "style_correct-btn-wrap__", "style_correctBtn__", "style_remaining__",
+              "style_correct-fail__"]),
+            '[class*="style_writing-btn__"][class*="style_isAiCorrect__"]',
+            'a[href*="/ielts/write/score"]', 'a[href*="aiWritingCorrect"]', 'a[href*="aiCorrect"]',
             ...["style_control__", "style_note__", "style_mask__"].map((c) => `${PORTAL_HOST}[class*="${c}"]`),
             ".style_control__R6Au8, .style_mask__JizDr, .style_note__8_QYk, .style_mask__rrg9H, .style_control__pDWPw, .style_mask__vbtAu"
           ].join(", ");
           const VIP_IMG_SELECTOR = 'img[src*="vip-0"], img[src*="vip_"], img[alt*="VIP"], img[alt*="vip"], img[alt*="会员"]';
           const UPSELL_SELECTOR = 'a, button, [role="button"], [class*="vip-label"], [class*="vip-btn"], [class*="advert"]';
+          const AI_CORRECT_ENTRY_SELECTOR = [
+            'a', 'button', '[role="button"]',
+            cls(["WriteScoreTextView_", "style_correct-btn-wrap__", "style_correctBtn__", "style_correct-fail__",
+              "style_remaining__", "liuxue-button", "Result_btn-left", "table-jump", "answer-frame-nav"]),
+            '[class*="WritingButton_writing-btn__"] > span',
+            '[class*="Result_writing-btn__"] > span',
+            '[class*="style_writing-btn__"] > span',
+            '[class*="my-answer-title"] > div', '[class*="my-answer-title"] > span',
+            '[class*="title-right"] span', '[class*="title-action"] span'
+          ].join(", ");
+          const AI_CORRECT_CONTENT_PROTECTED_SELECTOR = `${CRITICAL_PROTECTED_SELECTOR}, ${cls([
+            "lyric-wrap", "stem-question", "answer-con", "text-box", "passage"
+          ])}`;
+          const AI_CORRECT_CONTAINER_GUARD_SELECTOR = cls([
+            "question-item", "List_test-box__", "my-answer-list", "my-answer-title", "my-answer-warp",
+            "write-main", "speak-main", "WritingButton_writing-btn__", "Result_writing-btn__"
+          ]);
+          const AI_CORRECT_TEXT_RE = /ai\s*(?:写作|作文|口语)?\s*(?:批改|精批|报告|陪练|模考)/i;
           const SWIPER_SELECTOR = '.swiper[class*="style_advert-carousel__"], .swiper[class*="style_banner__"]';
           const COURSE_DESC_SELECTOR = '[class*="style_course-desc__"], [class*="style_course-price__"]';
           const WARP_SELECTOR = '[class*="style_warp__"][class*="style_ielts__"]';
           const NAV_LI_SELECTOR = '[class*="style_nav-menu-wrap__"] li';
-          const MODAL_SELECTOR = ".ant-modal-root";
+          const ANSWER_SEARCH_SELECTOR = '[class*="style_answer-search__"]';
+          const MODAL_SELECTOR = '.ant-modal-root, [class*="style_modal-wrap__"]';
           const NAV_TIP_SELECTOR = '[class*="style_nav-item-tip__"]';
           const POPOVER_SELECTOR = ".ant-popover";
           const SHARED_CLUTTER_SELECTOR = [
             WARP_SELECTOR, NAV_LI_SELECTOR, COURSE_DESC_SELECTOR, VIP_IMG_SELECTOR,
-            SCOPED_STATIC_SELECTOR, UPSELL_SELECTOR, MODAL_SELECTOR, NAV_TIP_SELECTOR, POPOVER_SELECTOR
+            SCOPED_STATIC_SELECTOR, UPSELL_SELECTOR, AI_CORRECT_ENTRY_SELECTOR,
+            ANSWER_SEARCH_SELECTOR, MODAL_SELECTOR, NAV_TIP_SELECTOR, POPOVER_SELECTOR
           ].join(", ");
-          const SHARED_ANCESTOR_SELECTOR = [WARP_SELECTOR, MODAL_SELECTOR, POPOVER_SELECTOR].join(", ");
+          const SHARED_ANCESTOR_SELECTOR = [WARP_SELECTOR, ANSWER_SEARCH_SELECTOR, MODAL_SELECTOR, POPOVER_SELECTOR].join(", ");
           const LYRIC_SCOPE_SELECTOR = '[class*="lyric-wrap"], [class*="lyric-list"]';
           const ANSWER_WARP_SELECTOR = '[class*="style_answer-warp__"]';
           const RESULT_LEFT_SELECTOR = ".result-left";
@@ -369,6 +405,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           }, true);
 
           const inspectedNodes = new WeakSet();
+          const inspectedAiNodes = new WeakSet();
           const inspectedLyricNodes = new WeakSet();
           const autoSwitchedTabs = new WeakSet();
           const pendingRoots = new Set();
@@ -441,6 +478,17 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
             return match && !el.querySelector?.("audio, video, input, textarea, p") && !isProtectedBy(el, CRITICAL_PROTECTED_SELECTOR);
           }
 
+          const isAiCorrectEntry = (el) => {
+            if (!el || el.nodeType !== 1 || el.childElementCount > 4) return false;
+            if (isProtectedBy(el, AI_CORRECT_CONTENT_PROTECTED_SELECTOR)) return false;
+            if (el.matches?.(AI_CORRECT_CONTAINER_GUARD_SELECTOR)) return false;
+            const raw = el.textContent || "";
+            const text = raw.length > 0 && raw.length <= 120 ? raw.replace(RE_WS, " ").trim() : "";
+            if (!text || text.length > 40) return false;
+            if (!containsAny(text, AI_CORRECT_PHRASES) && !AI_CORRECT_TEXT_RE.test(text)) return false;
+            return !el.querySelector?.('[class*="question-item"], [class*="stem-question"], [class*="text-box"], [class*="answer-con"], audio, video, input, textarea');
+          };
+
           function tagClutter(roots) {
             if (!window.__ieltsWbPureDesired || !document.body) return;
             const docBody = document.body;
@@ -462,12 +510,23 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
             const handleWarp = (warp) => {
               if (!isClutter(warp) && warp.querySelector('.zixun, [class*="style_consult__"]')) markClutter(warp);
             };
+            const handleAnswerSearch = (bar) => {
+              if (!isClutter(bar) && bar.querySelector('[class*="style_correct-status-btn__"]')) markClutter(bar, true);
+            };
             const handleModal = (modal) => {
-              const hasPromo = Boolean(modal.querySelector(PROMO_MODAL_CHILD_SELECTOR)) ||
+              const hasPromo = Boolean(modal.matches?.(PROMO_MODAL_CHILD_SELECTOR) || modal.querySelector(PROMO_MODAL_CHILD_SELECTOR)) ||
                 containsAny((modal.textContent || "").slice(0, 600), MODAL_UPSELL_PHRASES);
               if (!hasPromo) return;
-              if (isProtectedBy(modal, PROTECTED_SELECTOR) || modal.querySelector(PROTECTED_SELECTOR)) clearClutter(modal);
-              else markClutter(modal);
+              if (isProtectedBy(modal, PROTECTED_SELECTOR) || modal.querySelector(PROTECTED_SELECTOR)) {
+                clearClutter(modal);
+                return;
+              }
+              markClutter(modal);
+              const parent = modal.parentElement;
+              if (parent && parent.parentElement === docBody && parent.id !== "__next") {
+                const mask = parent.querySelector('[class*="style_modal-mask__"]');
+                if (mask && !isProtectedBy(mask, CRITICAL_PROTECTED_SELECTOR)) markClutter(mask, true);
+              }
             };
             const handlePopover = (pop) => {
               if (!isClutter(pop) && (pop.querySelector('[class*="style_dictionary"], [class*="style_dict-"]') ||
@@ -478,7 +537,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
               let myTab = null;
               for (const nav of bar.querySelectorAll('[class*="style_answer-frame-nav__"]')) {
                 const label = (nav.textContent || "").replace(RE_WS, "").trim();
-                if (label === "高分范文") markClutter((vipTab = nav));
+                if (label === "高分范文" || containsAny(label, AI_CORRECT_PHRASES) || AI_CORRECT_TEXT_RE.test(label)) markClutter((vipTab = nav));
                 else if (label === "我的作答") myTab = nav;
               }
               if (vipTab && String(vipTab.className || "").includes("style_active__") && myTab && !autoSwitchedTabs.has(myTab)) {
@@ -527,6 +586,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                   const ancSel = isCatalog ? SHARED_ANCESTOR_SELECTOR : ALL_ANCESTOR_SELECTOR;
                   for (let anc = root.parentElement?.closest?.(ancSel); anc; anc = anc.parentElement?.closest?.(ancSel)) {
                     if (anc.matches?.(WARP_SELECTOR)) runOnce("w", anc, handleWarp);
+                    if (anc.matches?.(ANSWER_SEARCH_SELECTOR)) runOnce("as", anc, handleAnswerSearch);
                     if (anc.matches?.(MODAL_SELECTOR)) runOnce("m", anc, handleModal);
                     if (anc.matches?.(POPOVER_SELECTOR)) runOnce("p", anc, handlePopover);
                     if (!isCatalog) {
@@ -558,6 +618,13 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                       if (text.length > 0 && text.length <= 48 && containsAny(text, UPSELL_PHRASES)) markClutter(node);
                     }
                   }
+                  if (node.matches?.(AI_CORRECT_ENTRY_SELECTOR)) {
+                    if (!inspectedAiNodes.has(node) && !isClutter(node)) {
+                      inspectedAiNodes.add(node);
+                      if (isAiCorrectEntry(node)) markClutter(node, true);
+                    }
+                  }
+                  if (node.matches?.(ANSWER_SEARCH_SELECTOR)) runOnce("as", node, handleAnswerSearch);
                   if (node.matches?.(MODAL_SELECTOR)) runOnce("m", node, handleModal);
                   if (node.matches?.(NAV_TIP_SELECTOR)) {
                     isFreshnessTip(node, path) ? clearClutter(node) : markClutter(node);

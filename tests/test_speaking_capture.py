@@ -909,6 +909,320 @@ class TestKoolearnPurifierAlignmentAndPalette:
                 for token in protected_tokens:
                     assert token not in sel_without_not, f"Bridge-critical selector `{token}` hidden by `{sel_clean}`"
 
+    def test_purifier_blocks_all_koolearn_ai_correction_entries_without_hiding_practice_controls(self) -> None:
+        focus_css, observer_js = _extract_purifier_css_and_observer_js()
+        uncommented = strip_css_comments(focus_css)
+
+        for required_hidden_sel in (
+            '[class*="WriteScoreTextView_"]',
+            '[class*="WriteScoreModal_"]',
+            '[class*="UserCorrectTicketsModal_"]',
+            '[class*="WritingButton_btn-start__"]',
+            '[class*="WritingButton_btn-ai-correcting__"]',
+            '[class*="WritingButton_btn-ai-failed__"]',
+            '[class*="WritingButton_btn-teacher-correcting__"]',
+            '[class*="WritingButton_btn-buy__"]',
+            '[class*="WritingButton_count-badge__"]',
+            '[class*="WritingButton_writing-analysis__"]',
+            '[class*="Question_pigai-tips__"]',
+            '[class*="style_writing-btn__"][class*="style_isAiCorrect__"]',
+            '[class*="style_correct-btn-wrap__"]',
+            '[class*="style_correctBtn__"]',
+            '[class*="style_remaining__"]',
+            '[class*="style_correct-fail__"]',
+            '[class*="style_answer-search__"]:has([class*="style_correct-status-btn__"])',
+            'a[href*="/ielts/write/score"]',
+            'html.ielts-wb-pure [class*="style_write__"] [class*="style_title-action__"]',
+            'html.ielts-wb-pure [class*="Result_wrap__"]:not([class*="Result_paper-wrap__"]) [class*="Result_writing-btn__"]:not([class*="Result_teacher__"]) [class*="Result_btn-left__"]',
+        ):
+            assert required_hidden_sel in uncommented, f"Missing AI-correction block selector in focusCSS: {required_hidden_sel}"
+
+        assert "WriteScoreTextView_score-text__" not in uncommented
+
+        probe_js = r"""
+const vm = require("vm");
+const observerSource = process.argv[1];
+
+function makeEl(tagName, { id = "", className = "", text = "", attrs = {} } = {}) {
+  return {
+    nodeType: 1,
+    tagName: tagName.toUpperCase(),
+    id,
+    className,
+    _text: text,
+    children: [],
+    parentElement: null,
+    isConnected: true,
+    attributes: { ...attrs },
+    get childElementCount() { return this.children.length; },
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this._text + this.children.map((c) => c.textContent).join("");
+    },
+    getAttribute(k) {
+      if (k === "class") return this.className;
+      if (k === "id") return this.id;
+      return k in this.attributes ? this.attributes[k] : null;
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    removeAttribute(k) { delete this.attributes[k]; },
+    hasAttribute(k) { return k in this.attributes; },
+    appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
+    matches(sel) { return matchesSelectorList(this, sel); },
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (matchesSelectorList(cur, sel)) return cur;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      (function walk(node) {
+        for (const ch of node.children) {
+          if (matchesSelectorList(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      })(this);
+      return out;
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+  };
+}
+
+function matchCompound(el, compound) {
+  let rest = compound.trim();
+  if (!rest || !el || el.nodeType !== 1) return false;
+  const tag = rest.match(/^([a-zA-Z0-9]+)/);
+  if (tag) {
+    if (el.tagName !== tag[1].toUpperCase()) return false;
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest.length > 0) {
+    let m;
+    if ((m = rest.match(/^#([a-zA-Z0-9_-]+)/))) {
+      if (el.id !== m[1]) return false;
+    } else if ((m = rest.match(/^\.([a-zA-Z0-9_-]+)/))) {
+      if (!(el.className || "").split(/\s+/).includes(m[1])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\*=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").includes(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\^=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").startsWith(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)=["']([^"']*)["']\]/))) {
+      if (String(el.getAttribute(m[1]) || "") !== m[2]) return false;
+    } else if ((m = rest.match(/^:not\(([^)]+)\)/))) {
+      if (matchCompound(el, m[1])) return false;
+    } else {
+      return false;
+    }
+    rest = rest.slice(m[0].length);
+  }
+  return true;
+}
+
+function tokenizeComplex(sel) {
+  const tokens = [];
+  const s = sel.trim();
+  let i = 0;
+  while (i < s.length) {
+    if (/\s/.test(s[i])) {
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      if (i < s.length && ">~+".includes(s[i])) {
+        tokens.push(s[i++]);
+        while (i < s.length && /\s/.test(s[i])) i += 1;
+      } else if (tokens.length > 0) {
+        tokens.push(" ");
+      }
+      continue;
+    }
+    if (">~+".includes(s[i])) {
+      tokens.push(s[i++]);
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      continue;
+    }
+    const start = i;
+    let br = 0, pa = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "[") br++;
+      else if (ch === "]") br = Math.max(0, br - 1);
+      else if (ch === "(") pa++;
+      else if (ch === ")") pa = Math.max(0, pa - 1);
+      else if (br === 0 && pa === 0 && (/\s/.test(ch) || ">~+".includes(ch))) break;
+      i++;
+    }
+    tokens.push(s.slice(start, i));
+  }
+  return tokens;
+}
+
+function matchComplex(el, sel) {
+  const tokens = tokenizeComplex(sel);
+  if (!tokens.length) return false;
+  function matchAt(node, idx) {
+    if (!node || !matchCompound(node, tokens[idx])) return false;
+    if (idx === 0) return true;
+    const comb = tokens[idx - 1];
+    if (comb === ">") return matchAt(node.parentElement, idx - 2);
+    if (comb === " ") {
+      for (let c = node.parentElement; c; c = c.parentElement) {
+        if (matchAt(c, idx - 2)) return true;
+      }
+      return false;
+    }
+    if (comb === "~") {
+      const p = node.parentElement;
+      if (!p) return false;
+      for (let k = p.children.indexOf(node) - 1; k >= 0; k--) {
+        if (matchAt(p.children[k], idx - 2)) return true;
+      }
+    }
+    return false;
+  }
+  return matchAt(el, tokens.length - 1);
+}
+
+function matchesSelectorList(el, list) {
+  return String(list).split(",").map((s) => s.trim()).filter(Boolean).some((s) => matchComplex(el, s));
+}
+
+const body = makeEl("body");
+const nextRoot = body.appendChild(makeEl("div", { id: "__next" }));
+const writeRoot = nextRoot.appendChild(makeEl("div", { className: "style_write__EyfCK" }));
+
+// 1. Writing detail "我的作答" header (exact screenshot structure)
+const myAnswerList = writeRoot.appendChild(makeEl("div", { className: "style_my-answer-list__nHX8f" }));
+const myAnswerTitle = myAnswerList.appendChild(makeEl("div", { className: "style_my-answer-title__f3qCx" }));
+const myAnswerLeft = myAnswerTitle.appendChild(makeEl("div", { className: "style_my-answer-title-left__vD3X2", text: "单词数：264 使用时长：00:40:35" }));
+const writeScoreEntry = myAnswerTitle.appendChild(makeEl("div", { className: "WriteScoreTextView_score__SeUNC" }));
+writeScoreEntry.appendChild(makeEl("span", { className: "WriteScoreTextView_score-text__KPwTY", text: "AI批改" }));
+const genericRenamedAiEntry = myAnswerTitle.appendChild(makeEl("div", { className: "FutureWidget_entry__abc", text: "AI批改" }));
+const essayBox = myAnswerList.appendChild(makeEl("div", { className: "style_answer__fzpIT" }))
+  .appendChild(makeEl("div", { className: "style_text-box__bFgRO", text: "As we know, modern advertisements always emphasize creativity." }));
+
+// 2. Mock result WritingButton (keep 查看高分范文, hide 立即批改 + badge)
+const mockWritingBtnGroup = nextRoot.appendChild(makeEl("div", { className: "WritingButton_writing-btn__KJ78r" }));
+const mockStartCorrectBtn = mockWritingBtnGroup.appendChild(makeEl("span", { className: "WritingButton_btn-start__b9vfn", text: "立即批改" }));
+const mockCountBadge = mockStartCorrectBtn.appendChild(makeEl("i", { className: "WritingButton_count-badge__AG3mc", text: "你有批改次数可使用" }));
+const mockViewEssayBtn = mockWritingBtnGroup.appendChild(makeEl("span", { text: "查看高分范文" }));
+
+// 3. Mock result Result_writing-btn (keep 查看高分范文, hide 查看AI批改报告)
+const resultWrap = nextRoot.appendChild(makeEl("div", { className: "Result_wrap__Tv5WE" }));
+const resultWritingBtnGroup = resultWrap.appendChild(makeEl("p", { className: "Result_writing-btn__YGaDg" }));
+const resultAiReportBtn = resultWritingBtnGroup.appendChild(makeEl("span", { className: "Result_btn-left__r1J7M", text: "查看AI批改报告" }));
+const resultEssayBtn = resultWritingBtnGroup.appendChild(makeEl("span", { className: "Result_btn-right__q0Kv2", text: "查看高分范文" }));
+
+// 4. Mock analysis/write title-action & isAiCorrect buttons
+const titleAction = writeRoot.appendChild(makeEl("div", { className: "style_title-action__Z4nPh" }));
+const analysisAiBtn = titleAction.appendChild(makeEl("div", { className: "WritingButton_writing-btn__KJ78r WritingButton_writing-analysis__edtl1" }));
+analysisAiBtn.appendChild(makeEl("span", { className: "WritingButton_btn-ai-correcting__ncueO", text: "AI批改中" }));
+const analysisReportBtns = writeRoot.appendChild(makeEl("p", { className: "style_writing-btn__TOk39 style_isAiCorrect__dw7JK" }));
+analysisReportBtns.appendChild(makeEl("span", { text: "查看Task1 AI报告" }));
+
+// 5. Old mock list pigai-tips badge
+const mockWritingLi = nextRoot.appendChild(makeEl("li", { text: "Writing 已作答" }));
+const pigaiTips = mockWritingLi.appendChild(makeEl("span", { className: "Question_pigai-tips__ZcrUU" }));
+
+// 6. WriteRecord search bar + item button vs Sentence search bar
+const writeRecordSearch = nextRoot.appendChild(makeEl("div", { className: "style_answer-search__QRIuc" }));
+writeRecordSearch.appendChild(makeEl("div", { className: "style_correct-status-btn__ZZOeA", text: "批改成功" }));
+const remainingBtn = writeRecordSearch.appendChild(makeEl("div", { className: "style_remaining__e1NKZ", text: "剩余评分0次" }));
+const sentenceSearch = nextRoot.appendChild(makeEl("div", { className: "style_answer-search__QRIuc" }));
+sentenceSearch.appendChild(makeEl("div", { className: "style_other-filter__abc", text: "全部来源" }));
+
+const writeRecordItem = nextRoot.appendChild(makeEl("div", { className: "style_question-item__vu759" }));
+const writeRecordAiWrap = writeRecordItem.appendChild(makeEl("div", { className: "style_correct-btn-wrap__R5pIA" }));
+writeRecordAiWrap.appendChild(makeEl("div", { className: "style_liuxue-button__gwSPX style_correctBtn__znJQm", text: "AI批改" }));
+const writeRecordMyAnswerBtn = writeRecordItem.appendChild(makeEl("div", { className: "style_liuxue-button__gwSPX", text: "我的作答" }));
+
+// 7. Direct buy link, custom WriteScoreModal + mask backdrop, and protected stem text
+const buyLink = nextRoot.appendChild(makeEl("a", { attrs: { href: "/ielts/write/score/buy" }, text: "立即体验" }));
+const modalPortal = body.appendChild(makeEl("div"));
+const modalMask = modalPortal.appendChild(makeEl("div", { className: "style_modal-mask__LYUsF" }));
+const modalWrap = modalPortal.appendChild(makeEl("div", { className: "style_modal-wrap__2122E" }));
+modalWrap.appendChild(makeEl("div", { className: "WriteScoreModal_score-modal__Zr5LY", text: "什么是AI批改" }));
+const protectedStem = writeRoot.appendChild(makeEl("div", { className: "style_stem-question__MOsUV" }));
+const protectedStemLink = protectedStem.appendChild(makeEl("a", { text: "AI批改" }));
+
+const docEl = {
+  classList: {
+    _set: new Set(["ielts-wb-pure"]),
+    toggle(c, f) { if (f) this._set.add(c); else this._set.delete(c); },
+    contains(c) { return this._set.has(c); },
+  },
+};
+const sandbox = {
+  URL, console,
+  setTimeout(fn) { fn(); return 1; }, clearTimeout() {},
+  location: { href: "https://liuxue.koolearn.com/ielts/write/4194.html?tab=my", hostname: "liuxue.koolearn.com", pathname: "/ielts/write/4194.html" },
+  document: {
+    readyState: "complete", visibilityState: "visible", documentElement: docEl, body,
+    querySelectorAll: (s) => body.querySelectorAll(s), querySelector: (s) => body.querySelector(s), addEventListener: () => {},
+  },
+  __ieltsWorkbenchDomObserver: { subscribeBodySubtree: () => {}, unsubscribeBodySubtree: () => {} },
+  addEventListener: () => {},
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(observerSource, sandbox);
+
+const attr = (el) => el.getAttribute("data-ielts-wb-clutter");
+process.stdout.write(JSON.stringify({
+  myAnswerTitle: attr(myAnswerTitle),
+  myAnswerLeft: attr(myAnswerLeft),
+  writeScoreEntry: attr(writeScoreEntry),
+  genericRenamedAiEntry: attr(genericRenamedAiEntry),
+  essayBox: attr(essayBox),
+  mockWritingBtnGroup: attr(mockWritingBtnGroup),
+  mockStartCorrectBtn: attr(mockStartCorrectBtn),
+  mockCountBadge: attr(mockCountBadge),
+  mockViewEssayBtn: attr(mockViewEssayBtn),
+  resultWritingBtnGroup: attr(resultWritingBtnGroup),
+  resultAiReportBtn: attr(resultAiReportBtn),
+  resultEssayBtn: attr(resultEssayBtn),
+  titleAction: attr(titleAction),
+  analysisAiBtn: attr(analysisAiBtn),
+  analysisReportBtns: attr(analysisReportBtns),
+  mockWritingLi: attr(mockWritingLi),
+  pigaiTips: attr(pigaiTips),
+  writeRecordSearch: attr(writeRecordSearch),
+  remainingBtn: attr(remainingBtn),
+  sentenceSearch: attr(sentenceSearch),
+  writeRecordItem: attr(writeRecordItem),
+  writeRecordAiWrap: attr(writeRecordAiWrap),
+  writeRecordMyAnswerBtn: attr(writeRecordMyAnswerBtn),
+  buyLink: attr(buyLink),
+  modalWrap: attr(modalWrap),
+  modalMask: attr(modalMask),
+  protectedStem: attr(protectedStem),
+  protectedStemLink: attr(protectedStemLink),
+}));
+"""
+        proc = subprocess.run(
+            ["node", "-e", probe_js, observer_js],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15, check=True,
+        )
+        res = json.loads(proc.stdout)
+
+        for hidden_key in (
+            "writeScoreEntry", "genericRenamedAiEntry",
+            "mockStartCorrectBtn", "mockCountBadge", "resultAiReportBtn",
+            "titleAction", "analysisAiBtn", "analysisReportBtns",
+            "pigaiTips", "writeRecordSearch", "remainingBtn", "writeRecordAiWrap",
+            "buyLink", "modalWrap", "modalMask",
+        ):
+            assert res[hidden_key] == "1", f"Expected `{hidden_key}` to be tagged as clutter, got {res[hidden_key]!r}"
+
+        for preserved_key in (
+            "myAnswerTitle", "myAnswerLeft", "essayBox",
+            "mockWritingBtnGroup", "mockViewEssayBtn",
+            "resultWritingBtnGroup", "resultEssayBtn",
+            "mockWritingLi", "sentenceSearch",
+            "writeRecordItem", "writeRecordMyAnswerBtn",
+            "protectedStem", "protectedStemLink",
+        ):
+            assert res[preserved_key] is None, f"Expected `{preserved_key}` to stay visible, got {res[preserved_key]!r}"
+
 
 class TestSpeakingCrossFingerprintDedup:
     def test_merged_graded_session_blocks_stale_my_record_ghost_and_logs_audio_dedup(self, tmp_path: Path) -> None:

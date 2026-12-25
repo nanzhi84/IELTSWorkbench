@@ -3676,6 +3676,14 @@ public final class KoolearnWebController: ObservableObject {
         return host == "liuxue.koolearn.com" && (path == "ielts" || path == "ielts/practice")
     }
 
+    nonisolated public static func isBlockedAICorrectionURL(_ url: URL?) -> Bool {
+        guard let url, WebSharedJSON.isHTTPURL(url), let host = url.host, isAllowedPracticeHost(host) else { return false }
+        let path = normalizedLowerPath(of: url)
+        return path == "ielts/write/score"
+            || path.hasPrefix("ielts/write/score/")
+            || path == "ielts/mock/success/writepay"
+    }
+
     private static var resolvedGeistBase64WithoutDiskLoad: String? {
         if let reg = registeredGeistWebFontBase64, !reg.isEmpty { return reg }
         return didAttemptDiskGeistFontLoad ? cachedDiskGeistWebFontBase64 : nil
@@ -3993,6 +4001,11 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
             )
         }
         if let controller, controller.isPureModeEnabled, isMain,
+           KoolearnWebController.isBlockedAICorrectionURL(targetURL) {
+            controller.recordNavigationPolicyEvent(entityId: "ai_correct_policy_blocked", url: targetURL, isMainFrame: decisionIsMain)
+            return decisionHandler(.cancel)
+        }
+        if let controller, controller.isPureModeEnabled, isMain,
            KoolearnWebController.shouldRedirectMarketingEntry(url: targetURL),
            controller.allowMarketingRedirect() {
             decisionHandler(.cancel)
@@ -4050,6 +4063,9 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
             if let targetURL { NSWorkspace.shared.open(targetURL) }
         case .allow:
             if let controller, controller.isPureModeEnabled,
+               KoolearnWebController.isBlockedAICorrectionURL(targetURL) {
+                controller.recordNavigationPolicyEvent(entityId: "ai_correct_popup_blocked", url: targetURL, isMainFrame: true, isPopup: true)
+            } else if let controller, controller.isPureModeEnabled,
                KoolearnWebController.shouldRedirectMarketingEntry(url: targetURL),
                controller.allowMarketingRedirect() {
                 controller.selectTab(.cambridge)
