@@ -1,3 +1,4 @@
+import AppKit
 import Charts
 import IELTSData
 import SwiftUI
@@ -37,12 +38,369 @@ public struct DashboardDailyTrendPoint: Identifiable, Equatable, Sendable {
     public let shortDateLabel: String
 }
 
+public struct DashboardTrendLabelRequest: Equatable, Sendable {
+    public let skill: Skill
+    public let anchor: CGPoint
+    public let size: CGSize
+    public let isSelected: Bool
+    public let isAtTrailingEdge: Bool
+
+    public init(skill: Skill, anchor: CGPoint, size: CGSize, isSelected: Bool, isAtTrailingEdge: Bool) {
+        self.skill = skill
+        self.anchor = anchor
+        self.size = size
+        self.isSelected = isSelected
+        self.isAtTrailingEdge = isAtTrailingEdge
+    }
+}
+
+public struct DashboardTrendPolyline: Equatable, Sendable {
+    public let skill: Skill
+    public let points: [CGPoint]
+    public let isSelected: Bool
+
+    public init(skill: Skill, points: [CGPoint], isSelected: Bool) {
+        self.skill = skill
+        self.points = points
+        self.isSelected = isSelected
+    }
+}
+
+public struct DashboardTrendLabelPlacement: Equatable, Sendable {
+    public let skill: Skill
+    public let rect: CGRect
+    public let leaderStart: CGPoint?
+    public let leaderEnd: CGPoint?
+    public let needsBackdrop: Bool
+
+    public init(skill: Skill, rect: CGRect, leaderStart: CGPoint?, leaderEnd: CGPoint?, needsBackdrop: Bool) {
+        self.skill = skill
+        self.rect = rect
+        self.leaderStart = leaderStart
+        self.leaderEnd = leaderEnd
+        self.needsBackdrop = needsBackdrop
+    }
+}
+
+public enum DashboardTrendLabelLayout {
+    public static func sampleMonotonePolyline(_ points: [CGPoint], stepsPerSegment: Int = 8) -> [CGPoint] {
+        let n = points.count
+        guard n > 2, stepsPerSegment >= 1 else { return points }
+        var h = [CGFloat](repeating: 0, count: n - 1)
+        var d = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let dx = points[i + 1].x - points[i].x
+            h[i] = dx
+            d[i] = abs(dx) > 1e-6 ? (points[i + 1].y - points[i].y) / dx : 0
+        }
+        var m = [CGFloat](repeating: 0, count: n)
+        m[0] = d[0]
+        m[n - 1] = d[n - 2]
+        for i in 1..<(n - 1) {
+            if d[i - 1] * d[i] <= 0 || h[i - 1] <= 1e-6 || h[i] <= 1e-6 {
+                m[i] = 0
+            } else {
+                let w1 = 2 * h[i] + h[i - 1]
+                let w2 = h[i] + 2 * h[i - 1]
+                m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+            }
+        }
+        for i in 0..<(n - 1) {
+            if abs(d[i]) <= 1e-6 {
+                m[i] = 0
+                m[i + 1] = 0
+            } else {
+                let a = m[i] / d[i]
+                let b = m[i + 1] / d[i]
+                let sumSq = a * a + b * b
+                if sumSq > 9 {
+                    let tau = 3 / sqrt(sumSq)
+                    m[i] = tau * a * d[i]
+                    m[i + 1] = tau * b * d[i]
+                }
+            }
+        }
+        var sampled: [CGPoint] = []
+        sampled.reserveCapacity((n - 1) * stepsPerSegment + 1)
+        sampled.append(points[0])
+        for i in 0..<(n - 1) {
+            let p0 = points[i]
+            let p1 = points[i + 1]
+            let dx = h[i]
+            if dx <= 1e-6 {
+                sampled.append(p1)
+                continue
+            }
+            for step in 1...stepsPerSegment {
+                let t = CGFloat(step) / CGFloat(stepsPerSegment)
+                let t2 = t * t
+                let t3 = t2 * t
+                let h00 = 2 * t3 - 3 * t2 + 1
+                let h10 = t3 - 2 * t2 + t
+                let h01 = -2 * t3 + 3 * t2
+                let h11 = t3 - t2
+                let x = p0.x + dx * t
+                let y = h00 * p0.y + h10 * dx * m[i] + h01 * p1.y + h11 * dx * m[i + 1]
+                sampled.append(CGPoint(x: x, y: y))
+            }
+        }
+        return sampled
+    }
+
+    public static func resolve(
+        requests: [DashboardTrendLabelRequest],
+        polylines: [DashboardTrendPolyline],
+        dots: [CGPoint],
+        bounds: CGRect,
+        targetLineY: CGFloat?
+    ) -> [DashboardTrendLabelPlacement] {
+        guard !requests.isEmpty, bounds.width > 0, bounds.height > 0 else { return [] }
+        let ordered = requests.sorted { lhs, rhs in
+            if lhs.isSelected != rhs.isSelected { return lhs.isSelected }
+            if abs(lhs.anchor.x - rhs.anchor.x) > 0.5 { return lhs.anchor.x > rhs.anchor.x }
+            if abs(lhs.anchor.y - rhs.anchor.y) > 0.5 { return lhs.anchor.y < rhs.anchor.y }
+            return lhs.skill.rawValue < rhs.skill.rawValue
+        }
+        var placedRects: [CGRect] = []
+        placedRects.reserveCapacity(ordered.count)
+        var placements: [DashboardTrendLabelPlacement] = []
+        placements.reserveCapacity(ordered.count)
+
+        for req in ordered {
+            let dotRadius: CGFloat = req.isSelected ? 3.5 : 2.5
+            let gap = dotRadius + 6
+            let w = max(1, req.size.width)
+            let h = max(1, req.size.height)
+            let ax = req.anchor.x
+            let ay = req.anchor.y
+            let stepY = ceil(h) + 2
+
+            struct Candidate {
+                let rect: CGRect
+                let basePenalty: CGFloat
+                let isTrailingGutter: Bool
+                let forceLeader: Bool
+            }
+
+            var candidates: [Candidate] = []
+            candidates.reserveCapacity(36)
+
+            func appendCandidate(_ x: CGFloat, _ y: CGFloat, penalty: CGFloat, trailingGutter: Bool = false, forceLeader: Bool = false) {
+                candidates.append(Candidate(
+                    rect: CGRect(x: x, y: y, width: w, height: h),
+                    basePenalty: penalty,
+                    isTrailingGutter: trailingGutter,
+                    forceLeader: forceLeader
+                ))
+            }
+
+            let topPenalty: CGFloat = req.isAtTrailingEdge ? 20 : 10
+            let bottomPenalty: CGFloat = req.isAtTrailingEdge ? 22 : 12
+            let diagPenalty: CGFloat = req.isAtTrailingEdge ? 26 : 16
+            let trailingGutterBase: CGFloat = req.isAtTrailingEdge ? 12 : 34
+            let trailingGutterSlope: CGFloat = req.isAtTrailingEdge ? 0.14 : 1.1
+            let hasTrailingCluster = req.isAtTrailingEdge && ordered.contains { other in
+                other.skill != req.skill && other.isAtTrailingEdge
+                    && abs(other.anchor.x - ax) <= 1
+                    && abs(other.anchor.y - ay) < stepY
+            }
+            let trailingX = hasTrailingCluster ? (ax + 14) : (ax + gap)
+            let stackedTrailingX = req.isAtTrailingEdge ? (ax + 14) : (ax + gap + 4)
+
+            appendCandidate(trailingX, ay - h / 2, penalty: 0, trailingGutter: req.isAtTrailingEdge)
+            appendCandidate(ax - w / 2, ay - gap - h, penalty: topPenalty)
+            appendCandidate(ax - w / 2, ay + gap, penalty: bottomPenalty)
+            appendCandidate(ax + gap * 0.75, ay - gap - h * 0.85, penalty: diagPenalty, trailingGutter: req.isAtTrailingEdge)
+            appendCandidate(ax + gap * 0.75, ay + gap - h * 0.15, penalty: diagPenalty + 2, trailingGutter: req.isAtTrailingEdge)
+            appendCandidate(ax - gap * 0.75 - w, ay - gap - h * 0.85, penalty: diagPenalty + 8)
+            appendCandidate(ax - gap * 0.75 - w, ay + gap - h * 0.15, penalty: diagPenalty + 10)
+            appendCandidate(ax - gap - w, ay - h / 2, penalty: diagPenalty + 16)
+
+            for mult in [-1, 1, -2, 2, -3, 3] {
+                let dy = CGFloat(mult) * stepY
+                let p = trailingGutterBase + abs(dy) * trailingGutterSlope
+                appendCandidate(stackedTrailingX, ay - h / 2 + dy, penalty: p, trailingGutter: req.isAtTrailingEdge, forceLeader: true)
+            }
+            for mult in [-1, 1, -2, 2] {
+                let dy = CGFloat(mult) * stepY
+                appendCandidate(ax - gap - 4 - w, ay - h / 2 + dy, penalty: 44 + abs(dy) * 0.9, forceLeader: true)
+            }
+            for extra in [stepY, stepY * 2] {
+                appendCandidate(ax - w / 2, ay - gap - h - extra, penalty: 36 + extra * 0.8, forceLeader: true)
+                appendCandidate(ax - w / 2, ay + gap + extra, penalty: 38 + extra * 0.8, forceLeader: true)
+            }
+
+            let clampedTopX = min(max(ax - w / 2, bounds.minX), max(bounds.minX, bounds.maxX - w))
+            if abs(clampedTopX - (ax - w / 2)) > 0.5 {
+                appendCandidate(clampedTopX, ay - gap - h, penalty: topPenalty + 4)
+                appendCandidate(clampedTopX, ay + gap, penalty: bottomPenalty + 4)
+                appendCandidate(clampedTopX, ay - gap - h - stepY, penalty: 40 + stepY * 0.8, forceLeader: true)
+                appendCandidate(clampedTopX, ay + gap + stepY, penalty: 42 + stepY * 0.8, forceLeader: true)
+            }
+
+            var best = candidates[0]
+            var bestScore = CGFloat.greatestFiniteMagnitude
+            var bestNeedsBackdrop = false
+
+            for candidate in candidates {
+                let r = candidate.rect
+                var score = candidate.basePenalty
+                var needsBackdrop = false
+
+                let overflowLeft = max(0, bounds.minX - r.minX)
+                let overflowRight = max(0, r.maxX - bounds.maxX)
+                let overflowTop = max(0, bounds.minY - r.minY)
+                let overflowBottom = max(0, r.maxY - bounds.maxY)
+                let overflow = overflowLeft + overflowRight + overflowTop + overflowBottom
+                if overflow > 0 {
+                    score += 500_000 + overflow * 2_000
+                }
+
+                let paddedForLabels = r.insetBy(dx: -4, dy: -2)
+                for other in placedRects {
+                    let inter = paddedForLabels.intersection(other)
+                    if !inter.isNull && inter.width > 0 && inter.height > 0 {
+                        score += 100_000 + inter.width * inter.height * 200
+                    }
+                }
+
+                let activeBox = r.insetBy(dx: -3, dy: -3)
+                let activeNearBox = r.insetBy(dx: -6, dy: -6)
+                let mutedBox = r.insetBy(dx: -2, dy: -2)
+                let dotBox = r.insetBy(dx: -5, dy: -5)
+
+                for dot in dots where dotBox.contains(dot) {
+                    score += 12_000
+                    needsBackdrop = true
+                }
+
+                for poly in polylines where poly.points.count >= 2 {
+                    let hitBox = poly.isSelected ? activeBox : mutedBox
+                    var hit = false
+                    var nearActive = false
+                    for i in 0..<(poly.points.count - 1) {
+                        let p0 = poly.points[i]
+                        let p1 = poly.points[i + 1]
+                        if segmentIntersectsRect(p0, p1, rect: hitBox) {
+                            hit = true
+                            break
+                        }
+                        if poly.isSelected && !nearActive && segmentIntersectsRect(p0, p1, rect: activeNearBox) {
+                            nearActive = true
+                        }
+                    }
+                    if hit {
+                        if poly.isSelected {
+                            score += 20_000
+                        } else if poly.skill == req.skill {
+                            score += 15_000
+                        } else {
+                            score += 10_000
+                        }
+                        needsBackdrop = true
+                    } else if nearActive {
+                        score += 5
+                    }
+                }
+
+                if let targetLineY, targetLineY >= r.minY - 2 && targetLineY <= r.maxY + 2 {
+                    score += candidate.isTrailingGutter ? 4 : 4_000
+                    needsBackdrop = true
+                }
+
+                if score < bestScore {
+                    bestScore = score
+                    best = candidate
+                    bestNeedsBackdrop = needsBackdrop
+                }
+            }
+
+            let chosenRect = best.rect
+            let leader = makeLeaderSegment(
+                anchor: req.anchor,
+                dotRadius: dotRadius,
+                rect: chosenRect,
+                force: best.forceLeader
+            )
+            placedRects.append(chosenRect)
+            placements.append(DashboardTrendLabelPlacement(
+                skill: req.skill,
+                rect: chosenRect,
+                leaderStart: leader?.start,
+                leaderEnd: leader?.end,
+                needsBackdrop: bestNeedsBackdrop
+            ))
+        }
+        return placements
+    }
+
+    private static func makeLeaderSegment(
+        anchor: CGPoint, dotRadius: CGFloat, rect: CGRect, force: Bool
+    ) -> (start: CGPoint, end: CGPoint)? {
+        let closestX = min(max(anchor.x, rect.minX), rect.maxX)
+        let closestY = min(max(anchor.y, rect.minY), rect.maxY)
+        let dist = hypot(closestX - anchor.x, closestY - anchor.y)
+        guard force || dist > dotRadius + 9 else { return nil }
+        let end: CGPoint
+        if rect.minX > anchor.x + dotRadius {
+            end = CGPoint(x: rect.minX - 3, y: rect.midY)
+        } else if rect.maxX < anchor.x - dotRadius {
+            end = CGPoint(x: rect.maxX + 3, y: rect.midY)
+        } else {
+            end = CGPoint(
+                x: min(max(anchor.x, rect.minX + 4), rect.maxX - 4),
+                y: rect.midY < anchor.y ? rect.maxY + 2 : rect.minY - 2
+            )
+        }
+        let vx = end.x - anchor.x
+        let vy = end.y - anchor.y
+        let len = hypot(vx, vy)
+        guard len > dotRadius + 4 else { return nil }
+        let start = CGPoint(
+            x: anchor.x + vx / len * (dotRadius + 2.5),
+            y: anchor.y + vy / len * (dotRadius + 2.5)
+        )
+        return (start, end)
+    }
+
+    private static func segmentIntersectsRect(_ a: CGPoint, _ b: CGPoint, rect: CGRect) -> Bool {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        var t0: CGFloat = 0
+        var t1: CGFloat = 1
+        let edges: [(CGFloat, CGFloat)] = [
+            (-dx, a.x - rect.minX),
+            (dx, rect.maxX - a.x),
+            (-dy, a.y - rect.minY),
+            (dy, rect.maxY - a.y),
+        ]
+        for (p, q) in edges {
+            if abs(p) < 1e-9 {
+                if q < 0 { return false }
+            } else {
+                let r = q / p
+                if p < 0 {
+                    if r > t1 { return false }
+                    if r > t0 { t0 = r }
+                } else {
+                    if r < t0 { return false }
+                    if r < t1 { t1 = r }
+                }
+            }
+        }
+        return t0 <= t1
+    }
+}
+
 public struct DashboardPreparedTrendData: Equatable, Sendable {
     public let dailyPoints: [DashboardDailyTrendPoint]
     public let pointsBySkill: [Skill: [DashboardDailyTrendPoint]]
     public let mutedPointsBySkill: [Skill: [DashboardDailyTrendPoint]]
     public let singlePointSkills: Set<Skill>
     public let lastPointBySkill: [Skill: DashboardDailyTrendPoint]
+    public let uniqueDates: [Date]
+    public let pointCountByDate: [Date: Int]
+    public let latestDate: Date?
     public let xAxisTickDates: [Date]
     public let shortDateByTick: [Date: String]
     public let singleDateDomain: ClosedRange<Date>?
@@ -84,29 +442,122 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
         var bySkill: [Skill: [DashboardDailyTrendPoint]] = [:]
         var lastBySkill: [Skill: DashboardDailyTrendPoint] = [:]
         var mutedBySkill = Dictionary(uniqueKeysWithValues: Skill.allCases.map { ($0, [DashboardDailyTrendPoint]()) })
-        var uniqueDates: [Date] = []
+        var uniqueDatesList: [Date] = []
+        var countByDate: [Date: Int] = [:]
         for p in points {
             bySkill[p.skill, default: []].append(p)
             lastBySkill[p.skill] = p
-            if uniqueDates.last != p.date { uniqueDates.append(p.date) }
+            countByDate[p.date, default: 0] += 1
+            if uniqueDatesList.last != p.date { uniqueDatesList.append(p.date) }
             for skill in Skill.allCases where skill != p.skill { mutedBySkill[skill, default: []].append(p) }
         }
-        let tickDates: [Date] = uniqueDates.count <= 5 ? uniqueDates : (0..<5).reduce(into: []) { acc, idx in
-            let i = min(max(Int((Double(idx) * Double(uniqueDates.count - 1) / 4.0).rounded()), 0), uniqueDates.count - 1)
-            if acc.last != uniqueDates[i] { acc.append(uniqueDates[i]) }
+        let tickDates: [Date] = uniqueDatesList.count <= 5 ? uniqueDatesList : (0..<5).reduce(into: []) { acc, idx in
+            let i = min(max(Int((Double(idx) * Double(uniqueDatesList.count - 1) / 4.0).rounded()), 0), uniqueDatesList.count - 1)
+            if acc.last != uniqueDatesList[i] { acc.append(uniqueDatesList[i]) }
         }
-        (dailyPoints, pointsBySkill, mutedPointsBySkill, lastPointBySkill, xAxisTickDates) = (
-            points, bySkill, mutedBySkill, lastBySkill, tickDates
+        (dailyPoints, pointsBySkill, mutedPointsBySkill, lastPointBySkill, uniqueDates, pointCountByDate, latestDate, xAxisTickDates) = (
+            points, bySkill, mutedBySkill, lastBySkill, uniqueDatesList, countByDate, uniqueDatesList.last, tickDates
         )
         singlePointSkills = Set(bySkill.compactMap { $0.value.count == 1 ? $0.key : nil })
-        shortDateByTick = Dictionary(uniqueKeysWithValues: tickDates.map { ($0, shortLabel(for: $0)) })
-        singleDateDomain = (uniqueDates.count == 1 ? uniqueDates.first : nil).map { only in
+        shortDateByTick = Dictionary(uniqueKeysWithValues: uniqueDatesList.map { ($0, shortLabel(for: $0)) })
+        singleDateDomain = (uniqueDatesList.count == 1 ? uniqueDatesList.first : nil).map { only in
             let lo = calendar.date(byAdding: .day, value: -1, to: only) ?? only.addingTimeInterval(-86_400)
             let hi = calendar.date(byAdding: .day, value: 1, to: only) ?? only.addingTimeInterval(86_400)
             return lo...hi
         }
         yAxisScale = BandCalculator.trendYAxisScale(for: points.map(\.bandScore) + (targetBand.isFinite ? [targetBand] : []))
         clampedTargetBand = DashboardChartStyle.safeClampedDouble(targetBand, min: 0.0, max: 9.0)
+    }
+
+    public func visibleXAxisTickDates(plotSpanWidth: CGFloat, minSpacing: CGFloat = 64, maxTicks: Int = 5) -> [Date] {
+        guard maxTicks >= 1 else { return [] }
+        guard uniqueDates.count > 1 else { return uniqueDates }
+        guard let first = uniqueDates.first, let last = uniqueDates.last else { return [] }
+        guard plotSpanWidth.isFinite, plotSpanWidth > 0, minSpacing.isFinite, minSpacing > 0 else {
+            return maxTicks == 1 ? [last] : [first, last]
+        }
+        let totalSpan = last.timeIntervalSince(first)
+        guard totalSpan > 0 else { return [first] }
+        if plotSpanWidth < minSpacing || maxTicks == 1 { return [last] }
+        func xPos(_ date: Date) -> CGFloat { CGFloat(date.timeIntervalSince(first) / totalSpan) * plotSpanWidth }
+        let maxFit = min(maxTicks, Int(floor(plotSpanWidth / minSpacing)) + 1)
+        let interiorBudget = max(0, maxFit - 2)
+        if interiorBudget == 0 || uniqueDates.count <= 2 { return [first, last] }
+        var chosen: [Date] = [first, last]
+        var chosenX: [CGFloat] = [0, plotSpanWidth]
+        let interior = Array(uniqueDates[1..<(uniqueDates.count - 1)])
+        var used = Set<Int>()
+        for slot in 1...interiorBudget {
+            let targetX = plotSpanWidth * CGFloat(slot) / CGFloat(interiorBudget + 1)
+            var bestIdx: Int?
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            var bestCount = -1
+            var bestClearance = -CGFloat.greatestFiniteMagnitude
+            for (idx, date) in interior.enumerated() where !used.contains(idx) {
+                let x = xPos(date)
+                var clearance = CGFloat.greatestFiniteMagnitude
+                for cx in chosenX { clearance = min(clearance, abs(x - cx)) }
+                guard clearance >= minSpacing else { continue }
+                let dist = abs(x - targetX)
+                let count = pointCountByDate[date] ?? 0
+                let isBetter: Bool
+                if bestIdx == nil || dist + 0.5 < bestDist {
+                    isBetter = true
+                } else if abs(dist - bestDist) <= 0.5 {
+                    isBetter = count != bestCount ? count > bestCount : clearance > bestClearance
+                } else {
+                    isBetter = false
+                }
+                if isBetter {
+                    bestIdx = idx
+                    bestDist = dist
+                    bestCount = count
+                    bestClearance = clearance
+                }
+            }
+            if let idx = bestIdx {
+                used.insert(idx)
+                chosen.append(interior[idx])
+                chosenX.append(xPos(interior[idx]))
+            }
+        }
+        return chosen.sorted()
+    }
+
+    public func visibleYAxisTicks(plotHeight: CGFloat, minSpacing: CGFloat = 24) -> [Double] {
+        let ticks = yAxisScale.ticks
+        guard ticks.count > 2, plotHeight.isFinite, plotHeight > 0, minSpacing.isFinite, minSpacing > 0 else { return ticks }
+        let span = yAxisScale.upper - yAxisScale.lower
+        guard span > 0 else { return ticks }
+        func yPos(_ value: Double) -> CGFloat { CGFloat((yAxisScale.upper - value) / span) * plotHeight }
+        let spacingPerHalfBand = CGFloat(0.5 / span) * plotHeight
+        if spacingPerHalfBand >= minSpacing { return ticks }
+        let step = max(2, Int(ceil(minSpacing / max(spacingPerHalfBand, 0.001))))
+        var kept: [Double] = step == 2
+            ? ticks.filter { abs($0 - $0.rounded()) < 0.001 }
+            : ticks.enumerated().compactMap { $0.offset % step == 0 ? $0.element : nil }
+        let targetTick = ticks.first { abs($0 - clampedTargetBand) < 0.001 }
+        if let targetTick {
+            let ty = yPos(targetTick)
+            kept.removeAll { abs(yPos($0) - ty) < minSpacing && abs($0 - targetTick) >= 0.001 }
+            if !kept.contains(where: { abs($0 - targetTick) < 0.001 }) { kept.append(targetTick) }
+        }
+        if let first = ticks.first, !kept.contains(where: { abs(yPos($0) - yPos(first)) < minSpacing }) {
+            kept.append(first)
+        }
+        if let last = ticks.last, !kept.contains(where: { abs(yPos($0) - yPos(last)) < minSpacing }) {
+            kept.append(last)
+        }
+        kept.sort()
+        var filtered: [Double] = []
+        for tick in kept {
+            if let prev = filtered.last, abs(yPos(tick) - yPos(prev)) < minSpacing {
+                if let targetTick, abs(tick - targetTick) < 0.001 { filtered[filtered.count - 1] = tick }
+                continue
+            }
+            filtered.append(tick)
+        }
+        return filtered
     }
 
     func activePoints(for skill: Skill) -> [DashboardDailyTrendPoint] { pointsBySkill[skill] ?? [] }
@@ -288,12 +739,15 @@ struct DashboardTrendChartView: View, Equatable {
                 }
                 .frame(height: 240)
             } else {
-                DashboardStaticTrendChartCanvas(prepared: prepared, selectedSkill: selectedSkill)
-                    .equatable()
-                    .chartOverlay { proxy in
-                        TrendHoverScrubOverlay(proxy: proxy, prepared: prepared, selectedSkill: selectedSkill, hoverState: hoverState)
-                    }
-                    .frame(height: 240)
+                GeometryReader { geo in
+                    let chartWidth = geo.size.width.isFinite ? geo.size.width.rounded() : 0
+                    DashboardStaticTrendChartCanvas(prepared: prepared, selectedSkill: selectedSkill, chartWidth: chartWidth)
+                        .equatable()
+                        .chartOverlay { proxy in
+                            TrendHoverScrubOverlay(proxy: proxy, prepared: prepared, selectedSkill: selectedSkill, hoverState: hoverState)
+                        }
+                }
+                .frame(height: DashboardStaticTrendChartCanvas.chartHeight)
             }
         }
         .onChange(of: selectedSkill) { _, _ in hoverState.setHoveredPoint(nil) }
@@ -326,7 +780,7 @@ private struct TrendHoverReadoutLeaf: View {
     var body: some View {
         let isHovering = hoveredReadout != nil
         ZStack(alignment: .trailing) {
-            Text("00/00  听力 0.0（+0.0）")
+            Text("00/00  听力 0.0（已达底线）")
                 .font(DS.Font.bodyTabular)
                 .lineLimit(1)
                 .hidden()
@@ -364,8 +818,11 @@ private struct TrendHoverDotLeaf: View {
                         .frame(width: 1, height: plotRect.height)
                         .position(x: plotRect.minX + px, y: plotRect.midY)
                 }
-                Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
-                    .position(x: plotRect.minX + px, y: plotRect.minY + py)
+                ZStack {
+                    Circle().fill(DS.Color.canvas).frame(width: 11, height: 11)
+                    Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
+                }
+                .position(x: plotRect.minX + px, y: plotRect.minY + py)
             }
             .allowsHitTesting(false)
         }
@@ -419,51 +876,214 @@ private extension View {
     }
 }
 
-private struct DashboardStaticTrendChartCanvas: View, Equatable {
+@MainActor
+private enum TrendLabelMetricsCache {
+    private static var sizes: [String: CGSize] = [:]
+
+    static func size(for skill: Skill, isSelected: Bool) -> CGSize {
+        let key = "\(skill.rawValue)|\(isSelected ? 1 : 0)"
+        if let cached = sizes[key] { return cached }
+        let font = isSelected ? DS.Font.nsBodyStrong : DS.Font.nsBody
+        let rect = (skill.displayName as NSString).boundingRect(
+            with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let measured = CGSize(width: ceil(rect.width) + 2, height: max(ceil(rect.height), DS.Font.lh20))
+        sizes[key] = measured
+        return measured
+    }
+}
+
+private struct TrendSeriesLabelsOverlay: View {
+    let proxy: ChartProxy
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
+    let showAllActiveDots: Bool
 
-    @ChartContentBuilder
-    private func seriesMarks(
-        points: [DashboardDailyTrendPoint], color: Color, lineWidth: CGFloat, symbolSize: CGFloat
-    ) -> some ChartContent {
-        ForEach(points) { point in
-            LineMark(x: .value("日期", point.date), y: .value("分数", point.bandScore), series: .value("科目", point.skill.rawValue))
-                .foregroundStyle(color)
-                .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-            if prepared.singlePointSkills.contains(point.skill) {
-                PointMark(x: .value("日期", point.date), y: .value("分数", point.bandScore))
-                    .foregroundStyle(color).symbolSize(symbolSize)
+    var body: some View {
+        GeometryReader { geo in
+            let plotRect = proxy.plotFrame.map { geo[$0] } ?? .zero
+            if plotRect.width > 0 && plotRect.height > 0 {
+                let placements = computePlacements(plotRect: plotRect)
+                ZStack(alignment: .topLeading) {
+                    ForEach(placements.reversed(), id: \.skill) { placement in
+                        if let start = placement.leaderStart, let end = placement.leaderEnd {
+                            let isSelected = placement.skill == selectedSkill
+                            Path { path in
+                                path.move(to: CGPoint(x: plotRect.minX + start.x, y: plotRect.minY + start.y))
+                                path.addLine(to: CGPoint(x: plotRect.minX + end.x, y: plotRect.minY + end.y))
+                            }
+                            .stroke(
+                                isSelected ? DS.Color.accent : DS.Color.chartMuted,
+                                style: StrokeStyle(lineWidth: 1, lineCap: .round)
+                            )
+                        }
+                    }
+                    ForEach(placements.reversed(), id: \.skill) { placement in
+                        let isSelected = placement.skill == selectedSkill
+                        let label = Text(placement.skill.displayName)
+                            .font(isSelected ? DS.Font.bodyStrong : DS.Font.body)
+                            .foregroundStyle(isSelected ? DS.Color.accent : DS.Color.inkSecondary)
+                            .fixedSize()
+                        if placement.needsBackdrop {
+                            label
+                                .padding(.horizontal, DS.Space.s1)
+                                .background(Capsule().fill(DS.Color.canvas))
+                                .position(x: plotRect.minX + placement.rect.midX, y: plotRect.minY + placement.rect.midY)
+                        } else {
+                            label
+                                .position(x: plotRect.minX + placement.rect.midX, y: plotRect.minY + placement.rect.midY)
+                        }
+                    }
+                }
             }
         }
     }
 
+    private func computePlacements(plotRect: CGRect) -> [DashboardTrendLabelPlacement] {
+        var polylines: [DashboardTrendPolyline] = []
+        var dots: [CGPoint] = []
+        var requests: [DashboardTrendLabelRequest] = []
+        for skill in Skill.allCases {
+            guard let skillPoints = prepared.pointsBySkill[skill], !skillPoints.isEmpty else { continue }
+            let isSelected = skill == selectedSkill
+            let mapped: [CGPoint] = skillPoints.compactMap { point in
+                guard let px = proxy.position(forX: point.date), let py = proxy.position(forY: point.bandScore) else {
+                    return nil
+                }
+                return CGPoint(x: px, y: py)
+            }
+            guard let lastAnchor = mapped.last, let lastPoint = prepared.lastPointBySkill[skill] else { continue }
+            if mapped.count >= 2 {
+                polylines.append(DashboardTrendPolyline(
+                    skill: skill,
+                    points: DashboardTrendLabelLayout.sampleMonotonePolyline(mapped),
+                    isSelected: isSelected
+                ))
+            }
+            if isSelected && showAllActiveDots {
+                dots.append(contentsOf: mapped)
+            } else {
+                dots.append(lastAnchor)
+            }
+            let isTrailing = prepared.latestDate.map { $0 == lastPoint.date } ?? true
+            requests.append(DashboardTrendLabelRequest(
+                skill: skill,
+                anchor: lastAnchor,
+                size: TrendLabelMetricsCache.size(for: skill, isSelected: isSelected),
+                isSelected: isSelected,
+                isAtTrailingEdge: isTrailing
+            ))
+        }
+        let bounds = CGRect(x: 4, y: 0, width: max(0, plotRect.width - 4), height: max(0, plotRect.height - 2))
+        let targetLineY = proxy.position(forY: prepared.clampedTargetBand)
+        return DashboardTrendLabelLayout.resolve(
+            requests: requests,
+            polylines: polylines,
+            dots: dots,
+            bounds: bounds,
+            targetLineY: targetLineY
+        )
+    }
+}
+
+private struct DashboardStaticTrendChartCanvas: View, Equatable {
+    static let chartHeight: CGFloat = 240
+    private static let xStartPadding: CGFloat = 28
+    private static let xEndPadding: CGFloat = 52
+    private static let yAxisReservedWidth: CGFloat = 40
+    private static let estimatedPlotHeight: CGFloat = 200
+    private static let maxInlineActiveDots = 20
+
+    let prepared: DashboardPreparedTrendData
+    let selectedSkill: Skill
+    let chartWidth: CGFloat
+
+    private var visibleXTicks: [Date] {
+        let spanWidth = max(0, chartWidth - Self.yAxisReservedWidth - Self.xStartPadding - Self.xEndPadding)
+        return prepared.visibleXAxisTickDates(plotSpanWidth: spanWidth)
+    }
+
+    private var visibleYTicks: [Double] {
+        prepared.visibleYAxisTicks(plotHeight: Self.estimatedPlotHeight)
+    }
+
     var body: some View {
+        let activePoints = prepared.activePoints(for: selectedSkill)
+        let showAllActiveDots = activePoints.count <= Self.maxInlineActiveDots
+        let activeDotPoints = showAllActiveDots ? activePoints : (activePoints.last.map { [$0] } ?? [])
+        let activeLastId = activePoints.last?.id
+        let mutedLastPoints = Skill.allCases.compactMap { skill -> DashboardDailyTrendPoint? in
+            skill == selectedSkill ? nil : prepared.lastPointBySkill[skill]
+        }
+
         let baseChart = Chart {
             trendTargetRuleMark(band: prepared.clampedTargetBand)
-            seriesMarks(points: prepared.mutedPoints(for: selectedSkill), color: DS.Color.chartMuted, lineWidth: 1.5, symbolSize: 24)
-            seriesMarks(points: prepared.activePoints(for: selectedSkill), color: DS.Color.accent, lineWidth: 2, symbolSize: 36)
             ForEach(Skill.allCases) { skill in
-                if let last = prepared.lastPointBySkill[skill] {
-                    PointMark(x: .value("日期", last.date), y: .value("分数", last.bandScore))
-                        .foregroundStyle(.clear)
-                        .annotation(position: .trailing, alignment: .center, spacing: DS.Space.s2) {
-                            Text(skill.displayName)
-                                .font(skill == selectedSkill ? DS.Font.bodyStrong : DS.Font.body)
-                                .foregroundStyle(skill == selectedSkill ? DS.Color.accent : DS.Color.inkSecondary)
-                                .fixedSize()
-                                .padding(.horizontal, DS.Space.s1)
-                                .background(DS.Color.canvas)
-                        }
+                if skill != selectedSkill, let points = prepared.pointsBySkill[skill], points.count >= 2 {
+                    ForEach(points) { point in
+                        LineMark(
+                            x: .value("日期", point.date),
+                            y: .value("分数", point.bandScore),
+                            series: .value("科目", point.skill.rawValue)
+                        )
+                        .foregroundStyle(DS.Color.chartMuted)
+                        .interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    }
                 }
+            }
+            if activePoints.count >= 2 {
+                ForEach(activePoints) { point in
+                    LineMark(
+                        x: .value("日期", point.date),
+                        y: .value("分数", point.bandScore),
+                        series: .value("科目", "\(point.skill.rawValue)_halo")
+                    )
+                    .foregroundStyle(DS.Color.canvas)
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                }
+            }
+            ForEach(mutedLastPoints) { point in
+                PointMark(x: .value("日期", point.date), y: .value("分数", point.bandScore))
+                    .symbol {
+                        ZStack {
+                            Circle().fill(DS.Color.canvas).frame(width: 7, height: 7)
+                            Circle().fill(DS.Color.chartMuted).frame(width: 5, height: 5)
+                        }
+                    }
+            }
+            if activePoints.count >= 2 {
+                ForEach(activePoints) { point in
+                    LineMark(
+                        x: .value("日期", point.date),
+                        y: .value("分数", point.bandScore),
+                        series: .value("科目", point.skill.rawValue)
+                    )
+                    .foregroundStyle(DS.Color.accent)
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                }
+            }
+            ForEach(activeDotPoints) { point in
+                let isSingle = prepared.singlePointSkills.contains(point.skill)
+                let diameter: CGFloat = isSingle ? 7 : (point.id == activeLastId ? 6.5 : 5.5)
+                PointMark(x: .value("日期", point.date), y: .value("分数", point.bandScore))
+                    .symbol {
+                        ZStack {
+                            Circle().fill(DS.Color.canvas).frame(width: diameter + 3, height: diameter + 3)
+                            Circle().fill(DS.Color.accent).frame(width: diameter, height: diameter)
+                        }
+                    }
             }
         }
         .chartLegend(.hidden)
         .chartYScale(domain: prepared.yAxisScale.domain)
-        .trendBandYAxis(ticks: prepared.yAxisScale.ticks, clampedTarget: prepared.clampedTargetBand)
+        .trendBandYAxis(ticks: visibleYTicks, clampedTarget: prepared.clampedTargetBand)
         .chartXAxis {
-            AxisMarks(values: prepared.xAxisTickDates) { value in
+            AxisMarks(values: visibleXTicks) { value in
                 AxisValueLabel(anchor: .top) {
                     if let date = value.as(Date.self), let label = prepared.shortDateByTick[date] {
                         Text(label).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
@@ -472,10 +1092,19 @@ private struct DashboardStaticTrendChartCanvas: View, Equatable {
                 }
             }
         }
+        .chartOverlay { proxy in
+            TrendSeriesLabelsOverlay(
+                proxy: proxy,
+                prepared: prepared,
+                selectedSkill: selectedSkill,
+                showAllActiveDots: showAllActiveDots
+            )
+            .allowsHitTesting(false)
+        }
         if let domain = prepared.singleDateDomain {
-            baseChart.chartXScale(domain: domain, range: .plotDimension(startPadding: 28, endPadding: 52))
+            baseChart.chartXScale(domain: domain, range: .plotDimension(startPadding: Self.xStartPadding, endPadding: Self.xEndPadding))
         } else {
-            baseChart.chartXScale(range: .plotDimension(startPadding: 28, endPadding: 52))
+            baseChart.chartXScale(range: .plotDimension(startPadding: Self.xStartPadding, endPadding: Self.xEndPadding))
         }
     }
 }

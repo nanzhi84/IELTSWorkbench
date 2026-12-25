@@ -89,7 +89,7 @@
 
 | 语义场景 | 视觉表达规范 |
 |---|---|
-| **四科区分（总览趋势图与诊断图）** | 不为听/读/写/说分配 4 种彩色。当前选中科目趋势线使用 `accent`（`2pt`），其余 3 科使用 `chartMuted`（`1.5pt`），线尾直接标科目名并加 `canvas` 垫底防止与目标虚线相交；选中指标下方展示 `2pt × 24pt` 的 `accent` 短线。左下两张诊断水平柱图保持纯非交互展示（最高值柱条用 `accent`，其余柱条用 `chartMuted`，不设行尾右箭头且不触发点击跳转）。 |
+| **四科区分（总览趋势图与诊断图）** | 不为听/读/写/说分配 4 种彩色。当前选中科目趋势线使用 `accent`（`2pt`，下方叠 `4pt` `canvas` 断线桥避免与背景折线视觉粘连），并展示带 `canvas` 外环的节点圆点（`<= 20` 个点时全显，否则仅显末端）；其余 3 科使用 `chartMuted`（`1.5pt`）并保留末端锚点圆点。四科末端标签通过绘图区二维避让排布（避开折线、节点、彼此及图内目标虚线，同日同分于右侧栏纵向错位并辅以 `1pt` 短引线，仅在贴近右缘虚线或极密兜底时加 `canvas` 胶囊垫底）；横纵坐标刻度按可用像素宽度/高度自动抽稀，防止窄窗或大跨度下刻度重叠。选中指标下方展示 `2pt × 24pt` 的 `accent` 短线。左下两张诊断水平柱图保持纯非交互展示（最高值柱条用 `accent`，其余柱条用 `chartMuted`，不设行尾右箭头且不触发点击跳转）。 |
 | **总分与单项达标状态** | 总览总分及作文/口语总分用 `focalTabular` + `accent`（待测时为 `inkSecondary`）。总览四科单项分低于当前阶段目标底线时用 `ink`（突出待提升短板），已达标时弱化为 `inkSecondary`。 |
 | **客观题正误与蒙对（`AnswerDiffView`）** | 正确作答使用 `body` + `inkSecondary`；错题误答使用 `DS.TextMark.deleted`（`inkSecondary` 配 `1px` 删除线），经 `arrowRight5` 连接 `bodyStrong` + `accent` 的正确答案；蒙对（`is_guessed`）使用 `DS.TextMark.guessed`（`1px` 虚下划线 `inkSecondary`）并保持行尾 `messageQuestion` 激活可见。 |
 | **写作与口语行内删改** | 删除片段使用 `DS.TextMark.deleted`（`inkSecondary` + 删除线），替换片段使用 `accent`，与客观题保持统一视觉语法。 |
