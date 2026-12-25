@@ -245,4 +245,8 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
         XCTAssertTrue(recentErrors.allSatisfy { $0.source == "web:pure_mode" })
         XCTAssertEqual(Set(recentErrors.compactMap(\.code)), Set(["syncPureMode_failed", "applyPureMode_failed"]))
     }
+
+    func testFocusCSSContainsNoHasSelectors() {
+        XCTAssertFalse(KoolearnPurifier.focusCSS.contains(":has("))
+    }
 }

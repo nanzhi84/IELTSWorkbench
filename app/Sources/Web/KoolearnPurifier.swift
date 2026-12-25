@@ -11,7 +11,7 @@ html.ielts-wb-pure #meiqia-sdk, html.ielts-wb-pure #jg-plus-helping-2, html.ielt
 html.ielts-wb-pure #footer,
 html.ielts-wb-pure #footer[class*="style_footer-warp__"], html.ielts-wb-pure :is([class*="style_header-wrap__"], [class*="style_head-warp__"], .ant-breadcrumb, [class*="style_breadcrumb__"], [class*="style_breadcrumb-ielts__"], [class*="style_breadcrumb-greAi__"], [class*="style_breadcrumb-newToefl__"], [class*="Breadcrumb"], [class*="style_hot-course-wrap__"], [class*="style_teacher-wrap__"], [class*="style_learn-community-wrap__"], [class*="style_activity-camp-wrap__"], [class*="style_public-course-wrap__"], [class*="style_xdf__"], [class*="style_honor__"], .swiper[class*="style_banner__"], [class*="style_tips-for-high-grades__"], [class*="List_banner__"], [class*="List_sider__"], [class*="List_wechat-qrcode__"], [class*="List_speak-box__"], [class*="Question_speaking__"], [class*="Result_pop-card__"], [class*="Result_free-modal__"], [class*="style_nav-item-tip__"], [class*="style_tag-icon__"], [class*="style_new-tag__"], [class*="style_hot-tag__"], [class*="style_badge__"], [class*="style_ui-question-type-nav-item-indicator__"], [class*="style_head-border__"], [class*="style_head-border-vip__"], [class*="style_question-item-border__"], [class*="style_question-item-opacity__"], [class*="style_table-jump__"] span, [class*="List_test-title__"] em), html.ielts-wb-pure [class*="style_write__"] [class*="style_result-content__"] > .result-left[data-ielts-wb-empty-left="1"], html.ielts-wb-pure [class*="List_test-title__"]::before, html.ielts-wb-pure [class*="style_write__"] [class*="style_result-content__"] > div::after { display: none !important; }
 html.ielts-wb-pure [class*="style_home-wrapper__"] :is([class*="style_banner-wrap__"], [class*="style_banner-wrap-zj__"], [class*="style_nav-btn__"], [class*="style_pop-up__"]), html.ielts-wb-pure :is([class*="style_filter-box__"], [class*="style_home-wrapper-right__"], [class*="style_right-advert__"], [class*="style_advert-carousel__"], [class*="style_advert__"], .home-wrapper-right-bottom, [class*="style_test-tool__"], [class*="style_test-tool-card__"], [class*="style_test-tool-pop__"], .test-tool-card-ielts, .test-tool-card-ielts_mini_program) { display: none !important; animation: none !important; transition: none !important; }
-html.ielts-wb-pure :is([class*="style_vip-label__"], [class*="style_vip-label-style__"], .vip-equity, [class*="style_vip-bg__"], [class*="style_vip-card__"], [class*="style_vip-create__"], [class*="style_vip-mark__"], [class*="style_vip-wrap__"], [class*="style_vip-equity"], [class*="style_vip-title__"], [class*="style_vip-btn__"], [class*="style_vip-endTime__"], [class*="style_card-list__"], [class*="style_analysis-btn__"], [class*="style_high-score__"], [class*="style_high-score-vip__"], [class*="style_no-high-score__"], [class*="style_teacher__"], [class*="style_isTeacher-vip__"], [class*="style_real-subject__"], [class*="style_subject-vip__"], [class*="style_record-wrap-bg__"], [class*="style_result-wrap-bg__"], [class*="style_analysis-title-vip__"], [class*="style_analysis-title-vip-noauthority__"], [class*="style_analysis-con-vip__"], [class*="style_audio-warp-vip__"], [class*="style_isTeacherVip__"], [class*="style_Operate-vip__"], [class*="style_buyVipPop__"], [class*="VipExpireTip_"], [class*="VipQuickBuyModal_"], [class*="WriteScoreTextView_"], [class*="WriteScoreModal_"], [class*="UserCorrectTicketsModal_"], [class*="CorrectModalWrap_"], [class*="AiCorrectGuideModal_"], [class*="TeacherCorrectGuideModal_"], [class*="AiPurchase_"], [class*="TeacherPurchase_"], [class*="AiIntro_"], [class*="SubmitPanel_"], [class*="WritingButton_pop-card__"], [class*="WritingButton_btn-start__"], [class*="WritingButton_btn-ai-correcting__"], [class*="WritingButton_btn-ai-failed__"], [class*="WritingButton_btn-teacher-correcting__"], [class*="WritingButton_btn-buy__"], [class*="WritingButton_count-badge__"], [class*="WritingButton_writing-analysis__"], [class*="WritingButton_loading-bg__"], [class*="Question_pigai-tips__"], [class*="style_writing-btn__"][class*="style_isAiCorrect__"], [class*="style_correct-btn-wrap__"], [class*="style_correctBtn__"], [class*="style_remaining__"], [class*="style_correct-fail__"], [class*="style_answer-search__"]:has([class*="style_correct-status-btn__"]), a[href*="/ielts/vip"], a[href*="vip.koolearn"], a[href*="/ielts/write/score"], a[href*="aiWritingCorrect"], a[href*="aiCorrect"], [class*="style_sider-app-qrcode__"], [class*="style_speak-sider__"], [class*="style_write-sider__"], [class*="style_sider__"], [class*="style_top-bar__"] [class*="style_download__"], [class*="style_dictionary__"], [class*="style_dictionary-pop__"], [class*="style_dictionary-pop__"] [class*="style_search__"], [class*="style_dictionary-right__"], [class*="style_isDictionaryTop__"], [class*="style_dictionary-btn__"], [class*="style_dict-"], [class*="style_collect-sentence"], [class*="style_sentence-collect"], [class*="style_collect-btn__"], [class*="style_star-icon__"], [class*="collectSentence"], .style_control__R6Au8, .style_mask__JizDr, .style_note__8_QYk, .style_mask__rrg9H, .style_control__pDWPw, .style_mask__vbtAu), html.ielts-wb-pure [class*="style_write__"] [class*="style_title-action__"], html.ielts-wb-pure [class*="Result_wrap__"]:not([class*="Result_paper-wrap__"]) [class*="Result_writing-btn__"]:not([class*="Result_teacher__"]) [class*="Result_btn-left__"], html.ielts-wb-pure [class*="lyric"] :is([class*="collect"], [class*="star-btn"], [class*="star-icon"], [class*="shoucang"]), html.ielts-wb-pure :is([class*="style_full-lyric-wrap__"], [class*="style_simple-lyric-wrap__"]) [class*="style_operate__"] [class*="style_collect"], html.ielts-wb-pure body > div:not(#__next):not(.dxlogin-root):not([class*="geetest"]) > :is([class*="style_control__"], [class*="style_note__"], [class*="style_mask__"]) { display: none !important; visibility: hidden !important; pointer-events: none !important; }
+html.ielts-wb-pure :is([class*="style_vip-label__"], [class*="style_vip-label-style__"], .vip-equity, [class*="style_vip-bg__"], [class*="style_vip-card__"], [class*="style_vip-create__"], [class*="style_vip-mark__"], [class*="style_vip-wrap__"], [class*="style_vip-equity"], [class*="style_vip-title__"], [class*="style_vip-btn__"], [class*="style_vip-endTime__"], [class*="style_card-list__"], [class*="style_analysis-btn__"], [class*="style_high-score__"], [class*="style_high-score-vip__"], [class*="style_no-high-score__"], [class*="style_teacher__"], [class*="style_isTeacher-vip__"], [class*="style_real-subject__"], [class*="style_subject-vip__"], [class*="style_record-wrap-bg__"], [class*="style_result-wrap-bg__"], [class*="style_analysis-title-vip__"], [class*="style_analysis-title-vip-noauthority__"], [class*="style_analysis-con-vip__"], [class*="style_audio-warp-vip__"], [class*="style_isTeacherVip__"], [class*="style_Operate-vip__"], [class*="style_buyVipPop__"], [class*="VipExpireTip_"], [class*="VipQuickBuyModal_"], [class*="WriteScoreTextView_"], [class*="WriteScoreModal_"], [class*="UserCorrectTicketsModal_"], [class*="CorrectModalWrap_"], [class*="AiCorrectGuideModal_"], [class*="TeacherCorrectGuideModal_"], [class*="AiPurchase_"], [class*="TeacherPurchase_"], [class*="AiIntro_"], [class*="SubmitPanel_"], [class*="WritingButton_pop-card__"], [class*="WritingButton_btn-start__"], [class*="WritingButton_btn-ai-correcting__"], [class*="WritingButton_btn-ai-failed__"], [class*="WritingButton_btn-teacher-correcting__"], [class*="WritingButton_btn-buy__"], [class*="WritingButton_count-badge__"], [class*="WritingButton_writing-analysis__"], [class*="WritingButton_loading-bg__"], [class*="Question_pigai-tips__"], [class*="style_writing-btn__"][class*="style_isAiCorrect__"], [class*="style_correct-btn-wrap__"], [class*="style_correctBtn__"], [class*="style_remaining__"], [class*="style_correct-fail__"], a[href*="/ielts/vip"], a[href*="vip.koolearn"], a[href*="/ielts/write/score"], a[href*="aiWritingCorrect"], a[href*="aiCorrect"], [class*="style_sider-app-qrcode__"], [class*="style_speak-sider__"], [class*="style_write-sider__"], [class*="style_sider__"], [class*="style_top-bar__"] [class*="style_download__"], [class*="style_dictionary__"], [class*="style_dictionary-pop__"], [class*="style_dictionary-pop__"] [class*="style_search__"], [class*="style_dictionary-right__"], [class*="style_isDictionaryTop__"], [class*="style_dictionary-btn__"], [class*="style_dict-"], [class*="style_collect-sentence"], [class*="style_sentence-collect"], [class*="style_collect-btn__"], [class*="style_star-icon__"], [class*="collectSentence"], .style_control__R6Au8, .style_mask__JizDr, .style_note__8_QYk, .style_mask__rrg9H, .style_control__pDWPw, .style_mask__vbtAu), html.ielts-wb-pure [class*="style_write__"] [class*="style_title-action__"], html.ielts-wb-pure [class*="Result_wrap__"]:not([class*="Result_paper-wrap__"]) [class*="Result_writing-btn__"]:not([class*="Result_teacher__"]) [class*="Result_btn-left__"], html.ielts-wb-pure [class*="lyric"] :is([class*="collect"], [class*="star-btn"], [class*="star-icon"], [class*="shoucang"]), html.ielts-wb-pure :is([class*="style_full-lyric-wrap__"], [class*="style_simple-lyric-wrap__"]) [class*="style_operate__"] [class*="style_collect"], html.ielts-wb-pure body > div:not(#__next):not(.dxlogin-root):not([class*="geetest"]) > :is([class*="style_control__"], [class*="style_note__"], [class*="style_mask__"]) { display: none !important; visibility: hidden !important; pointer-events: none !important; }
 html.ielts-wb-pure { color-scheme: light; --ink: #181818; --ink-2: #6A6A6A; --canvas: #FFFFFF; --surface: #F5F5F7; --fill-hover: rgba(24, 24, 24, 0.04); --fill-selected: rgba(24, 24, 24, 0.06); --fill-pressed: rgba(24, 24, 24, 0.08); --hairline: #E8E8ED; --floating-hairline: rgba(24, 24, 24, 0.08); --chart-muted: #D2D2D7; --accent: #0071E3; --accent-hover: color-mix(in srgb, var(--accent) 90%, var(--ink)); --accent-tint: rgba(0, 113, 227, 0.08); --accent-highlight: rgba(0, 113, 227, 0.15); --page-w-narrow: min(960px, calc(100% - 48px)); --page-w-wide: min(1160px, calc(100% - 48px)); --wb-chevron-down: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%3E%3Cpath%20d%3D%27M4%204L8%208L12%204M4%208.5L8%2012.5L12%208.5%27%20stroke%3D%27black%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27/%3E%3C/svg%3E") center / contain no-repeat; --wb-chevron-up: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%3E%3Cpath%20d%3D%27M4%207.5L8%203.5L12%207.5M4%2012L8%208L12%2012%27%20stroke%3D%27black%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27/%3E%3C/svg%3E") center / contain no-repeat; --wb-mic-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%3E%3Crect%20x%3D%279%27%20y%3D%273%27%20width%3D%276%27%20height%3D%2711%27%20rx%3D%273%27%20stroke%3D%27black%27%20stroke-width%3D%271.8%27/%3E%3Cpath%20d%3D%27M6%2011a6%206%200%200%200%2012%200M12%2017v4M9%2021h6%27%20stroke%3D%27black%27%20stroke-width%3D%271.8%27%20stroke-linecap%3D%27round%27/%3E%3C/svg%3E") center / contain no-repeat; }
 html.ielts-wb-pure, html.ielts-wb-pure body, html.ielts-wb-pure #__next { background: var(--canvas) !important; color: var(--ink) !important; }
 html.ielts-wb-pure, html.ielts-wb-pure :is(body, #__next, button, input, select, textarea) { font-family: "Geist", -apple-system, "PingFang SC", "Helvetica Neue", sans-serif !important; }
@@ -369,11 +369,11 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const MODAL_SELECTOR = '.ant-modal-root, [class*="style_modal-wrap__"]';
           const NAV_TIP_SELECTOR = '[class*="style_nav-item-tip__"]';
           const POPOVER_SELECTOR = ".ant-popover";
-          const SHARED_CLUTTER_SELECTOR = [
+          const SHARED_CLUTTER_SELECTOR = Array.from(new Set([
             WARP_SELECTOR, NAV_LI_SELECTOR, COURSE_DESC_SELECTOR, VIP_IMG_SELECTOR,
             SCOPED_STATIC_SELECTOR, UPSELL_SELECTOR, AI_CORRECT_ENTRY_SELECTOR,
             ANSWER_SEARCH_SELECTOR, MODAL_SELECTOR, NAV_TIP_SELECTOR, POPOVER_SELECTOR
-          ].join(", ");
+          ].join(", ").split(",").map((s) => s.trim()).filter(Boolean))).join(", ");
           const SHARED_ANCESTOR_SELECTOR = [WARP_SELECTOR, ANSWER_SEARCH_SELECTOR, MODAL_SELECTOR, POPOVER_SELECTOR].join(", ");
           const LYRIC_SCOPE_SELECTOR = '[class*="lyric-wrap"], [class*="lyric-list"]';
           const ANSWER_WARP_SELECTOR = '[class*="style_answer-warp__"]';
@@ -407,6 +407,7 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
           const inspectedNodes = new WeakSet();
           const inspectedAiNodes = new WeakSet();
           const inspectedLyricNodes = new WeakSet();
+          const settledSharedNodes = new WeakSet();
           const autoSwitchedTabs = new WeakSet();
           const pendingRoots = new Set();
           const pausedSwipers = new Set();
@@ -484,12 +485,12 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
 
           const isAiCorrectEntry = (el) => {
             if (!el || el.nodeType !== 1 || el.childElementCount > 4) return false;
-            if (isProtectedBy(el, AI_CORRECT_CONTENT_PROTECTED_SELECTOR)) return false;
-            if (el.matches?.(AI_CORRECT_CONTAINER_GUARD_SELECTOR)) return false;
             const raw = el.textContent || "";
             const text = raw.length > 0 && raw.length <= 120 ? raw.replace(RE_WS, " ").trim() : "";
             if (!text || text.length > 40) return false;
             if (!containsAny(text, AI_CORRECT_PHRASES) && !AI_CORRECT_TEXT_RE.test(text)) return false;
+            if (el.matches?.(AI_CORRECT_CONTAINER_GUARD_SELECTOR)) return false;
+            if (isProtectedBy(el, AI_CORRECT_CONTENT_PROTECTED_SELECTOR)) return false;
             return !el.querySelector?.('[class*="question-item"], [class*="stem-question"], [class*="text-box"], [class*="answer-con"], audio, video, input, textarea');
           };
 
@@ -608,36 +609,50 @@ html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetes
                 }
 
                 for (const node of collectMatches(root, SHARED_CLUTTER_SELECTOR)) {
-                  if (node.matches?.(WARP_SELECTOR)) runOnce("w", node, handleWarp);
-                  if (node.tagName === "LI" && node.matches?.(NAV_LI_SELECTOR)) {
+                  if (settledSharedNodes.has(node)) continue;
+                  let dynamicNode = false;
+                  if (!isClutter(node) && node.matches?.(WARP_SELECTOR)) {
+                    runOnce("w", node, handleWarp);
+                    if (!isClutter(node)) dynamicNode = true;
+                  }
+                  if (!isClutter(node) && node.tagName === "LI" && node.matches?.(NAV_LI_SELECTOR)) {
                     const lbl = (node.querySelector('[class*="style_nav-label__"], a')?.textContent || "").trim();
-                    if (!isClutter(node) && MARKETING_NAV_LABELS.has(lbl)) markClutter(node);
+                    if (MARKETING_NAV_LABELS.has(lbl)) markClutter(node);
+                    else dynamicNode = true;
                   }
                   if (node.matches?.(COURSE_DESC_SELECTOR)) {
+                    dynamicNode = true;
                     markClutter(node.closest('[class*="course"]') || node.parentElement);
                   }
-                  if (node.tagName === "IMG" && node.matches?.(VIP_IMG_SELECTOR)) markClutter(node);
-                  if (node.matches?.(SCOPED_STATIC_SELECTOR)) markClutter(node, true);
-                  if (node.matches?.(UPSELL_SELECTOR)) {
-                    if (!inspectedNodes.has(node)) {
-                      inspectedNodes.add(node);
-                      const raw = node.childElementCount <= 3 ? node.textContent || "" : "";
-                      const text = raw.length > 0 && raw.length <= 160 ? raw.replace(RE_WS, " ").trim() : "";
-                      if (text.length > 0 && text.length <= 48 && containsAny(text, UPSELL_PHRASES)) markClutter(node);
-                    }
+                  if (!isClutter(node) && node.tagName === "IMG" && node.matches?.(VIP_IMG_SELECTOR)) markClutter(node);
+                  if (!isClutter(node) && node.matches?.(SCOPED_STATIC_SELECTOR)) markClutter(node, true);
+                  if (!inspectedNodes.has(node) && !isClutter(node) && node.matches?.(UPSELL_SELECTOR)) {
+                    inspectedNodes.add(node);
+                    const raw = node.childElementCount <= 3 ? node.textContent || "" : "";
+                    const text = raw.length > 0 && raw.length <= 160 ? raw.replace(RE_WS, " ").trim() : "";
+                    if (text.length > 0 && text.length <= 48 && containsAny(text, UPSELL_PHRASES)) markClutter(node);
                   }
-                  if (node.matches?.(AI_CORRECT_ENTRY_SELECTOR)) {
-                    if (!inspectedAiNodes.has(node) && !isClutter(node)) {
-                      inspectedAiNodes.add(node);
-                      if (isAiCorrectEntry(node) && markClutter(node, true)) stats.aiCorrectMarked += 1;
-                    }
+                  if (!inspectedAiNodes.has(node) && !isClutter(node) && node.matches?.(AI_CORRECT_ENTRY_SELECTOR)) {
+                    inspectedAiNodes.add(node);
+                    if (isAiCorrectEntry(node) && markClutter(node, true)) stats.aiCorrectMarked += 1;
                   }
-                  if (node.matches?.(ANSWER_SEARCH_SELECTOR)) runOnce("as", node, handleAnswerSearch);
-                  if (node.matches?.(MODAL_SELECTOR)) runOnce("m", node, handleModal);
+                  if (!isClutter(node) && node.matches?.(ANSWER_SEARCH_SELECTOR)) {
+                    runOnce("as", node, handleAnswerSearch);
+                    if (!isClutter(node)) dynamicNode = true;
+                  }
+                  if (node.matches?.(MODAL_SELECTOR)) {
+                    dynamicNode = true;
+                    runOnce("m", node, handleModal);
+                  }
                   if (node.matches?.(NAV_TIP_SELECTOR)) {
+                    dynamicNode = true;
                     isFreshnessTip(node, path) ? clearClutter(node) : markClutter(node);
                   }
-                  if (node.matches?.(POPOVER_SELECTOR)) runOnce("p", node, handlePopover);
+                  if (!isClutter(node) && node.matches?.(POPOVER_SELECTOR)) {
+                    runOnce("p", node, handlePopover);
+                    if (!isClutter(node)) dynamicNode = true;
+                  }
+                  if (!dynamicNode) settledSharedNodes.add(node);
                 }
 
                 if (isCatalog) continue;

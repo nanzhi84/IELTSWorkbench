@@ -725,12 +725,13 @@ class TestKoolearnPurifierAlignmentAndPalette:
             '[class*="style_correctBtn__"]',
             '[class*="style_remaining__"]',
             '[class*="style_correct-fail__"]',
-            '[class*="style_answer-search__"]:has([class*="style_correct-status-btn__"])',
             'a[href*="/ielts/write/score"]',
             'html.ielts-wb-pure [class*="style_write__"] [class*="style_title-action__"]',
             'html.ielts-wb-pure [class*="Result_wrap__"]:not([class*="Result_paper-wrap__"]) [class*="Result_writing-btn__"]:not([class*="Result_teacher__"]) [class*="Result_btn-left__"]',
         ):
             assert required_hidden_sel in uncommented, f"Missing AI-correction block selector in focusCSS: {required_hidden_sel}"
+
+        assert ":has(" not in uncommented, "focusCSS must not contain :has() selectors"
 
         assert "WriteScoreTextView_score-text__" not in uncommented
 
