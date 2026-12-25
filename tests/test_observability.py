@@ -1706,8 +1706,8 @@ struct V91UIMetaProbe {{
                 "word_count": 26,
                 "paragraph_count": 2,
                 "paragraphs": [
-                    {"role_label": "引言", "role_kind": "intro", "text": "Urban public transit networks are expanding rapidly across metropolitan areas.", "highlights": ["expanding rapidly"]},
-                    {"role_label": "主体", "role_kind": "body1", "text": "Municipal authorities should allocate greater funding to maintain affordable fares.", "highlights": ["allocate greater funding"]},
+                    {"role_label": "引言", "role_kind": "intro", "text": "Urban public transit networks are expanding rapidly across metropolitan areas.", "highlights": [{"phrase": "expanding rapidly", "meaning_hint": "迅速扩张"}]},
+                    {"role_label": "主体", "role_kind": "body1", "text": "Municipal authorities should allocate greater funding to maintain affordable fares.", "highlights": [{"phrase": "allocate greater funding", "meaning_hint": "划拨更多资金"}]},
                 ],
             },
             "next_rules": [{"title": "动词升档", "detail": "避免 very fast，改用 rapidly / markedly。"}],

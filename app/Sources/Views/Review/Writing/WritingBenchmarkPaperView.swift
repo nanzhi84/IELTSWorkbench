@@ -1,3 +1,4 @@
+import AppKit
 import IELTSData
 import SwiftUI
 
@@ -102,13 +103,26 @@ struct WritingBenchmarkPaperView: View, Equatable {
 
     private func modelEssayScrollView(for review: WritingReviewPayload) -> some View {
         let prepared = Self.preparedTargets(for: submission.id, review: review)
+        let reusablePatterns = review.modelEssay.reusablePatterns.filter { !$0.pattern.dsTrimmed.isEmpty }
         return ReviewProseScrollPane(
             coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,
             topPadding: DS.Space.s6, onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
         ) {
-            VStack(alignment: .leading, spacing: DS.Space.s4) {
-                ForEach(Array(review.modelEssay.paragraphs.enumerated()), id: \.offset) { idx, paragraph in
-                    modelParagraphRow(paragraph, targets: idx < prepared.count ? prepared[idx] : [])
+            VStack(alignment: .leading, spacing: 0) {
+                if !review.modelEssay.paragraphs.isEmpty {
+                    VStack(alignment: .leading, spacing: DS.Space.s4) {
+                        ForEach(Array(review.modelEssay.paragraphs.enumerated()), id: \.offset) { idx, paragraph in
+                            modelParagraphRow(paragraph, targets: idx < prepared.count ? prepared[idx] : [])
+                        }
+                    }
+                }
+                if !reusablePatterns.isEmpty {
+                    WritingReusablePatternsSection(
+                        patterns: reusablePatterns,
+                        clipContext: clipContext,
+                        focusCoordinator: scrollFocusCoordinator
+                    )
+                    .padding(.top, review.modelEssay.paragraphs.isEmpty ? 0 : DS.Space.s9)
                 }
             }
         }
@@ -184,19 +198,225 @@ struct WritingBenchmarkPaperView: View, Equatable {
 
     private static func preparedTargets(for submissionId: Int64, review: WritingReviewPayload) -> [[ReviewClippableTarget]] {
         benchmarkCache.getOrInsert(CacheKey(submissionId: submissionId, review: review)) {
-            var hintsMap: [String: String] = [:]
-            for item in review.sentences.flatMap(\.clippablePhrases) {
-                let key = item.phrase.dsTrimmed.lowercased()
-                if let hint = item.meaningHint.dsNonEmpty, !key.isEmpty, hintsMap[key] == nil { hintsMap[key] = hint }
-            }
-            return review.modelEssay.paragraphs.map { paragraph in
-                ReviewTextSpanSearch.buildClippableTargets(in: paragraph.text, items: paragraph.highlights.map { raw in
-                    let lower = raw.dsTrimmed.lowercased()
-                    let fuzzy = lower.count >= 8
-                        ? hintsMap.first { $0.key.contains(lower) || ($0.key.count >= 8 && lower.contains($0.key)) }?.value : nil
-                    return (raw, paragraph.text, hintsMap[lower] ?? fuzzy ?? "")
+            review.modelEssay.paragraphs.map { paragraph in
+                ReviewTextSpanSearch.buildClippableTargets(in: paragraph.text, items: paragraph.highlights.map { highlight in
+                    (highlight.phrase, paragraph.text, highlight.meaningHint)
                 })
             }
         }
+    }
+}
+
+private enum WritingReusablePatternFormatter {
+    private struct CacheKey: Hashable {
+        let pattern: String
+        let appearance: String
+    }
+
+    private static let placeholderRegex = try? NSRegularExpression(pattern: #"\[[^\[\]\n]+\]"#)
+    private static let attributedCache = BoundedValueCache<CacheKey, NSAttributedString>(
+        countLimit: 128, label: "WritingReusablePatternFormatter"
+    )
+
+    @MainActor
+    static func nsAttributedPattern(_ pattern: String) -> NSAttributedString {
+        let appearance = NSApp?.effectiveAppearance.name.rawValue ?? ""
+        let key = CacheKey(pattern: pattern, appearance: appearance)
+        return attributedCache.getOrInsert(key) {
+            let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingReading)
+            let baseAttrs: [NSAttributedString.Key: Any] = [
+                .font: DS.Font.nsReadingStrong,
+                .foregroundColor: DS.Color.nsInk,
+                .paragraphStyle: paragraph,
+            ]
+            let slotAttrs: [NSAttributedString.Key: Any] = [
+                .font: DS.Font.nsReading,
+                .foregroundColor: DS.Color.nsInkSecondary,
+                .paragraphStyle: paragraph,
+            ]
+            let mutable = NSMutableAttributedString(string: pattern, attributes: baseAttrs)
+            if let matches = placeholderRegex?.matches(in: pattern, range: NSRange(pattern.startIndex..., in: pattern)) {
+                for match in matches where match.range.location != NSNotFound && match.range.length > 0 {
+                    mutable.setAttributes(slotAttrs, range: match.range)
+                }
+            }
+            return NSAttributedString(attributedString: mutable)
+        }
+    }
+}
+
+private struct WritingReusablePatternsSection: View {
+    let patterns: [WritingReusablePattern]
+    let clipContext: ClippableTextContext
+    let focusCoordinator: ScrollReadingFocusCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.s4) {
+            Text("可复用句式")
+                .font(DS.Font.title)
+                .foregroundStyle(DS.Color.ink)
+            VStack(alignment: .leading, spacing: DS.Space.s6) {
+                ForEach(Array(patterns.enumerated()), id: \.offset) { idx, item in
+                    WritingReusablePatternRow(
+                        index: idx,
+                        item: item,
+                        clipContext: clipContext,
+                        focusCoordinator: focusCoordinator
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct WritingReusablePatternRow: View {
+    let index: Int
+    let item: WritingReusablePattern
+    let clipContext: ClippableTextContext
+    let focusCoordinator: ScrollReadingFocusCoordinator
+
+    @Environment(\.isIntentRevealActive) private var isSurfaceActive
+    @State private var isHovered = false
+
+    private var pattern: String { item.pattern.dsTrimmed }
+    private var usage: String { item.usage.dsTrimmed }
+    private var example: String { item.example.dsTrimmed }
+
+    var body: some View {
+        let isClipped = clipContext.isPhraseClipped(pattern)
+        let isActionRevealed = (isSurfaceActive && isHovered) || isClipped
+        let showExample = !example.isEmpty && example.caseInsensitiveCompare(pattern) != .orderedSame
+
+        HStack(alignment: .top, spacing: DS.Space.s2) {
+            Text("\(index + 1).")
+                .font(DS.Font.readingStrong)
+                .monospacedDigit()
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineLimit(1)
+                .frame(width: DS.Space.s6, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+
+            VStack(alignment: .leading, spacing: DS.Space.s2) {
+                HStack(alignment: .top, spacing: DS.Space.s2) {
+                    patternTextView
+                    clipButton(isClipped: isClipped, isActionRevealed: isActionRevealed)
+                }
+                if !usage.isEmpty {
+                    ClippableText(usage, style: .reading, tone: .secondary, menuTitle: "用法", clip: clipContext)
+                }
+                if showExample {
+                    WritingPatternExampleQuote(example: example, clipContext: clipContext)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            let next = isSurfaceActive && hovering
+            if isHovered != next { isHovered = next }
+        }
+        .onChange(of: isSurfaceActive) { _, active in if !active && isHovered { isHovered = false } }
+        .onDisappear { if isHovered { isHovered = false } }
+    }
+
+    private var patternTextView: some View {
+        ClippableText(
+            contentKey: AnyHashable("writing-reusable-pattern-\(index)-\(pattern)"),
+            lazyAttributed: { WritingReusablePatternFormatter.nsAttributedPattern(pattern) },
+            menuTitle: "整条句式",
+            sentenceMenuTitle: "整条句式",
+            clip: patternClipContext
+        )
+    }
+
+    private func clipButton(isClipped: Bool, isActionRevealed: Bool) -> some View {
+        DSIconButton(
+            isClipped ? .frame5Filled : .frame5,
+            label: isClipped ? "取消收录" : "收入句式",
+            tooltip: isClipped ? "取消收录" : "收入句式",
+            layout: .flushSlot,
+            isActive: isClipped
+        ) {
+            togglePatternClip()
+        }
+        .obsControlId("writing.clip_reusable_pattern")
+        .intentReveal(isVisible: isActionRevealed, suppressedBy: focusCoordinator)
+    }
+
+    private var patternClipContext: ClippableTextContext {
+        ClippableTextContext(
+            clippedTexts: clipContext.clippedTexts,
+            overlayAnchorRef: clipContext.overlayAnchorRef,
+            selectionCoordinator: clipContext.selectionCoordinator,
+            onClipSelection: { clipContext.onClipSelection(enrichPatternClipPayload($0)) },
+            onQuickClip: { clipContext.onQuickClip(enrichPatternClipPayload($0)) },
+            onToggleDirectClip: { clipContext.onToggleDirectClip(enrichPatternClipPayload($0)) },
+            onClearSelection: clipContext.onClearSelection,
+            onLookUp: clipContext.onLookUp
+        )
+    }
+
+    private func enrichPatternClipPayload(_ payload: ReviewClipSelectionPayload) -> ReviewClipSelectionPayload {
+        let selected = payload.selectedText.dsTrimmed
+        let existingHint = payload.noteHint.dsTrimmed
+        let useExampleContext = !example.isEmpty && selected.caseInsensitiveCompare(pattern) == .orderedSame
+        let finalContext = useExampleContext ? example : payload.contextSentence
+        let range = StudyClip.resolveHighlightRange(
+            selectedText: payload.selectedText, contextSentence: finalContext,
+            start: payload.highlightStart, end: payload.highlightEnd
+        )
+        return ReviewClipSelectionPayload(
+            selectedText: payload.selectedText, contextSentence: finalContext,
+            highlightStart: range.start, highlightEnd: range.end,
+            noteHint: existingHint.isEmpty ? usage : existingHint,
+            anchorRect: payload.anchorRect
+        )
+    }
+
+    private func togglePatternClip() {
+        guard let cleanPattern = pattern.dsNonEmpty else { return }
+        let finalContext = example.dsNonEmpty ?? cleanPattern
+        let range = StudyClip.resolveHighlightRange(
+            selectedText: cleanPattern, contextSentence: finalContext, start: 0, end: cleanPattern.count
+        )
+        clipContext.onToggleDirectClip(.init(
+            selectedText: cleanPattern, contextSentence: finalContext,
+            highlightStart: range.start, highlightEnd: range.end,
+            noteHint: usage, anchorRect: .zero
+        ))
+    }
+}
+
+private struct WritingPatternExampleQuote: View {
+    let example: String
+    let clipContext: ClippableTextContext
+
+    var body: some View {
+        WritingPatternLeadBarLayout {
+            Capsule().fill(DS.Color.chartMuted).frame(width: 2)
+            ClippableText(example, style: .reading, tone: .secondary, menuTitle: "范文例句", clip: clipContext)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct WritingPatternLeadBarLayout: Layout {
+    private static let offset = 2 + DS.Space.s3
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let contentSize = subviews[1].sizeThatFits(.init(width: proposal.width.map { max(0, $0 - Self.offset) }, height: nil))
+        return CGSize(width: proposal.width ?? (Self.offset + contentSize.width), height: contentSize.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        subviews[0].place(at: bounds.origin, proposal: .init(width: 2, height: bounds.height))
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + Self.offset, y: bounds.minY),
+            proposal: .init(width: max(0, bounds.width - Self.offset), height: bounds.height)
+        )
     }
 }

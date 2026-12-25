@@ -167,7 +167,7 @@ def _build_valid_writing_review() -> dict[str, Any]:
                 {
                     "role_label": "引言",
                     "role_kind": "intro",
-                    "highlights": ["expanded rapidly"],
+                    "highlights": [{"phrase": "expanded rapidly", "meaning_hint": "迅速扩张"}],
                     "text": s1_rw + " Nevertheless, municipal authorities must still balance capital upkeep.",
                 }
             ],

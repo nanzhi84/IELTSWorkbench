@@ -392,21 +392,15 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         modelAnswerText: String, analysis: SpeakingTurnAnalysisPayload?
     ) -> [ReviewClippableTarget] {
         guard !modelAnswerText.isEmpty, let analysis else { return [] }
-        var hintsByLower: [String: (context: String, hint: String)] = [:]
-        for item in analysis.clippablePhrases {
-            if let key = item.phrase.dsNonEmpty?.lowercased(), hintsByLower[key] == nil {
-                hintsByLower[key] = (item.context.dsTrimmed, item.meaningHint.dsTrimmed)
-            }
-        }
+        let hintsByLower = analysis.modelHighlightHintsMap()
         let highlightItems = analysis.modelAnswerHighlights.map { raw -> (String, String, String) in
-            let meta = hintsByLower[raw.dsTrimmed.lowercased()]
-            return (raw, meta?.context ?? "", meta?.hint ?? "")
+            let meta = analysis.resolvedModelHighlightMeta(for: raw, hintsByLower: hintsByLower)
+            return (raw, meta.context, meta.hint)
         }
         let phraseItems: [(String, String, String)] = analysis.clippablePhrases.compactMap { item in
             guard let phrase = item.phrase.dsNonEmpty,
                   modelAnswerText.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return nil }
-            let hint = item.meaningHint.dsNonEmpty ?? hintsByLower[phrase.lowercased()]?.hint ?? ""
-            return (phrase, item.context.dsTrimmed, hint)
+            return (phrase, item.context.dsTrimmed, item.meaningHint.dsTrimmed)
         }
         return ReviewTextSpanSearch.buildClippableTargets(in: modelAnswerText, items: highlightItems + phraseItems)
     }

@@ -199,7 +199,19 @@
          "paragraphs": [
            {
              "text": "Full Band 7.0 model paragraph text.",
-             "highlights": ["Verbatim high-band phrase inside text"]
+             "highlights": [
+               {
+                 "phrase": "Verbatim high-band phrase inside text",
+                 "meaning_hint": "简短语境释义与搭配考点（每条范文高亮必填，点击气泡即显且收词句时写入 meaning，严禁写入用户 note）"
+               }
+             ]
+           }
+         ],
+         "reusable_patterns": [
+           {
+             "pattern": "Overall, [X] is a linear/cyclical process comprising [N] main phases: [A], followed by [B].",
+             "example": "Verbatim sentence from model_essay.paragraphs[].text illustrating this pattern.",
+             "usage": "1 句纯文本说明适用场景与迁移要点（优中选优，精选 3–5 条多场景通用句式骨架，不堆砌题面专有词）"
            }
          ]
        },
@@ -212,11 +224,12 @@
      }
      ```
    - **`writing_submissions.review_json` 硬性对齐契约**（由 `WritingReviewPayload.validateAlignment(against:)` 强制校验）：
-     - `schema_version` 固定为 `1`；`criteria` 固定 4 项（Task 1 首项 `code` 为 `"TA"`，Task 2 为 `"TR"`，其余为 `"CC"`、`"LR"`、`"GRA"`），仅输出 `code` 与 `summary`（不写 `score` 与 `code_tokens`）；`model_essay` 仅输出 `paragraphs[].{text, highlights}`（不写 `title`/`word_count`/`paragraph_count`/`role_label`/`role_kind`）；不输出 `structural_tag`；`inline_fixes[].category` 严格取 `"spelling" | "grammar" | "lexical" | "cohesion" | "task_data"`；落库时统一序列化为无缩进紧凑 JSON。
+     - `schema_version` 固定为 `1`；`criteria` 固定 4 项（Task 1 首项 `code` 为 `"TA"`，Task 2 为 `"TR"`，其余为 `"CC"`、`"LR"`、`"GRA"`），仅输出 `code` 与 `summary`（不写 `score` 与 `code_tokens`）；`model_essay` 仅输出 `paragraphs[].{text, highlights}` 与可选 `reusable_patterns[].{pattern, example, usage}`（不写 `title`/`word_count`/`paragraph_count`/`role_label`/`role_kind`）；不输出 `structural_tag`；`inline_fixes[].category` 严格取 `"spelling" | "grammar" | "lexical" | "cohesion" | "task_data"`；落库时统一序列化为无缩进紧凑 JSON。
      - `sentences[].index` 从 `1` 起严格递增不重复，**保留 `sentences[].paragraph_index`（`>= 1`）**；每条 `sentences[].original` 必须是 `writing_submissions.essay_text` 中**按序、不重叠的逐字连续子串**，严禁私自修补原稿拼写（例如必须保留原稿中的 `"enviroment"`、`"teh"`、`"electrcity"` 等拼写错误）。
      - 每条 `inline_fixes[].original_slice` 必须是所属 `sentences[].original` 中**互不重叠的逐字连续子串**。
      - 每条 `clippable_phrases[].phrase` 必须同时是所属 `band7_rewrite` 与 `clippable_phrases[].context` 的**逐字连续子串**（严禁包含 `...` 省略号）。
-     - 每条 `model_essay.paragraphs[].highlights[]` 必须是所属范文段落 `text` 的**逐字连续子串**。
+     - 每条 `model_essay.paragraphs[].highlights[]` 必须写作 `{"phrase": "...", "meaning_hint": "..."}`；其中 `phrase` 必须是所属范文段落 `text` 的**逐字连续子串**，且**每条高亮必须自带非空 `meaning_hint`**（缺失时由 `validateAlignment` 与 `ielts-cli agy-lint` 直接报错）。
+     - **`model_essay.reusable_patterns[]`（优中选优的可复用句式板块）**：每篇作文从范文中精选 **3–5 条**真正**跨题目、多场景可复用**的高分句式骨架（可与 `highlights` 适度重合，但必须剔除只适用于当前题面的冷门专词，帮用户减负聚焦真正值得背诵迁移的骨架）；每条仅包含 `pattern`、`example`、`usage` 三个字段：`pattern` 用 `[X]`/`[A]`/`[B]` 抽象可替换槽位，`example` 必须是 `model_essay.paragraphs[].text` 中的**逐字连续子串**（供一键收入 `study_clips` 时作为语境原句），`usage` 用 1 句纯文本讲清适用场景与关键语法/搭配要点（无 Markdown 符号）。
    - **逐句解析（`rationale` & `inline_fixes[].note`）职责分工与教学深度硬规范**：
      - **UI 渲染分工**：App 写作复盘左栏点句展开后按「**`band7_rewrite` + `rationale`（整句升档思路）** → **逐条 `inline_fixes`（`类别 · 原片段 → 修正` + `note`）**」分层呈现；两层各司其职、避免重复：
        - **`inline_fixes[].note`**：针对该处行内纠错，用大白话讲透 **What → Why → 可迁移规则**，严禁只写改稿结论或扔未解释的语法黑话。
@@ -331,7 +344,7 @@
      ```
    - **`speaking_turns.analysis_json` 硬性对齐契约**（由 `SpeakingTurnAnalysisPayload.validateAlignment(against:modelAnswerText:)` 强制校验；落库统一序列化为无缩进紧凑 JSON）：
      - 每条 `inline_annotations[].original_slice` 必须是 `user_transcript` 中**互不重叠的逐字连续子串**；`category` 严格取 `grammar | lexical | pronunciation | fluency`。
-     - 每条 `model_answer_highlights[]` 必须是 `model_answer_text` 的**逐字连续子串**；每条 `clippable_phrases[].phrase` 必须是所属 `context` 的**逐字连续子串**。
+     - 每条 `model_answer_highlights[]` 必须是 `model_answer_text` 的**逐字连续子串**，且每条高亮都必须在 `clippable_phrases` 中有对应的非空 `meaning_hint`（避免悬浮气泡缺失释义，由 `ielts-cli agy-lint` 校验）；每条 `clippable_phrases[].phrase` 必须是所属 `context` 的**逐字连续子串**。
 3. **可选：使用本机 TTS 工具为单题示范回答合成离线 MP3（仅限人工 Agent 流程，绝不从 Mac App 调用）**：
    - 若本机配置了可用的离线或命令行 TTS 工具（例如 macOS `say` 配合 `ffmpeg` 转码，或用户自配的 TTS CLI），可将每道题的 `model_answer_text` 合成为临时 `.mp3`（例如 `/tmp/ielts_speaking_model_q1.mp3`，执行过程严禁输出任何凭据）。
    - 在回写 JSON 的对应 turn 中提供 `model_answer_audio_source_file`（临时 `.mp3` 路径）；`ielts-cli speaking-review-update` 会自动经 `AttachmentStore` 以内容寻址方式落盘至 `data/attachments/audio/<sha256_16>.mp3`，并写入规范相对路径 `attachments/audio/<sha256_16>.mp3` 到 `speaking_turns.model_answer_audio_local_path`（自动纳入孤儿清理白名单）。若无需示范音频，可省略该字段。

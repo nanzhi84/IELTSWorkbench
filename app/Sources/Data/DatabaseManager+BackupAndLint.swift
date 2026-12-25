@@ -1003,6 +1003,16 @@ extension DatabaseManager {
                             for alignErr in decoded.validateAlignment(against: transcript, modelAnswerText: modelText) {
                                 addError("speaking_turns", id, "analysis_json", "alignment_error", alignErr)
                             }
+                            let hintsByLower = decoded.modelHighlightHintsMap()
+                            for h in decoded.modelAnswerHighlights {
+                                let meta = decoded.resolvedModelHighlightMeta(for: h, hintsByLower: hintsByLower)
+                                if DataDomainUtil.isBlank(meta.hint) {
+                                    addWarning(
+                                        "speaking_turns", id, "analysis_json", "missing_highlight_meaning",
+                                        "Speaking model highlight \"\(h)\" has no meaning_hint in clippable_phrases."
+                                    )
+                                }
+                            }
                         } else {
                             addError("speaking_turns", id, "analysis_json", "invalid_schema", "analysis_json failed SpeakingTurnAnalysisPayload decoding.")
                         }

@@ -86,13 +86,27 @@ def _build_valid_review_payload() -> dict[str, Any]:
         "model_essay": {
             "title": "Band 7.0 示范重构", "word_count": 184, "paragraph_count": 4,
             "paragraphs": [
-                {"role_label": "引言", "role_kind": "intro", "highlights": ["compare the proportion of"],
+                {"role_label": "引言", "role_kind": "intro",
+                 "highlights": [{"phrase": "compare the proportion of", "meaning_hint": "对比……的比例（Task 1 引言高频改写）"}],
                  "text": "The two line graphs compare the proportion of commuters using three public transit modes and the average number of minutes spent commuting per day in Harbor City from 1990 to 2020."},
-                {"role_label": "Overview", "role_kind": "overview", "highlights": ["grew markedly", "strongest gains", "prior to 2005"],
+                {"role_label": "Overview", "role_kind": "overview",
+                 "highlights": [
+                     {"phrase": "grew markedly", "meaning_hint": "显著增长（Overview 概览高频升档动词短语）"},
+                     {"phrase": "strongest gains", "meaning_hint": "最强劲的增幅"},
+                     {"phrase": "prior to 2005", "meaning_hint": "在 2005 年之前（正式替换 before 2005）"},
+                 ],
                  "text": "Overall, usage of all three transit modes grew markedly over the three decades, with subway and light rail networks recording the strongest gains. Over the same period, daily commute time dropped sharply, with the fastest shifts in both charts occurring prior to 2005."},
-                {"role_label": "图一主体", "role_kind": "body1", "highlights": ["surged dramatically", "dipped slightly"],
+                {"role_label": "图一主体", "role_kind": "body1",
+                 "highlights": [
+                     {"phrase": "surged dramatically", "meaning_hint": "急剧飙升"},
+                     {"phrase": "dipped slightly", "meaning_hint": "小幅回落"},
+                 ],
                  "text": "In 1990, express buses were the most common option at 35%, followed by light rail at 20%, whereas only 12% of commuters rode the subway. Subway adoption then surged dramatically, overtaking the other two options to hit 72% in 2005 and 80% by 2015. Light rail rose steadily from 20% to 50% in 2005 and reached 65% in 2010. By contrast, express bus ridership climbed to 52% in 2005, dipped slightly to roughly 46% in 2010, and ended at approximately 55% in 2020."},
-                {"role_label": "图二主体", "role_kind": "body2", "highlights": ["fell steeply", "edging down to"],
+                {"role_label": "图二主体", "role_kind": "body2",
+                 "highlights": [
+                     {"phrase": "fell steeply", "meaning_hint": "急剧下降"},
+                     {"phrase": "edging down to", "meaning_hint": "缓慢微降至……"},
+                 ],
                  "text": "Meanwhile, average daily commute time fell steeply from 62 minutes in 1990 to 38 minutes in 2005. The decline then slowed considerably, remaining stable at around 34 minutes between 2010 and 2015 before edging down to roughly 31 minutes in 2020."},
             ],
         },
@@ -252,7 +266,9 @@ class TestWritingReviewVerbatimAlignment:
         broken["sentences"][0]["clippable_phrases"].append(
             {"phrase": "non-existent rewrite phrase", "context": broken["sentences"][0]["band7_rewrite"], "meaning_hint": "bad phrase"}
         )
-        broken["model_essay"]["paragraphs"][0]["highlights"].append("phrase missing from paragraph")
+        broken["model_essay"]["paragraphs"][0]["highlights"].append(
+            {"phrase": "phrase missing from paragraph", "meaning_hint": "缺失子串"}
+        )
 
         errors = run_cli_json(
             ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)], payload=broken, db_path=db_path
@@ -543,3 +559,120 @@ class TestReviewExplanationPolishContracts:
         assert "onClipRemoved: handleClipRemoved" in review_src
         assert "notifyExternalClipRemoved()" in main_win_src
         assert "func notifyExternalClipRemoved()" in ctrl_src
+
+
+class TestWritingModelHighlightsAndReusablePatterns:
+    def test_highlight_meaning_objects_reusable_patterns_roundtrip_and_lint(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "writing_patterns.db"
+        init_db(db_path)
+        sub_id = _seed_graded_essay(db_path, task_type="task1", test_name="剑16 Test 2 Task 1")
+
+        payload = _build_valid_review_payload()
+        p1_text = payload["model_essay"]["paragraphs"][0]["text"]
+        p2_text = payload["model_essay"]["paragraphs"][1]["text"]
+        p3_text = payload["model_essay"]["paragraphs"][2]["text"]
+        p4_text = payload["model_essay"]["paragraphs"][3]["text"]
+        payload["model_essay"]["reusable_patterns"] = [
+            {
+                "pattern": "The two [charts] compare the proportion of [group A] and the average [metric B] from [Y1] to [Y2].",
+                "example": p1_text,
+                "usage": "双图表开篇通用改写骨架，一句并列交代两图核心指标与时间跨度。",
+            },
+            {
+                "pattern": "Overall, [X] grew/declined markedly over the period, with [A] and [B] recording the strongest gains.",
+                "example": "Overall, usage of all three transit modes grew markedly over the three decades, with subway and light rail networks recording the strongest gains.",
+                "usage": "动态图 Overview 万能骨架，主句定总趋势、with 伴随结构点出最显著对象。",
+            },
+        ]
+
+        res = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            payload=payload,
+            db_path=db_path,
+        )
+        assert res["updated"] is True
+        assert res["alignment_errors"] == []
+
+        inspected = _inspect(db_path, sub_id)
+        model = inspected["effective_review"]["model_essay"]
+        assert model["paragraphs"][0]["highlights"] == [
+            {"phrase": "compare the proportion of", "meaning_hint": "对比……的比例（Task 1 引言高频改写）"}
+        ]
+        assert len(model["reusable_patterns"]) == 2
+        assert "scene" not in model["reusable_patterns"][0]
+        assert model["reusable_patterns"][0]["example"] == p1_text
+        assert model["reusable_patterns"][1]["example"] in p2_text
+        assert p3_text and p4_text
+
+        lint_clean = run_cli_json(["agy-lint", "--db", str(db_path)], db_path=db_path)
+        assert lint_clean["ok"] is True
+        assert lint_clean["error_count"] == 0
+        assert lint_clean["warning_count"] == 0
+
+        # Empty highlight meaning_hint is rejected by validateAlignment and agy-lint (no legacy fallback)
+        payload_missing = _build_valid_review_payload()
+        payload_missing["model_essay"]["paragraphs"][0]["highlights"] = [
+            {"phrase": "compare the proportion of", "meaning_hint": ""}
+        ]
+        missing_res = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            payload=payload_missing,
+            db_path=db_path,
+        )
+        assert any("has empty meaning_hint" in err for err in missing_res["alignment_errors"])
+        lint_err = run_cli_raw(["agy-lint", "--db", str(db_path)], db_path=db_path)
+        assert lint_err.returncode != 0
+        lint_report = json.loads(lint_err.stdout)
+        assert lint_report["ok"] is False
+        assert any(i["code"] == "alignment_error" and "meaning_hint" in i["message"] for i in lint_report["issues"])
+
+        # Bare legacy string highlights are not decoded
+        payload_bare = _build_valid_review_payload()
+        payload_bare["model_essay"]["paragraphs"][0]["highlights"] = ["compare the proportion of"]
+        run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            payload=payload_bare,
+            db_path=db_path,
+        )
+        assert _inspect(db_path, sub_id)["effective_review"]["model_essay"]["paragraphs"][0]["highlights"] == []
+
+        # Non-verbatim reusable_patterns example and blank pattern are rejected by validateAlignment
+        broken = _build_valid_review_payload()
+        broken["model_essay"]["reusable_patterns"] = [
+            {"pattern": "   ", "example": p1_text, "usage": "无效"},
+            {"pattern": "Overall, [X] rose.", "example": "Not in any model paragraph.", "usage": "无效"},
+        ]
+        broken_res = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            payload=broken,
+            db_path=db_path,
+        )
+        joined_errors = "\n".join(broken_res["alignment_errors"])
+        assert "Reusable pattern #1: pattern is empty" in joined_errors
+        assert "Reusable pattern #2: example is not a verbatim substring of any model_essay paragraph" in joined_errors
+
+    def test_writing_benchmark_paper_exposes_reusable_patterns_and_direct_highlight_meaning(self) -> None:
+        bench_src = (VIEWS_DIR / "Review" / "Writing" / "WritingBenchmarkPaperView.swift").read_text(encoding="utf-8")
+        speaking_prep_src = (VIEWS_DIR / "Review" / "Speaking" / "SpeakingReviewPreparedModels.swift").read_text(encoding="utf-8")
+        writing_models_src = (APP_SOURCES / "Data" / "WritingReviewModels.swift").read_text(encoding="utf-8")
+
+        for tok in (
+            "highlight.meaningHint",
+            "WritingReusablePatternsSection(",
+            'Text("可复用句式")',
+            "writing.clip_reusable_pattern",
+            "isClipped ? .frame5Filled : .frame5",
+            "WritingReusablePatternFormatter",
+            "DS.Font.nsReadingStrong",
+            "DS.Font.nsReading",
+            "DS.Font.lineSpacingReading",
+            "WritingPatternExampleQuote",
+            "clipContext.onToggleDirectClip(",
+        ):
+            assert tok in bench_src
+        for removed in ("item.scene", "resolvedModelHighlightMeaning", "sentenceClippableHintsMap", "resolveFallbackHighlightMeaning"):
+            assert removed not in bench_src
+            assert removed not in writing_models_src
+        assert "resolvedModelHighlightMeta(" in speaking_prep_src

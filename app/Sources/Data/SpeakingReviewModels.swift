@@ -134,6 +134,25 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
         }
         return errors
     }
+
+    public func modelHighlightHintsMap() -> [String: (context: String, hint: String)] {
+        var hintsByLower: [String: (context: String, hint: String)] = [:]
+        for item in clippablePhrases {
+            if let key = DataDomainUtil.nonEmpty(item.phrase)?.lowercased(), hintsByLower[key] == nil {
+                hintsByLower[key] = (DataDomainUtil.trimWS(item.context), DataDomainUtil.trimWS(item.meaningHint))
+            }
+        }
+        return hintsByLower
+    }
+
+    public func resolvedModelHighlightMeta(
+        for highlight: String, hintsByLower: [String: (context: String, hint: String)]? = nil
+    ) -> (context: String, hint: String) {
+        let map = hintsByLower ?? modelHighlightHintsMap()
+        let lower = DataDomainUtil.trimWS(highlight).lowercased()
+        guard !lower.isEmpty else { return ("", "") }
+        return map[lower] ?? ("", "")
+    }
 }
 
 extension SpeakingTurnAnalysisPayload {

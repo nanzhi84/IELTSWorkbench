@@ -60,10 +60,65 @@ extension WritingSentenceReview {
     }
 }
 
+public struct WritingModelHighlight: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(phrase)|\(meaningHint)" }
+    public let phrase: String
+    public let meaningHint: String
+
+    public init(phrase: String, meaningHint: String = "") {
+        self.phrase = DataDomainUtil.trimWS(phrase)
+        self.meaningHint = DataDomainUtil.trimWS(meaningHint)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case phrase, meaningHint = "meaning_hint"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(phrase: c.decStr(.phrase), meaningHint: c.decStr(.meaningHint))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(phrase, forKey: .phrase)
+        try c.encode(meaningHint, forKey: .meaningHint)
+    }
+}
+
+public struct WritingReusablePattern: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(pattern)|\(example)" }
+    public let pattern: String
+    public let example: String
+    public let usage: String
+
+    public init(pattern: String, example: String = "", usage: String = "") {
+        self.pattern = DataDomainUtil.trimWS(pattern)
+        self.example = DataDomainUtil.trimWS(example)
+        self.usage = DataDomainUtil.trimWS(usage)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pattern, example, usage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(pattern: c.decStr(.pattern), example: c.decStr(.example), usage: c.decStr(.usage))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pattern, forKey: .pattern)
+        if !example.isEmpty { try c.encode(example, forKey: .example) }
+        if !usage.isEmpty { try c.encode(usage, forKey: .usage) }
+    }
+}
+
 public struct WritingModelParagraph: Codable, Identifiable, Hashable, Sendable {
     public var id: String { "\(roleKind)|\(roleLabel)|\(text.prefix(24))" }
     public let roleLabel: String, roleKind: String, text: String
-    public internal(set) var highlights: [String] = []
+    public internal(set) var highlights: [WritingModelHighlight] = []
     private enum CodingKeys: String, CodingKey { case text, highlights, roleLabel = "role_label", roleKind = "role_kind" }
 }
 
@@ -71,7 +126,7 @@ extension WritingModelParagraph {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         roleLabel = c.decStr(.roleLabel); roleKind = c.decStr(.roleKind, "body1"); text = c.decStr(.text)
-        highlights = c.decTrimmedStrings(.highlights)
+        highlights = c.decLossy(WritingModelHighlight.self, .highlights).filter { !$0.phrase.isEmpty }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self); try c.encode(text, forKey: .text); try c.encode(highlights, forKey: .highlights)
@@ -80,26 +135,42 @@ extension WritingModelParagraph {
 
 public struct WritingModelEssay: Codable, Hashable, Sendable {
     public internal(set) var title: String = "", wordCount: Int = 0, paragraphCount: Int = 0, paragraphs: [WritingModelParagraph] = []
-    public var isEmpty: Bool { paragraphs.isEmpty }
+    public internal(set) var reusablePatterns: [WritingReusablePattern] = []
+    public var isEmpty: Bool { paragraphs.isEmpty && reusablePatterns.isEmpty }
     static let empty = WritingModelEssay()
 
-    static func make(title: String = "", wordCount: Int = 0, paragraphCount: Int? = nil, paragraphs: [WritingModelParagraph] = []) -> Self {
+    static func make(
+        title: String = "", wordCount: Int = 0, paragraphCount: Int? = nil,
+        paragraphs: [WritingModelParagraph] = [], reusablePatterns: [WritingReusablePattern] = []
+    ) -> Self {
         let wc = wordCount > 0 ? wordCount : paragraphs.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
         let resolved = paragraphCount ?? paragraphs.count
-        return WritingModelEssay(title: title, wordCount: wc, paragraphCount: resolved > 0 ? resolved : paragraphs.count, paragraphs: paragraphs)
+        return WritingModelEssay(
+            title: title, wordCount: wc, paragraphCount: resolved > 0 ? resolved : paragraphs.count,
+            paragraphs: paragraphs, reusablePatterns: reusablePatterns
+        )
     }
 
-    private enum CodingKeys: String, CodingKey { case title, paragraphs, wordCount = "word_count", paragraphCount = "paragraph_count" }
+    private enum CodingKeys: String, CodingKey {
+        case title, paragraphs, wordCount = "word_count", paragraphCount = "paragraph_count"
+        case reusablePatterns = "reusable_patterns"
+    }
 }
 
 extension WritingModelEssay {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let paras = c.decLossy(WritingModelParagraph.self, .paragraphs), rawP = c.decInt(.paragraphCount) ?? 0
-        self = Self.make(title: c.decStr(.title), wordCount: c.decInt(.wordCount) ?? 0, paragraphCount: rawP > 0 ? rawP : paras.count, paragraphs: paras)
+        let patterns = c.decLossy(WritingReusablePattern.self, .reusablePatterns)
+        self = Self.make(
+            title: c.decStr(.title), wordCount: c.decInt(.wordCount) ?? 0,
+            paragraphCount: rawP > 0 ? rawP : paras.count, paragraphs: paras, reusablePatterns: patterns
+        )
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self); try c.encode(paragraphs, forKey: .paragraphs)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(paragraphs, forKey: .paragraphs)
+        if !reusablePatterns.isEmpty { try c.encode(reusablePatterns, forKey: .reusablePatterns) }
     }
 }
 
@@ -173,8 +244,28 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
         for (idx, p) in modelEssay.paragraphs.enumerated() {
             let lbl = p.roleLabel.isEmpty ? "#\(idx + 1)" : p.roleLabel
             for h in p.highlights {
-                if DataDomainUtil.isBlank(h) { errors.append("Model paragraph \(lbl): highlight string is empty") }
-                else if p.text.range(of: h) == nil { errors.append("Model paragraph \(lbl): highlight \"\(h)\" is not a verbatim substring of paragraph text") }
+                if DataDomainUtil.isBlank(h.phrase) {
+                    errors.append("Model paragraph \(lbl): highlight phrase is empty")
+                } else {
+                    if p.text.range(of: h.phrase) == nil {
+                        errors.append("Model paragraph \(lbl): highlight \"\(h.phrase)\" is not a verbatim substring of paragraph text")
+                    }
+                    if DataDomainUtil.isBlank(h.meaningHint) {
+                        errors.append("Model paragraph \(lbl): highlight \"\(h.phrase)\" has empty meaning_hint")
+                    }
+                }
+            }
+        }
+        let paragraphTexts = modelEssay.paragraphs.map(\.text)
+        for (idx, item) in modelEssay.reusablePatterns.enumerated() {
+            let lbl = "Reusable pattern #\(idx + 1): "
+            if DataDomainUtil.isBlank(item.pattern) {
+                errors.append("\(lbl)pattern is empty")
+            }
+            if !DataDomainUtil.isBlank(item.example), !paragraphTexts.isEmpty,
+               !paragraphTexts.contains(where: { $0.range(of: item.example) != nil })
+            {
+                errors.append("\(lbl)example is not a verbatim substring of any model_essay paragraph: \"\(item.example.prefix(64))\"")
             }
         }
         return errors
