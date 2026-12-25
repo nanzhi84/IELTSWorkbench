@@ -50,7 +50,10 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
                 ObservedSentenceExpansion(
                     rowId: prepared.rowId, isRowHovered: isRowHovered,
                     scrollCoordinateSpace: scrollCoordinateSpace, viewportHeight: viewportHeight,
-                    hasUserScrolled: hasUserScrolled, coordinator: readingFocusCoordinator, content: expansion
+                    hasUserScrolled: hasUserScrolled, coordinator: readingFocusCoordinator,
+                    scrollState: readingFocusCoordinator.scrollState,
+                    rowRevealState: readingFocusCoordinator.rowRevealState(for: prepared.rowId),
+                    content: expansion
                 )
                 .padding(DS.Space.s6)
                 .background { RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface) }
@@ -78,7 +81,7 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
         .background {
             Group {
                 if prepared.isExpandable && isRowHovered {
-                    SentenceHoverFill(coordinator: readingFocusCoordinator)
+                    SentenceHoverFill(scrollState: readingFocusCoordinator.scrollState)
                 } else {
                     Color.clear
                 }
@@ -137,11 +140,11 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
 }
 
 private struct SentenceHoverFill: View {
-    @ObservedObject var coordinator: ScrollReadingFocusCoordinator
+    @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let isVisible = !coordinator.isScrolling
+        let isVisible = !scrollState.isScrolling
         RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
             .fill(isVisible ? DS.Color.fillHover : Color.clear)
             .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isVisible)
@@ -154,14 +157,16 @@ private struct ObservedSentenceExpansion<Content: View>: View {
     let scrollCoordinateSpace: String
     let viewportHeight: CGFloat
     let hasUserScrolled: Bool
-    @ObservedObject var coordinator: ScrollReadingFocusCoordinator
+    let coordinator: ScrollReadingFocusCoordinator
+    @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
+    @ObservedObject var rowRevealState: ScrollReadingFocusCoordinator.RowRevealState
     let content: (_ isActionRevealed: Bool) -> Content
     @State private var isBlockHovered = false
 
     var body: some View {
-        let suppressed = coordinator.isScrolling
+        let suppressed = scrollState.isScrolling
         let baseRevealed = !suppressed && (
-            isRowHovered || (hasUserScrolled && coordinator.shouldRevealControls(for: rowId, isSelected: false))
+            isRowHovered || (hasUserScrolled && rowRevealState.isRevealed)
         )
         IntentRevealContainer(isSelectedOrActive: false, isSuppressed: suppressed, proximityOutset: 48) { isProximityRevealed in
             content(!suppressed && (baseRevealed || isBlockHovered || isProximityRevealed))
@@ -178,6 +183,9 @@ private struct ObservedSentenceExpansion<Content: View>: View {
                     rowId: rowId, coordinateSpaceName: scrollCoordinateSpace, viewportHeight: viewportHeight, coordinator: coordinator
                 )
             }
+        }
+        .onDisappear {
+            coordinator.pruneRetiredRowRevealChannels()
         }
     }
 }

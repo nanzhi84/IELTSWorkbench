@@ -14,19 +14,25 @@ struct QuestionReviewCard: View {
     }
 
     var body: some View {
-        ObservedFocusQuestionRow(coordinator: context.focusCoordinator, card: self)
+        let rowKey = AnyHashable(item.id)
+        ObservedFocusQuestionRow(
+            coordinator: context.focusCoordinator,
+            rowRevealState: context.focusCoordinator.rowRevealState(for: rowKey),
+            card: self
+        )
     }
 }
 
 private struct ObservedFocusQuestionRow: View {
-    @ObservedObject var coordinator: ScrollReadingFocusCoordinator
+    let coordinator: ScrollReadingFocusCoordinator
+    @ObservedObject var rowRevealState: ScrollReadingFocusCoordinator.RowRevealState
     let card: QuestionReviewCard
 
     var body: some View {
         let rowKey = AnyHashable(card.item.id)
         QuestionReviewRowBody(
             card: card, focusCoordinator: coordinator,
-            coordinatorRevealed: coordinator.shouldRevealControls(for: rowKey, isSelected: card.isSelected)
+            coordinatorRevealed: card.isSelected || rowRevealState.isRevealed
         )
         .equatable()
         .background {

@@ -52,8 +52,10 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
-    @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
+    @StateObject private var readingFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
     @State private var isPaneHovered = false
+
+    private var readingFocusCoordinator: ScrollReadingFocusCoordinator { readingFocusCoordinatorBox.value }
 
     private static let scrollViewportSpace = "speakingModelScrollViewport"
     private static let diagnosisScrollViewportSpace = "speakingDiagnosisScrollViewport"
@@ -211,9 +213,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
         let isModelTab = currentTab == .modelAnswer
         let estBand = session.status != .recorded ? turn.analysis?.estimatedBand.flatMap { $0.isFinite ? $0 : nil } : nil
 
-        return IntentRevealContainer(
-            isSelectedOrActive: false, isSuppressed: readingFocusCoordinator.isScrolling, proximityOutset: 48
-        ) { isProximityRevealed in
+        return SpeakingModelHeaderRevealLeaf(scrollState: readingFocusCoordinator.scrollState) { isScrolling, isProximityRevealed in
             HStack(alignment: .center, spacing: DS.Space.s2) {
                 ReviewPaneTitleTabs(
                     primaryTitle: "示范作答", secondaryTitle: "整场诊断",
@@ -235,7 +235,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                         }
                         .obsControlId("speaking.clip_model_answer")
                         .intentReveal(
-                            isVisible: isModelTab && !readingFocusCoordinator.isScrolling && (isPaneHovered || isProximityRevealed || isModelClipped)
+                            isVisible: isModelTab && !isScrolling && (isPaneHovered || isProximityRevealed || isModelClipped)
                         )
                     }
                     if let estBand {
@@ -366,6 +366,20 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
             highlightStart: range.start, highlightEnd: range.end,
             noteHint: existingNote.isEmpty ? matchSpec.fallbackNote : existingNote, anchorRect: payload.anchorRect
         )
+    }
+}
+
+private struct SpeakingModelHeaderRevealLeaf<Content: View>: View {
+    @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
+    let content: (_ isScrolling: Bool, _ isProximityRevealed: Bool) -> Content
+
+    var body: some View {
+        let isScrolling = scrollState.isScrolling
+        IntentRevealContainer(
+            isSelectedOrActive: false, isSuppressed: isScrolling, proximityOutset: 48
+        ) { isProximityRevealed in
+            content(isScrolling, isProximityRevealed)
+        }
     }
 }
 

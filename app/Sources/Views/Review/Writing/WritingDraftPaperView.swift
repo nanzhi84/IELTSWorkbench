@@ -28,10 +28,12 @@ struct WritingDraftPaperView: View, Equatable {
     }
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
-    @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
+    @StateObject private var readingFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var hasUserScrolled = false
     @State private var isPaneHovered = false
+
+    private var readingFocusCoordinator: ScrollReadingFocusCoordinator { readingFocusCoordinatorBox.value }
 
     private static let scrollViewportSpace = "writingDraftScrollViewport"
 
@@ -71,7 +73,6 @@ struct WritingDraftPaperView: View, Equatable {
         let defaultIndex = review?.firstExpandableSentenceIndex
         let expandedIndices = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex)
         let isCollapseAllVisible = !expandedIndices.isEmpty
-            && !readingFocusCoordinator.isScrolling
             && (isPaneHovered || expandedIndices.count > 1)
 
         return ReviewSentenceScrollPane(
@@ -83,7 +84,7 @@ struct WritingDraftPaperView: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 draftHeaderRow(
                     showCollapseAllSlot: true, isCollapseAllVisible: isCollapseAllVisible,
-                    isScrolling: readingFocusCoordinator.isScrolling, scope: scope, defaultIndex: defaultIndex
+                    scope: scope, defaultIndex: defaultIndex
                 )
                 .padding(.bottom, DS.Space.s6)
 
@@ -118,15 +119,15 @@ struct WritingDraftPaperView: View, Equatable {
     }
 
     private func draftHeaderRow(
-        showCollapseAllSlot: Bool, isCollapseAllVisible: Bool = false, isScrolling: Bool = false,
+        showCollapseAllSlot: Bool, isCollapseAllVisible: Bool = false,
         scope: AnyHashable = AnyHashable(Int64(0)), defaultIndex: Int? = nil
     ) -> some View {
         HStack(alignment: .center, spacing: DS.Space.s2) {
             Text("我的作答").font(DS.Font.title).foregroundStyle(DS.Color.ink).fixedSize()
             if hasPromptOrChart {
                 WritingPromptTriggerButton(
-                    store: promptPopoverStore, isPaneHovered: isPaneHovered,
-                    isScrolling: isScrolling, onTogglePrompt: onTogglePrompt
+                    store: promptPopoverStore, scrollState: readingFocusCoordinator.scrollState,
+                    isPaneHovered: isPaneHovered, onTogglePrompt: onTogglePrompt
                 )
             }
             Spacer(minLength: DS.Space.s2)
@@ -136,7 +137,7 @@ struct WritingDraftPaperView: View, Equatable {
                     expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex)
                 }
                 .fixedSize()
-                .intentReveal(isVisible: isCollapseAllVisible, fadeOutDelay: 0.0)
+                .intentReveal(isVisible: isCollapseAllVisible, suppressedBy: readingFocusCoordinator, fadeOutDelay: 0.0)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,11 +165,12 @@ struct WritingDraftPaperView: View, Equatable {
 
     private struct WritingPromptTriggerButton: View {
         @ObservedObject var store: WritingPromptPopoverStore
+        @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
         let isPaneHovered: Bool
-        let isScrolling: Bool
         let onTogglePrompt: () -> Void
 
         var body: some View {
+            let isScrolling = scrollState.isScrolling
             DSTextButton(
                 "原题",
                 icon: .textalignLeft, muted: true, isActive: store.isPromptPresented,
