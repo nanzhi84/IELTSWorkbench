@@ -117,6 +117,9 @@ public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscr
         return ObsSanitizer.sanitizeText(raw + suffix, maxLength: Self.maxCallStackBytes + 64)
     }
 
+    #if compiler(>=6.2)
+    // MacOSX 15.5 SDK (Xcode 16.4 / Swift 6.1.2) marks MXMetricPayload and its launch/exit
+    // metrics API_UNAVAILABLE(macos); MacOSX 26+ SDK (Swift 6.2+) retroactively enables them.
     private static func extractHistogramBuckets(_ histogram: MXHistogram<UnitDuration>) -> [HistogramBucketSample] {
         var out: [HistogramBucketSample] = []
         let enumerator = histogram.bucketEnumerator
@@ -130,6 +133,7 @@ public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscr
         }
         return out
     }
+    #endif
 
     public static func summarizeHistogramBuckets(_ buckets: [HistogramBucketSample]) -> HistogramSummary? {
         let valid = buckets
@@ -204,6 +208,9 @@ public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscr
         return drafts
     }
 
+    #if compiler(>=6.2)
+    // MacOSX 15.5 SDK (Xcode 16.4 / Swift 6.1.2) marks MXMetricPayload, histogrammedExtendedLaunch,
+    // and applicationExitMetrics API_UNAVAILABLE(macos), whereas MXDiagnosticPayload remains available.
     public func didReceive(_ payloads: [MXMetricPayload]) {
         guard !payloads.isEmpty else { return }
         var drafts: [ObsPerfSampleDraft] = []
@@ -244,6 +251,7 @@ public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscr
         }
         enqueueOrDeliver(drafts)
     }
+    #endif
 
     public func didReceive(_ payloads: [MXDiagnosticPayload]) {
         guard !payloads.isEmpty else { return }
