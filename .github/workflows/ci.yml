@@ -17,6 +17,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app_changed: ${{ steps.filter.outputs.app_changed }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check app and workflow path changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "app_changed=true" >> "$GITHUB_OUTPUT"
+            echo "Non-PR event ($EVENT_NAME): app_changed=true"
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$BASE_SHA"
+          fi
+
+          changed_files="$(git -c core.quotepath=false diff --name-only --no-renames "${BASE_SHA}...HEAD" 2>/dev/null || git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA" HEAD)"
+          echo "Changed files:"
+          echo "$changed_files"
+
+          if grep -Eq '^(app/|\.github/workflows/ci\.yml$)' <<< "$changed_files"; then
+            echo "app_changed=true" >> "$GITHUB_OUTPUT"
+            echo "Detected app or CI workflow changes: app_changed=true"
+          else
+            echo "app_changed=false" >> "$GITHUB_OUTPUT"
+            echo "No app or CI workflow changes detected: app_changed=false"
+          fi
+
   build-and-test:
     name: Build & Test (SwiftPM + pytest)
     runs-on: macos-15
@@ -61,6 +103,13 @@ jobs:
 
   package-app:
     name: Package & Verify macOS App
+    needs: [build-and-test, changes]
+    if: >-
+      success() && (
+        github.event_name == 'push' ||
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.app_changed == 'true'
+      )
     runs-on: macos-15
     timeout-minutes: 20
     steps:
