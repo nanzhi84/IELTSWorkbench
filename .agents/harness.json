@@ -5,6 +5,18 @@
     "scripts",
     "data"
   ],
+  "docs": {
+    "allowlist": {
+      "standards": [
+        "ui-design-system.md"
+      ],
+      "runbooks": [
+        "agy-workflow.md",
+        "build-and-verify.md"
+      ],
+      "reference": []
+    }
+  },
   "architecture": {
     "layers": [
       {

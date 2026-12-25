@@ -43,7 +43,7 @@ IELTS_DB_PATH=/tmp/ielts-verify.db python3 scripts/init_db.py
 
 **核对点**：
 - 重复执行 `scripts/init_db.py` 保持无害幂等，不清空或覆盖已有行。
-- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift)、[CanonicalTestIdentity.swift](../../app/Sources/Data/CanonicalTestIdentity.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 **Schema v14.0**，`PRAGMA user_version = 1400`，共 **18 张表** = 11 张业务与轨迹表 + 7 张 `obs_*` 表、**60 条显式索引**；三张作答主表包含 `canonical_test_key` / `canonical_unit_key` / `source_entity_id` / `attempt_status` 规范身份与归档留档列，`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 保持 15 列，新增 `obs_input_events` / `obs_audio_events` / `speaking_audio_takes` 全量轨迹与无 TTL 长期留存；详见 [schema-v13-canonical-identity-supplement.md](../reference/schema-v13-canonical-identity-supplement.md) 与 [schema-v14-observability-supplement.md](../reference/schema-v14-observability-supplement.md)）。
+- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift)、[CanonicalTestIdentity.swift](../../app/Sources/Data/CanonicalTestIdentity.swift)、[ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 与 [ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift) 为单一事实源（当前 **Schema v14.0**，`PRAGMA user_version = 1400`，共 **18 张表** = 11 张业务与轨迹表 + 7 张 `obs_*` 表、**60 条显式索引**；三张作答主表包含 `canonical_test_key` / `canonical_unit_key` / `source_entity_id` / `attempt_status` 规范身份与归档留档列，`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 保持 15 列，新增 `obs_input_events` / `obs_audio_events` / `speaking_audio_takes` 全量轨迹与无 TTL 长期留存）。
 
 ---
 
@@ -163,7 +163,7 @@ Release 主程序经 `strip -x` 去除本地符号后，遇到崩溃时需结合
 
 ## 6. 本地可观测性与复盘验收 CLI 巡检与维护
 
-`ielts-cli` 提供纯本地 JSON 接口用于数据库体检、行为与性能巡检、四科复盘验收题同步/巡检及表留存维护（完整表字典、时区契约与指标口径见 [observability-spec.md](../reference/observability-spec.md)）。
+`ielts-cli` 提供纯本地 JSON 接口用于数据库体检、行为与性能巡检、四科复盘验收题同步/巡检及表留存维护（完整表字典、时区契约与指标口径以 [scripts/init_db.py](../../scripts/init_db.py)、[ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift) 与 [DatabaseManager+Observability.swift](../../app/Sources/Data/DatabaseManager+Observability.swift) 为单一事实源）。
 
 ### 6.1 严格只读巡检子命令
 
