@@ -390,6 +390,8 @@ extension DatabaseManager {
                         externalChangeEpoch &+= 1
                     }
                     if isObservability {
+                        observabilityWriteEpoch &+= 1
+                        cachedDeepDatabaseHealth = nil
                         if didExternalChange {
                             invalidateAllCacheLocked()
                             attachmentWriteEpoch &+= 1
@@ -398,6 +400,7 @@ extension DatabaseManager {
                         let effectiveDomains: CacheDomain = didExternalChange ? .all : domains
                         mutationEpoch &+= 1
                         domainEpochs.bump(effectiveDomains)
+                        cachedDeepDatabaseHealth = nil
                         if invalidateAttachments || didExternalChange {
                             attachmentWriteEpoch &+= 1
                             readCache.persistedCaptureRichness = [:]

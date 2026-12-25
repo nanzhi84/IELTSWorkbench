@@ -2679,4 +2679,245 @@ final class SystemHardeningTests: XCTestCase {
             )
         }
     }
+
+    private func healthTableRowCount(_ report: DatabaseHealthReport, _ tableName: String) -> Int64 {
+        report.tables.first(where: { $0.name == tableName })?.row_count ?? -1
+    }
+
+    func testDeepHealthCacheInvalidatesOnSequentialLocalAndObservabilityWritesWAL() throws {
+        let dbURL = tempDir.appendingPathComponent("deep_health_wal_writes.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        defer { db.close() }
+
+        // Warm cache and exercise multiple pooled read connections.
+        let warmGroup = DispatchGroup()
+        let warmErrors = OSAllocatedUnfairLock(initialState: [String]())
+        for _ in 0..<4 {
+            warmGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { warmGroup.leave() }
+                do {
+                    _ = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+                } catch {
+                    warmErrors.withLock { $0.append(error.localizedDescription) }
+                }
+            }
+        }
+        warmGroup.wait()
+        XCTAssertTrue(warmErrors.withLock { $0.isEmpty }, "Warmup reads failed: \(warmErrors.withLock { $0 })")
+
+        let initialBundle = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(healthTableRowCount(initialBundle.health, "study_clips"), 0)
+        XCTAssertEqual(healthTableRowCount(initialBundle.health, "obs_sessions"), 0)
+        XCTAssertEqual(initialBundle.health.foreign_key_violations, 0)
+
+        // Write 1: local mutation invalidates deep health cache immediately.
+        _ = try db.upsertStudyClip(
+            selectedText: "ubiquitous",
+            contextSentence: "Smartphones are ubiquitous in modern classrooms."
+        )
+        let afterLocalWrite = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(healthTableRowCount(afterLocalWrite.health, "study_clips"), 1)
+        XCTAssertEqual(afterLocalWrite.health.foreign_key_violations, 0)
+
+        // Write 2: observability write invalidates deep health cache without bumping mutationEpoch,
+        // and introducing a foreign key violation is reflected immediately in both bundle and SLO report.
+        let epochBeforeObs = db.currentMutationEpoch
+        try db.recordSessionStart(sessionId: "deep-health-obs-1")
+        XCTAssertEqual(
+            db.currentMutationEpoch, epochBeforeObs,
+            "Observability write must not increment mutationEpoch or thrash UI readCache"
+        )
+        let afterObsWrite = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(healthTableRowCount(afterObsWrite.health, "obs_sessions"), 1)
+        let sloAfterObs = try db.fetchSLOReport()
+        XCTAssertGreaterThan(sloAfterObs.obs_row_ratio, 0)
+
+        try executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            PRAGMA foreign_keys = OFF;
+            INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question)
+            VALUES (999999, 1, 1, 'Orphan turn for FK violation check');
+            """
+        )
+        try db.recordSessionStart(sessionId: "deep-health-obs-2")
+
+        let afterSecondWriteSLO = try db.fetchSLOReport()
+        let walCheck = try XCTUnwrap(afterSecondWriteSLO.checks.first { $0.id == "sqlite_wal_health" })
+        XCTAssertEqual(walCheck.status, .critical)
+        XCTAssertGreaterThan(afterSecondWriteSLO.obs_row_ratio, 0)
+
+        let afterSecondWriteBundle = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(afterSecondWriteBundle.health.foreign_key_violations, 1)
+        XCTAssertEqual(healthTableRowCount(afterSecondWriteBundle.health, "speaking_turns"), 1)
+        XCTAssertEqual(healthTableRowCount(afterSecondWriteBundle.health, "obs_sessions"), 2)
+    }
+
+    func testDeepHealthCacheReusesEntryAcrossPooledReadConnectionsWhenIdleWAL() throws {
+        let dbURL = tempDir.appendingPathComponent("deep_health_wal_idle.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        defer { db.close() }
+
+        // Warm pool so multiple read connections exist in idleReadConnections.
+        let poolGroup = DispatchGroup()
+        for _ in 0..<4 {
+            poolGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { poolGroup.leave() }
+                _ = try? db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+            }
+        }
+        poolGroup.wait()
+
+        // Measure a forced live deep health scan (cache miss path).
+        let beforeMiss = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let forced = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: true)
+        let missQueries = ObsQueryRuntimeTracker.shared.snapshot().total_queries - beforeMiss
+        XCTAssertTrue(forced.health.quick_check_ok)
+        XCTAssertGreaterThanOrEqual(missQueries, 20)
+
+        // Execute 4 concurrent cached reads across pooled connections with no intervening writes.
+        let beforeHits = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let hitGroup = DispatchGroup()
+        let hitErrors = OSAllocatedUnfairLock(initialState: [String]())
+        for _ in 0..<4 {
+            hitGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { hitGroup.leave() }
+                do {
+                    let bundle = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+                    if !bundle.health.quick_check_ok || bundle.health.foreign_key_violations != 0 {
+                        hitErrors.withLock { $0.append("Unexpected health state on idle read") }
+                    }
+                } catch {
+                    hitErrors.withLock { $0.append(error.localizedDescription) }
+                }
+            }
+        }
+        hitGroup.wait()
+        let fourHitsQueries = ObsQueryRuntimeTracker.shared.snapshot().total_queries - beforeHits
+        XCTAssertTrue(hitErrors.withLock { $0.isEmpty }, "Idle pooled reads failed: \(hitErrors.withLock { $0 })")
+        // Each deep health scan runs >= 20 SQLite queries; 4 cache hits must avoid at least 60 queries vs 4 misses.
+        XCTAssertLessThanOrEqual(fourHitsQueries, (missQueries * 4) - 60)
+    }
+
+    func testDeepHealthCacheInvalidatesOnMutationsInMemoryDatabase() throws {
+        let db = try DatabaseManager(path: ":memory:")
+        defer { db.close() }
+
+        let initial = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertTrue(initial.health.quick_check_ok)
+        XCTAssertEqual(initial.health.foreign_key_violations, 0)
+        XCTAssertEqual(healthTableRowCount(initial.health, "study_clips"), 0)
+        XCTAssertEqual(healthTableRowCount(initial.health, "obs_sessions"), 0)
+
+        // Verify idle read reuses cached deep health on :memory:.
+        let beforeMiss = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        _ = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: true)
+        let missQueries = ObsQueryRuntimeTracker.shared.snapshot().total_queries - beforeMiss
+
+        let beforeHit = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        _ = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        let hitQueries = ObsQueryRuntimeTracker.shared.snapshot().total_queries - beforeHit
+        XCTAssertLessThanOrEqual(hitQueries, missQueries - 15)
+
+        // Local mutation on :memory: invalidates cached deep health.
+        _ = try db.upsertStudyClip(
+            selectedText: "ephemeral",
+            contextSentence: "In-memory databases are ephemeral by design."
+        )
+        let afterAppWrite = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(healthTableRowCount(afterAppWrite.health, "study_clips"), 1)
+
+        // Observability write on :memory: invalidates cached deep health without bumping mutationEpoch.
+        let epochBeforeObs = db.currentMutationEpoch
+        try db.recordSessionStart(sessionId: "inmem-obs-session-1")
+        XCTAssertEqual(db.currentMutationEpoch, epochBeforeObs)
+
+        let afterObsWrite = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(healthTableRowCount(afterObsWrite.health, "obs_sessions"), 1)
+        let slo = try db.fetchSLOReport()
+        XCTAssertGreaterThan(slo.obs_row_ratio, 0)
+    }
+
+    func testDeepHealthCacheInvalidatesOnExternalWriterWAL() throws {
+        let dbURL = tempDir.appendingPathComponent("deep_health_external_writer.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        defer { db.close() }
+
+        let initial = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(initial.health.foreign_key_violations, 0)
+        XCTAssertEqual(healthTableRowCount(initial.health, "speaking_turns"), 0)
+
+        // External SQLite connection introduces an orphan speaking_turns row.
+        try executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            PRAGMA foreign_keys = OFF;
+            INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question)
+            VALUES (888888, 1, 1, 'External writer orphan turn');
+            """
+        )
+
+        let afterExternalBundle = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+        XCTAssertEqual(afterExternalBundle.health.foreign_key_violations, 1)
+        XCTAssertEqual(healthTableRowCount(afterExternalBundle.health, "speaking_turns"), 1)
+
+        let afterExternalSLO = try db.fetchSLOReport()
+        let walCheck = try XCTUnwrap(afterExternalSLO.checks.first { $0.id == "sqlite_wal_health" })
+        XCTAssertEqual(walCheck.status, .critical)
+    }
+
+    func testDeepHealthCacheDoesNotStorePreWriteSnapshotDuringConcurrentWritesWAL() throws {
+        let dbURL = tempDir.appendingPathComponent("deep_health_concurrent_writes.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        defer { db.close() }
+
+        for i in 1...12 {
+            db.invalidateReadCache()
+            let group = DispatchGroup()
+            let raceErrors = OSAllocatedUnfairLock(initialState: [String]())
+
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                do {
+                    _ = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: true)
+                    _ = try db.fetchSLOReport()
+                } catch {
+                    raceErrors.withLock { $0.append("read: \(error.localizedDescription)") }
+                }
+            }
+
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                do {
+                    _ = try db.upsertStudyClip(
+                        selectedText: "concurrent-word-\(i)",
+                        contextSentence: "Concurrent write iteration \(i) sentence."
+                    )
+                    try db.recordSessionStart(sessionId: "concurrent-obs-session-\(i)")
+                } catch {
+                    raceErrors.withLock { $0.append("write: \(error.localizedDescription)") }
+                }
+            }
+
+            group.wait()
+            XCTAssertTrue(raceErrors.withLock { $0.isEmpty }, "Iteration \(i) errors: \(raceErrors.withLock { $0 })")
+
+            let postBundle = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
+            XCTAssertEqual(
+                healthTableRowCount(postBundle.health, "study_clips"), Int64(i),
+                "Cached deep health returned stale study_clips count after concurrent write \(i)"
+            )
+            XCTAssertEqual(
+                healthTableRowCount(postBundle.health, "obs_sessions"), Int64(i),
+                "Cached deep health returned stale obs_sessions count after concurrent write \(i)"
+            )
+            let postSLO = try db.fetchSLOReport()
+            XCTAssertGreaterThan(postSLO.obs_row_ratio, 0)
+        }
+    }
 }
