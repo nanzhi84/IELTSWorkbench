@@ -143,6 +143,22 @@ class TestStage3ViewsStaticContracts:
         assert "row.isTopItem ? DS.Color.accent : DS.Color.chartMuted" in bar_row_body
         assert ".accessibilityElement(children: .combine)" in bar_row_body
         assert "onSelect" not in dc_code and "actionKey" not in dc_code
+        seg_body = extract_method_body(dc_code, r"\bprivate\s+static\s+func\s+segmentIntersectsRect\b[^{]*\{")
+        assert "let edges:" not in seg_body and "[(CGFloat, CGFloat)]" not in seg_body
+        assert "clipLiangBarskyEdge(" in seg_body
+        assert "segMaxX < rect.minX" in seg_body and "segMaxY < rect.minY" in seg_body
+
+        resolve_body = extract_method_body(dc_code, r"\bpublic\s+static\s+func\s+resolve\b[^{]*\{")
+        assert "isMonotonicX" in resolve_body
+        assert "queryBox" in resolve_body
+        assert "let startIdx = lo" in resolve_body and "let endExclusive = lo2" in resolve_body
+
+        overlay_match = re.search(r"\bprivate\s+struct\s+TrendSeriesLabelsOverlay\s*:\s*View\s*\{", dc_code)
+        assert overlay_match is not None
+        overlay_body = extract_brace_block(dc_code, overlay_match.end() - 1)
+        assert "UnobservedBox(DashboardTrendLabelLayoutCache())" in overlay_body
+        assert "plotSize: plotRect.size" in overlay_body
+
         pair_body = extract_method_body(dv_code, r"\bprivate\s+func\s+diagnosticChartPair\b[^{]*\{")
         for removed in ("onSelect", "onSelectListeningError", "onSelectReadingError", "onSelectSkillReview"):
             assert removed not in pair_body
