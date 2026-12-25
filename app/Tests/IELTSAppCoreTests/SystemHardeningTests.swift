@@ -1,6 +1,7 @@
 import CoreFoundation
 import CryptoKit
 import Foundation
+import os
 import SQLite3
 import XCTest
 import IELTSData
@@ -2547,5 +2548,104 @@ final class SystemHardeningTests: XCTestCase {
             events.contains { $0.entity_type == "KoolearnMediaDownloader" && $0.entity_id == "audio_duration_probe_failed" },
             "Expected audio_duration_probe_failed error_recovery event, got: \(events)"
         )
+    }
+
+    func testBackupManifestSHA256ValidationRejectsMalformedAndUnreadableEntries() throws {
+        let dbDir = tempDir.appendingPathComponent("backup_manifest_hardening", isDirectory: true)
+        try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
+        let dbURL = dbDir.appendingPathComponent("test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        defer { db.close() }
+
+        let pngData = try XCTUnwrap(
+            Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8L8AAAAASUVORK5CYII=")
+        )
+        let relPath = try db.attachmentStore.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+
+        // 1. Healthy backup snapshot passes verification and writes valid 64-char lowercase hex digests.
+        let snap = try db.createBackupSnapshot(prefix: "hardening-ok", keepCount: 5)
+        let okResult = try db.verifyBackupSnapshot(at: snap.backup_path)
+        XCTAssertTrue(okResult.ok, "Healthy backup must verify ok: \(okResult.errors)")
+        XCTAssertTrue(okResult.manifest_present)
+        XCTAssertTrue(okResult.manifest_valid)
+        let manifestData = try Data(contentsOf: URL(fileURLWithPath: snap.manifest_path))
+        let decoded = try JSONDecoder().decode(AttachmentBackupManifest.self, from: manifestData)
+        XCTAssertEqual(decoded.file_count, 1)
+        XCTAssertNil(decoded.skipped_file_count)
+        XCTAssertTrue(DatabaseManager.isValidSHA256Hex(try XCTUnwrap(decoded.entries.first?.sha256)))
+
+        // 2. Malformed SHA-256 digests (empty, short, uppercase, non-hex) must fail verification.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        for badDigest in [
+            "",
+            "abc123",
+            String(repeating: "A", count: 64),
+            String(repeating: "g", count: 64),
+        ] {
+            XCTAssertFalse(DatabaseManager.isValidSHA256Hex(badDigest))
+            let tampered = AttachmentBackupManifest(
+                created_at: decoded.created_at,
+                database_path: decoded.database_path,
+                backup_path: decoded.backup_path,
+                attachments_root: decoded.attachments_root,
+                file_count: 1,
+                total_bytes: decoded.total_bytes,
+                entries: [
+                    AttachmentManifestEntry(
+                        relative_path: relPath,
+                        size_bytes: Int64(pngData.count),
+                        mtime_iso: decoded.entries[0].mtime_iso,
+                        sha256: badDigest
+                    )
+                ]
+            )
+            try encoder.encode(tampered).write(to: URL(fileURLWithPath: snap.manifest_path), options: [.atomic])
+            let badResult = try db.verifyBackupSnapshot(at: snap.backup_path)
+            XCTAssertFalse(badResult.ok, "Malformed digest '\(badDigest)' must fail verification")
+            XCTAssertFalse(badResult.manifest_valid)
+            XCTAssertTrue(
+                badResult.errors.contains { $0.contains("invalid SHA-256 digest") },
+                "Expected invalid SHA-256 digest error, got: \(badResult.errors)"
+            )
+        }
+
+        // 3. Unreadable attachment during backup snapshot is skipped & reported instead of writing empty digest.
+        let unreadableRel = try db.attachmentStore.saveAttachment(
+            data: Data("unreadable-payload".utf8), kind: .audio, preferredExtension: "mp3"
+        )
+        let unreadableURL = try XCTUnwrap(db.attachmentStore.existingFileURL(forRelativePath: unreadableRel))
+        // Skip chmod verification if running as root (UID 0 ignores 000 permissions).
+        if geteuid() != 0 {
+            XCTAssertEqual(chmod(unreadableURL.path, 0), 0)
+            defer { _ = chmod(unreadableURL.path, 0o644) }
+
+            let errorBox = OSAllocatedUnfairLock(initialState: [(String, String)]())
+            db.onDatabaseError = { code, msg in
+                errorBox.withLock { $0.append((code, msg)) }
+            }
+            defer { db.onDatabaseError = nil }
+
+            let partialSnap = try db.createBackupSnapshot(prefix: "hardening-unreadable", keepCount: 5)
+            let partialManifest = try JSONDecoder().decode(
+                AttachmentBackupManifest.self,
+                from: Data(contentsOf: URL(fileURLWithPath: partialSnap.manifest_path))
+            )
+            XCTAssertEqual(partialManifest.file_count, 1)
+            XCTAssertEqual(partialManifest.skipped_file_count, 1)
+            XCTAssertFalse(partialManifest.entries.contains { $0.sha256.isEmpty })
+            XCTAssertTrue(
+                errorBox.withLock { $0.contains { $0.0 == "attachment_manifest_hash_failed" } },
+                "Expected attachment_manifest_hash_failed callback"
+            )
+
+            let partialVerify = try db.verifyBackupSnapshot(at: partialSnap.backup_path)
+            XCTAssertFalse(partialVerify.ok)
+            XCTAssertFalse(partialVerify.manifest_valid)
+            XCTAssertTrue(
+                partialVerify.errors.contains { $0.contains("skipped unreadable attachment") },
+                "Expected skipped unreadable attachment error, got: \(partialVerify.errors)"
+            )
+        }
     }
 }

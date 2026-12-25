@@ -9,6 +9,13 @@ public struct AttachmentManifestEntry: Codable, Equatable, Hashable, Sendable {
     public let size_bytes: Int64
     public let mtime_iso: String
     public let sha256: String
+
+    public init(relative_path: String, size_bytes: Int64, mtime_iso: String, sha256: String) {
+        self.relative_path = relative_path
+        self.size_bytes = size_bytes
+        self.mtime_iso = mtime_iso
+        self.sha256 = sha256
+    }
 }
 
 public struct AttachmentBackupManifest: Codable, Equatable, Hashable, Sendable {
@@ -19,6 +26,30 @@ public struct AttachmentBackupManifest: Codable, Equatable, Hashable, Sendable {
     public let file_count: Int
     public let total_bytes: Int64
     public let entries: [AttachmentManifestEntry]
+    public let skipped_file_count: Int?
+    public let skipped_files: [String]?
+
+    public init(
+        created_at: String,
+        database_path: String,
+        backup_path: String,
+        attachments_root: String,
+        file_count: Int,
+        total_bytes: Int64,
+        entries: [AttachmentManifestEntry],
+        skipped_file_count: Int? = nil,
+        skipped_files: [String]? = nil
+    ) {
+        self.created_at = created_at
+        self.database_path = database_path
+        self.backup_path = backup_path
+        self.attachments_root = attachments_root
+        self.file_count = file_count
+        self.total_bytes = total_bytes
+        self.entries = entries
+        self.skipped_file_count = skipped_file_count
+        self.skipped_files = skipped_files
+    }
 }
 
 public struct DatabaseBackupSnapshotResult: Codable, Equatable, Hashable, Sendable {
@@ -160,7 +191,9 @@ extension DatabaseManager {
             backupPath: finalURL.path,
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentStore.attachmentsDirectoryURL
-        )
+        ) { code, message in
+            self.notifyDatabaseErrorCallback(code: code, message: message)
+        }
         let manifestPath = Self.attachmentsManifestPath(forBackup: finalURL.path)
         let manifestTmpPath = manifestPath + ".\(getpid()).tmp"
         defer { try? fm.removeItem(atPath: manifestTmpPath) }
@@ -308,11 +341,27 @@ extension DatabaseManager {
             do {
                 let data = try Data(contentsOf: URL(fileURLWithPath: manifestPath))
                 let decoded = try JSONDecoder().decode(AttachmentBackupManifest.self, from: data)
+                var manifestErrorCount = 0
                 if decoded.file_count != decoded.entries.count {
+                    manifestErrorCount += 1
                     errors.append("Attachments manifest file_count (\(decoded.file_count)) does not match entries count (\(decoded.entries.count)).")
-                } else {
-                    manifestValid = true
                 }
+                if let skipped = decoded.skipped_file_count, skipped > 0 {
+                    manifestErrorCount += skipped
+                    errors.append("Attachments manifest recorded \(skipped) skipped unreadable attachment(s).")
+                }
+                var invalidChecksumPaths: [String] = []
+                for entry in decoded.entries where !isValidSHA256Hex(entry.sha256) {
+                    invalidChecksumPaths.append(ObsSanitizer.sanitizeText(entry.relative_path, maxLength: 120))
+                }
+                if !invalidChecksumPaths.isEmpty {
+                    manifestErrorCount += invalidChecksumPaths.count
+                    let sample = invalidChecksumPaths.prefix(5).joined(separator: ", ")
+                    errors.append(
+                        "Attachments manifest contains \(invalidChecksumPaths.count) entry/entries with invalid SHA-256 digest: \(sample)."
+                    )
+                }
+                manifestValid = (manifestErrorCount == 0)
             } catch {
                 errors.append("Attachments manifest is invalid JSON: \(error.localizedDescription)")
             }
@@ -401,15 +450,29 @@ extension DatabaseManager {
         }
     }
 
-    private static func sha256Hex(ofFileAt url: URL) -> String {
-        guard let fh = try? FileHandle(forReadingFrom: url) else { return "" }
+    public static func isValidSHA256Hex(_ raw: String) -> Bool {
+        let utf8 = raw.utf8
+        guard utf8.count == 64 else { return false }
+        for b in utf8 {
+            let isDigit = (b >= 0x30 && b <= 0x39)
+            let isLowerHex = (b >= 0x61 && b <= 0x66)
+            if !isDigit && !isLowerHex { return false }
+        }
+        return true
+    }
+
+    private static func sha256Hex(ofFileAt url: URL) throws -> String {
+        let fh = try FileHandle(forReadingFrom: url)
         defer { try? fh.close() }
         var hasher = SHA256()
-        while autoreleasepool(invoking: {
-            guard let chunk = try? fh.read(upToCount: 65_536), !chunk.isEmpty else { return false }
-            hasher.update(data: chunk)
-            return true
-        }) {}
+        while true {
+            let hasMore: Bool = try autoreleasepool {
+                guard let chunk = try fh.read(upToCount: 65_536), !chunk.isEmpty else { return false }
+                hasher.update(data: chunk)
+                return true
+            }
+            if !hasMore { break }
+        }
         let digest = hasher.finalize()
         let hex: [UInt8] = Array("0123456789abcdef".utf8)
         var out = [UInt8]()
@@ -421,7 +484,7 @@ extension DatabaseManager {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func cachedSHA256Hex(ofFileAt url: URL, resolvedPath: String, sizeBytes: Int64) -> String {
+    private static func cachedSHA256Hex(ofFileAt url: URL, resolvedPath: String, sizeBytes: Int64) throws -> String {
         var st = Darwin.stat()
         let key: AttachmentHashCacheKey? = (stat(resolvedPath, &st) == 0)
             ? AttachmentHashCacheKey(
@@ -431,11 +494,14 @@ extension DatabaseManager {
                 sizeBytes: sizeBytes
             )
             : nil
-        if let key, let cached = attachmentHashCache.withLock({ $0[key] }) {
+        if let key, let cached = attachmentHashCache.withLock({ $0[key] }), isValidSHA256Hex(cached) {
             return cached
         }
-        let computed = sha256Hex(ofFileAt: url)
-        if let key, !computed.isEmpty {
+        let computed = try sha256Hex(ofFileAt: url)
+        guard isValidSHA256Hex(computed) else {
+            throw DatabaseError.backupFailed(path: resolvedPath, message: "Computed malformed SHA-256 digest.")
+        }
+        if let key {
             attachmentHashCache.withLock { entries in
                 if entries.count >= attachmentHashCacheMaxEntries {
                     entries.removeAll(keepingCapacity: true)
@@ -451,39 +517,76 @@ extension DatabaseManager {
         databasePath: String,
         backupPath: String,
         dbParentURL: URL,
-        attachmentsRootURL: URL
+        attachmentsRootURL: URL,
+        onError: ((_ code: String, _ message: String) -> Void)? = nil
     ) -> AttachmentBackupManifest {
         let fm = FileManager.default
         var entries: [AttachmentManifestEntry] = []
         var totalBytes: Int64 = 0
+        var skippedCount = 0
+        var skippedFiles: [String] = []
         let basePrefix = dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path.hasSuffix("/")
             ? dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path
             : dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path + "/"
 
+        func recordSkipped(relPath: String, code: String, error: Error) {
+            skippedCount += 1
+            let sanitizedRel = ObsSanitizer.sanitizeText(relPath, maxLength: 160)
+            if skippedFiles.count < 20 { skippedFiles.append(sanitizedRel) }
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+            let msg = ObsSanitizer.sanitizeText(
+                "Attachment manifest skipped '\(sanitizedRel)' (\(code)): \(detail)",
+                maxLength: 256
+            )
+            ObsLog.database.error("\(msg, privacy: .public)")
+            onError?(code, msg)
+        }
+
         var isDir: ObjCBool = false
+        var enumErrors: [(relPath: String, error: Error)] = []
         if fm.fileExists(atPath: attachmentsRootURL.path, isDirectory: &isDir), isDir.boolValue,
            let enumerator = fm.enumerator(
                at: attachmentsRootURL,
                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-               options: [.skipsHiddenFiles]
+               options: [.skipsHiddenFiles],
+               errorHandler: { url, error in
+                   let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+                   let rel = resolved.hasPrefix(basePrefix) ? String(resolved.dropFirst(basePrefix.count)) : url.lastPathComponent
+                   enumErrors.append((rel, error))
+                   return true
+               }
            )
         {
             for case let fileURL as URL in enumerator {
                 let name = fileURL.lastPathComponent
                 if name.hasPrefix(".") || name.hasSuffix(".tmp") { continue }
-                guard let rv = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-                      rv.isRegularFile == true
-                else { continue }
                 let resolvedPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
                 let relPath = resolvedPath.hasPrefix(basePrefix)
                     ? String(resolvedPath.dropFirst(basePrefix.count))
                     : fileURL.lastPathComponent
+                let rv: URLResourceValues
+                do {
+                    rv = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+                } catch {
+                    recordSkipped(relPath: relPath, code: "attachment_manifest_stat_failed", error: error)
+                    continue
+                }
+                guard rv.isRegularFile == true else { continue }
                 let size = Int64(rv.fileSize ?? 0)
                 let mtime = rv.contentModificationDate.map(ObsTimestamp.formatISO8601) ?? ""
-                let digest = cachedSHA256Hex(ofFileAt: fileURL, resolvedPath: resolvedPath, sizeBytes: size)
+                let digest: String
+                do {
+                    digest = try cachedSHA256Hex(ofFileAt: fileURL, resolvedPath: resolvedPath, sizeBytes: size)
+                } catch {
+                    recordSkipped(relPath: relPath, code: "attachment_manifest_hash_failed", error: error)
+                    continue
+                }
                 entries.append(AttachmentManifestEntry(relative_path: relPath, size_bytes: size, mtime_iso: mtime, sha256: digest))
                 totalBytes += size
             }
+        }
+        for item in enumErrors {
+            recordSkipped(relPath: item.relPath, code: "attachment_manifest_enum_failed", error: item.error)
         }
         entries.sort { $0.relative_path < $1.relative_path }
         return AttachmentBackupManifest(
@@ -493,7 +596,9 @@ extension DatabaseManager {
             attachments_root: attachmentsRootURL.path,
             file_count: entries.count,
             total_bytes: totalBytes,
-            entries: entries
+            entries: entries,
+            skipped_file_count: skippedCount > 0 ? skippedCount : nil,
+            skipped_files: skippedFiles.isEmpty ? nil : skippedFiles
         )
     }
 
