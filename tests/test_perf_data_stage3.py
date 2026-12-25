@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import statistics
+import time
 from pathlib import Path
 from typing import Any
 
@@ -467,39 +469,51 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "SELECT id, sort_order, review_status FROM review_drills "
                 "WHERE log_id = 1 ORDER BY sort_order ASC, id ASC;",
                 "idx_review_drills_log",
+                False,
             ),
             (
                 "SELECT log_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE log_id IS NOT NULL AND skill = 'listening' GROUP BY log_id;",
                 "idx_review_drills_counts_cover",
+                True,
             ),
             (
                 "SELECT id, sort_order, review_status FROM review_drills "
                 "WHERE writing_submission_id = 1 ORDER BY sort_order ASC, id ASC;",
-                "idx_review_drills_writing",
+                "idx_review_drills_writing_cover",
+                True,
             ),
             (
-                "SELECT writing_submission_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
+                "SELECT writing_submission_id, COUNT(*), "
+                "COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE writing_submission_id IS NOT NULL GROUP BY writing_submission_id;",
-                "idx_review_drills_writing",
+                "idx_review_drills_writing_cover",
+                True,
             ),
             (
                 "SELECT id, sort_order, review_status FROM review_drills "
                 "WHERE speaking_session_id = 1 ORDER BY sort_order ASC, id ASC;",
-                "idx_review_drills_speaking",
+                "idx_review_drills_speaking_cover",
+                True,
             ),
             (
-                "SELECT speaking_session_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
+                "SELECT speaking_session_id, COUNT(*), "
+                "COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE speaking_session_id IS NOT NULL GROUP BY speaking_session_id;",
-                "idx_review_drills_speaking",
+                "idx_review_drills_speaking_cover",
+                True,
             ),
             (
                 "SELECT id FROM review_drills WHERE question_item_id = 10;",
                 "idx_review_drills_qitem",
+                False,
             ),
             (
                 "SELECT id FROM review_drills WHERE speaking_turn_id = 20;",
                 "idx_review_drills_sturn",
+                False,
             ),
         ]
         with open_conn(db_path) as conn:
@@ -509,11 +523,217 @@ class TestSchemaIndexPruningAndQueryPlans:
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            for sql, expected_index in v90_checks:
+            assert "idx_review_drills_writing" not in existing_indexes
+            assert "idx_review_drills_speaking" not in existing_indexes
+            for sql, expected_index, require_covering in v90_checks:
                 assert expected_index in existing_indexes, f"Missing v9.0 index: {expected_index}"
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
+                if require_covering:
+                    assert f"COVERING INDEX {expected_index}" in joined, (
+                        f"Query did not use covering index {expected_index}: {sql}\nPlan: {joined}"
+                    )
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
+
+    @staticmethod
+    def _seed_v14_legacy_review_drill_indexes_db(db_path: Path, drills_per_skill: int) -> None:
+        init_db(db_path, timeout=15.0)
+        statuses = ("pending", "submitted", "passed", "retry")
+        payload_blob = json.dumps({"prompt": "Rewrite the paragraph with cohesive devices. " * 24})
+        explanation_blob = "Detailed model rewrite explanation and lexical notes. " * 16
+        with open_conn(db_path) as conn:
+            conn.execute("DROP INDEX IF EXISTS idx_review_drills_writing_cover;")
+            conn.execute("DROP INDEX IF EXISTS idx_review_drills_speaking_cover;")
+            conn.execute(
+                "CREATE INDEX idx_review_drills_writing "
+                "ON review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL;"
+            )
+            conn.execute(
+                "CREATE INDEX idx_review_drills_speaking "
+                "ON review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL;"
+            )
+            parent_count = max(1, min(40, drills_per_skill))
+            writing_ids = [
+                int(conn.execute(
+                    "INSERT INTO writing_submissions (practiced_date, task_type, prompt_text, essay_text, word_count) "
+                    "VALUES ('2026-12-01', 'task2', 'Prompt', 'Essay text', 260);"
+                ).lastrowid)
+                for _ in range(parent_count)
+            ]
+            speaking_ids = [
+                int(conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title) VALUES ('2026-12-01', 'Topic');"
+                ).lastrowid)
+                for _ in range(parent_count)
+            ]
+            conn.executemany(
+                "INSERT INTO review_drills "
+                "(skill, writing_submission_id, sort_order, payload_json, explanation, review_status) "
+                "VALUES ('writing', ?, ?, ?, ?, ?);",
+                [
+                    (writing_ids[i % parent_count], i, payload_blob, explanation_blob, statuses[i % len(statuses)])
+                    for i in range(drills_per_skill)
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO review_drills "
+                "(skill, speaking_session_id, sort_order, payload_json, explanation, review_status) "
+                "VALUES ('speaking', ?, ?, ?, ?, ?);",
+                [
+                    (speaking_ids[i % parent_count], i, payload_blob, explanation_blob, statuses[i % len(statuses)])
+                    for i in range(drills_per_skill)
+                ],
+            )
+            conn.commit()
+
+    def test_v14_upgrade_replaces_legacy_review_drill_indexes_via_python_and_improves_latency(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v14_legacy_review_drills_py.db"
+        self._seed_v14_legacy_review_drill_indexes_db(db_path, drills_per_skill=4000)
+
+        writing_sql = (
+            "SELECT writing_submission_id, COUNT(*), "
+            "COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END), 0) "
+            "FROM review_drills WHERE writing_submission_id IS NOT NULL GROUP BY writing_submission_id;"
+        )
+        speaking_sql = (
+            "SELECT speaking_session_id, COUNT(*), "
+            "COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END), 0) "
+            "FROM review_drills WHERE speaking_session_id IS NOT NULL GROUP BY speaking_session_id;"
+        )
+
+        def measure_ms(conn: Any, sql: str, runs: int = 7) -> tuple[float, list[tuple[Any, ...]]]:
+            rows = conn.execute(sql).fetchall()
+            samples: list[float] = []
+            for _ in range(runs):
+                t0 = time.perf_counter()
+                rows = conn.execute(sql).fetchall()
+                samples.append((time.perf_counter() - t0) * 1000.0)
+            return statistics.median(samples), rows
+
+        with open_conn(db_path) as conn:
+            before_indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            assert "idx_review_drills_writing" in before_indexes
+            assert "idx_review_drills_speaking" in before_indexes
+            assert "idx_review_drills_writing_cover" not in before_indexes
+            assert "idx_review_drills_speaking_cover" not in before_indexes
+
+            before_writing_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + writing_sql).fetchall())
+            before_speaking_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + speaking_sql).fetchall())
+            assert "idx_review_drills_writing" in before_writing_plan
+            assert "COVERING INDEX" not in before_writing_plan
+            assert "idx_review_drills_speaking" in before_speaking_plan
+            assert "COVERING INDEX" not in before_speaking_plan
+
+            before_writing_ms, before_writing_rows = measure_ms(conn, writing_sql)
+            before_speaking_ms, before_speaking_rows = measure_ms(conn, speaking_sql)
+
+        init_db(db_path, timeout=15.0)
+
+        with open_conn(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            after_indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            assert len(after_indexes) == 61
+            assert "idx_review_drills_writing" not in after_indexes
+            assert "idx_review_drills_speaking" not in after_indexes
+            assert "idx_review_drills_writing_cover" in after_indexes
+            assert "idx_review_drills_speaking_cover" in after_indexes
+
+            after_writing_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + writing_sql).fetchall())
+            after_speaking_plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + speaking_sql).fetchall())
+            assert "COVERING INDEX idx_review_drills_writing_cover" in after_writing_plan, after_writing_plan
+            assert "USE TEMP B-TREE" not in after_writing_plan, after_writing_plan
+            assert "COVERING INDEX idx_review_drills_speaking_cover" in after_speaking_plan, after_speaking_plan
+            assert "USE TEMP B-TREE" not in after_speaking_plan, after_speaking_plan
+
+            after_writing_ms, after_writing_rows = measure_ms(conn, writing_sql)
+            after_speaking_ms, after_speaking_rows = measure_ms(conn, speaking_sql)
+
+        assert after_writing_rows == before_writing_rows
+        assert after_speaking_rows == before_speaking_rows
+        assert after_writing_ms < before_writing_ms, (
+            f"Expected covering index speedup for writing progress query: before={before_writing_ms:.3f}ms, after={after_writing_ms:.3f}ms"
+        )
+        assert after_speaking_ms < before_speaking_ms, (
+            f"Expected covering index speedup for speaking progress query: before={before_speaking_ms:.3f}ms, after={after_speaking_ms:.3f}ms"
+        )
+
+    def test_v14_upgrade_replaces_legacy_review_drill_indexes_via_swift_database_manager(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v14_legacy_review_drills_swift.db"
+        self._seed_v14_legacy_review_drill_indexes_db(db_path, drills_per_skill=80)
+
+        probe_code = r"""
+import Foundation
+import IELTSData
+
+let db = try DatabaseManager(path: CommandLine.arguments[1])
+let writingMap = try db.fetchReviewDrillProgressMap(skill: .writing)
+let speakingMap = try db.fetchReviewDrillProgressMap(skill: .speaking)
+let payload: [String: Int] = [
+    "writingTotal": writingMap.values.reduce(0) { $0 + $1.totalCount },
+    "writingPassed": writingMap.values.reduce(0) { $0 + $1.passedCount },
+    "writingSubmitted": writingMap.values.reduce(0) { $0 + $1.submittedCount },
+    "speakingTotal": speakingMap.values.reduce(0) { $0 + $1.totalCount },
+    "speakingPassed": speakingMap.values.reduce(0) { $0 + $1.passedCount },
+    "speakingSubmitted": speakingMap.values.reduce(0) { $0 + $1.submittedCount },
+]
+let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+print(String(data: data, encoding: .utf8)!)
+"""
+        result = _run_swift_data_probe(tmp_path, "v14_drill_cover_upgrade", probe_code, extra_args=[str(db_path)])
+        assert result == {
+            "speakingPassed": 20,
+            "speakingSubmitted": 20,
+            "speakingTotal": 80,
+            "writingPassed": 20,
+            "writingSubmitted": 20,
+            "writingTotal": 80,
+        }
+
+        with open_conn(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            assert len(indexes) == 61
+            assert "idx_review_drills_writing" not in indexes
+            assert "idx_review_drills_speaking" not in indexes
+            assert "idx_review_drills_writing_cover" in indexes
+            assert "idx_review_drills_speaking_cover" in indexes
+            for col, idx_name in (
+                ("writing_submission_id", "idx_review_drills_writing_cover"),
+                ("speaking_session_id", "idx_review_drills_speaking_cover"),
+            ):
+                plan = " | ".join(
+                    r[3]
+                    for r in conn.execute(
+                        f"EXPLAIN QUERY PLAN SELECT {col}, COUNT(*), "
+                        "COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0), "
+                        "COALESCE(SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END), 0) "
+                        f"FROM review_drills WHERE {col} IS NOT NULL GROUP BY {col};"
+                    ).fetchall()
+                )
+                assert f"COVERING INDEX {idx_name}" in plan, plan
+                assert "USE TEMP B-TREE" not in plan, plan
 
 class TestStage3RuntimeSpeedupsAndParity:
     def test_dictionary_writing_clips_priority_sort_format_band_and_attachment_store(self, tmp_path: Path) -> None:

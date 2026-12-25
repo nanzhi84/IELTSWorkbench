@@ -229,6 +229,8 @@ extension DatabaseManager {
             try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
+            try executeRaw("DROP INDEX IF EXISTS idx_review_drills_writing;", on: conn)
+            try executeRaw("DROP INDEX IF EXISTS idx_review_drills_speaking;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
             try executeRaw(Self.schemaTriggersSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
