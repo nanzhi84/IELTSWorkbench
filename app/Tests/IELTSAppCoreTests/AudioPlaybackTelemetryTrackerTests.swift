@@ -488,4 +488,138 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
         XCTAssertEqual(summary.audio_events_count, 3)
     }
+
+    @MainActor
+    func testDirectRecordSeekWhilePausedAndPlaying() throws {
+        let sessionId = "sess-audio-direct-seek"
+        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_direct_seek", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let ctx = AudioTrackContext(
+            skill: "listening",
+            entityType: "practice_log",
+            entityId: 33,
+            partIndex: 1,
+            barSurface: "listening_main_bar",
+            trackKind: "listening_part",
+            audioLocalPath: "attachments/audio/listening_p1.mp3",
+            trackDurationSec: 120.0
+        )
+        tracker.setContext(ctx)
+
+        // Direct recordSeek while paused: creates session, emits seek with empty end_reason, no span flushed
+        tracker.recordSeek(
+            fromSec: 10.0,
+            toSec: 25.5,
+            wasPlaying: false,
+            trigger: "timeline_click",
+            meta: ["source": "transcript"]
+        )
+        let expectedSessionId = try XCTUnwrap(tracker.activePlaySessionId)
+        XCTAssertFalse(expectedSessionId.isEmpty)
+        XCTAssertFalse(tracker.hasActiveSpan)
+
+        // Direct recordSeek while playing: flushes active span with endReason "seek" and emits seek event
+        tracker.recordPlayStarted(fromSec: 25.5, playbackRate: 1.0, trigger: "play_button")
+        XCTAssertTrue(tracker.hasActiveSpan)
+        tracker.recordSeek(
+            fromSec: 40.0,
+            toSec: 12.25,
+            wasPlaying: true,
+            trigger: "keyboard_seek"
+        )
+        XCTAssertFalse(tracker.hasActiveSpan)
+        XCTAssertEqual(tracker.activePlaySessionId, expectedSessionId)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(events.map(\.action), ["seek", "resume", "seek"])
+
+        let pausedSeek = events[0]
+        XCTAssertEqual(pausedSeek.play_session_id, expectedSessionId)
+        XCTAssertEqual(pausedSeek.from_sec ?? -1, 10.0, accuracy: 0.001)
+        XCTAssertEqual(pausedSeek.to_sec ?? -1, 25.5, accuracy: 0.001)
+        XCTAssertEqual(pausedSeek.delta_sec ?? -1, 15.5, accuracy: 0.001)
+        XCTAssertEqual(pausedSeek.was_playing, false)
+        XCTAssertEqual(pausedSeek.trigger, "timeline_click")
+        XCTAssertEqual(pausedSeek.end_reason, "")
+        XCTAssertTrue(pausedSeek.meta_json?.contains("\"source\":\"transcript\"") == true)
+
+        let playingSeek = events[2]
+        XCTAssertEqual(playingSeek.play_session_id, expectedSessionId)
+        XCTAssertEqual(playingSeek.from_sec ?? -1, 40.0, accuracy: 0.001)
+        XCTAssertEqual(playingSeek.to_sec ?? -1, 12.25, accuracy: 0.001)
+        XCTAssertEqual(playingSeek.delta_sec ?? -1, -27.75, accuracy: 0.001)
+        XCTAssertEqual(playingSeek.was_playing, true)
+        XCTAssertEqual(playingSeek.trigger, "keyboard_seek")
+        XCTAssertEqual(playingSeek.end_reason, "seek")
+
+        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        XCTAssertEqual(spans.count, 1)
+        XCTAssertEqual(spans[0].startSec, 25.5, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endSec, 40.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endReason, "seek")
+        XCTAssertEqual(spans[0].playSessionId, expectedSessionId)
+    }
+
+    @MainActor
+    func testRecordStopNoOpAndPauseStopFlushOrderEdgeCases() throws {
+        let sessionId = "sess-audio-stop-noop"
+        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_stop_noop", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let ctx = AudioTrackContext(
+            skill: "listening",
+            entityType: "practice_log",
+            entityId: 44,
+            partIndex: 1,
+            barSurface: "listening_main_bar",
+            trackKind: "listening_part",
+            audioLocalPath: "attachments/audio/listening_p1.mp3",
+            trackDurationSec: 90.0
+        )
+        tracker.setContext(ctx)
+
+        // No-op recordStop: wasPlaying == false && activePlaySessionId == nil -> no event emitted, state still reset
+        tracker.notePlaybackProgress(15.0)
+        XCTAssertNil(tracker.activePlaySessionId)
+        XCTAssertEqual(tracker.maxReachedSec, 15.0, accuracy: 0.001)
+        tracker.recordStop(at: 15.0, wasPlaying: false, trigger: "stop", endReason: "stop")
+        XCTAssertNil(tracker.activePlaySessionId)
+        XCTAssertEqual(tracker.maxReachedSec, 0.0, accuracy: 0.001)
+
+        // recordStop with wasPlaying == true && activePlaySessionId == nil -> emits stop with "" session ID (no new session)
+        tracker.notePlaybackProgress(18.5)
+        tracker.recordStop(at: 18.5, wasPlaying: true, trigger: "lifecycle", endReason: "cleanup")
+        XCTAssertNil(tracker.activePlaySessionId)
+        XCTAssertEqual(tracker.maxReachedSec, 0.0, accuracy: 0.001)
+
+        // recordPause flushes active span before formatting max_reached_sec metadata
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordPause(at: 12.5, wasPlaying: true, trigger: "play_button", endReason: "pause")
+        XCTAssertEqual(tracker.maxReachedSec, 12.5, accuracy: 0.001)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(events.map(\.action), ["stop", "play", "pause"])
+
+        let stopEvent = events[0]
+        XCTAssertEqual(stopEvent.play_session_id, "")
+        XCTAssertEqual(stopEvent.from_sec ?? -1, 18.5, accuracy: 0.001)
+        XCTAssertEqual(stopEvent.to_sec ?? -1, 18.5, accuracy: 0.001)
+        XCTAssertEqual(stopEvent.delta_sec ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(stopEvent.was_playing, true)
+        XCTAssertEqual(stopEvent.trigger, "lifecycle")
+        XCTAssertEqual(stopEvent.end_reason, "cleanup")
+        XCTAssertTrue(stopEvent.meta_json?.contains("\"max_reached_sec\":\"18.50\"") == true)
+
+        let pauseEvent = events[2]
+        XCTAssertFalse(pauseEvent.play_session_id.isEmpty)
+        XCTAssertEqual(pauseEvent.from_sec ?? -1, 12.5, accuracy: 0.001)
+        XCTAssertEqual(pauseEvent.to_sec ?? -1, 12.5, accuracy: 0.001)
+        XCTAssertEqual(pauseEvent.delta_sec ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertTrue(pauseEvent.meta_json?.contains("\"max_reached_sec\":\"12.50\"") == true)
+    }
 }
