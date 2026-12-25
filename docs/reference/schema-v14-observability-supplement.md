@@ -23,7 +23,7 @@
 1. **`obs_ui_events`（+4 列）**：
    - 新增 `source TEXT NOT NULL DEFAULT 'native'`、`surface TEXT NOT NULL DEFAULT ''`、`control_id TEXT NOT NULL DEFAULT ''`、`trace_id TEXT`。
    - 迁移时从存量 `meta_json` 自动回填 `trace_id`，支持 `obs-events` / `obs-trace` 走索引检索。
-   - `ObsUIEventType` 增至 **42 项**，新增：`ui_click`、`menu_action`、`web_click`、`web_route`、`web_submit`。
+   - `ObsUIEventType` 增至 **41 项**，新增：`ui_click`、`menu_action`、`web_click`、`web_route`、`web_submit`。
 2. **`obs_audio_play_spans`（+14 列）**：
    - 新增 `skill`、`entity_type`、`entity_id`、`speaking_turn_id`、`review_drill_id`、`bar_surface`、`track_kind`、`audio_take_id`、`audio_local_path`、`play_session_id`、`track_duration_sec`、`wall_listened_ms`、`end_reason`、`coverage_ratio`。
    - 迁移时按 `trigger LIKE 'speaking:%'` 与否回填存量行的 `skill` / `entity_type` / `entity_id`，并固定听力热区统计仅关联 `skill = 'listening'` 记录；最短入库片段阈值调整为 `0.05s`。
