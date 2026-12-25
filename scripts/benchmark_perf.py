@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -296,7 +296,7 @@ def sha256_file(path: Path) -> str | None:
     return h.hexdigest()
 
 def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
 
     def _iso(dt: datetime) -> str:
         return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -760,7 +760,7 @@ def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> 
     ncpu = _cmd_out(["/usr/sbin/sysctl", "-n", "hw.ncpu"])
     return {
         "schema_version": SCHEMA_VERSION,
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         **git_meta,
         "macos_version": platform.mac_ver()[0],
         "machine": platform.machine(),

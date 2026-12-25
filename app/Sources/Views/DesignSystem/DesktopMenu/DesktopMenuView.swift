@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 @MainActor
@@ -61,7 +60,7 @@ internal struct DesktopMenuLevelView: View {
             .padding(.leading, DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: state.model.needsCheckGutter))
             .padding(.trailing, DesktopMenuLevelModel.rowHorizontalPadding)
             .frame(height: DesktopMenuLevelModel.rowHeight).frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(isHighlighted && !row.isDisabled ? DS.Color.fillSelected : .clear))
+            .background { shape.fill(isHighlighted && !row.isDisabled ? DS.Color.fillSelected : .clear) }
             .contentShape(shape).opacity(row.isDisabled ? DS.Color.disabledOpacity : 1)
         }
         .buttonStyle(.plain).disabled(row.isDisabled)

@@ -331,7 +331,7 @@ struct ClipDetailPaneView: View, Equatable {
                 ClipContextSentenceRow(
                     isFullSentence: true, plainSentence: trimmedContextSentence.isEmpty ? selectedTerm : clip.contextSentence
                 )
-                .background(SystemDictionaryLookupAnchor(term: selectedTerm, triggerToken: $dictionaryLookupToken).allowsHitTesting(false))
+                .background { SystemDictionaryLookupAnchor(term: selectedTerm, triggerToken: $dictionaryLookupToken).allowsHitTesting(false) }
                 .padding(.top, DS.Space.s4)
             }
         }

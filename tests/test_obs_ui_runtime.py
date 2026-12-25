@@ -494,7 +494,7 @@ class TestGUIRuntimeObservabilitySmoke:
             if ev["event_type"] == "window_focus":
                 meta = json.loads(ev["meta_json"] or "{}")
                 if meta.get("state") == "become_active":
-                    become_active_ts.append(datetime.fromisoformat(ev["ts"].replace("Z", "+00:00")))
+                    become_active_ts.append(datetime.fromisoformat(ev["ts"]))
         become_active_ts.sort()
         for prev_ts, next_ts in zip(become_active_ts, become_active_ts[1:]):
             delta_ms = (next_ts - prev_ts).total_seconds() * 1000.0
