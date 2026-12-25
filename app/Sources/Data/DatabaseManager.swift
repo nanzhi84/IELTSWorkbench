@@ -645,6 +645,10 @@ public final class DatabaseManager: @unchecked Sendable {
     internal struct WritingClipMatchCacheKey: Hashable {
         let taskType: WritingTaskType, testName: String, promptText: String
     }
+    internal struct ClippedTextsCacheKey: Hashable {
+        let skill: Skill
+        let sourceTests: [String]
+    }
     internal struct CaptureRichnessCacheKey: Hashable {
         let fingerprint: String
         let scope: String
@@ -660,6 +664,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:]
         var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:], clipCounts: [ClipNavigationFilter: Int] = [:]
         var studyClipById: [Int64: StudyClip] = [:], writingClipsBySource: [WritingClipSourceBucket]?
+        var clippedTextsBySource: [ClippedTextsCacheKey: [String]] = [:]
         var writingClippedTexts: [WritingClipMatchCacheKey: [String]] = [:], persistedCaptureRichness: [CaptureRichnessCacheKey: CachedCaptureRichnessEntry] = [:]
         var questionItems: [Int64: [QuestionItem]] = [:], practiceMaterials: [Int64: [PracticeMaterial]] = [:]
         var materialBackfillSummary: [Int64: LogMaterialBackfillSummary]?
@@ -688,6 +693,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 dashboardClipLoopSummaries = [:]
                 studyClipsNav = [:]; clipsForConsolidation = [:]; clipCounts = [:]
                 studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
+                clippedTextsBySource = [:]
             }
             if !domains.isDisjoint(with: .writingReadDomains) {
                 writingSubmissions = nil; writingSubmissionsAll = nil; writingSubmissionById = [:]

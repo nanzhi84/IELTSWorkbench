@@ -489,16 +489,12 @@ struct SpeakingReviewView: View {
         db: DatabaseManager, sourceTest: String, fallbackTitle: String = ""
     ) -> [String] {
         do {
-            var lists: [[String]] = [
-                try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: sourceTest)).clips.map(\.selectedText),
-            ]
+            var sourceTests = [sourceTest]
             let extraTitle = fallbackTitle.dsTrimmed
             if !extraTitle.isEmpty && extraTitle != sourceTest {
-                lists.append(
-                    try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: extraTitle)).clips.map(\.selectedText)
-                )
+                sourceTests.append(extraTitle)
             }
-            return ObjectiveReviewNavigation.collectUniqueTexts(lists)
+            return try db.fetchClippedTexts(skill: .speaking, sourceTests: sourceTests)
         } catch {
             let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
             ObsLog.ui.warning("Speaking review failed to fetch study clips (\(sourceTest, privacy: .public)): \(detail, privacy: .public)")

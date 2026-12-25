@@ -393,16 +393,12 @@ enum ObjectiveReviewNavigation {
         let bundle = try db.fetchObjectiveLogReviewBundle(logId: log.id)
         let clips: [String]
         do {
-            let primaryClips = try db.fetchStudyClips(mastered: .all, filter: .source(skill: skill, sourceTest: log.testName))
-                .clips.map(\.selectedText)
+            var sourceTests = [log.testName]
             let canonicalTitle = ReviewRecordHierarchy.objectiveDisplayTitle(for: log)
             if !canonicalTitle.isEmpty && canonicalTitle != log.testName {
-                let canonicalClips = try db.fetchStudyClips(mastered: .all, filter: .source(skill: skill, sourceTest: canonicalTitle))
-                    .clips.map(\.selectedText)
-                clips = collectUniqueTexts([primaryClips, canonicalClips])
-            } else {
-                clips = primaryClips
+                sourceTests.append(canonicalTitle)
             }
+            clips = try db.fetchClippedTexts(skill: skill, sourceTests: sourceTests)
         } catch {
             let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
             ObsLog.ui.warning(
