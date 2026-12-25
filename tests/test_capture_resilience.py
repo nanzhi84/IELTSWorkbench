@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from conftest import (
-    BUILD_DIR,
     FIXTURES_DIR,
     PURIFIER_SWIFT,
     REPO_ROOT,
