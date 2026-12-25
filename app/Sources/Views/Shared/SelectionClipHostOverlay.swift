@@ -234,36 +234,24 @@ public final class SelectionClipHostController: ObservableObject {
                 onSaved?()
                 if !saved.inserted { self?.showStatus("已更新") }
             case .failure(let error):
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.error(
-                    "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                Self.handleMutationFailure(
+                    controller: self,
+                    kind: .save,
+                    skill: draft.skill,
+                    trigger: effectiveTrigger,
+                    durationMs: elapsedMs,
+                    recorder: recorder,
+                    error: error,
+                    rollback: {
+                        if !wasSaved {
+                            self?.sessionSavedKeys.remove(key)
+                            self?.sessionSavedKeys.remove(resolvedKey)
+                            if self?.lastSavedSelectedText == effectiveSelected { self?.lastSavedSelectedText = nil }
+                        }
+                        onSaveRollback?(effectiveSelected)
+                    },
+                    onError: onError
                 )
-                recorder?.recordOptimisticUpdate(
-                    action: "clip_save", entityType: "study_clip", entityId: "clip_save_failed",
-                    outcome: .rolledBack, durationMs: elapsedMs,
-                    errorCategory: .database, errorMessage: detail,
-                    extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
-                )
-                recorder?.recordUIEvent(
-                    type: .uiError, entityType: "selection_clip", entityId: "clip_save_failed",
-                    meta: [
-                        "source_module": "selection_clip", "source": "selection_clip",
-                        "code": "clip_save_failed", "skill": draft.skill.rawValue,
-                        "trigger": effectiveTrigger, "message": detail,
-                    ]
-                )
-                if !wasSaved {
-                    self?.sessionSavedKeys.remove(key)
-                    self?.sessionSavedKeys.remove(resolvedKey)
-                    if self?.lastSavedSelectedText == effectiveSelected { self?.lastSavedSelectedText = nil }
-                }
-                onSaveRollback?(effectiveSelected)
-                if let onError {
-                    self?.clearStatus()
-                    onError(error.localizedDescription)
-                } else {
-                    self?.showErrorInternal("保存词句失败：\(error.localizedDescription)", recordTelemetry: false)
-                }
             }
         }
         return true
@@ -351,38 +339,97 @@ public final class SelectionClipHostController: ObservableObject {
                 )
                 onRemoved?()
             case .failure(let error):
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.error(
-                    "[SelectionClipHost] clip remove failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                Self.handleMutationFailure(
+                    controller: self,
+                    kind: .remove,
+                    skill: draft.skill,
+                    trigger: effectiveTrigger,
+                    durationMs: elapsedMs,
+                    recorder: recorder,
+                    error: error,
+                    rollback: {
+                        if wasSaved {
+                            self?.sessionSavedKeys.insert(key)
+                            self?.sessionSavedKeys.insert(resolvedKey)
+                        }
+                        onRemoveRollback?(effectiveSelected)
+                    },
+                    onError: onError
                 )
-                recorder?.recordOptimisticUpdate(
-                    action: "clip_remove", entityType: "study_clip", entityId: "clip_remove_failed",
-                    outcome: .rolledBack, durationMs: elapsedMs,
-                    errorCategory: .database, errorMessage: detail,
-                    extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
-                )
-                recorder?.recordUIEvent(
-                    type: .uiError, entityType: "selection_clip", entityId: "clip_remove_failed",
-                    meta: [
-                        "source_module": "selection_clip", "source": "selection_clip",
-                        "code": "clip_remove_failed", "skill": draft.skill.rawValue,
-                        "trigger": effectiveTrigger, "message": detail,
-                    ]
-                )
-                if wasSaved {
-                    self?.sessionSavedKeys.insert(key)
-                    self?.sessionSavedKeys.insert(resolvedKey)
-                }
-                onRemoveRollback?(effectiveSelected)
-                if let onError {
-                    self?.clearStatus()
-                    onError(error.localizedDescription)
-                } else {
-                    self?.showErrorInternal("取消收录失败：\(error.localizedDescription)", recordTelemetry: false)
-                }
             }
         }
         return true
+    }
+
+    private enum ClipMutationFailureKind {
+        case save
+        case remove
+
+        var logLabel: String {
+            switch self {
+            case .save: return "clip save"
+            case .remove: return "clip remove"
+            }
+        }
+
+        var action: String {
+            switch self {
+            case .save: return "clip_save"
+            case .remove: return "clip_remove"
+            }
+        }
+
+        var code: String {
+            switch self {
+            case .save: return "clip_save_failed"
+            case .remove: return "clip_remove_failed"
+            }
+        }
+
+        var errorPrefix: String {
+            switch self {
+            case .save: return "保存词句失败："
+            case .remove: return "取消收录失败："
+            }
+        }
+    }
+
+    private static func handleMutationFailure(
+        controller: SelectionClipHostController?,
+        kind: ClipMutationFailureKind,
+        skill: Skill,
+        trigger: String,
+        durationMs: Double,
+        recorder: ObservabilityRecorder?,
+        error: Error,
+        rollback: () -> Void,
+        onError: ((String) -> Void)?
+    ) {
+        let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+        ObsLog.ui.error(
+            "[SelectionClipHost] \(kind.logLabel, privacy: .public) failed (skill=\(skill.rawValue, privacy: .public), trigger=\(trigger, privacy: .public)): \(detail, privacy: .public)"
+        )
+        recorder?.recordOptimisticUpdate(
+            action: kind.action, entityType: "study_clip", entityId: kind.code,
+            outcome: .rolledBack, durationMs: durationMs,
+            errorCategory: .database, errorMessage: detail,
+            extra: ["skill": skill.rawValue, "trigger": trigger]
+        )
+        recorder?.recordUIEvent(
+            type: .uiError, entityType: "selection_clip", entityId: kind.code,
+            meta: [
+                "source_module": "selection_clip", "source": "selection_clip",
+                "code": kind.code, "skill": skill.rawValue,
+                "trigger": trigger, "message": detail,
+            ]
+        )
+        rollback()
+        if let onError {
+            controller?.clearStatus()
+            onError(error.localizedDescription)
+        } else {
+            controller?.showErrorInternal("\(kind.errorPrefix)\(error.localizedDescription)", recordTelemetry: false)
+        }
     }
 
     public func showStatus(_ message: String) { showFeedback(message, isError: false, durationNs: 1_400_000_000) }
