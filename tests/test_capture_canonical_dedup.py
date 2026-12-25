@@ -81,6 +81,60 @@ struct CanonicalIdentityProbe {
             precondition(obj.canonicalTestKey.isEmpty, "Bare/CEFR title must not get canonicalTestKey: \(bare) -> \(obj.canonicalTestKey)")
             precondition(obj.bookNumber == nil || bare == "剑16", "CEFR/bare wrongly got bookNumber: \(bare) -> \(String(describing: obj.bookNumber))")
         }
+
+        // resolveWriting: Cambridge identity, entity key fallback, and empty fallback
+        let wCam = CanonicalTestIdentity.resolveWriting(testName: "剑16 Test 1 Task 2", taskType: .task2)
+        precondition(wCam.skill == .writing && wCam.series == .cambridge && wCam.bookNumber == 16 && wCam.testNumber == 1)
+        precondition(wCam.inlineTaskType == .task2 && !wCam.isMock && wCam.sectionPart == nil && wCam.coveredParts.isEmpty)
+        precondition(wCam.canonicalTestKey == "cambridge:16:test:1" && wCam.canonicalUnitKey == "task2")
+        precondition(wCam.unitDisplayLabel == "Task 2" && wCam.unitSortOrder == 11)
+
+        let wEntity = CanonicalTestIdentity.resolveWriting(
+            testName: "写作练习", taskType: .task1, isMockHint: true, sourceEntityId: "4192"
+        )
+        precondition(wEntity.skill == .writing && wEntity.series == .entity && wEntity.sourceEntityId == "4192")
+        precondition(wEntity.canonicalTestKey == "koolearn:writing:entity:4192" && wEntity.canonicalUnitKey == "mock:task1")
+        precondition(wEntity.unitDisplayLabel == "\(CanonicalTestIdentity.mockDisplayLabel) · Task 1" && wEntity.unitSortOrder == 0 && wEntity.isMock)
+
+        let wEmpty = CanonicalTestIdentity.resolveWriting(testName: "写作练习", taskType: .task2)
+        precondition(wEmpty.canonicalTestKey.isEmpty && wEmpty.series == nil)
+
+        // resolveObjective entity key fallback (distinct from speaking seasonal fallback)
+        let objEntity = CanonicalTestIdentity.resolveObjective(
+            testName: "阅读单项练习", skill: .reading, totalQuestions: 13, sourceEntityId: "7001"
+        )
+        precondition(objEntity.skill == .reading && objEntity.series == .entity && objEntity.sourceEntityId == "7001")
+        precondition(objEntity.canonicalTestKey == "koolearn:reading:entity:7001" && objEntity.canonicalUnitKey == "entity:7001")
+
+        let spSeasonal = CanonicalTestIdentity.resolveSpeaking(topicTitle: "Describe a favorite book", partScope: "part2_3")
+        precondition(spSeasonal.series == .seasonal && spSeasonal.canonicalTestKey == "seasonal:speaking:describe-a-favorite-book")
+        precondition(spSeasonal.canonicalUnitKey == "part2_3")
+
+        // parseTestHeader with skill: nil (explicit Part and compact code with trailing subtitle)
+        let headerNil = CanonicalTestIdentity.parseTestHeader(from: "剑18 Test 2 Part 3 Climate Change", skill: nil)
+        precondition(headerNil.skill == nil && headerNil.series == .cambridge && headerNil.bookNumber == 18 && headerNil.testNumber == 2)
+        precondition(headerNil.sectionPart == 3 && headerNil.coveredParts == [3] && headerNil.subtitle == "Climate Change")
+        precondition(headerNil.canonicalTestKey == "cambridge:18:test:2" && headerNil.canonicalUnitKey.isEmpty && headerNil.sourceEntityId.isEmpty)
+        precondition(headerNil.unitDisplayLabel.isEmpty && headerNil.unitSortOrder == Int.max && !headerNil.isMock)
+
+        let compactNil = CanonicalTestIdentity.parseTestHeader(from: "C19-T3-P2 Urban Ecology", skill: nil)
+        precondition(compactNil.canonicalTestKey == "cambridge:19:test:3" && compactNil.sectionPart == 2 && compactNil.coveredParts == [2])
+        precondition(compactNil.subtitle == "Urban Ecology", "Got compactNil subtitle: \(String(describing: compactNil.subtitle))")
+
+        // Compact code span advancement with trailing subtitles for reading and listening
+        let compactRead = CanonicalTestIdentity.resolveObjective(
+            testName: "C16-T1-P2 The History of Glass", skill: .reading, totalQuestions: 13
+        )
+        precondition(compactRead.canonicalTestKey == "cambridge:16:test:1" && compactRead.canonicalUnitKey == "passage2")
+        precondition(compactRead.sectionPart == 2 && compactRead.coveredParts == [2])
+        precondition(compactRead.subtitle == "The History of Glass", "Got compactRead subtitle: \(String(describing: compactRead.subtitle))")
+
+        let compactListen = CanonicalTestIdentity.resolveObjective(
+            testName: "C17-T2-P4 Marine Biology", skill: .listening, totalQuestions: 10
+        )
+        precondition(compactListen.canonicalTestKey == "cambridge:17:test:2" && compactListen.canonicalUnitKey == "part4")
+        precondition(compactListen.sectionPart == 4 && compactListen.coveredParts == [4])
+        precondition(compactListen.subtitle == "Marine Biology", "Got compactListen subtitle: \(String(describing: compactListen.subtitle))")
         print("OK")
     }
 }
