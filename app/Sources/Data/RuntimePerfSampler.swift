@@ -488,24 +488,34 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         sampleChildProcessFootprint(parentPid: parentPid).footprintBytes ?? 0
     }
 
+    public struct ChildRusageErrnoError: Error, Equatable, Hashable, Sendable {
+        public let errnoCode: Int32
+        public init(_ errnoCode: Int32) {
+            self.errnoCode = errnoCode
+        }
+    }
+
     public static func sampleChildProcessFootprint(
         parentPid: pid_t = getpid(),
         initialMinCapacity: Int = 16,
         maxCapacity: Int = 4096,
-        listChildPids: (_ ppid: pid_t, _ buffer: UnsafeMutablePointer<pid_t>?, _ capacity: Int) -> Int32 = { ppid, buf, cap in
+        listChildPids: ((_ ppid: pid_t, _ buffer: UnsafeMutablePointer<pid_t>?, _ capacity: Int) -> Int32)? = nil,
+        readChildRusage: ((_ pid: pid_t) -> Result<UInt64, ChildRusageErrnoError>)? = nil
+    ) -> ChildProcessFootprintProbeResult {
+        let resolvedListChildPids: (_ ppid: pid_t, _ buffer: UnsafeMutablePointer<pid_t>?, _ capacity: Int) -> Int32 = listChildPids ?? { ppid, buf, cap in
             darwinProcListChildPids(ppid, buf.map { UnsafeMutableRawPointer($0) }, Int32(cap * MemoryLayout<pid_t>.stride))
-        },
-        readChildRusage: (_ pid: pid_t) -> Result<UInt64, Int32> = { childPid in
+        }
+        let resolvedReadChildRusage: (_ pid: pid_t) -> Result<UInt64, ChildRusageErrnoError> = readChildRusage ?? { childPid in
             var childRusage = rusage_info_v4()
             let rc = withUnsafeMutablePointer(to: &childRusage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                     proc_pid_rusage(childPid, RUSAGE_INFO_V4, $0)
                 }
             }
-            return rc == 0 ? .success(childRusage.ri_phys_footprint) : .failure(errno)
+            return rc == 0 ? .success(childRusage.ri_phys_footprint) : .failure(ChildRusageErrnoError(errno))
         }
-    ) -> ChildProcessFootprintProbeResult {
-        let estimated = listChildPids(parentPid, nil, 0)
+
+        let estimated = resolvedListChildPids(parentPid, nil, 0)
         if estimated < 0 {
             let err = errno
             ObsLog.performance.warning(
@@ -528,7 +538,7 @@ public final class RuntimePerfSampler: @unchecked Sendable {
             pids = [pid_t](repeating: 0, count: capacity)
             count = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
                 guard let base = buf.baseAddress else { return -1 }
-                return listChildPids(parentPid, base, capacity)
+                return resolvedListChildPids(parentPid, base, capacity)
             }
             if count < 0 {
                 let err = errno
@@ -563,15 +573,15 @@ public final class RuntimePerfSampler: @unchecked Sendable {
             let childPid = pids[idx]
             guard childPid > 0, childPid != parentPid else { continue }
             scannedCount += 1
-            switch readChildRusage(childPid) {
+            switch resolvedReadChildRusage(childPid) {
             case .success(let footprint):
                 succeededCount += 1
                 let (sum, overflow) = totalFootprint.addingReportingOverflow(footprint)
                 totalFootprint = overflow ? UInt64.max : sum
             case .failure(let err):
-                if err == ESRCH { continue }
+                if err.errnoCode == ESRCH { continue }
                 failedCount += 1
-                lastErrno = err
+                lastErrno = err.errnoCode
             }
         }
 

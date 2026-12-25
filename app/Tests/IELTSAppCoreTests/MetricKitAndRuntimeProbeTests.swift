@@ -330,7 +330,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
                 return Int32(n)
             },
             readChildRusage: { pid in
-                pid == 101 ? .success(4096) : .failure(ESRCH)
+                pid == 101 ? .success(4096) : .failure(RuntimePerfSampler.ChildRusageErrnoError(ESRCH))
             }
         )
         XCTAssertEqual(benignESRCH.status, .ok)
@@ -348,7 +348,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
                 return Int32(n)
             },
             readChildRusage: { pid in
-                pid == 201 ? .success(8192) : .failure(EPERM)
+                pid == 201 ? .success(8192) : .failure(RuntimePerfSampler.ChildRusageErrnoError(EPERM))
             }
         )
         XCTAssertEqual(partial.status, .partial)
@@ -365,7 +365,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
                 for i in 0..<n { buf?[i] = sample[i] }
                 return Int32(n)
             },
-            readChildRusage: { _ in .failure(EPERM) }
+            readChildRusage: { _ in .failure(RuntimePerfSampler.ChildRusageErrnoError(EPERM)) }
         )
         XCTAssertEqual(failed.status, .failed)
         XCTAssertEqual(failed.failedCount, 2)
