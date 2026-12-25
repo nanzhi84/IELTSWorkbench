@@ -119,7 +119,7 @@ public final class SelectionClipHostController: ObservableObject {
         isPointerInsidePopover = isInside
         if isInside { cancelHoverClose() }
         else if presentationMode == .hover, activeDraft != nil, !isPointerOverHoverTarget {
-            scheduleHoverClose(delayNs: Self.hoverPopoverExitGraceNs)
+            scheduleHoverClose(delay: .nanoseconds(Int64(Self.hoverPopoverExitGraceNs)))
         }
     }
 
@@ -432,7 +432,7 @@ public final class SelectionClipHostController: ObservableObject {
         }
     }
 
-    public func showStatus(_ message: String) { showFeedback(message, isError: false, durationNs: 1_400_000_000) }
+    public func showStatus(_ message: String) { showFeedback(message, isError: false, duration: .milliseconds(1400)) }
 
     public func showError(_ message: String) { showErrorInternal(message, recordTelemetry: true) }
 
@@ -448,7 +448,7 @@ public final class SelectionClipHostController: ObservableObject {
                 ]
             )
         }
-        showFeedback(message, isError: true, durationNs: 4_000_000_000)
+        showFeedback(message, isError: true, duration: .seconds(4))
     }
 
     private func clearStatus() {
@@ -458,13 +458,13 @@ public final class SelectionClipHostController: ObservableObject {
         if isStatusError { isStatusError = false }
     }
 
-    private func showFeedback(_ message: String, isError: Bool, durationNs: UInt64) {
+    private func showFeedback(_ message: String, isError: Bool, duration: Duration) {
         guard let trimmed = message.dsNonEmpty else { return }
         statusDismissTask?.cancel()
         if isStatusError != isError { isStatusError = isError }
         if statusMessage != trimmed { statusMessage = trimmed }
         statusDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: durationNs)
+            try? await Task.sleep(for: duration, clock: .suspending)
             guard !Task.isCancelled else { return }
             self?.clearStatus()
         }
@@ -549,10 +549,10 @@ public final class SelectionClipHostController: ObservableObject {
         setPublished(draft: draft, mode: .hover, clipped: isClipped)
     }
 
-    private func scheduleHoverClose(delayNs: UInt64) {
+    private func scheduleHoverClose(delay: Duration) {
         hoverCloseTask?.cancel()
         hoverCloseTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: delay, clock: .suspending)
             guard !Task.isCancelled, let self,
                   self.presentationMode == .hover, !self.isPointerInsidePopover, !self.isPointerOverHoverTarget else { return }
             self.clearHover(clearSource: true, resetDraft: true)
@@ -600,7 +600,7 @@ extension SelectionClipHostController: ReviewClipHoverSink {
         hoverOpenTask?.cancel()
         pendingHoverOpenTextView = sourceTextView
         hoverOpenTask = Task { @MainActor [weak self, weak sourceTextView] in
-            try? await Task.sleep(nanoseconds: Self.hoverOpenDelayNs)
+            try? await Task.sleep(for: .nanoseconds(Int64(Self.hoverOpenDelayNs)), clock: .suspending)
             guard !Task.isCancelled, let self, let textView = sourceTextView,
                   self.pendingHoverOpenTextView === textView, self.isPointerOverHoverTarget, self.activeDraft == nil,
                   !textView.isHiddenOrHasHiddenAncestor, textView.window?.isKeyWindow == true,
@@ -617,7 +617,7 @@ extension SelectionClipHostController: ReviewClipHoverSink {
         }
         guard presentationMode == .hover, activeDraft != nil,
               hoverSourceTextView === sourceTextView, !isPointerInsidePopover else { return }
-        scheduleHoverClose(delayNs: Self.hoverTargetExitGraceNs)
+        scheduleHoverClose(delay: .nanoseconds(Int64(Self.hoverTargetExitGraceNs)))
     }
 
     public func handleClippableTargetClick(

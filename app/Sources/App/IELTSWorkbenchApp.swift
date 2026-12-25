@@ -562,7 +562,7 @@ final class WorkbenchCaptureCoordinator {
             captureTask = Task { @MainActor [weak self, weak window] in
                 guard let self, let window else { return }
                 await self.waitForDatabaseReady(controller: controller)
-                await self.sleepMs(500)
+                try? await Task.sleep(for: .milliseconds(500), clock: .suspending)
                 guard !Task.isCancelled else { return }
                 if controller.initialClipsSprint { self.post(Self.clipsSprintNotification, true) }
                 if controller.initialMenuDebug { await self.openDebugMenu(controller: controller, window: window) }
@@ -570,7 +570,6 @@ final class WorkbenchCaptureCoordinator {
         }
     }
 
-    private func sleepMs(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
     private func post(_ name: Notification.Name, _ object: Any) { NotificationCenter.default.post(name: name, object: object) }
 
     private func openMenu(_ debugId: String, depth: Int = 1) -> Bool {
@@ -589,7 +588,7 @@ final class WorkbenchCaptureCoordinator {
         let deadline = Date().addingTimeInterval(8.0)
         while Date() < deadline {
             if (controller.databaseManager != nil && !controller.isDatabaseLoading) || controller.dbInitError != nil { break }
-            await sleepMs(40)
+            try? await Task.sleep(for: .milliseconds(40), clock: .suspending)
         }
     }
 
@@ -600,7 +599,7 @@ final class WorkbenchCaptureCoordinator {
         window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
         await waitForDatabaseReady(controller: controller)
-        await sleepMs(350)
+        try? await Task.sleep(for: .milliseconds(350), clock: .suspending)
 
         for scene in scenes where !Task.isCancelled {
             DesktopMenuDebugBridge.shared.closeActiveMenu()
@@ -608,7 +607,7 @@ final class WorkbenchCaptureCoordinator {
             applyExactWindowSize(controller.captureWindowSize, to: window)
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            await sleepMs(80)
+            try? await Task.sleep(for: .milliseconds(80), clock: .suspending)
             captureCompositedWindowPNG(window: window, to: outURL.appendingPathComponent("\(scene).png"))
             if scene.hasPrefix("menu-") { DesktopMenuDebugBridge.shared.closeActiveMenu() }
             if scene == "clips-hover" { post(Self.clipsHoverNotification, false) }
@@ -628,75 +627,75 @@ final class WorkbenchCaptureCoordinator {
         switch scene {
         case "dashboard":
             controller.selectedTab = .dashboard
-            await sleepMs(400)
+            try? await Task.sleep(for: .milliseconds(400), clock: .suspending)
         case "settings":
             controller.selectedTab = .settings
-            await sleepMs(350)
+            try? await Task.sleep(for: .milliseconds(350), clock: .suspending)
         case "review-listening", "review-listening-cards", "review-reading", "review-reading-cards":
             controller.selectedReviewSegment = scene.hasPrefix("review-listening") ? .listening : .reading
             controller.selectedTab = .review
             if scene.hasSuffix("-cards") {
-                await sleepMs(500)
+                try? await Task.sleep(for: .milliseconds(500), clock: .suspending)
                 post(Self.reviewScrollToCardsNotification, true)
-                await sleepMs(400)
+                try? await Task.sleep(for: .milliseconds(400), clock: .suspending)
             } else {
                 post(Self.reviewScrollToCardsNotification, false)
-                await sleepMs(500)
+                try? await Task.sleep(for: .milliseconds(500), clock: .suspending)
             }
         case "review-writing", "review-speaking":
             controller.selectedReviewSegment = (scene == "review-writing") ? .writing : .speaking
             controller.selectedTab = .review
-            await sleepMs(500)
+            try? await Task.sleep(for: .milliseconds(500), clock: .suspending)
         case "clips", "clips-hover":
             resetClipsTab(controller)
-            await sleepMs(scene == "clips" ? 500 : 450)
+            try? await Task.sleep(for: .milliseconds(scene == "clips" ? 500 : 450), clock: .suspending)
             if scene == "clips-hover" {
                 post(Self.clipsHoverNotification, true)
-                await sleepMs(300)
+                try? await Task.sleep(for: .milliseconds(300), clock: .suspending)
             }
         case "clips-sprint", "clips-sprint-revealed":
             let revealed = scene == "clips-sprint-revealed"
             controller.selectedTab = .clips
             post(Self.clipsHoverNotification, false)
-            await sleepMs(250)
+            try? await Task.sleep(for: .milliseconds(250), clock: .suspending)
             post(Self.clipsSprintNotification, revealed ? "revealed" : true)
-            await sleepMs(revealed ? 500 : 450)
+            try? await Task.sleep(for: .milliseconds(revealed ? 500 : 450), clock: .suspending)
         case "menu-debug":
             await openDebugMenu(controller: controller, window: window)
         case "menu-clips-scope":
-            _ = await openMenuScene("clips-scope-menu", depth: 2, settleMs: 500, window: window) { self.resetClipsTab(controller) }
+            _ = await openMenuScene("clips-scope-menu", depth: 2, settleDelay: .milliseconds(500), window: window) { self.resetClipsTab(controller) }
         case "menu-practice-more":
-            _ = await openMenuScene("practice.more", depth: 1, settleMs: 600, window: window) { controller.selectedTab = .practice }
+            _ = await openMenuScene("practice.more", depth: 1, settleDelay: .milliseconds(600), window: window) { controller.selectedTab = .practice }
         default:
             return false
         }
         return true
     }
 
-    private func openMenuScene(_ debugId: String, depth: Int = 1, settleMs: UInt64, window: NSWindow, setup: () -> Void) async -> Bool {
+    private func openMenuScene(_ debugId: String, depth: Int = 1, settleDelay: Duration, window: NSWindow, setup: () -> Void) async -> Bool {
         DesktopMenuDebugBridge.shared.debugOverlayOverride = true
         setup()
-        await sleepMs(settleMs)
+        try? await Task.sleep(for: settleDelay, clock: .suspending)
         window.contentView?.layoutSubtreeIfNeeded()
         let opened = openMenu(debugId, depth: depth)
-        if opened { await sleepMs(250) }
+        if opened { try? await Task.sleep(for: .milliseconds(250), clock: .suspending) }
         return opened
     }
 
     private func openDebugMenu(controller: WorkbenchController, window: NSWindow) async {
-        var opened = await openMenuScene("review-record-menu", settleMs: 500, window: window) {
+        var opened = await openMenuScene("review-record-menu", settleDelay: .milliseconds(500), window: window) {
             controller.selectedReviewSegment = .listening
             controller.selectedTab = .review
         }
         if !opened {
-            opened = await openMenuScene("clips-scope-menu", settleMs: 450, window: window) {
+            opened = await openMenuScene("clips-scope-menu", settleDelay: .milliseconds(450), window: window) {
                 controller.selectedTab = .clips
                 self.post(Self.clipsSprintNotification, false)
             }
         }
         if !opened, let firstId = DesktopMenuDebugBridge.shared.registeredDebugIds.first {
             _ = openMenu(firstId)
-            await sleepMs(250)
+            try? await Task.sleep(for: .milliseconds(250), clock: .suspending)
         }
     }
 

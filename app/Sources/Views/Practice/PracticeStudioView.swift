@@ -302,7 +302,7 @@ public struct PracticeStudioView: View {
             onSpeakingAutoSaved: { topicTitle, recorded, total, savedFp, mediaWarning in
                 let title = topicTitle.dsNonEmpty ?? "口语练习"
                 let suffix = total > 0 ? "（已录 \(recorded)/\(total) 题）" : ""
-                showInlineNotice("已自动保存口语录音：\(title)\(suffix)", kind: .success, dismissible: false, durationNs: 3_200_000_000)
+                showInlineNotice("已自动保存口语录音：\(title)\(suffix)", kind: .success, dismissible: false, duration: .milliseconds(3200))
                 if let warning = mediaWarning?.dsNonEmpty { onShowNotice?(warning, .info) }
                 onCaptureSaved(.speaking, savedFp)
             },
@@ -366,7 +366,7 @@ public struct PracticeStudioView: View {
             msg,
             kind: .info,
             dismissible: true,
-            durationNs: 3_500_000_000,
+            duration: .milliseconds(3500),
             actionTitle: "撤销",
             onAction: {
                 let undoStart = RuntimePerfSampler.monotonicUptimeNanoseconds()
@@ -382,7 +382,7 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func triggerCapture() async {
-        showInlineNotice("正在识别当前页面练习结果…", kind: .info, dismissible: false, durationNs: 10_000_000_000)
+        showInlineNotice("正在识别当前页面练习结果…", kind: .info, dismissible: false, duration: .seconds(10))
         await runManualCapture(setBusy: { isCapturing = $0 }, errorPrefix: "抓取失败") {
             dismissInlineNotice()
             presentManualDraft($0, runContext: $1)
@@ -541,13 +541,13 @@ public struct PracticeStudioView: View {
                     "code": "inline_error", "message": sanitized,
                 ]
             )
-            showInlineNotice(trimmed, kind: .error, dismissible: true, durationNs: 6_000_000_000)
+            showInlineNotice(trimmed, kind: .error, dismissible: true, duration: .seconds(6))
         }
     }
 
     @MainActor
     private func showInlineNotice(
-        _ message: String, kind: DSStatusPill.Kind, dismissible: Bool, durationNs: UInt64,
+        _ message: String, kind: DSStatusPill.Kind, dismissible: Bool, duration: Duration,
         actionTitle: String? = nil, onAction: (() -> Void)? = nil
     ) {
         guard let trimmed = message.dsNonEmpty else { return }
@@ -556,7 +556,7 @@ public struct PracticeStudioView: View {
             message: trimmed, kind: kind, dismissible: dismissible, actionTitle: actionTitle, onAction: onAction
         )
         inlineNoticeTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: durationNs)
+            try? await Task.sleep(for: duration, clock: .suspending)
             guard !Task.isCancelled else { return }
             inlineNotice = nil
             inlineNoticeTask = nil
@@ -1279,7 +1279,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         guard isActive, !isPresentingSheet, checkingQueuedCandidate == nil, pendingSavedRichnessTasksById.isEmpty, !queue.isEmpty else { return }
         drainTask?.cancel()
         drainTask = Task { @MainActor [weak self] in
-            if delayNanoseconds > 0 { try? await Task.sleep(nanoseconds: delayNanoseconds) }
+            if delayNanoseconds > 0 { try? await Task.sleep(for: .nanoseconds(Int64(clamping: delayNanoseconds)), clock: .suspending) }
             guard !Task.isCancelled, let self else { return }
             self.presentNextFromQueue()
         }
@@ -1521,7 +1521,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         isPresentingSheet = true
         let watchdogNs = dismissalWatchdogNanoseconds
         dismissalWatchdogTask = Task { @MainActor [weak self] in
-            if watchdogNs > 0 { try? await Task.sleep(nanoseconds: watchdogNs) }
+            if watchdogNs > 0 { try? await Task.sleep(for: .nanoseconds(Int64(clamping: watchdogNs)), clock: .suspending) }
             guard !Task.isCancelled, let self, self.awaitingSheetDismissalId == sheetId else { return }
             self.clearDismissalWatchdog()
             self.isPresentingSheet = (self.activeSheet != nil)

@@ -132,7 +132,7 @@ final class ScrollReadingFocusCoordinatorTests: XCTestCase {
         XCTAssertEqual(rowNotifications.values.reduce(0, +), 2)
 
         // Wait past the 0.15s scroll-settle debounce.
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         XCTAssertFalse(coordinator.isScrolling)
         XCTAssertFalse(coordinator.scrollState.isScrolling)

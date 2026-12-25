@@ -144,6 +144,14 @@ jobs:
           restore-keys: |
             swift-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-
 
+      - name: Check for legacy Task.sleep(nanoseconds:) calls
+        run: |
+          set -euo pipefail
+          if grep -rnF "Task.sleep(nanoseconds:" app/; then
+            echo "Found legacy Task.sleep(nanoseconds:) call(s) under app/. Use Task.sleep(for:clock:) with clock: .suspending instead." >&2
+            exit 1
+          fi
+
       - name: Build Swift package (warnings as errors)
         run: swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors
 

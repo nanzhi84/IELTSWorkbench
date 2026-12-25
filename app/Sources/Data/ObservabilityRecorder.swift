@@ -894,9 +894,8 @@ public actor ObservabilityRecorder {
         let targetDelay = max(0.05, delayOverrideSeconds ?? flushIntervalSeconds)
         delayedFlushGeneration &+= 1
         let gen = delayedFlushGeneration
-        let delayNs = UInt64(max(50_000_000.0, targetDelay * 1_000_000_000.0))
         delayedFlushTask = Task.detached(priority: .utility) { [weak self] in
-            guard (try? await Task.sleep(nanoseconds: delayNs)) != nil else { return }
+            guard (try? await Task.sleep(for: .seconds(targetDelay), clock: .suspending)) != nil else { return }
             await self?.handleDelayedTimerFired(generation: gen)
         }
     }

@@ -81,7 +81,7 @@ public struct DashboardView: View {
                     showDelayedSkeleton = false
                     return
                 }
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                try? await Task.sleep(for: .milliseconds(120), clock: .suspending)
                 guard !Task.isCancelled, isLoading else { return }
                 dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.reveal) {
                     showDelayedSkeleton = true

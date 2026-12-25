@@ -10,8 +10,8 @@ public enum KoolearnMediaDownloader {
     private static let resourceTimeoutSeconds: TimeInterval = 180
     private static let maxConcurrency: Int = 2
     private static let maxDurationProbeConcurrency: Int = 4
-    private static let transientRetryDelaysNs: [UInt64] = [350_000_000, 900_000_000]
-    private static let transientRetryDelayNs: UInt64 = 450_000_000
+    private static let transientRetryDelays: [Duration] = [.milliseconds(350), .milliseconds(900)]
+    private static let transientRetryDelay: Duration = .milliseconds(450)
     private static let allowedHostSuffixes = [
         "koocdn.com", "koolearn.com", "xdf.cn",
     ]
@@ -1029,11 +1029,11 @@ public enum KoolearnMediaDownloader {
             }
         }
 
-        func waitUntilProactiveWaiterQueued(timeoutNanoseconds: UInt64 = 2_000_000_000) async -> Bool {
+        func waitUntilProactiveWaiterQueued(timeout: Duration = .seconds(2)) async -> Bool {
             if !(waiters[.proactivePrefetch]?.isEmpty ?? true) { return true }
             let observer = CancellableWaiter<Void>()
             let timeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                try? await Task.sleep(for: timeout, clock: .suspending)
                 await self?.expireProactiveWaiterObserver(id: observer.id)
             }
             defer { timeoutTask.cancel() }
@@ -1087,7 +1087,7 @@ public enum KoolearnMediaDownloader {
             if Task.isCancelled { throw DownloadError.cancelled }
             let sleeper = CancellableWaiter<Void>()
             let sleepTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(seconds), clock: .suspending)
                 await self?.finishProactiveSleep(ticketId: ticketId)
             }
             defer { sleepTask.cancel() }
@@ -1350,7 +1350,7 @@ public enum KoolearnMediaDownloader {
     private static func runSingleFlightWithModeUpgrade(
         coordinator: SingleFlightMediaCoordinator, key: String, mode: DownloadMode,
         onPromote: (@Sendable (UUID) -> Void)? = nil,
-        retryDelayNanoseconds: UInt64 = transientRetryDelayNs,
+        retryDelay: Duration = transientRetryDelay,
         performAttempt: @escaping @Sendable (_ effectiveMode: DownloadMode, _ initialAttempt: Int, _ ticketId: UUID) async throws -> MediaResolveResult
     ) async throws -> MediaResolveResult {
         do {
@@ -1361,8 +1361,8 @@ public enum KoolearnMediaDownloader {
             let err = flightFailure.underlying
             if mode == .userSave, flightFailure.executedMode == .proactivePrefetch,
                err.isUpgradeableFromProactive, !Task.isCancelled {
-                if err.isTransientRetryable && retryDelayNanoseconds > 0 {
-                    try? await Task.sleep(nanoseconds: retryDelayNanoseconds)
+                if err.isTransientRetryable && retryDelay > .zero {
+                    try? await Task.sleep(for: retryDelay, clock: .suspending)
                     if Task.isCancelled { throw DownloadFailure(error: .cancelled, retries: flightFailure.retries) }
                 }
                 return try await performAttempt(.userSave, err.isTransientRetryable ? 1 : 0, UUID())
@@ -1380,11 +1380,11 @@ public enum KoolearnMediaDownloader {
         let counter = Counter()
         @Sendable func invoke(_ mode: DownloadMode) async throws -> String {
             let res = try await runSingleFlightWithModeUpgrade(
-                coordinator: localCoordinator, key: key, mode: mode, retryDelayNanoseconds: 5_000_000
+                coordinator: localCoordinator, key: key, mode: mode, retryDelay: .milliseconds(5)
             ) { effectiveMode, initialAttempt, _ in
                 var attempt = initialAttempt
                 while await counter.next() == 1 {
-                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    try? await Task.sleep(for: .milliseconds(60), clock: .suspending)
                     let err = DownloadError.httpStatus(503, retryAfter: nil)
                     if effectiveMode == .userSave && attempt < 1 && err.isTransientRetryable {
                         attempt += 1
@@ -1397,7 +1397,7 @@ public enum KoolearnMediaDownloader {
             return res.path
         }
         async let proactiveOutcome: Bool = (try? await invoke(.proactivePrefetch)) == nil
-        try? await Task.sleep(nanoseconds: 15_000_000)
+        try? await Task.sleep(for: .milliseconds(15), clock: .suspending)
         do {
             let saved = try await invoke(.userSave)
             return (await proactiveOutcome, true, saved, await counter.value)
@@ -1436,11 +1436,11 @@ public enum KoolearnMediaDownloader {
                 }
             }
 
-            func waitForBlockerRelease(timeoutNanoseconds: UInt64 = 2_000_000_000) async {
+            func waitForBlockerRelease(timeout: Duration = .seconds(2)) async {
                 if blockerReleased { return }
                 let waiter = CancellableWaiter<Void>()
                 let timeoutTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                    try? await Task.sleep(for: timeout, clock: .suspending)
                     await self?.releaseBlocker()
                 }
                 defer {
@@ -1470,7 +1470,7 @@ public enum KoolearnMediaDownloader {
         let blockerTask = Task {
             try? await localGate.withGate(mode: .userSave, host: "blocker.koocdn.com") {
                 await state.markBlockerEntered()
-                await state.waitForBlockerRelease(timeoutNanoseconds: 2_000_000_000)
+                await state.waitForBlockerRelease(timeout: .seconds(2))
                 await state.markBlockerDone()
             }
         }
@@ -1479,7 +1479,7 @@ public enum KoolearnMediaDownloader {
             let res = try await runSingleFlightWithModeUpgrade(
                 coordinator: localCoordinator, key: key, mode: mode,
                 onPromote: { ticketId in Task { await localGate.promote(ticketId: ticketId) } },
-                retryDelayNanoseconds: 5_000_000
+                retryDelay: .milliseconds(5)
             ) { effectiveMode, _, ticketId in
                 try await localGate.withGate(mode: effectiveMode, host: "promo.koocdn.com", ticketId: ticketId) {
                     await state.recordAttempt()
@@ -1489,7 +1489,7 @@ public enum KoolearnMediaDownloader {
             return res.path
         }
         let proactiveTask = Task { try? await invoke(.proactivePrefetch) }
-        let proactiveQueued = await localGate.waitUntilProactiveWaiterQueued(timeoutNanoseconds: 2_000_000_000)
+        let proactiveQueued = await localGate.waitUntilProactiveWaiterQueued(timeout: .seconds(2))
         let savedPath = (try? await invoke(.userSave)) ?? ""
         await state.releaseBlocker()
         _ = await proactiveTask.value
@@ -1622,7 +1622,7 @@ public enum KoolearnMediaDownloader {
             }
         }
         let tracker = ProbeTracker()
-        let perProbeDelayNs: UInt64 = 45_000_000
+        let perProbeDelayMs = 45
         let expectedMap = expectedByPath
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let outcome = await cacheMediaIfNeededInternal(
@@ -1631,14 +1631,14 @@ public enum KoolearnMediaDownloader {
             durationProbeConcurrency: maxDurationProbeConcurrency,
             durationProber: { path, _ in
                 await tracker.begin(path: path)
-                try? await Task.sleep(nanoseconds: perProbeDelayNs)
+                try? await Task.sleep(for: .milliseconds(perProbeDelayMs), clock: .suspending)
                 await tracker.end()
                 return expectedMap[path]
             }
         )
         let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
         let stats = await tracker.snapshot()
-        let sequentialFloorMs = Double(savedPaths.count) * (Double(perProbeDelayNs) / 1_000_000.0)
+        let sequentialFloorMs = Double(savedPaths.count * perProbeDelayMs)
         guard case .speaking(let updated) = outcome.draft, updated.questions.count == questions.count else {
             return (stats.total, stats.maxPerPath, stats.peak, maxDurationProbeConcurrency, elapsedMs, sequentialFloorMs, false, false)
         }
@@ -1699,7 +1699,7 @@ public enum KoolearnMediaDownloader {
             makeJobRunner: {
                 { _, _ in
                     await poolTracker.begin()
-                    try? await Task.sleep(nanoseconds: 35_000_000)
+                    try? await Task.sleep(for: .milliseconds(35), clock: .suspending)
                     await poolTracker.end()
                 }
             }
@@ -1732,12 +1732,12 @@ public enum KoolearnMediaDownloader {
                         let raw = url.absoluteString
                         await stopTracker.recordStart(raw)
                         if raw == firstURL {
-                            try? await Task.sleep(nanoseconds: 15_000_000)
+                            try? await Task.sleep(for: .milliseconds(15), clock: .suspending)
                             throw triggerError
                         }
                         if raw == secondURL {
                             do {
-                                try await Task.sleep(nanoseconds: 1_000_000_000)
+                                try await Task.sleep(for: .seconds(1), clock: .suspending)
                             } catch is CancellationError {
                                 await stopTracker.markPeerCancelled()
                                 throw CancellationError()
@@ -1938,20 +1938,20 @@ public enum KoolearnMediaDownloader {
                         continue
                     }
                 }
-                guard mode == .userSave && attempt < transientRetryDelaysNs.count && err.isTransientRetryable && !Task.isCancelled else {
+                guard mode == .userSave && attempt < transientRetryDelays.count && err.isTransientRetryable && !Task.isCancelled else {
                     if case .cancelled = err { throw DownloadFailure(error: err, retries: retries) }
                     emitRetryTelemetry(succeeded: false, finalError: err)
                     throw DownloadFailure(error: err, retries: retries)
                 }
-                let baseDelay = transientRetryDelaysNs[attempt]
-                let delayNs: UInt64 = if case .httpStatus(_, let retryAfter) = err, let retryAfter, retryAfter > 0 {
-                    UInt64(min(retryAfter, 3.0) * 1_000_000_000)
-                } else { baseDelay + UInt64.random(in: 0...(baseDelay / 4)) }
+                let baseDelay = transientRetryDelays[attempt]
+                let delay: Duration = if case .httpStatus(_, let retryAfter) = err, let retryAfter, retryAfter > 0 {
+                    .seconds(min(retryAfter, 3.0))
+                } else { baseDelay * Double.random(in: 1.0...1.25) }
                 attempt += 1; retries += 1; transientRetryCount += 1
                 lastRetryErrorCode = err.errorCode
                 lastRetryHttpStatus = err.httpStatusCode
                 let sleepStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                try? await Task.sleep(nanoseconds: delayNs)
+                try? await Task.sleep(for: delay, clock: .suspending)
                 totalBackoffMs += Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- sleepStartNs) / 1_000_000.0
                 if Task.isCancelled { throw DownloadFailure(error: .cancelled, retries: retries) }
             }

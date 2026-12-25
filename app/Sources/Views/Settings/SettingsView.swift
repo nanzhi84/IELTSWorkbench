@@ -589,9 +589,8 @@ public struct SettingsView: View {
         noticeDismissTask = nil
         notice = next
         guard let seconds = autoDismissSeconds, seconds > 0 else { return }
-        let delayNs = UInt64(seconds * 1_000_000_000)
         noticeDismissTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: .seconds(seconds), clock: .suspending)
             guard !Task.isCancelled, notice == next else { return }
             notice = nil
             noticeDismissTask = nil

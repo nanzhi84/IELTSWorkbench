@@ -187,10 +187,10 @@ internal final class DesktopMenuSession {
 
     private func firstEnabledRowId(in model: DesktopMenuLevelModel) -> String? { model.flatRows.first { !$0.isDisabled }?.id }
 
-    private func arm(_ slot: TimerSlot, delayNs: UInt64, action: @escaping @MainActor (DesktopMenuSession) -> Void) {
+    private func arm(_ slot: TimerSlot, delay: Duration, action: @escaping @MainActor (DesktopMenuSession) -> Void) {
         timers[slot]?.cancel()
         timers[slot] = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: delay, clock: .suspending)
             guard !Task.isCancelled, let self, self.phase == .open else { return }
             self.timers[slot] = nil
             action(self)
@@ -204,7 +204,7 @@ internal final class DesktopMenuSession {
 
     private func armCloseIfNeeded(_ levelIdx: Int) {
         guard timers[.close(levelIdx)] == nil else { return }
-        arm(.close(levelIdx), delayNs: 300_000_000) { $0.closeSubmenus(fromLevel: levelIdx) }
+        arm(.close(levelIdx), delay: .milliseconds(300)) { $0.closeSubmenus(fromLevel: levelIdx) }
     }
 
     private func triggerScreenRect(_ tv: NSView, in win: NSWindow) -> CGRect {
@@ -290,7 +290,7 @@ internal final class DesktopMenuSession {
         guard animated && !reduceMotion && !wasClosing else { return finishClose() }
         activeLevels.forEach { $0.state.set(\.isVisible, to: false) }
         closeFadeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            try? await Task.sleep(for: .milliseconds(100), clock: .suspending)
             guard !Task.isCancelled, self != nil else { return }
             finishClose()
         }
@@ -338,7 +338,7 @@ internal final class DesktopMenuSession {
         let levelIdx = triangle.levelIndex
         triangles[levelIdx] = triangle.reanchored(to: point)
         cancel(.close(levelIdx + 1))
-        arm(.dwell(levelIdx), delayNs: 400_000_000) { s in
+        arm(.dwell(levelIdx), delay: .milliseconds(400)) { s in
             s.triangles.removeValue(forKey: levelIdx)
             s.cancel(.dwell(levelIdx))
             s.handlePointerMoved(NSEvent.mouseLocation)
@@ -404,7 +404,7 @@ internal final class DesktopMenuSession {
         if pendingOpenRow[levelIdx] != row.id || timers[.open(levelIdx)] == nil {
             cancel(.open(levelIdx))
             pendingOpenRow[levelIdx] = row.id
-            arm(.open(levelIdx), delayNs: 150_000_000) { s in
+            arm(.open(levelIdx), delay: .milliseconds(150)) { s in
                 s.pendingOpenRow.removeValue(forKey: levelIdx)
                 guard levelIdx < s.levels.count, s.levels[levelIdx].state.highlightedRowId == row.id else { return }
                 s.openSubmenuImmediately(parentLevel: levelIdx, row: row, children: children, focusFirstChild: false)

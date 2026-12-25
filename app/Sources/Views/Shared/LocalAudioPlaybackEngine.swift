@@ -211,9 +211,9 @@ public final class LocalAudioPlaybackEngine {
         }
         guard scrubSeekTask == nil else { return }
         let expectedGen = playerGeneration
-        let delayNs = UInt64(max(0.01, 0.09 - elapsed) * 1_000_000_000)
+        let delaySeconds = max(0.01, 0.09 - elapsed)
         scrubSeekTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: .seconds(delaySeconds), clock: .suspending)
             guard !Task.isCancelled, let self, self.playerGeneration == expectedGen,
                   let targetSec = self.pendingScrubTargetSeconds, let active = self.player else { return }
             self.scrubSeekTask = nil

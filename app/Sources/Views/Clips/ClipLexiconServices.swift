@@ -192,7 +192,7 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
         if activePlaybackKey != key { activePlaybackKey = key }
         if wasSpeaking {
             pendingSpeakTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 25_000_000)
+                try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
                 guard !Task.isCancelled, let self, !self.isTornDown, self.playbackGeneration == gen else { return }
                 self.pendingSpeakTask = nil
                 self.speakPrepared(text: cleaned, isSentence: isSentence, generation: gen)

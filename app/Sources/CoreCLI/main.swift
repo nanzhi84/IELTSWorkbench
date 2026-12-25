@@ -1463,7 +1463,7 @@ private func handleObsRecordBatch(args: [String]) throws {
     }
     let waitMs = inp.int("wait_ms_before_flush") ?? 0, skipFlush = inp.bool("skip_explicit_flush") ?? false
     let result = runAsyncSync { () -> (before: ObservabilityRecorderStats, flushed: Int, after: ObservabilityRecorderStats) in
-        if waitMs > 0 { try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000) }
+        if waitMs > 0 { try? await Task.sleep(for: .milliseconds(waitMs), clock: .suspending) }
         let before = await recorder.stats()
         return (before, skipFlush ? 0 : await recorder.flushNow(), await recorder.stats())
     }

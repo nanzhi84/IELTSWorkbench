@@ -51,9 +51,9 @@ private struct IntentRevealModifier: ViewModifier {
                 if nextVisible {
                     if displayedOpacity < 0.999 { setOpacity(1.0, duration: 0.12) }
                 } else if displayedOpacity > 0.001 {
-                    let delayNs = UInt64(max(0, fadeOutDelay) * 1_000_000_000)
+                    let delaySeconds = max(0, fadeOutDelay)
                     hideTask = Task { @MainActor in
-                        if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+                        if delaySeconds > 0 { try? await Task.sleep(for: .seconds(delaySeconds), clock: .suspending) }
                         guard !Task.isCancelled, isMounted, displayedOpacity > 0.001 else { return }
                         setOpacity(0.0, duration: 0.16)
                     }
@@ -331,7 +331,7 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
             while let self, !Task.isCancelled {
                 let remaining = 0.15 - (ProcessInfo.processInfo.systemUptime - self.lastScrollUptime)
                 if remaining <= 0.002 { break }
-                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(remaining), clock: .suspending)
             }
             guard !Task.isCancelled, let self else { return }
             self.settleTask = nil
