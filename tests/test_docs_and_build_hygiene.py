@@ -27,6 +27,7 @@ from conftest import (
 from test_design_system_lint import strip_swift_comments_and_strings
 
 BUILD_APP_SH = APP_DIR / "scripts" / "build_app.sh"
+CI_WORKFLOW_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SETUP_CODESIGN_SH = APP_DIR / "scripts" / "setup_local_codesign.sh"
 ENTITLEMENTS_PLIST = APP_DIR / "scripts" / "IELTSWorkbench.entitlements"
 PRUNE_SCRIPT = REPO_ROOT / "scripts" / "prune_workspace.py"
@@ -245,9 +246,65 @@ class TestBuildAndCodesignHygiene:
         assert "setup_local_codesign.sh" in text
         assert "security find-identity -v -p codesigning" in text
         assert "NSAllowsArbitraryLoadsInWebContent" in text
+        assert "--disable-index-store" in text
+        assert re.search(r'\[\[ "\$CONFIG" == "release" \|\| "\$\{CI:-\}" == "true" \]\]', text)
+        assert "-Xswiftc -g" in text
+        assert "dsymutil" in text
 
         res = subprocess.run(["bash", "-n", str(BUILD_APP_SH)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"bash -n build_app.sh failed:\n{res.stderr}"
+
+    def test_ci_workflow_splits_swift_caches_versions_by_toolchain_and_disables_index_store(self) -> None:
+        text = CI_WORKFLOW_YML.read_text(encoding="utf-8")
+        pinned_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+
+        # Must use split restore/save with the pinned SHA in the consolidated build-and-test job, never unsplit actions/cache@
+        assert "actions/cache@" not in text
+        assert text.count(f"uses: actions/cache/restore@{pinned_sha}") == 1
+        assert text.count(f"uses: actions/cache/save@{pinned_sha}") == 1
+
+        build_job = text[text.index("  build-and-test:"):]
+
+        assert "shasum -a 256" in build_job, "build-and-test must hash swift --version with shasum -a 256"
+        assert "swift_version_hash=" in build_job, "build-and-test must export swift_version_hash"
+        assert build_job.index("swift_version_hash=") < build_job.index(f"actions/cache/restore@{pinned_sha}"), (
+            "build-and-test must compute swift_version_hash before cache restore"
+        )
+
+        expected_prefix = (
+            "swift-build-v2-${{ runner.os }}-${{ runner.arch }}-"
+            "${{ steps.swift-version.outputs.swift_version_hash }}-"
+        )
+        assert f"key: {expected_prefix}" in build_job, f"build-and-test primary cache key missing {expected_prefix}"
+        assert f"restore-keys: |\n            {expected_prefix}" in build_job, (
+            f"build-and-test restore-keys missing {expected_prefix}"
+        )
+        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in build_job, (
+            "build-and-test must guard cache save to push on main"
+        )
+        assert "cache-hit != 'true'" in build_job, "build-and-test must skip cache save on exact cache hit"
+        assert "steps.cache-swift-build.outputs.cache-primary-key" in build_job, (
+            "build-and-test must save using cache-primary-key from restore step"
+        )
+        assert "*/index/store" in build_job, "build-and-test must prune index/store directories before save"
+
+        # build-and-test must hash app/scripts/build_app.sh without tests/**, disable index store, and prune before save
+        build_key_match = re.search(r"key:\s*(swift-build-v2-.+)", build_job)
+        assert build_key_match is not None
+        assert "tests/**" not in build_key_match.group(1)
+        assert "'app/scripts/build_app.sh'" in build_key_match.group(1)
+
+        assert "swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
+        assert "swift test --package-path app --disable-index-store" in build_job
+        assert "pytest-swift-cache.marker" in build_job
+        assert build_job.index("pytest-swift-cache.marker") < build_job.index("uv run --frozen pytest tests/ -v")
+        assert "find app/.build/pytest-swift-cache" in build_job
+        assert "! -newer" in build_job
+        assert (
+            build_job.index("bash app/scripts/build_app.sh")
+            < build_job.index("*/index/store")
+            < build_job.index(f"actions/cache/save@{pinned_sha}")
+        ), "build-and-test must prune index stores after packaging and before saving cache"
 
     def test_entitlements_and_setup_local_codesign_script_valid(self) -> None:
         assert ENTITLEMENTS_PLIST.is_file()
