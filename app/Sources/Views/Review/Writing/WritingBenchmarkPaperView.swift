@@ -396,29 +396,10 @@ private struct WritingPatternExampleQuote: View {
     let clipContext: ClippableTextContext
 
     var body: some View {
-        WritingPatternLeadBarLayout {
+        ReviewLeadBarLayout {
             Capsule().fill(DS.Color.chartMuted).frame(width: 2)
             ClippableText(example, style: .reading, tone: .secondary, menuTitle: "范文例句", clip: clipContext)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct WritingPatternLeadBarLayout: Layout {
-    private static let offset = 2 + DS.Space.s3
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard subviews.count == 2 else { return .zero }
-        let contentSize = subviews[1].sizeThatFits(.init(width: proposal.width.map { max(0, $0 - Self.offset) }, height: nil))
-        return CGSize(width: proposal.width ?? (Self.offset + contentSize.width), height: contentSize.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 2 else { return }
-        subviews[0].place(at: bounds.origin, proposal: .init(width: 2, height: bounds.height))
-        subviews[1].place(
-            at: CGPoint(x: bounds.minX + Self.offset, y: bounds.minY),
-            proposal: .init(width: max(0, bounds.width - Self.offset), height: bounds.height)
-        )
     }
 }
