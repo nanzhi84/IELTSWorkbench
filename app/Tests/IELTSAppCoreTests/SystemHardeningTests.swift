@@ -2009,6 +2009,303 @@ final class SystemHardeningTests: XCTestCase {
         )
     }
 
+    func testAttachmentStoreCoalescesStaleTouchesAndFlushesAsynchronously() throws {
+        defer { AttachmentStore.purgeAllMemoryCaches() }
+
+        let fm = FileManager.default
+        let dbURL = tempDir.appendingPathComponent("stale_touch_coalesce.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let nowEpoch = Int64(Date().timeIntervalSince1970)
+        let now = Date(timeIntervalSince1970: TimeInterval(nowEpoch))
+        let staleEpoch = nowEpoch - 7200
+
+        let totalEntries = 3000
+        let staleLookupCount = 50
+        var lookupTargets: [(url: String, key: String, relPath: String)] = []
+        lookupTargets.reserveCapacity(staleLookupCount)
+        var indexPayload: [String: [String: Any]] = [:]
+        indexPayload.reserveCapacity(totalEntries + 1)
+
+        // Create 50 real attachment files for the stale lookup batch.
+        for idx in 0..<staleLookupCount {
+            let rel = try store.saveAttachment(
+                data: Data("stale-touch-target-\(idx)".utf8),
+                kind: .audio,
+                preferredExtension: "mp3"
+            )
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/stale_target_\(idx).mp3"
+            let key = try XCTUnwrap(AttachmentStore.canonicalRemoteURLKey(remoteURL))
+            indexPayload[key] = ["path": rel, "last_accessed_at": staleEpoch]
+            lookupTargets.append((url: remoteURL, key: key, relPath: rel))
+        }
+
+        // Fill remaining entries up to 3000 pointing to the first real attachment.
+        let sharedRel = lookupTargets[0].relPath
+        for idx in staleLookupCount..<totalEntries {
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/stale_filler_\(idx).mp3"
+            let key = try XCTUnwrap(AttachmentStore.canonicalRemoteURLKey(remoteURL))
+            indexPayload[key] = ["path": sharedRel, "last_accessed_at": staleEpoch]
+        }
+
+        // Add one broken index entry whose backing file does not exist.
+        let brokenURL = "https://chuguo-cos.koocdn.com/ielts/missing_broken_entry.mp3"
+        let brokenKey = try XCTUnwrap(AttachmentStore.canonicalRemoteURLKey(brokenURL))
+        indexPayload[brokenKey] = ["path": "attachments/audio/does_not_exist_broken.mp3", "last_accessed_at": staleEpoch]
+
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        let initialIndexData = try JSONSerialization.data(withJSONObject: indexPayload, options: [.sortedKeys])
+        try initialIndexData.write(to: indexURL, options: [.atomic])
+        AttachmentStore.purgeAllMemoryCaches()
+
+        // Warm the in-memory index cache with a non-stale lookup (threshold > 7200).
+        XCTAssertEqual(
+            store.cachedRelativePath(forRemoteURL: lookupTargets[0].url, now: now, touchThreshold: 100_000),
+            lookupTargets[0].relPath
+        )
+
+        let attrsBefore = try fm.attributesOfItem(atPath: indexURL.path)
+        let inodeBefore = (attrsBefore[.systemFileNumber] as? NSNumber)?.uint64Value
+        let mtimeBefore = attrsBefore[.modificationDate] as? Date
+        XCTAssertNotNil(inodeBefore)
+
+        // Execute 50 stale lookups + 1 broken lookup on the calling thread.
+        for target in lookupTargets {
+            XCTAssertEqual(
+                store.cachedRelativePath(forRemoteURL: target.url, now: now, touchThreshold: 3600),
+                target.relPath
+            )
+        }
+        XCTAssertNil(store.cachedRelativePath(forRemoteURL: brokenURL, now: now, touchThreshold: 3600))
+
+        // Immediately after lookups (before debounce fires):
+        // 1. Zero synchronous writes to media_url_index.json.
+        let attrsAfterSync = try fm.attributesOfItem(atPath: indexURL.path)
+        let inodeAfterSync = (attrsAfterSync[.systemFileNumber] as? NSNumber)?.uint64Value
+        let mtimeAfterSync = attrsAfterSync[.modificationDate] as? Date
+        XCTAssertEqual(inodeAfterSync, inodeBefore, "Stale cachedRelativePath lookups must not rewrite media_url_index.json synchronously")
+        XCTAssertEqual(mtimeAfterSync, mtimeBefore, "media_url_index.json mtime must remain unchanged synchronously")
+        let bytesAfterSync = try Data(contentsOf: indexURL)
+        XCTAssertEqual(bytesAfterSync, initialIndexData, "media_url_index.json bytes must remain unchanged synchronously")
+
+        // 2. cachedMediaLastAccessedAt immediately reflects updated timestamps from memory.
+        for target in lookupTargets {
+            XCTAssertEqual(
+                store.cachedMediaLastAccessedAt(forRemoteURL: target.url),
+                now,
+                "cachedMediaLastAccessedAt must immediately observe pending in-memory touch for \(target.url)"
+            )
+        }
+        XCTAssertNil(
+            store.cachedMediaLastAccessedAt(forRemoteURL: brokenURL),
+            "cachedMediaLastAccessedAt must treat pending broken removal as absent"
+        )
+
+        // Wait for the debounced background flush to persist once.
+        let deadline = Date().addingTimeInterval(5.0)
+        var flushedInode: UInt64?
+        while Date() < deadline {
+            if let currentAttrs = try? fm.attributesOfItem(atPath: indexURL.path),
+               let currentInode = (currentAttrs[.systemFileNumber] as? NSNumber)?.uint64Value,
+               currentInode != inodeBefore
+            {
+                flushedInode = currentInode
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertNotNil(flushedInode, "Debounced background flush must persist media_url_index.json asynchronously")
+
+        // Verify all 50 touches and the broken removal are persisted in the single flushed file.
+        let flushedJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try Data(contentsOf: indexURL)) as? [String: [String: Any]]
+        )
+        XCTAssertNil(flushedJSON[brokenKey], "Broken missing-file entry must be removed by async flush")
+        for target in lookupTargets {
+            let persistedEpoch = (flushedJSON[target.key]?["last_accessed_at"] as? NSNumber)?.int64Value
+            XCTAssertEqual(persistedEpoch, nowEpoch, "Async flush must persist updated last_accessed_at for \(target.key)")
+        }
+        let untouchedFillerKey = try XCTUnwrap(
+            AttachmentStore.canonicalRemoteURLKey("https://chuguo-cos.koocdn.com/ielts/stale_filler_\(totalEntries - 1).mp3")
+        )
+        XCTAssertEqual(
+            (flushedJSON[untouchedFillerKey]?["last_accessed_at"] as? NSNumber)?.int64Value,
+            staleEpoch,
+            "Untouched index entries must remain preserved with original timestamp"
+        )
+
+        // Confirm no redundant follow-up write occurs after the coalesced flush.
+        Thread.sleep(forTimeInterval: 0.25)
+        let finalInode = (try fm.attributesOfItem(atPath: indexURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(finalInode, flushedInode, "Coalesced stale touches must trigger at most one index file write")
+    }
+
+    func testAttachmentStorePruneBeforeDebouncePreservesRecentlyTouchedMediaAndCorruptFailClosed() throws {
+        defer { AttachmentStore.purgeAllMemoryCaches() }
+
+        let fm = FileManager.default
+        let dbURL = tempDir.appendingPathComponent("prune_before_debounce.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let nowEpoch = Int64(Date().timeIntervalSince1970)
+        let now = Date(timeIntervalSince1970: TimeInterval(nowEpoch))
+        let oldTime = now.addingTimeInterval(-(AttachmentStore.defaultStalePrefetchTTL + 3600))
+
+        // 1. Commit two old unreferenced cached files older than defaultStalePrefetchTTL.
+        let touchedURL = "https://chuguo-cos.koocdn.com/ielts/recent_stale_touch_keep.mp3"
+        let untouchedURL = "https://chuguo-cos.koocdn.com/ielts/old_untouched_evict.mp3"
+
+        let touchedRel = try store.saveAttachment(data: Data("recently-touched-media".utf8), kind: .audio, preferredExtension: "mp3")
+        try store.recordCachedMedia(remoteURL: touchedURL, relativePath: touchedRel, now: oldTime)
+        let untouchedRel = try store.saveAttachment(data: Data("untouched-stale-media".utf8), kind: .audio, preferredExtension: "mp3")
+        try store.recordCachedMedia(remoteURL: untouchedURL, relativePath: untouchedRel, now: oldTime)
+
+        for rel in [touchedRel, untouchedRel] {
+            if let fileURL = store.resolveAbsoluteURL(forRelativePath: rel) {
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: fileURL.path)
+            }
+        }
+
+        // Trigger a stale lookup on touchedURL (buffered in memory, not flushed yet).
+        XCTAssertEqual(store.cachedRelativePath(forRemoteURL: touchedURL, now: now, touchThreshold: 3600), touchedRel)
+        XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: touchedURL), now)
+
+        // Immediately invoke pruneOrphanAttachments BEFORE the debounce timer fires.
+        let pruned = store.pruneOrphanAttachments(
+            referencedPaths: [],
+            referencedRemoteURLs: [],
+            minimumAgeSeconds: 60,
+            stalePrefetchTTL: AttachmentStore.defaultStalePrefetchTTL,
+            now: now
+        )
+        XCTAssertEqual(pruned, 1, "Only the untouched stale file should be pruned")
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: touchedRel), "Recently touched file must survive prune even before debounce fires")
+        XCTAssertNil(store.existingFileURL(forRelativePath: untouchedRel), "Untouched stale file must be pruned")
+        XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: touchedURL), now)
+
+        // 2. Corrupt media_url_index.json with pending touches must fail closed without overwriting the corrupt file.
+        let corruptBase = tempDir.appendingPathComponent("corrupt_pending_case", isDirectory: true)
+        try fm.createDirectory(at: corruptBase, withIntermediateDirectories: true)
+        let corruptStore = AttachmentStore(databasePath: corruptBase.appendingPathComponent("corrupt_pending.db").path)
+        let corruptURL = "https://chuguo-cos.koocdn.com/ielts/corrupt_pending_media.mp3"
+        let corruptRel = try corruptStore.saveAttachment(data: Data("corrupt-pending-bytes".utf8), kind: .audio, preferredExtension: "mp3")
+        try corruptStore.recordCachedMedia(remoteURL: corruptURL, relativePath: corruptRel, now: oldTime)
+
+        // Schedule a pending touch in memory.
+        XCTAssertEqual(corruptStore.cachedRelativePath(forRemoteURL: corruptURL, now: now, touchThreshold: 3600), corruptRel)
+
+        // Corrupt media_url_index.json on disk before the debounce flush runs.
+        let corruptIndexURL = corruptStore.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        let corruptBytes = Data("{corrupt-json-with-pending-touch".utf8)
+        try corruptBytes.write(to: corruptIndexURL, options: [.atomic])
+
+        XCTAssertNil(corruptStore.cachedRelativePath(forRemoteURL: corruptURL, now: now, touchThreshold: 3600))
+
+        // Wait past the debounce window and verify the corrupt file was NOT overwritten.
+        Thread.sleep(forTimeInterval: 1.3)
+        XCTAssertEqual(try Data(contentsOf: corruptIndexURL), corruptBytes, "Pending flush must not overwrite corrupt media_url_index.json")
+        let corruptBackups = try fm.contentsOfDirectory(at: corruptStore.attachmentsDirectoryURL, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("media_url_index.json.corrupt.") }
+        XCTAssertFalse(corruptBackups.isEmpty, "Corrupt index backup must still be created")
+    }
+
+    func testAttachmentStoreConcurrentStaleReadsAndStreamedCommitsAreRaceFree() throws {
+        defer { AttachmentStore.purgeAllMemoryCaches() }
+
+        let dbURL = tempDir.appendingPathComponent("concurrent_stale_reads_and_commits.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let nowEpoch = Int64(Date().timeIntervalSince1970)
+        let now = Date(timeIntervalSince1970: TimeInterval(nowEpoch))
+        let oldTime = now.addingTimeInterval(-7200)
+
+        var seeded: [(url: String, relPath: String)] = []
+        for idx in 0..<32 {
+            let remoteURL = "https://chuguo-cos.koocdn.com/ielts/stress_seeded_\(idx).mp3"
+            let rel = try store.saveAttachment(data: Data("stress-seeded-\(idx)".utf8), kind: .audio, preferredExtension: "mp3")
+            try store.recordCachedMedia(remoteURL: remoteURL, relativePath: rel, now: oldTime)
+            seeded.append((url: remoteURL, relPath: rel))
+        }
+        AttachmentStore.purgeAllMemoryCaches()
+
+        let resultLock = NSLock()
+        var errors: [String] = []
+        var committed: [(url: String, relPath: String)] = []
+
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            if worker.isMultiple(of: 2) {
+                for step in 0..<64 {
+                    let item = seeded[(worker * 5 + step) % seeded.count]
+                    let actual = store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600)
+                    if actual != item.relPath {
+                        resultLock.withLock {
+                            errors.append("read mismatch worker=\(worker) expected=\(item.relPath) got=\(String(describing: actual))")
+                        }
+                    }
+                }
+            } else {
+                for step in 0..<8 {
+                    let remoteURL = "https://chuguo-cos.koocdn.com/ielts/stress_streamed_\(worker)_\(step).mp3"
+                    let payload = Data("stress-streamed-payload-\(worker)-\(step)".utf8)
+                    do {
+                        let tmp = try store.prepareStreamingTempFileURL(prefix: "stress")
+                        try payload.write(to: tmp)
+                        let rel = try store.commitStreamedCachedMedia(
+                            tempFileURL: tmp,
+                            sha256Digest: SHA256.hash(data: payload),
+                            byteCount: Int64(payload.count),
+                            kind: .audio,
+                            preferredExtension: "mp3",
+                            remoteURL: remoteURL,
+                            now: now
+                        )
+                        resultLock.withLock {
+                            committed.append((url: remoteURL, relPath: rel))
+                        }
+                    } catch {
+                        resultLock.withLock {
+                            errors.append("commit failed worker=\(worker) step=\(step): \(error)")
+                        }
+                    }
+                }
+            }
+        }
+
+        XCTAssertTrue(errors.isEmpty, "Concurrent stale reads and streamed commits failed: \(errors.prefix(5))")
+        XCTAssertEqual(committed.count, 32, "All 32 concurrent streamed commits must succeed")
+
+        // Verify all seeded and newly committed entries are intact with updated timestamps.
+        for item in seeded {
+            XCTAssertEqual(store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600), item.relPath)
+            XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: item.url), now)
+        }
+        for item in committed {
+            XCTAssertEqual(store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600), item.relPath)
+            XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: item.url), now)
+        }
+
+        // Wait for any trailing async flush to settle on disk, then verify fresh disk reload preserves all 64 entries.
+        let indexURL = store.attachmentsDirectoryURL.appendingPathComponent("media_url_index.json", isDirectory: false)
+        let allItems = seeded + committed
+        let allKeys = try allItems.map { try XCTUnwrap(AttachmentStore.canonicalRemoteURLKey($0.url)) }
+        let flushDeadline = Date().addingTimeInterval(5.0)
+        var allPersistedOnDisk = false
+        while Date() < flushDeadline {
+            if let data = try? Data(contentsOf: indexURL),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: [String: Any]],
+               allKeys.allSatisfy({ (json[$0]?["last_accessed_at"] as? NSNumber)?.int64Value == nowEpoch })
+            {
+                allPersistedOnDisk = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(allPersistedOnDisk, "All 64 seeded and committed entries must persist updated timestamps to disk")
+
+        AttachmentStore.purgeAllMemoryCaches()
+        for item in allItems {
+            XCTAssertEqual(store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600), item.relPath)
+            XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: item.url), now)
+        }
+    }
+
     func testPooledReadConnectionRollbackFailureDiscardsAndClosesConnection() throws {
         let dbURL = tempDir.appendingPathComponent("pool_rollback_test.db")
         let db = try DatabaseManager(path: dbURL.path)

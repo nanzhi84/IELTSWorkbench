@@ -84,6 +84,11 @@ public struct AttachmentStore: Sendable {
     private static let mediaIndexCacheLock = NSLock()
     private static let corruptBackupLock = NSLock()
     private static let imageKeyLock = NSLock()
+    private static let mediaIndexFlushQueue = DispatchQueue(
+        label: "com.ieltsworkbench.attachment.mediaIndexFlush",
+        qos: .utility
+    )
+    private static let pendingTouchFlushDelay: TimeInterval = 1.0
     private static let extensionTrimSet = CharacterSet(charactersIn: ". \t\n\r")
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
@@ -143,7 +148,22 @@ public struct AttachmentStore: Sendable {
         case corrupted(reason: String, backupPath: String?)
     }
 
+    private struct PendingMediaIndexMutations {
+        var touches: [String: Int64] = [:]
+        var removals: Set<String> = []
+        var workItem: DispatchWorkItem?
+        var generation: UInt64
+    }
+
+    private struct LookupScanResult {
+        let found: String?
+        let touchedKey: String?
+        let staleKeys: [String]
+    }
+
     private static var mediaIndexCache: [String: (stamp: MediaIndexStatStamp, index: [String: MediaIndexEntry])] = [:]
+    private static var pendingMediaIndexMutations: [String: PendingMediaIndexMutations] = [:]
+    private static var pendingMutationGeneration: UInt64 = 1
     private static var backedUpCorruptStamps: [String: (stamp: MediaIndexStatStamp, backupPath: String)] = [:]
     private static var mutationEpochValue: UInt64 = 1
     public static var currentMutationEpoch: UInt64 { imageKeyLock.withLock { mutationEpochValue } }
@@ -625,29 +645,212 @@ public struct AttachmentStore: Sendable {
     }
 
     private func scanLookupKeys(
-        _ keys: [String], in index: inout [String: MediaIndexEntry], removeStale: Bool,
-        nowEpoch: Int64, touchThresholdSec: Int64, applyTouch: Bool
-    ) -> (found: String?, mutated: Bool) {
-        var mutated = false
+        _ keys: [String],
+        in index: [String: MediaIndexEntry],
+        nowEpoch: Int64,
+        touchThresholdSec: Int64
+    ) -> LookupScanResult {
+        var staleKeys: [String] = []
         for key in keys {
-            guard var stored = index[key] else { continue }
+            guard let stored = index[key] else { continue }
             if let r = resolveCanonical(for: stored.path), let canonical = r.canonicalRelative,
                (Self.statStamp(forPath: r.absPath)?.size ?? 0) > 0
             {
                 let needsTouch = stored.lastAccessedAt <= 0 || (nowEpoch - stored.lastAccessedAt) >= touchThresholdSec
-                if needsTouch {
-                    if applyTouch {
-                        stored.lastAccessedAt = nowEpoch
-                        index[key] = stored
-                    }
-                    mutated = true
-                }
-                return (canonical, mutated)
+                return LookupScanResult(
+                    found: canonical,
+                    touchedKey: needsTouch ? key : nil,
+                    staleKeys: staleKeys
+                )
             }
-            if removeStale { index.removeValue(forKey: key) }
-            mutated = true
+            staleKeys.append(key)
         }
-        return (nil, mutated)
+        return LookupScanResult(found: nil, touchedKey: nil, staleKeys: staleKeys)
+    }
+
+    private static func hasPendingMediaIndexMutations(forPath path: String) -> Bool {
+        mediaIndexCacheLock.withLock {
+            guard let pending = pendingMediaIndexMutations[path] else { return false }
+            return !pending.touches.isEmpty || !pending.removals.isEmpty
+        }
+    }
+
+    private static func snapshotPendingMediaIndexMutations(forPath path: String) -> (touches: [String: Int64], removals: Set<String>) {
+        mediaIndexCacheLock.withLock {
+            guard let pending = pendingMediaIndexMutations[path] else { return ([:], []) }
+            return (pending.touches, pending.removals)
+        }
+    }
+
+    private static func clearPendingMediaIndexMutations(forPath path: String) {
+        let workItemToCancel: DispatchWorkItem? = mediaIndexCacheLock.withLock {
+            pendingMediaIndexMutations.removeValue(forKey: path)?.workItem
+        }
+        workItemToCancel?.cancel()
+    }
+
+    private static func drainPendingMediaIndexMutations(
+        forPath path: String,
+        expectedGeneration: UInt64? = nil
+    ) -> (touches: [String: Int64], removals: Set<String>)? {
+        let drained: (touches: [String: Int64], removals: Set<String>, workItem: DispatchWorkItem?)? = mediaIndexCacheLock.withLock {
+            guard let pending = pendingMediaIndexMutations[path] else { return nil }
+            if let expectedGeneration, pending.generation != expectedGeneration {
+                return nil
+            }
+            pendingMediaIndexMutations.removeValue(forKey: path)
+            return (pending.touches, pending.removals, pending.workItem)
+        }
+        guard let drained else { return nil }
+        drained.workItem?.cancel()
+        guard !drained.touches.isEmpty || !drained.removals.isEmpty else { return nil }
+        return (drained.touches, drained.removals)
+    }
+
+    private func recordPendingMediaIndexMutations(
+        touchedKey: String?,
+        nowEpoch: Int64,
+        staleKeys: [String]
+    ) {
+        let path = mediaIndexURL.path
+        let storeCopy = self
+        let scheduledWorkItem: DispatchWorkItem? = Self.mediaIndexCacheLock.withLock {
+            var pending: PendingMediaIndexMutations
+            if let existing = Self.pendingMediaIndexMutations[path] {
+                pending = existing
+            } else {
+                Self.pendingMutationGeneration &+= 1
+                pending = PendingMediaIndexMutations(generation: Self.pendingMutationGeneration)
+            }
+            var cached = Self.mediaIndexCache[path]
+            var cacheModified = false
+
+            if let touchedKey {
+                let updatedEpoch = max(pending.touches[touchedKey] ?? 0, nowEpoch)
+                pending.touches[touchedKey] = updatedEpoch
+                pending.removals.remove(touchedKey)
+                if var entry = cached?.index[touchedKey], updatedEpoch > entry.lastAccessedAt {
+                    entry.lastAccessedAt = updatedEpoch
+                    cached?.index[touchedKey] = entry
+                    cacheModified = true
+                }
+            }
+
+            for staleKey in staleKeys {
+                pending.removals.insert(staleKey)
+                pending.touches.removeValue(forKey: staleKey)
+                if cached?.index.removeValue(forKey: staleKey) != nil {
+                    cacheModified = true
+                }
+            }
+
+            if cacheModified, let cached {
+                Self.mediaIndexCache[path] = cached
+            }
+
+            guard !pending.touches.isEmpty || !pending.removals.isEmpty else {
+                Self.pendingMediaIndexMutations[path] = pending
+                return nil
+            }
+
+            if pending.workItem == nil {
+                let generation = pending.generation
+                let workItem = DispatchWorkItem {
+                    storeCopy.flushPendingMediaIndexMutations(expectedGeneration: generation)
+                }
+                pending.workItem = workItem
+                Self.pendingMediaIndexMutations[path] = pending
+                return workItem
+            }
+
+            Self.pendingMediaIndexMutations[path] = pending
+            return nil
+        }
+
+        if let scheduledWorkItem {
+            Self.mediaIndexFlushQueue.asyncAfter(
+                deadline: .now() + Self.pendingTouchFlushDelay,
+                execute: scheduledWorkItem
+            )
+        }
+    }
+
+    private func applyPendingMutationsUnlocked(
+        _ pending: (touches: [String: Int64], removals: Set<String>),
+        to index: inout [String: MediaIndexEntry]
+    ) -> Bool {
+        var mutated = false
+        for (key, touchedEpoch) in pending.touches {
+            guard var entry = index[key] else { continue }
+            if touchedEpoch > entry.lastAccessedAt {
+                entry.lastAccessedAt = touchedEpoch
+                index[key] = entry
+                mutated = true
+            }
+        }
+        for key in pending.removals {
+            if pending.touches[key] != nil { continue }
+            guard let entry = index[key] else { continue }
+            let isStillValid: Bool
+            if let r = resolveCanonical(for: entry.path),
+               r.canonicalRelative != nil,
+               (Self.statStamp(forPath: r.absPath)?.size ?? 0) > 0
+            {
+                isStillValid = true
+            } else {
+                isStillValid = false
+            }
+            if !isStillValid {
+                index.removeValue(forKey: key)
+                mutated = true
+            }
+        }
+        return mutated
+    }
+
+    private func flushPendingMediaIndexMutations(expectedGeneration: UInt64) {
+        let path = mediaIndexURL.path
+        let shouldAttempt: Bool = Self.mediaIndexCacheLock.withLock {
+            guard let pending = Self.pendingMediaIndexMutations[path],
+                  pending.generation == expectedGeneration
+            else { return false }
+            return !pending.touches.isEmpty || !pending.removals.isEmpty
+        }
+        guard shouldAttempt else { return }
+        guard Self.mediaIndexFileExists(atPath: path) else {
+            _ = Self.drainPendingMediaIndexMutations(forPath: path, expectedGeneration: expectedGeneration)
+            return
+        }
+        do {
+            try withMediaIndexLock(shared: false) {
+                let stillPending: Bool = Self.mediaIndexCacheLock.withLock {
+                    guard let pending = Self.pendingMediaIndexMutations[path],
+                          pending.generation == expectedGeneration
+                    else { return false }
+                    return !pending.touches.isEmpty || !pending.removals.isEmpty
+                }
+                guard stillPending else { return }
+                switch loadMediaIndexUnlocked(isExclusive: false, bypassCache: true) {
+                case .loaded(var index):
+                    guard let pending = Self.drainPendingMediaIndexMutations(
+                        forPath: path,
+                        expectedGeneration: expectedGeneration
+                    ) else { return }
+                    if applyPendingMutationsUnlocked(pending, to: &index) {
+                        do {
+                            try saveMediaIndexUnlocked(index)
+                        } catch {
+                            ObsLog.attachments.error("Failed saving updated media index: \(error.localizedDescription, privacy: .public)")
+                        }
+                    }
+                case .missing, .corrupted:
+                    _ = Self.drainPendingMediaIndexMutations(forPath: path, expectedGeneration: expectedGeneration)
+                }
+            }
+        } catch {
+            _ = Self.drainPendingMediaIndexMutations(forPath: path, expectedGeneration: expectedGeneration)
+            ObsLog.attachments.error("Deferred media index flush lock failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     public func cachedRelativePath(forRemoteURL urlString: String) -> String? {
@@ -661,42 +864,30 @@ public struct AttachmentStore: Sendable {
         guard !keys.isEmpty else { return nil }
         let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
         let thresholdSec = max(0, Int64(touchThreshold))
-        let fast: (found: String?, mutated: Bool)
         do {
-            fast = try withMediaIndexLock(shared: true) { () -> (found: String?, mutated: Bool) in
+            return try withMediaIndexLock(shared: true) { () -> String? in
                 switch loadMediaIndexUnlocked(isExclusive: false) {
-                case .loaded(var index):
-                    return index.isEmpty
-                        ? (nil, false)
-                        : scanLookupKeys(keys, in: &index, removeStale: false, nowEpoch: nowEpoch, touchThresholdSec: thresholdSec, applyTouch: false)
-                case .missing, .corrupted:
-                    return (nil, false)
+                case .loaded(let index):
+                    guard !index.isEmpty else { return nil }
+                    let scan = scanLookupKeys(keys, in: index, nowEpoch: nowEpoch, touchThresholdSec: thresholdSec)
+                    if scan.touchedKey != nil || !scan.staleKeys.isEmpty {
+                        recordPendingMediaIndexMutations(
+                            touchedKey: scan.touchedKey,
+                            nowEpoch: nowEpoch,
+                            staleKeys: scan.staleKeys
+                        )
+                    }
+                    return scan.found
+                case .missing:
+                    return nil
+                case .corrupted:
+                    Self.clearPendingMediaIndexMutations(forPath: mediaIndexURL.path)
+                    return nil
                 }
             }
         } catch {
             ObsLog.attachments.error("cachedRelativePath shared lock failed: \(error.localizedDescription, privacy: .public)")
             return nil
-        }
-        guard fast.mutated else { return fast.found }
-        do {
-            return try withMediaIndexLock(shared: false) { () -> String? in
-                switch loadMediaIndexUnlocked(isExclusive: true) {
-                case .loaded(var index):
-                    let res = scanLookupKeys(keys, in: &index, removeStale: true, nowEpoch: nowEpoch, touchThresholdSec: thresholdSec, applyTouch: true)
-                    if res.mutated {
-                        do { try saveMediaIndexUnlocked(index) }
-                        catch {
-                            ObsLog.attachments.error("Failed saving updated media index: \(error.localizedDescription, privacy: .public)")
-                        }
-                    }
-                    return res.found
-                case .missing, .corrupted:
-                    return nil
-                }
-            }
-        } catch {
-            ObsLog.attachments.error("cachedRelativePath exclusive lock failed: \(error.localizedDescription, privacy: .public)")
-            return fast.found
         }
     }
 
@@ -706,9 +897,13 @@ public struct AttachmentStore: Sendable {
         guard !keys.isEmpty else { return nil }
         return (try? withMediaIndexLock(shared: true) { () -> Date? in
             guard case .loaded(let index) = loadMediaIndexUnlocked(isExclusive: false) else { return nil }
+            let pending = Self.snapshotPendingMediaIndexMutations(forPath: mediaIndexURL.path)
             for key in keys {
-                if let entry = index[key], entry.lastAccessedAt > 0 {
-                    return Date(timeIntervalSince1970: TimeInterval(entry.lastAccessedAt))
+                if pending.removals.contains(key) { continue }
+                guard let entry = index[key] else { continue }
+                let merged = max(entry.lastAccessedAt, pending.touches[key] ?? 0)
+                if merged > 0 {
+                    return Date(timeIntervalSince1970: TimeInterval(merged))
                 }
             }
             return nil
@@ -740,26 +935,39 @@ public struct AttachmentStore: Sendable {
     }
 
     private func recordCachedMediaUnlocked(key: String, canonicalRelativePath canonical: String, now: Date = Date()) throws {
+        let path = mediaIndexURL.path
+        let hasPending = Self.hasPendingMediaIndexMutations(forPath: path)
         var index: [String: MediaIndexEntry]
-        switch loadMediaIndexUnlocked(isExclusive: true) {
+        var pendingMutated = false
+        switch loadMediaIndexUnlocked(isExclusive: true, bypassCache: hasPending) {
         case .loaded(let existing):
             index = existing
+            if let pending = Self.drainPendingMediaIndexMutations(forPath: path) {
+                pendingMutated = applyPendingMutationsUnlocked(pending, to: &index)
+            }
         case .missing:
+            Self.clearPendingMediaIndexMutations(forPath: path)
             index = [:]
         case .corrupted(let reason, let backupPath):
+            Self.clearPendingMediaIndexMutations(forPath: path)
             guard backupPath != nil else {
-                throw AttachmentStoreError.corruptedIndex(path: mediaIndexURL.path, backupPath: nil, underlying: reason)
+                throw AttachmentStoreError.corruptedIndex(path: path, backupPath: nil, underlying: reason)
             }
             index = [:]
         }
         let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
+        let entryNeedsWrite: Bool
         if let existing = index[key], existing.path == canonical,
            existing.lastAccessedAt > 0, abs(nowEpoch - existing.lastAccessedAt) < 3600
         {
-            return
+            entryNeedsWrite = false
+        } else {
+            index[key] = MediaIndexEntry(path: canonical, lastAccessedAt: nowEpoch)
+            entryNeedsWrite = true
         }
-        index[key] = MediaIndexEntry(path: canonical, lastAccessedAt: nowEpoch)
-        try saveMediaIndexUnlocked(index)
+        if entryNeedsWrite || pendingMutated {
+            try saveMediaIndexUnlocked(index)
+        }
     }
 
     private func protectedRelativePathsUnlocked(resolvedRootPrefix: String? = nil) -> (paths: Set<String>, indexCorrupted: Bool) {
@@ -847,7 +1055,7 @@ public struct AttachmentStore: Sendable {
         }
     }
 
-    private func loadMediaIndexUnlocked(isExclusive: Bool) -> MediaIndexLoadResult {
+    private func loadMediaIndexUnlocked(isExclusive: Bool, bypassCache: Bool = false) -> MediaIndexLoadResult {
         let path = mediaIndexURL.path
         var st = Darwin.stat()
         if stat(path, &st) != 0 {
@@ -862,12 +1070,14 @@ public struct AttachmentStore: Sendable {
             dev: st.st_dev, ino: UInt64(st.st_ino),
             mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec, size: Int64(st.st_size)
         )
-        let cachedIndex: [String: MediaIndexEntry]? = Self.mediaIndexCacheLock.withLock {
-            guard let cached = Self.mediaIndexCache[path], cached.stamp == stamp else { return nil }
-            return cached.index
-        }
-        if let cachedIndex {
-            return .loaded(cachedIndex)
+        if !bypassCache {
+            let cachedIndex: [String: MediaIndexEntry]? = Self.mediaIndexCacheLock.withLock {
+                guard let cached = Self.mediaIndexCache[path], cached.stamp == stamp else { return nil }
+                return cached.index
+            }
+            if let cachedIndex {
+                return .loaded(cachedIndex)
+            }
         }
         let data: Data
         do {
@@ -901,7 +1111,7 @@ public struct AttachmentStore: Sendable {
         let tempURL = attachmentsDirectoryURL.appendingPathComponent(".media_url_index-\(UUID().uuidString).tmp", isDirectory: false)
         do {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
-            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
+            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL)
             try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
             let path = mediaIndexURL.path
             if let stamp = Self.statStamp(forPath: path) {
@@ -1074,14 +1284,23 @@ public struct AttachmentStore: Sendable {
                 do {
                     let result = try withMediaIndexLock(shared: false) { () -> (paths: Set<String>, aborted: Bool) in
                         guard shouldContinue() else { return ([], true) }
-                        switch loadMediaIndexUnlocked(isExclusive: false) {
+                        let indexPath = mediaIndexURL.path
+                        let hasPending = Self.hasPendingMediaIndexMutations(forPath: indexPath)
+                        switch loadMediaIndexUnlocked(isExclusive: false, bypassCache: hasPending) {
                         case .missing:
+                            Self.clearPendingMediaIndexMutations(forPath: indexPath)
                             return ([], false)
                         case .corrupted:
+                            Self.clearPendingMediaIndexMutations(forPath: indexPath)
                             ObsLog.attachments.error("Aborting orphan attachment prune because media_url_index.json is corrupted.")
                             return ([], true)
                         case .loaded(var index):
                             var mutated = false
+                            if let pending = Self.drainPendingMediaIndexMutations(forPath: indexPath) {
+                                if applyPendingMutationsUnlocked(pending, to: &index) {
+                                    mutated = true
+                                }
+                            }
                             let nowEpoch = now.timeIntervalSince1970
                             for key in Array(index.keys) {
                                 guard let entry = index[key] else { continue }
@@ -1264,9 +1483,16 @@ public struct AttachmentStore: Sendable {
             relativeVersionCache.removeAll(keepingCapacity: false)
             #endif
         }
-        mediaIndexCacheLock.withLock {
+        let workItemsToCancel: [DispatchWorkItem] = mediaIndexCacheLock.withLock {
             mediaIndexCache.removeAll(keepingCapacity: false)
             backedUpCorruptStamps.removeAll(keepingCapacity: false)
+            pendingMutationGeneration &+= 1
+            let items = pendingMediaIndexMutations.values.compactMap(\.workItem)
+            pendingMediaIndexMutations.removeAll(keepingCapacity: false)
+            return items
+        }
+        for item in workItemsToCancel {
+            item.cancel()
         }
     }
 
