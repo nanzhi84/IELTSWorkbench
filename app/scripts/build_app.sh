@@ -257,7 +257,7 @@ resolve_codesign_identity() {
 }
 
 RESOLVED_CODESIGN_IDENTITY="$(resolve_codesign_identity)"
-CODESIGN_ARGS=(--force --deep)
+CODESIGN_ARGS=(--force)
 if [[ -f "$ENTITLEMENTS_FILE" ]]; then
     CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
 fi
