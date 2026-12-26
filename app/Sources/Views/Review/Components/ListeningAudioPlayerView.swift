@@ -474,7 +474,12 @@ public final class ListeningAudioController: ObservableObject {
 
     func cancelPendingScrub(recordEvent: Bool = true) {
         if recordEvent {
-            telemetryTracker.recordScrubCancel(at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying)
+            telemetryTracker.recordScrubCancel(
+                at: resolvedPlaybackPositionSeconds(),
+                wasPlaying: isPlaying,
+                reopenSpanIfPlaying: isPlaying,
+                playbackRate: playbackRate
+            )
         }
         engine.cancelPendingScrub()
     }
@@ -722,7 +727,6 @@ public final class ListeningAudioController: ObservableObject {
             onDidPlayToEnd: { [weak self] in
                 guard let self else { return }
                 let endSec = self.duration > 0 ? self.duration : self.resolvedPlaybackPositionSeconds()
-                self.flushActiveSpan(endSec: endSec, endReason: "complete")
                 self.telemetryTracker.recordComplete(at: endSec, trigger: "playback_end")
                 self.isPlaying = false
                 if self.duration > 0 { self.setCurrentTime(self.duration) }

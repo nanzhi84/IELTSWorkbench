@@ -450,7 +450,9 @@ public final class AudioPlaybackTelemetryTracker {
         at currentSec: Double,
         wasPlaying: Bool,
         trigger: String = "scrubber",
-        contextOverride: AudioTrackContext? = nil
+        contextOverride: AudioTrackContext? = nil,
+        reopenSpanIfPlaying: Bool = false,
+        playbackRate: Float = 1.0
     ) {
         guard isScrubbing || scrubStartSec != nil else { return }
         let startSec = scrubStartSec ?? Self.safeSec(currentSec)
@@ -476,6 +478,15 @@ public final class AudioPlaybackTelemetryTracker {
             endReason: "scrub_cancel",
             meta: nil
         )
+        if reopenSpanIfPlaying && wasPlaying {
+            openSpan(
+                at: safeCurrent,
+                playbackRate: playbackRate,
+                trigger: "scrub_cancel",
+                context: ctx,
+                playSessionId: playSession
+            )
+        }
     }
 
     public func recordSeek(

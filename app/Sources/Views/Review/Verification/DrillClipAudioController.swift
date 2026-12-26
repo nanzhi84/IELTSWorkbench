@@ -312,7 +312,12 @@ public final class DrillClipAudioController: ObservableObject {
     }
 
     func cancelScrub() {
-        telemetryTracker.recordScrubCancel(at: currentRelativePlaybackPosition(), wasPlaying: isPlaying)
+        telemetryTracker.recordScrubCancel(
+            at: currentRelativePlaybackPosition(),
+            wasPlaying: isPlaying,
+            reopenSpanIfPlaying: isPlaying,
+            playbackRate: playbackRate
+        )
         engine.cancelPendingScrub()
     }
 
