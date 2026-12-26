@@ -600,7 +600,7 @@ public struct ReviewView: View {
 
     private var toolbar: some View {
         let hasRight = selectedSegment == .listening || selectedSegment == .reading || activeRecordKey != nil
-        return ReviewToolbarLayout(gap: DS.Space.s3, maxSideWidth: 280) {
+        return ReviewToolbarLayout(gap: DS.Space.s3, maxLeadingWidth: 280) {
             ZStack(alignment: .leading) { recordMenuControl }
             FlatTabs(
                 items: ReviewSegment.allCases, selection: $selectedSegment,
@@ -722,7 +722,6 @@ public struct ReviewView: View {
                 )
                 verificationToolbarControl
             }
-            .fixedSize()
         case .writing:
             if let sub = writingStore.selected {
                 HStack(alignment: .center, spacing: DS.Space.s3) {
@@ -1018,6 +1017,15 @@ public struct ReviewView: View {
         }
     }
 
+    private func selectedRecordId(in segment: ReviewSegment) -> Int64? {
+        switch segment {
+        case .listening: listeningStore.selectedId
+        case .reading: readingStore.selectedId
+        case .writing: writingStore.selectedId
+        case .speaking: speakingStore.selectedId
+        }
+    }
+
     private func needsReloadForPendingNavigation() -> Bool {
         guard let p = pendingNavigationRequest, p.segment == selectedSegment, p.hasExplicitTarget,
               let id = p.targetRecordId else { return false }
@@ -1055,14 +1063,20 @@ public struct ReviewView: View {
         case .listening, .reading:
             let skill: Skill = segment == .listening ? .listening : .reading
             let filterCode = segment == .listening ? listeningErrorFilter : readingErrorFilter
-            startSegmentLoad(segment, fetch: { try db.fetchPracticeLogs(skill: skill) }) { fetched in
+            startSegmentLoad(segment, fetch: { try db.fetchPracticeLogs(skill: skill) }) { fetched, nextPendingId in
                 let autoFocus: (Skill, String?)? = autoFocusErrorFilter ? (skill, filterCode) : nil
                 let setFocus: (ReviewPartFocusRequest) -> Void = { partFocusRequests[skill] = $0 }
                 if segment == .listening {
-                    applyLoadedRecords(fetched, to: &listeningStore, segment: .listening, onPartFocus: setFocus, autoFocus: autoFocus)
+                    applyLoadedRecords(
+                        fetched, to: &listeningStore, segment: .listening, nextPendingId: nextPendingId,
+                        onPartFocus: setFocus, autoFocus: autoFocus
+                    )
                     rebuildCachedMenuNodes(for: .listening)
                 } else {
-                    applyLoadedRecords(fetched, to: &readingStore, segment: .reading, onPartFocus: setFocus, autoFocus: autoFocus)
+                    applyLoadedRecords(
+                        fetched, to: &readingStore, segment: .reading, nextPendingId: nextPendingId,
+                        onPartFocus: setFocus, autoFocus: autoFocus
+                    )
                     rebuildCachedMenuNodes(for: .reading)
                 }
                 telemetryCoordinator.completeSegmentNavigationIfReady(
@@ -1071,7 +1085,7 @@ public struct ReviewView: View {
             }
         case .writing:
             startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissionSummaries() }) {
-                applyLoadedRecords($0, to: &writingStore, segment: .writing)
+                applyLoadedRecords($0, to: &writingStore, segment: .writing, nextPendingId: $1)
                 rebuildCachedMenuNodes(for: .writing)
                 writingDetailCache.removeAll()
                 if let selectedId = writingStore.selected?.id {
@@ -1088,7 +1102,7 @@ public struct ReviewView: View {
             }
         case .speaking:
             startSegmentLoad(.speaking, fetch: { try db.fetchSpeakingSessionSummaries() }) {
-                applyLoadedRecords($0, to: &speakingStore, segment: .speaking)
+                applyLoadedRecords($0, to: &speakingStore, segment: .speaking, nextPendingId: $1)
                 rebuildCachedMenuNodes(for: .speaking)
                 speakingDetailCache.removeAll()
                 if let selectedId = speakingStore.selected?.id {
@@ -1277,17 +1291,27 @@ public struct ReviewView: View {
 
     private func startSegmentLoad<Record: Identifiable & Sendable>(
         _ segment: ReviewSegment,
-        fetch: @escaping @Sendable () throws -> [Record], apply: @escaping ([Record]) -> Void
+        fetch: @escaping @Sendable () throws -> [Record],
+        apply: @escaping (_ fetched: [Record], _ nextPendingId: Int64?) -> Void
     ) where Record.ID == Int64 {
         let label = segment == .writing ? "作文" : segment.title
+        let db = databaseManager
+        let skill = skillForSegment(segment)
+        let selectedId = selectedRecordId(in: segment)
         failedSegments.remove(segment)
-        gate("seg-\(segment.rawValue)").run(work: fetch) { result in
+        gate("seg-\(segment.rawValue)").run(work: {
+            let fetched = try fetch()
+            let keepsSelection = fetched.contains { $0.id == selectedId }
+            // A failed lookup must not block the list; the newest record opens instead.
+            let nextPendingId = keepsSelection ? nil : (try? db.fetchNextPendingReviewRecordId(skill: skill))
+            return (fetched, nextPendingId)
+        }) { result in
             switch result {
-            case .success(let fetched):
+            case .success(let (fetched, nextPendingId)):
                 dirtySegments.remove(segment)
                 failedSegments.remove(segment)
                 loadedSegments.insert(segment)
-                apply(fetched)
+                apply(fetched, nextPendingId)
                 dwellTracker.recordEmptySegmentIfNeeded(segment, isEmpty: fetched.isEmpty, recorder: observabilityRecorder)
             case .failure(let error):
                 if !loadedSegments.contains(segment) { failedSegments.insert(segment) }
@@ -1300,7 +1324,7 @@ public struct ReviewView: View {
     }
 
     private func applyLoadedRecords<Record: Identifiable>(
-        _ fetched: [Record], to store: inout SegmentRecordStore<Record>, segment: ReviewSegment,
+        _ fetched: [Record], to store: inout SegmentRecordStore<Record>, segment: ReviewSegment, nextPendingId: Int64?,
         onPartFocus: ((ReviewPartFocusRequest) -> Void)? = nil, autoFocus: (Skill, String?)? = nil
     ) where Record.ID == Int64 {
         store.replace(with: fetched)
@@ -1312,7 +1336,9 @@ public struct ReviewView: View {
                 return
             }
         }
-        if store.selectedId.map({ !store.contains($0) }) ?? true { store.selectedId = fetched.first?.id }
+        if store.selectedId.map({ !store.contains($0) }) ?? true {
+            store.selectedId = nextPendingId.flatMap { store.contains($0) ? $0 : nil } ?? fetched.first?.id
+        }
         if let (skill, code) = autoFocus, let code, !code.isEmpty { focusFirstLogMatchingAsync(skill: skill, errorCode: code) }
     }
 
@@ -1428,9 +1454,10 @@ public struct ReviewView: View {
     }
 }
 
+/// Keeps the skill tabs centred whatever the sides hold: each side gets half of what is left and shrinks to fit it.
 private struct ReviewToolbarLayout: Layout {
     let gap: CGFloat
-    let maxSideWidth: CGFloat
+    let maxLeadingWidth: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         CGSize(width: proposal.width ?? 800, height: proposal.height ?? DS.Space.toolbarHeight)
@@ -1438,32 +1465,16 @@ private struct ReviewToolbarLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 3, bounds.width > 0 else { return }
-        let totalW = bounds.width
-        let centerSize = subviews[1].sizeThatFits(.unspecified)
-        let rightIdeal = subviews[2].sizeThatFits(.unspecified)
-        let hasRight = rightIdeal.width > 1
-        let symmetricBudget = max(0, (totalW - centerSize.width) / 2 - gap)
-        let canTrueCenter = !hasRight || (rightIdeal.width <= symmetricBudget && symmetricBudget >= 140)
-        let rightBudget = hasRight
-            ? min(rightIdeal.width, canTrueCenter ? symmetricBudget : max(0, totalW - centerSize.width - gap * 2 - 120))
-            : 0
-        let rightSize = hasRight ? subviews[2].sizeThatFits(.init(width: rightBudget, height: bounds.height)) : .init(width: 0, height: 1)
-        let placedRightW = hasRight ? min(rightSize.width, rightBudget) : 0
-        let leftBudget = canTrueCenter
-            ? min(maxSideWidth, symmetricBudget)
-            : max(0, min(maxSideWidth, totalW - centerSize.width - placedRightW - gap * 2))
-
-        let leftSize = subviews[0].sizeThatFits(.init(width: leftBudget, height: bounds.height))
-        let placedLeftW = min(leftSize.width, leftBudget)
-        func place(_ idx: Int, x: CGFloat, anchor: UnitPoint, w: CGFloat, h: CGFloat) {
-            subviews[idx].place(at: CGPoint(x: x, y: bounds.midY), anchor: anchor, proposal: .init(width: w, height: h))
+        let tabs = subviews[1].sizeThatFits(.unspecified)
+        let sideWidth = max(0, (bounds.width - tabs.width) / 2 - gap)
+        func place(_ idx: Int, x: CGFloat, anchor: UnitPoint, width: CGFloat) {
+            subviews[idx].place(
+                at: CGPoint(x: x, y: bounds.midY), anchor: anchor, proposal: .init(width: width, height: bounds.height)
+            )
         }
-        place(0, x: bounds.minX, anchor: .leading, w: placedLeftW, h: leftSize.height)
-        place(2, x: bounds.maxX, anchor: .trailing, w: placedRightW, h: rightSize.height)
-        let minX = bounds.minX + placedLeftW + gap + centerSize.width / 2
-        let maxX = bounds.maxX - placedRightW - gap - centerSize.width / 2
-        let centerX = canTrueCenter ? bounds.midX : (minX <= maxX ? min(max(bounds.midX, minX), maxX) : (minX + maxX) / 2)
-        place(1, x: centerX, anchor: .center, w: centerSize.width, h: centerSize.height)
+        place(0, x: bounds.minX, anchor: .leading, width: min(maxLeadingWidth, sideWidth))
+        place(1, x: bounds.midX, anchor: .center, width: tabs.width)
+        place(2, x: bounds.maxX, anchor: .trailing, width: sideWidth)
     }
 }
 

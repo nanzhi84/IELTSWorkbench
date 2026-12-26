@@ -210,6 +210,11 @@ class TestStage3ViewsStaticContracts:
         ):
             assert token in review_code
         assert "canCenterSegments" not in review_code
+        toolbar_layout = extract_method_body(review_code, r"\bstruct\s+ReviewToolbarLayout\b[^{]*\{")
+        assert "place(1, x: bounds.midX, anchor: .center" in toolbar_layout, "Skill tabs must stay centred for every skill"
+        assert "fetchNextPendingReviewRecordId(skill: skill)" in review_code, "复盘 must open the dashboard queue's next record"
+        _, benchmark_code = _read(VIEWS_DIR / "Review" / "Writing" / "WritingBenchmarkPaperView.swift")
+        assert "score: criterionScore(for: $0)" in benchmark_code, "整场诊断 must show the scores a narrow toolbar drops"
         seg_surface = extract_method_body(review_code, r"\bprivate\s+func\s+segmentSurface\b[^{]*\{")
         for token in (".opacity(", ".allowsHitTesting(", ".accessibilityHidden(", ".zIndex(", "isIntentRevealActive"):
             assert token in seg_surface

@@ -535,7 +535,7 @@ struct ReviewVerificationSprintView: View {
             }
 
             if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false)
-                || prefs.matchesSecondarySpaceAdvance(event, in: .verificationCloze)
+                || prefs.matchesSecondarySpaceAdvance(event)
             {
                 if !event.isARepeat {
                     WindowKeyDownMonitor.recordHandledShortcut(

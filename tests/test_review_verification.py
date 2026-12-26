@@ -2629,7 +2629,7 @@ struct TeardownRecordingTelemetryProbe {{
 
         assert "按住 Space" not in session_raw, "Hardcoded Space shortcut text must not remain in ReviewVerificationSessionModel"
         assert ".onSubmit(" not in inline_cloze_code and ".onSubmit(" not in components_code, (
-            "InlineBlankSlot must not wire TextField.onSubmit directly; VerificationKeyEventMonitor owns customizable confirmOrAdvance"
+            "InlineBlankSlot must not wire TextField.onSubmit directly; VerificationKeyEventMonitor owns confirmOrAdvance"
         )
         assert "ClozeKeyboardRouting.resolveConfirm(" in sprint_code, (
             "ReviewVerificationSprintView must route Cloze keyboard confirm through ClozeKeyboardRouting.resolveConfirm"

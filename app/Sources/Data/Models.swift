@@ -1293,12 +1293,17 @@ public struct DashboardSkillAverages: Codable, Hashable, Sendable {
 
 public struct DashboardOverallResult: Codable, Hashable, Sendable {
     public let overall: Double?
+    /// Complete four-skill sets that `overall` averages; it can be fewer than `BandCalculator.recentWindowLimit`.
+    public let overallSetCount: Int
     public let skills: DashboardSkillAverages
-    public init(overall: Double?, skills: DashboardSkillAverages) { self.overall = overall; self.skills = skills }
-    private enum CodingKeys: String, CodingKey { case overall, skills }
+    public init(overall: Double?, overallSetCount: Int = 0, skills: DashboardSkillAverages) {
+        self.overall = overall; self.overallSetCount = overallSetCount; self.skills = skills
+    }
+    private enum CodingKeys: String, CodingKey { case overall, overallSetCount = "overall_set_count", skills }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encOrNil(overall, forKey: .overall); try c.encode(skills, forKey: .skills)
+        try c.encOrNil(overall, forKey: .overall); try c.encode(overallSetCount, forKey: .overallSetCount)
+        try c.encode(skills, forKey: .skills)
     }
 }
 

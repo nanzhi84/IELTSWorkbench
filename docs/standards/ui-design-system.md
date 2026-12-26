@@ -90,7 +90,7 @@
 | 语义场景 | 视觉表达规范 |
 |---|---|
 | **四科区分（总览趋势图与诊断图）** | 不为听/读/写/说分配 4 种彩色。当前选中科目趋势线使用 `accent`（`2pt`，下方叠 `4pt` `canvas` 断线桥避免与背景折线视觉粘连），并展示带 `canvas` 外环的节点圆点（`<= 20` 个点时全显，否则仅显末端）；其余 3 科使用 `chartMuted`（`1.5pt`）并保留末端锚点圆点。四科末端标签通过绘图区二维避让排布（避开折线、节点、彼此及图内目标虚线，同日同分于右侧栏纵向错位并辅以 `1pt` 短引线，仅在贴近右缘虚线或极密兜底时加 `canvas` 胶囊垫底）；横纵坐标刻度按可用像素宽度/高度自动抽稀，防止窄窗或大跨度下刻度重叠。选中指标下方展示 `2pt × 24pt` 的 `accent` 短线。左下两张诊断水平柱图保持纯非交互展示（最高值柱条用 `accent`，其余柱条用 `chartMuted`，不设行尾右箭头且不触发点击跳转）。 |
-| **总分与单项达标状态** | 总览总分及作文/口语总分用 `focalTabular` + `accent`（待测时为 `inkSecondary`）。总览四科单项分低于当前阶段目标底线时用 `ink`（突出待提升短板），已达标时弱化为 `inkSecondary`。 |
+| **总分与单项达标状态** | 总览总分及作文/口语总分用 `focalTabular` + `accent`（待测时为 `inkSecondary`）；总览总分标签须写明实际折算套数（如 `总分 · 近 1 套完整四科`）。总览四科单项分低于当前阶段目标底线时用 `ink`（突出待提升短板），已达标时弱化为 `inkSecondary`。 |
 | **客观题正误与蒙对（`AnswerDiffView`）** | 正确作答使用 `body` + `inkSecondary`；错题误答使用 `DS.TextMark.deleted`（`inkSecondary` 配 `1px` 删除线），经 `arrowRight5` 连接 `bodyStrong` + `accent` 的正确答案；蒙对（`is_guessed`）使用 `DS.TextMark.guessed`（`1px` 虚下划线 `inkSecondary`）并保持行尾 `messageQuestion` 激活可见。 |
 | **写作与口语行内删改** | 删除片段使用 `DS.TextMark.deleted`（`inkSecondary` + 删除线），替换片段使用 `accent`，与客观题保持统一视觉语法。 |
 | **原文定位与文本标记（`DS.TextMark`）** | 原文证据句使用 `nsFillSelected` 逐行字形边界高亮（上下各扩 `2pt`、`radius 0`，不侵入左侧 `48pt` 悬挂栏）。同一区间叠加多种下划线时，严格按优先级 `saved`（`1px` 实线 `accent`）> `paraphrase`（`1px` 点线，悬停 `accent` / 常规 `inkSecondary`）> `guessed`（`1px` 虚线 `inkSecondary`）解析；删除线独立生效。 |
@@ -121,7 +121,7 @@
 |---|---|---|
 | 侧栏宽度与顶部避让 | `sidebarWidth = 200pt`，`sidebarTopInset = 52pt` | 顶部留白避开 macOS 窗口控制按钮，侧栏与画布仅以 `surface` / `canvas` 色差分隔 |
 | 侧栏导航行与列表行高 | `sidebarRowHeight = 40pt`，`listRowMinHeight = 40pt` | 导航行水平内边距 `12pt`，圆角 `r8` |
-| 顶栏高度 | `toolbarHeight = 56pt` | `DSPageToolbar` 水平内边距 `24pt`，中槽通过 `ZStack` 真居中，底部可选 `2pt` `DSProgressHairline` |
+| 顶栏高度 | `toolbarHeight = 56pt` | `DSPageToolbar` 水平内边距 `24pt`，中槽通过 `ZStack` 真居中，底部可选 `2pt` `DSProgressHairline`；复盘顶栏四科分段始终居中，两侧控件在各自半边内收缩（窄窗时写作/口语只留总分，分项见悬停提示与「整场诊断」） |
 | 按钮与菜单行高 | `primaryButtonHeight = 36pt`，`buttonHeight = 32pt`，`menuRowHeight = 32pt` | 紧凑主/次按钮高度回落至 `32pt` |
 | 图标命中区与槽位 | `iconHitSize = 32pt`，`compactHitSize = 28pt`，`iconFrameSize = 24pt`，`iconSlotSize = 20pt`，`iconFlushSlotWidth = 16pt` | 行内小图标在布局上占 `16–20pt` 槽位、通过 `.overlay` 外扩至 `28–32pt` 点击热区 |
 | 对齐固定列宽 | `qNumColumn = 32pt`，`optionKeyColumn = 32pt`，`hangingGutter = 48pt` | 题号、选项字母与原文段落/时间戳严格纵轴对齐 |

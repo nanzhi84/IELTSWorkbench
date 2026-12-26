@@ -208,16 +208,17 @@ public struct DashboardView: View {
         let overallTargetText = fmt(overallTarget)
         let minTargetText = fmt(minTarget)
         let stageLabel = snapshot.config.activeStage == .stage2 ? "第二阶段" : "第一阶段"
+        let overallBasis = "近 \(snapshot.overallResult.overallSetCount) 套完整四科"
         let overallHelp = overall.map {
             let delta = overallTarget - $0
             return delta <= 1e-9
-                ? "当前总分 \(fmt($0))（近 3 套同套完整四科折算），已达\(stageLabel)目标 \(overallTargetText)"
-                : "当前总分 \(fmt($0))（近 3 套同套完整四科折算），距\(stageLabel)目标 \(overallTargetText) 还差 \(fmt(delta))"
+                ? "当前总分 \(fmt($0))（\(overallBasis)折算），已达\(stageLabel)目标 \(overallTargetText)"
+                : "当前总分 \(fmt($0))（\(overallBasis)折算），距\(stageLabel)目标 \(overallTargetText) 还差 \(fmt(delta))"
         } ?? "\(stageLabel)总分目标 \(overallTargetText)，完成同一套题的听、读、写、口四科测验后自动计算总分"
 
         return HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
             DSMetricColumn(
-                label: "总分", value: Self.formatBand(overall), emphasis: .focal,
+                label: overall == nil ? "总分" : "总分 · \(overallBasis)", value: Self.formatBand(overall), emphasis: .focal,
                 valueTone: overall != nil ? DS.Color.accent : DS.Color.inkSecondary, alignment: .leading
             )
             .fixedSize(horizontal: true, vertical: false).help(overallHelp)

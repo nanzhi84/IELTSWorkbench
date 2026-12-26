@@ -163,7 +163,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
                 let items = criteria.map {
                     ReviewCriterionDiagnosisItem(
                         id: $0.id, title: Self.criterionDisplayTitle(for: $0, taskType: submission.taskType),
-                        score: nil, summary: $0.summary
+                        score: criterionScore(for: $0), summary: $0.summary
                     )
                 }
                 ReviewCriteriaDiagnosisList(items: items, clip: clip)
@@ -185,6 +185,17 @@ struct WritingBenchmarkPaperView: View, Equatable {
             DSEmptyState(summary)
         } else {
             DSEmptyState("暂无诊断")
+        }
+    }
+
+    /// Writing reviews keep criterion scores in the submission's columns, not in the review payload.
+    private func criterionScore(for criterion: ReviewCriterionFeedback) -> Double? {
+        switch criterion.code.dsTrimmed.uppercased() {
+        case "TA", "TR": submission.trScore
+        case "CC": submission.ccScore
+        case "LR": submission.lrScore
+        case "GRA": submission.graScore
+        default: nil
         }
     }
 

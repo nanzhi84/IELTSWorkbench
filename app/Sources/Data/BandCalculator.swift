@@ -309,6 +309,7 @@ public enum BandCalculator {
 
         return DashboardOverallResult(
             overall: overall,
+            overallSetCount: recentSets.count,
             skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s)
         )
     }

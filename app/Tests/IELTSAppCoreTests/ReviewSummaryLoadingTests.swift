@@ -91,6 +91,32 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         XCTAssertEqual(sumActiveS[1].coveredParts, [1])
     }
 
+    func testNextPendingReviewRecordSkipsAllCorrectAndFinishedSets() throws {
+        let dbURL = tempDir.appendingPathComponent("next_pending_review.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score) VALUES
+            (1, '2026-12-05', 'listening', '剑16 Test 1 Part 1', 1),
+            (2, '2026-12-19', 'listening', '剑16 Test 3 Part 1', 1),
+            (3, '2026-12-20', 'listening', '剑17 Test 2 Part 1', 2);
+            INSERT INTO question_items (log_id, q_num, part, correct_answer, user_answer, is_correct) VALUES
+            (1, 1, 1, 'map', 'nap', 0), (1, 2, 1, 'boat', 'boat', 1),
+            (2, 1, 1, 'map', 'nap', 0), (2, 2, 1, 'boat', 'boat', 1),
+            (3, 1, 1, 'map', 'map', 1), (3, 2, 1, 'boat', 'boat', 1);
+            INSERT INTO review_drills (skill, log_id, review_status) VALUES ('listening', 1, 'passed');
+            """)
+
+        // The newest set is all correct and the oldest is finished, so the one in between is next.
+        XCTAssertEqual(try db.fetchPracticeLogs(skill: .listening).first?.id, 3)
+        XCTAssertEqual(try db.fetchNextPendingReviewRecordId(skill: .listening), 2)
+        XCTAssertNil(try db.fetchNextPendingReviewRecordId(skill: .reading))
+
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+            INSERT INTO review_drills (skill, log_id, review_status) VALUES ('listening', 2, 'passed');
+            """)
+        XCTAssertNil(try db.fetchNextPendingReviewRecordId(skill: .listening))
+    }
+
     func testMenuHierarchyParityBetweenSummaryAndFullBuilders() {
         let largeReview = String(repeating: #"{"k":"value"},"#, count: 100)
         let writingFull: [WritingSubmission] = [

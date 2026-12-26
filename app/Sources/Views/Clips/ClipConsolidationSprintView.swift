@@ -160,7 +160,6 @@ struct ClipConsolidationSprintView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var preferences = WorkbenchPreferencesStore.shared
 
     @State private var phase: SprintPhase = .loading
     @State private var queueInfo = ConsolidationSprintQueue(items: [], coolingDownCount: 0, earliestNextReadyDays: nil)
@@ -1385,8 +1384,7 @@ struct ClipConsolidationSprintView: View {
                 }
             }
             let isFocused = isAnswerFieldFocused || isTextInputFocused
-            let usesDefaultReturn = prefs.binding(for: .confirmOrAdvance) == WorkbenchShortcutAction.confirmOrAdvance.defaultBinding
-            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isFocused), !isFocused || !usesDefaultReturn {
+            if !isFocused, prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false) {
                 return ClipsHelpers.consume {
                     let hasInput = !card.typedInput.dsTrimmed.isEmpty
                     WindowKeyDownMonitor.recordHandledShortcut(
@@ -1471,7 +1469,7 @@ struct ClipConsolidationSprintView: View {
             }
             return false
         }
-        if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false) || prefs.matchesSecondarySpaceAdvance(event, in: .clipsSprint) {
+        if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false) || prefs.matchesSecondarySpaceAdvance(event) {
             return ClipsHelpers.consume {
                 WindowKeyDownMonitor.recordHandledShortcut(
                     actionId: "sprint_advance", surface: "clips.sprint", event: event,
@@ -1513,7 +1511,9 @@ private struct SprintCardRenderCache {
         let blank0 = String(repeating: "_", count: min(max(metadata.cloze.blankLength, 4), 12))
         let highlighted = (!metadata.isFullSentence && metadata.hasDistinctContextSentence)
             ? ClipContextHighlighter.highlightedSentence(for: clip, colorScheme: colorScheme, metadata: metadata) : AttributedString()
-        let baseAttrs = AttributeContainer([.font: DS.Font.reading, .foregroundColor: DS.Color.ink])
+        var baseAttrs = AttributeContainer()
+        baseAttrs.font = DS.Font.reading
+        baseAttrs.foregroundColor = DS.Color.ink
         let before = AttributedString(metadata.cloze.before, attributes: baseAttrs)
         let after = AttributedString(metadata.cloze.after, attributes: baseAttrs)
         let lead = (!metadata.cloze.before.isEmpty && !(metadata.cloze.before.last?.isWhitespace ?? false)) ? " " : ""

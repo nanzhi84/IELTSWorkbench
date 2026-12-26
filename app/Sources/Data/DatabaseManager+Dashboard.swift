@@ -696,6 +696,11 @@ extension DatabaseManager {
         return (built.snapshot, settingsMap, built.records)
     }
 
+    /// The record to review next for `skill`: the target of its first row in the dashboard's pending queue.
+    public func fetchNextPendingReviewRecordId(skill: Skill, now: Date = Date()) throws -> Int64? {
+        try fetchDashboardSnapshot(now: now).closedLoop.pendingReviews.first { $0.skill == skill }?.targetRecordId
+    }
+
     public func fetchDashboardSnapshot(now: Date = Date()) throws -> DashboardSnapshot {
         let dayKey = Self.localDayBucket(for: now)
         let domains = CacheDomain.dashboardReadDomains

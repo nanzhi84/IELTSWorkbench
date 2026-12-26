@@ -254,6 +254,10 @@ _FORBIDDEN_FONT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\.font\s*\(\s*\.(?:caption2?|headline|subheadline|footnote|title[23]?|callout|largeTitle|body)\b"),
         "Raw SwiftUI semantic font `.font(.caption|.headline|...)` is forbidden; use `DS.Font.*` (Geist)",
     ),
+    (
+        re.compile(r"\bAttributeContainer\s*\(\s*\["),
+        "`AttributeContainer([.font: ...])` sets AppKit keys that SwiftUI `Text` ignores; assign `.font` / `.foregroundColor` on the container",
+    ),
 )
 _FORBIDDEN_SF_SYMBOL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bImage\s*\(\s*systemName\s*:"), "SF Symbol `Image(systemName:)` is forbidden; use `Reicon` stroke icon"),
@@ -552,8 +556,9 @@ if pytest is not None:
             let b = Font.system(size: 18, weight: .semibold)
             let c = NSFont.systemFont(ofSize: 14)
             let d = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+            let e = AttributeContainer([.font: DS.Font.reading, .foregroundColor: DS.Color.ink])
             """
-            assert [v.rule for v in lint_swift_source(code, "Fonts.swift")] == ["forbidden-font"] * 4
+            assert [v.rule for v in lint_swift_source(code, "Fonts.swift")] == ["forbidden-font"] * 5
 
         def test_catches_sf_symbols_and_ignores_comments(self) -> None:
             code = """

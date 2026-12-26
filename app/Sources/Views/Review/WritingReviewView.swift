@@ -7,9 +7,11 @@ struct WritingReviewView: View {
         let id: Int64
         let status: WritingStatus
         let essayText, reviewJSON: String
+        let criterionScores: [Double?]
 
         init(_ s: WritingSubmission) {
             (id, status, essayText, reviewJSON) = (s.id, s.status, s.essayText, s.reviewJSON)
+            criterionScores = [s.trScore, s.ccScore, s.lrScore, s.graScore]
         }
     }
 

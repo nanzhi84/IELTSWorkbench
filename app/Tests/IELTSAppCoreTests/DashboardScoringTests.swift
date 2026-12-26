@@ -154,6 +154,7 @@ final class DashboardScoringTests: XCTestCase {
         ) + [record(5, "2026-12-09", .reading, 7.0, key: "cambridge:16:test:2")]
         let realShapeRes = try BandCalculator.dashboardOverall(records: realShape)
         XCTAssertEqual(realShapeRes.overall, 5.5)
+        XCTAssertEqual(realShapeRes.overallSetCount, 1)
         XCTAssertEqual(realShapeRes.skills, DashboardSkillAverages(listening: 4.5, reading: 7.0, writing: 5.0, speaking: 5.0))
 
         // 3. Mathematical divergence: average of per-test rounded overalls (6.5) != overall of per-skill averages (6.0)
@@ -178,6 +179,7 @@ final class DashboardScoringTests: XCTestCase {
         let res = try BandCalculator.dashboardOverall(records: records)
         // Latest 3 sets: [6.0, 6.5, 8.5] -> avg 7.0 -> 7.0
         XCTAssertEqual(res.overall, 7.0)
+        XCTAssertEqual(res.overallSetCount, 3)
 
         // Legacy unkeyed overload returns overall == nil with 0.5-rounded skill scores
         let legacy = try BandCalculator.dashboardOverall(
@@ -216,6 +218,7 @@ final class DashboardScoringTests: XCTestCase {
 
         let snapBefore = try db.fetchDashboardSnapshot()
         XCTAssertNil(snapBefore.overallResult.overall)
+        XCTAssertEqual(snapBefore.overallResult.overallSetCount, 0)
         XCTAssertEqual(snapBefore.overallResult.skills.listening, 4.5)
         XCTAssertEqual(snapBefore.overallResult.skills.reading, 7.0)
         XCTAssertEqual(snapBefore.overallResult.skills.writing, 5.0)
@@ -234,6 +237,7 @@ final class DashboardScoringTests: XCTestCase {
 
         let snapAfter = try db.fetchDashboardSnapshot()
         XCTAssertEqual(snapAfter.overallResult.overall, 5.5)
+        XCTAssertEqual(snapAfter.overallResult.overallSetCount, 1)
         XCTAssertEqual(snapAfter.overallResult.skills, DashboardSkillAverages(listening: 4.5, reading: 7.0, writing: 5.0, speaking: 5.0))
         let officialRecords = try db.fetchObjectiveSet()
         XCTAssertTrue(officialRecords.allSatisfy { !$0.canonicalTestKey.isEmpty })
