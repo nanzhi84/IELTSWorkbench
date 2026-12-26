@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import (
     APP_SOURCES,
     BRIDGE_JS,
@@ -38,6 +40,7 @@ def _run_node_bridge_probe(js_snippet: str) -> dict[str, Any]:
 
 
 class TestP1WebSecurityAndAdBlockHardening:
+    @pytest.mark.requires_macos
     def test_adblock_rules_content_hash_no_force_try_and_adr0002_compliant(self, tmp_path: Path) -> None:
         src = ADBLOCK_SWIFT.read_text(encoding="utf-8")
         assert "try!" not in src, "AdBlockRules.swift must not contain unguarded try!"
@@ -70,6 +73,7 @@ print("OK")
         )
         assert out.strip() == "OK"
 
+    @pytest.mark.requires_macos
     def test_webview_ipc_trust_boundary_navigation_policy_recovery_and_lifecycle(self, tmp_path: Path) -> None:
         webview_src = WEBVIEW_SWIFT.read_text(encoding="utf-8")
         assert "pauseAllMediaPlayback" in webview_src
@@ -542,6 +546,7 @@ process.stdout.write(JSON.stringify({
         assert any("real_listening_part1.mp3" in u for u in all_urls)
 
 
+@pytest.mark.requires_macos
 class TestP2MediaDownloaderAndAttachmentStoreHardening:
     def test_secure_cookies_priority_promotion_auth_refresh_teacher_exclusion_streaming_and_safe_prune(
         self, tmp_path: Path

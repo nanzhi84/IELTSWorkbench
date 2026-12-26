@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from conftest import (
     APP_DIR,
     REPO_ROOT,
@@ -400,6 +402,7 @@ class TestStage3ViewsStaticContracts:
                 assert token in code, f"{rel} missing Stage 2 observability hook {token}"
 
 class TestStage3ViewsRuntimeParityAndBenchmarks:
+    @pytest.mark.requires_macos
     def test_clipped_text_matcher_exact_parity_and_speedup_and_deferred_init(self, tmp_path: Path) -> None:
         swift_code = r"""
 import AppKit
@@ -602,6 +605,7 @@ struct Stage3ViewsBenchRunner {
         assert float(payload["matcher_speedup_x"]) >= 10.0, f"ClippedTextMatcher speedup too low: {payload}"
         assert float(payload["deferred_init_speedup_x"]) >= 2.0, f"Deferred init speedup too low: {payload}"
 
+    @pytest.mark.requires_macos
     def test_review_selectable_text_view_appkit_underline_and_skip_unchanged_ranges(self, tmp_path: Path) -> None:
         swift_code = r"""
 import AppKit
@@ -657,6 +661,7 @@ struct SelectableTextViewAppKitParityRunner {
         stdout = _compile_and_run_views_swift(tmp_path, "stage3_selectable_appkit_parity", swift_code)
         assert stdout.strip().splitlines()[-1] == "OK"
 
+    @pytest.mark.requires_macos
     def test_phase2_split_pane_isolation_hover_guard_and_eviction_runtime(self, tmp_path: Path) -> None:
         swift_code = r"""
 import AppKit

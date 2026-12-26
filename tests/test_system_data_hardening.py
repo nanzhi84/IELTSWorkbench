@@ -241,6 +241,7 @@ def _create_synthetic_v12_db(db_path: Path, *, with_speaking_dups: bool = False)
         conn.commit()
 
 
+@pytest.mark.requires_macos
 class TestP0BackupVerifyAndMigrationSafety:
     def test_db_backup_wal_safe_manifest_rolling_retention_and_verify(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -480,6 +481,7 @@ print("OK")
             assert res.returncode != 0
 
 
+@pytest.mark.requires_macos
 class TestP0P1CoreCLIParityLintBatchingAndTilde:
     def test_cli_command_catalog_and_help_have_100_percent_switch_parity(self) -> None:
         main_src = (APP_SOURCES / "CoreCLI" / "main.swift").read_text(encoding="utf-8")
@@ -755,6 +757,7 @@ print("OK")
         assert summary["review_drills_summary"]["sync_count"] == 1
 
 
+@pytest.mark.requires_macos
 class TestP1ObservabilityAccuracyAndHooks:
     def test_ui_error_single_ring_entry_drill_span_isolation_diagnostics_bundle_and_db_hooks(
         self, tmp_path: Path
@@ -919,6 +922,7 @@ class TestP2QueryPlansMemoryPurgeLocksAndModularSplit:
         clips_src = (APP_SOURCES / "Data" / "DatabaseManager+Clips.swift").read_text(encoding="utf-8")
         assert "TRIM(source_test)" not in clips_src, "TRIM(source_test) must not prevent idx_clips_skill_source usage!"
 
+    @pytest.mark.requires_macos
     def test_two_step_fingerprint_exists_memory_purge_hooks_and_bounded_async_stress(self, tmp_path: Path) -> None:
         db_path = tmp_path / "p2_runtime.db"
         init_db(db_path)

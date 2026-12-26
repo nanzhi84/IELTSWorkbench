@@ -30,24 +30,24 @@ FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 BRIDGE_HARNESS_JS = FIXTURES_DIR / "capture_regression" / "bridge_harness.js"
 PURIFIER_DOM_HARNESS_JS = FIXTURES_DIR / "purifier_dom_harness.js"
 
-LINUX_FAST_TEST_FILES: tuple[str, ...] = (
-    "test_docs_and_build_hygiene.py",
-    "test_design_system_lint.py",
-    "test_auto_capture.py",
-    "test_capture_ui_harness.py",
-    "test_login_state_detection.py",
-    "test_perf_benchmark_harness.py",
-    "test_practice_activity_bridge.py",
-    "test_practice_highlights.py",
-    "test_review_summary_loading.py",
+MACOS_ONLY_TEST_FILES: tuple[str, ...] = (
+    "test_band_calculator.py",
+    "test_capture_canonical_dedup.py",
+    "test_capture_hardening.py",
+    "test_error_classifier.py",
+    "test_review_switcher_hierarchy.py",
+    "test_scoring_option_a.py",
+    "test_stability_integrity.py",
 )
-_LINUX_FAST_TEST_FILE_SET = frozenset(LINUX_FAST_TEST_FILES)
+_MACOS_ONLY_TEST_FILE_SET = frozenset(MACOS_ONLY_TEST_FILES)
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
-        if item.path.name in _LINUX_FAST_TEST_FILE_SET:
+        if item.path.name in _MACOS_ONLY_TEST_FILE_SET:
+            item.add_marker(pytest.mark.requires_macos)
+        if item.get_closest_marker("requires_macos") is None and item.get_closest_marker("linux_fast") is None:
             item.add_marker(pytest.mark.linux_fast)
 
 def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:

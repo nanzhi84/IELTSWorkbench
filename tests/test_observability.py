@@ -54,6 +54,7 @@ def _obj_items(
     return items
 
 
+@pytest.mark.requires_macos
 class TestObservabilitySchema:
     def test_fresh_v12_database_initializes_obs_tables_indexes_and_unique_run_id(
         self, tmp_path: Path
@@ -103,6 +104,7 @@ class TestObservabilitySchema:
                 )
 
 
+@pytest.mark.requires_macos
 class TestObservabilityRecorder:
     def test_records_all_ui_event_types_filters_short_audio_spans_and_keeps_mutation_epoch_stable(
         self, tmp_path: Path
@@ -182,6 +184,7 @@ class TestObservabilityRecorder:
             assert conn.execute("SELECT COUNT(*) FROM obs_ui_events;").fetchone()[0] == 23
 
 
+@pytest.mark.requires_macos
 class TestCaptureQualityAuditor:
     def test_clean_full_listening_and_clean_single_section_reading_have_zero_anomalies(
         self, tmp_path: Path
@@ -339,6 +342,7 @@ class TestCaptureQualityAuditor:
 
 
 class TestRawCaptureRetention:
+    @pytest.mark.requires_macos
     def test_prunes_only_old_clean_captures_and_preserves_failed_anomalous_regressed_and_latest_clean(
         self, tmp_path: Path
     ) -> None:
@@ -563,6 +567,7 @@ print("OK")
             writer.close()
 
 
+@pytest.mark.requires_macos
 class TestReadOnlyCLICommands:
     def test_obs_audit_obs_summary_with_transcript_heat_and_obs_perf_with_live_sample(
         self, tmp_path: Path
@@ -796,6 +801,7 @@ class TestReadOnlyCLICommands:
         assert cap["effective_success_rate"] == pytest.approx(0.5, abs=1e-4)
 
 
+@pytest.mark.requires_macos
 class TestDatabaseChangeTokenIdentity:
     def test_change_token_invariant_under_obs_writes_and_sensitive_to_business_and_external_writes(
         self, tmp_path: Path
@@ -886,6 +892,7 @@ print("OK")
         assert stdout.strip() == "OK"
 
 
+@pytest.mark.requires_macos
 class TestTrueReadOnlyCLIContract:
     def test_all_read_only_subcommands_succeed_on_chmod_555_dir_444_wal_db_with_zero_mutation(
         self, tmp_path: Path
@@ -1043,6 +1050,7 @@ class TestTrueReadOnlyCLIContract:
             assert not Path(str(missing_db) + "-shm").exists()
 
 
+@pytest.mark.requires_macos
 class TestObsAuditPushdownAndSubcommands:
     def test_obs_audit_excludes_skipped_duplicate_regression_and_pushes_where_before_limit(
         self, tmp_path: Path
@@ -1418,6 +1426,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert cap["p95_db_ms"] == pytest.approx(8.0, abs=1e-3)
 
 
+@pytest.mark.requires_macos
 class TestSchemaV91PayloadSlimmingGates:
     def test_obs_perf_samples_routine_checkpoints_store_null_while_diagnostic_metrics_preserve_meta(
         self, tmp_path: Path
@@ -1781,6 +1790,7 @@ struct V91UIMetaProbe {{
 
 
 class TestStage2ComprehensiveObservability:
+    @pytest.mark.requires_macos
     def test_trace_span_correlation_parent_child_ring_buffer_and_obs_trace_cli(self, tmp_path: Path) -> None:
         db_path = tmp_path / "trace_spans.db"
         init_db(db_path, timeout=15.0)
@@ -1869,6 +1879,7 @@ struct TraceSpanProbe {{
         other_timeline = _obs("obs-trace", db_path, None, "--trace-id", trace_id + "_other")
         assert other_timeline["entry_count"] == 0
 
+    @pytest.mark.requires_macos
     def test_ux_telemetry_optimistic_rollback_edge_states_and_summary_aggregation(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ux_telemetry.db"
         init_db(db_path, timeout=15.0)
@@ -1951,6 +1962,7 @@ struct UXTelemetryProbe {{
         assert fl_metrics["optimistic_commit_ms"]["count"] == 2
         assert fl_metrics["optimistic_rollback_ms"]["count"] == 1
 
+    @pytest.mark.requires_macos
     def test_query_cache_tracker_disk_growth_and_p99_perf_metrics(self, tmp_path: Path) -> None:
         db_path = tmp_path / "query_cache_p99.db"
         init_db(db_path, timeout=15.0)
@@ -2033,6 +2045,7 @@ struct QueryCachePerfProbe {{
         assert c_map["read_cache_hit_rate"]["latest"] == pytest.approx(0.75, abs=0.002)
         assert c_map["media_cache_hit_rate"]["latest"] == pytest.approx(1.0, abs=0.001)
 
+    @pytest.mark.requires_macos
     def test_recorder_backpressure_overflow_priority_and_self_health_metrics(self, tmp_path: Path) -> None:
         db_path = tmp_path / "backpressure.db"
         init_db(db_path, timeout=15.0)
@@ -2074,6 +2087,7 @@ struct BackpressureProbe {{
         assert "obs_dropped_overflow" in stab_map
         assert "obs_backpressure_count" in stab_map
 
+    @pytest.mark.requires_macos
     def test_obs_slo_evaluation_healthy_warning_critical_and_no_data(self, tmp_path: Path) -> None:
         empty_db = tmp_path / "slo_empty.db"
         init_db(empty_db, timeout=15.0)
@@ -2145,6 +2159,7 @@ struct BackpressureProbe {{
         assert d_slo["dropped_overflow_total"] == 5
         assert d_slo["error_rate"] == pytest.approx(0.5, abs=1e-4)
 
+    @pytest.mark.requires_macos
     def test_v14_inputs_audio_events_speaking_takes_trace_index_skill_isolation_and_no_ttl_slo(
         self, tmp_path: Path
     ) -> None:
@@ -2307,6 +2322,7 @@ struct BackpressureProbe {{
         takes = _obs("speaking-takes", db_path)
         assert takes["count"] == 0 and takes["takes"] == []
 
+    @pytest.mark.requires_macos
     def test_failing_cli_command_exits_nonzero_with_zero_obs_ui_events_writes(self, tmp_path: Path) -> None:
         db_path = tmp_path / "cli_fail_no_db_write.db"
         init_db(db_path)
@@ -2393,6 +2409,7 @@ struct BackpressureProbe {{
             cap_rows = conn.execute(capture_sql, (target_trace, 200)).fetchall()
             assert [r[2] for r in cap_rows] == ["run-early", "run-late"]
 
+    @pytest.mark.requires_macos
     def test_obs_trace_cli_handles_malformed_meta_json_missing_trace_id_and_ordering(self, tmp_path: Path) -> None:
         db_path = tmp_path / "obs_trace_malformed_ordering.db"
         init_db(db_path)
@@ -2607,6 +2624,7 @@ class TestObservabilityScanConsolidationAndHealthCaching:
             assert [tuple(r) for r in legacy_top_tests] == sp_tests_sorted
             assert [tuple(r) for r in legacy_audio] == sp_audio_sorted
 
+    @pytest.mark.requires_macos
     def test_swift_summary_bundle_slo_parity_and_deep_health_caching(self, tmp_path: Path) -> None:
         db_path = tmp_path / "swift_obs_consolidation.db"
         init_db(db_path)

@@ -1028,6 +1028,7 @@ process.stdout.write(JSON.stringify({
         }
 
 class TestPhase2QuantitativeBenchmarks:
+    @pytest.mark.requires_macos
     def test_cli_bench_achieves_target_speedups_and_zero_concurrency_errors(self, tmp_path: Path) -> None:
         stress_db = tmp_path / "bench_stress.db"
         counts = build_stress_sqlite_db(stress_db)

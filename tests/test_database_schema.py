@@ -177,6 +177,7 @@ def _insert_sample_speaking_session(conn: sqlite3.Connection) -> tuple[int, dict
 
 
 class TestDatabaseInitialization:
+    @pytest.mark.requires_macos
     def test_fresh_workspace_creates_canonical_v12_tables_and_indexes(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
@@ -263,6 +264,7 @@ class TestDatabaseInitialization:
                 f"Unexpected TEMP B-TREE in speaking_turns closed-loop plan: {sturns_plan}"
             )
 
+    @pytest.mark.requires_macos
     def test_speaking_turns_closed_loop_covering_index_auto_created_on_v14_upgrade(
         self, tmp_path: Path
     ) -> None:
@@ -361,6 +363,7 @@ class TestDatabaseInitialization:
                 assert "SCAN study_clips" not in plan, f"Unexpected full-table SCAN for {sql}: {plan}"
                 assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE for {sql}: {plan}"
 
+    @pytest.mark.requires_macos
     def test_fresh_init_python_and_swift_produce_identical_v12_schema_parity(self, tmp_path: Path) -> None:
         fresh_py = tmp_path / "v12_fresh_py.db"
         fresh_sw = tmp_path / "v12_fresh_sw.db"
@@ -520,6 +523,7 @@ class TestDatabaseIntegrityConstraints:
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(sql)
 
+    @pytest.mark.requires_macos
     def test_subjective_criteria_triggers_enforce_integers_and_auto_derive_band_overall(self, tmp_path: Path) -> None:
         py_db = tmp_path / "triggers_py.db"
         sw_db = tmp_path / "triggers_sw.db"
@@ -921,6 +925,7 @@ class TestDatabasePathResolutionAndPackaging:
         assert 'BUNDLE_ID="${BUNDLE_ID:-io.github.nanzhi84.IELTSWorkbench}"' in build_sh
         assert 'APP_NAME="IELTSWorkbench"' in build_sh
 
+    @pytest.mark.requires_macos
     def test_swift_database_manager_resolve_database_path_precedence_and_fallback(self, tmp_path: Path) -> None:
         if not has_swift_module("IELTSData"):
             pytest.skip("IELTSData.swiftmodule not built yet; run swift build --package-path app first")
@@ -979,6 +984,7 @@ struct DBPathProbe {{
         assert out.strip() == "OK", f"DBPathProbe failed:\n{out}"
 
 
+@pytest.mark.requires_macos
 class TestStage3CaptureIdempotency:
     def test_four_layer_db_capture_idempotency_and_retake_preservation(self, tmp_path: Path) -> None:
         db_path = tmp_path / "four_layer_idempotency.db"

@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import (
     FIXTURES_DIR,
     PURIFIER_SWIFT,
@@ -789,6 +791,7 @@ class TestDomNoiseEliminationAndProactiveMediaDiscovery:
         assert "https://chuguo-cos.koocdn.com/ielts/active_4202.mp3" in set(_media_urls(outcome, sl=slice(c2, c3)))
 
 
+@pytest.mark.requires_macos
 class TestParserCompletenessAndPrecision:
     def test_cam16_listening_resilience_fixture_multi_mcq_map_image_table_entities_and_variants(self) -> None:
         parsed = _invoke_cli("parse-capture", _load_fixture("koolearn_cam16_listening_resilience_payload.json"))
@@ -879,6 +882,7 @@ class TestParserCompletenessAndPrecision:
         assert pw["extra_image_urls"] == ["https://liuxue.koolearn.com/upload/ielts/c16_t1_t1_chart2_rel.png"]
 
 
+@pytest.mark.requires_macos
 class TestProactiveMediaPersistenceContract:
     def test_proactively_indexed_media_survives_orphan_pruning_and_hits_cache_instantly(self, tmp_path: Path) -> None:
         db_path = tmp_path / "proactive_media.db"
@@ -1016,6 +1020,7 @@ class TestStage3ZeroManualCaptureStability:
         assert "result_dom" in (res["checkpoints"]["after_tier2"]["domObserverStats"] or {}).get("bodySubtreeSubscriberIds", [])
         assert "result_dom" not in (res["checkpoints"]["after_tier3"]["domObserverStats"] or {}).get("bodySubtreeSubscriberIds", [])
 
+    @pytest.mark.requires_macos
     def test_media_downloader_singleflight_user_save_retries_after_proactive_transient_failure_and_supports_ogg(
         self, tmp_path: Path
     ) -> None:

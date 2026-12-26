@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import (
     FIXTURES_DIR,
     PURIFIER_DOM_HARNESS_JS,
@@ -864,6 +866,7 @@ process.stdout.write(JSON.stringify({
             assert res[preserved_key] is None, f"Expected `{preserved_key}` to stay visible, got {res[preserved_key]!r}"
 
 
+@pytest.mark.requires_macos
 class TestSpeakingCrossFingerprintDedup:
     def test_merged_graded_session_blocks_stale_my_record_ghost_and_logs_audio_dedup(self, tmp_path: Path) -> None:
         db_path = tmp_path / "speaking_cross_fp_dedup.db"

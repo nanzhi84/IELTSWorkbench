@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import APP_SOURCES, REPO_ROOT, VIEWS_DIR, init_db, open_conn, run_cli_json, run_cli_raw
 
 SAMPLE_ESSAY = (
@@ -169,6 +171,7 @@ def _immutable_snapshot_hash(db_path: Path, sub_id: int) -> str:
     return hashlib.sha256(json.dumps(list(row), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+@pytest.mark.requires_macos
 class TestWritingReviewRoundTrip:
     def test_review_json_update_and_inspect_round_trip_preserves_immutable_fields(
         self, tmp_path: Path
@@ -300,6 +303,7 @@ class TestWritingReviewRoundTrip:
         assert res_m["status"] == "graded" and res_m["band_overall"] == 6.5
 
 
+@pytest.mark.requires_macos
 class TestWritingReviewVerbatimAlignment:
     def test_validate_alignment_detects_sentence_inline_clip_and_highlight_mismatches(
         self, tmp_path: Path
@@ -332,6 +336,7 @@ class TestWritingReviewVerbatimAlignment:
             assert expected in joined
 
 
+@pytest.mark.requires_macos
 class TestCorruptReviewJSONResilience:
     def test_corrupted_review_json_returns_none_without_crashing(
         self, tmp_path: Path
@@ -345,6 +350,7 @@ class TestCorruptReviewJSONResilience:
         assert inspected["effective_review"] is None
 
 
+@pytest.mark.requires_macos
 class TestWritingClipCaptureIntegration:
     def test_saving_writing_rewrite_phrase_preserves_user_note_on_reupsert(
         self, tmp_path: Path
@@ -610,6 +616,7 @@ class TestReviewExplanationPolishContracts:
 
 
 class TestWritingModelHighlightsAndReusablePatterns:
+    @pytest.mark.requires_macos
     def test_highlight_meaning_objects_reusable_patterns_roundtrip_and_lint(
         self, tmp_path: Path
     ) -> None:

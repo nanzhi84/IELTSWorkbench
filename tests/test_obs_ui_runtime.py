@@ -8,6 +8,8 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from conftest import (
     APP_SOURCES,
     BUILD_DIR,
@@ -422,6 +424,7 @@ class TestLaunchLifecycleMetricKitAndPerf:
         assert "autoreleasepool" in extract_method_body(app_code, r"\bfunc\s+captureCompositedWindowPNG\b[^{]*\{")
 
 
+@pytest.mark.requires_macos
 class TestGUIRuntimeObservabilitySmoke:
     def test_gui_app_obs_smoke_writes_session_monotonic_launch_and_termination_flush(
         self, tmp_path: Path
@@ -529,6 +532,7 @@ class TestGUIRuntimeObservabilitySmoke:
 
 
 class TestHangObserverDiagnosticsAndExpandedContracts:
+    @pytest.mark.requires_macos
     def test_main_thread_hang_observer_static_wiring_and_runtime_detection(self, tmp_path: Path) -> None:
         sampler_path = APP_SOURCES / "Data" / "RuntimePerfSampler.swift"
         _, sampler_code = _read(sampler_path)
@@ -738,6 +742,7 @@ struct HangObserverProbe {{
         _, sampler_code = _read(APP_SOURCES / "Data" / "RuntimePerfSampler.swift")
         assert "OSSignposter(subsystem: ObsLog.subsystem" in sampler_code
 
+    @pytest.mark.requires_macos
     def test_dual_threshold_hitch_and_hang_observer_and_fluidity_stats(self, tmp_path: Path) -> None:
         db_path = tmp_path / "hitch_hang_observer.db"
         init_db(db_path, timeout=15.0)

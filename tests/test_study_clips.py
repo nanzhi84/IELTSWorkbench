@@ -177,6 +177,7 @@ class TestStudyClipsSchemaAndMigration:
                         (invalid_skill,),
                     )
 
+@pytest.mark.requires_macos
 class TestStudyClipsStorageAndDeduplication:
     def test_unified_clip_upsert_stores_word_phrase_clause_and_full_sentence(
         self, tmp_path: Path
@@ -350,6 +351,7 @@ class TestStudyClipsStorageAndDeduplication:
             db_path,
         )["parsed"] is None
 
+@pytest.mark.requires_macos
 class TestStudyClipsFilteringAndLifecycle:
     def test_clip_list_filters_by_mastered_status_skill_and_source_test(
         self, tmp_path: Path
@@ -555,6 +557,7 @@ class TestStudyClipsFilteringAndLifecycle:
         high_only = _cmd("clip-list", {"mastered": "unmastered", "priority": "high", "navigation_mode": True}, db_path)
         assert [c["id"] for c in high_only["clips"]] == [clip_id] and high_only["total_count"] == 4
 
+@pytest.mark.requires_macos
 class TestStudyClipsSkillGroupingAndConsolidation:
     def test_four_skill_source_grouping_isolates_part_collisions_sorts_naturally_and_handles_unclassified(
         self, tmp_path: Path
@@ -1245,6 +1248,7 @@ struct DesktopMenuGutterProbe {
         )
         assert stdout.strip().splitlines()[-1] == "OK"
 
+@pytest.mark.requires_macos
 class TestDashboardFourSkillDiagnostics:
     def test_empty_database_defaults_weakest_skill_to_listening_with_empty_breakdowns(
         self, tmp_path: Path
@@ -1416,6 +1420,7 @@ class TestDashboardFourSkillDiagnostics:
                 conn.commit()
             assert _cmd("dashboard-diagnostics", {}, db)["weakest_skill"] == expected
 
+@pytest.mark.requires_macos
 class TestCaptureFingerprintLookup:
     def test_fingerprint_lookup_detects_practice_and_writing_records_and_ignores_empty_key(
         self, tmp_path: Path
@@ -1505,6 +1510,7 @@ class TestCaptureFingerprintLookup:
 
 class TestClipMeaningRoutingContract:
 
+    @pytest.mark.requires_macos
     def test_selection_clip_draft_and_database_manager_forward_meaning_independently(
         self, tmp_path: Path
     ) -> None:
@@ -1813,6 +1819,7 @@ class TestClipsStage2ObservabilityWiringContracts:
         assert "onNoteErrorRecovery?(.dismiss, errorMessage)" in detail_src
 
 
+@pytest.mark.requires_macos
 class TestClipsNoteEditorFocusRuntime:
     def test_note_editor_outside_click_monitor_blurs_and_cleans_up_runtime(self, tmp_path: Path) -> None:
         swift_probe = r"""
@@ -1946,6 +1953,7 @@ struct NoteEditorFocusProbe {
         assert stdout.strip().splitlines()[-1] == "OK"
 
 
+@pytest.mark.requires_macos
 class TestClipToggleAndUnclipBehavior:
     def test_delete_study_clip_matching_exact_source_and_writing_submission_scopes(self, tmp_path: Path) -> None:
         db_path = tmp_path / "clip_unclip_scopes.db"
