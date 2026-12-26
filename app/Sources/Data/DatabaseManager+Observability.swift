@@ -530,11 +530,6 @@ extension DatabaseManager {
         let protectedSQL = """
         SELECT DISTINCT raw_capture_id FROM obs_capture_runs WHERE raw_capture_id IS NOT NULL AND \(Self.obsIssuePredicateSQL);
         """
-        let inspectSQL = """
-        SELECT LENGTH(CAST(payload_json AS BLOB))
-        FROM raw_captures
-        WHERE id = ? AND status = 'parsed' AND payload_json != ?;
-        """
 
         let discovery = try performReadTx { conn -> (toPrune: [Int64], preserved: Int, keptClean: Int) in
             var protectedIds = Set<Int64>()
@@ -552,13 +547,13 @@ extension DatabaseManager {
             let parsedMetaSQL = """
             SELECT id, \(isOldExpr)
             FROM raw_captures
-            WHERE status = 'parsed'
+            WHERE status = 'parsed' AND payload_json != '\(tombstone)'
             ORDER BY created_at DESC, id DESC;
             """
 
             var keptClean = 0
             var cleanSeen = 0
-            var oldCandidateIds: [Int64] = []
+            var toPrune: [Int64] = []
             try conn.forEachRow(parsedMetaSQL, optBind(clampedDays > 0 ? "-\(clampedDays) days" : nil)) { r in
                 let id = r.i64(0)
                 if protectedIds.contains(id) {
@@ -568,16 +563,6 @@ extension DatabaseManager {
                     if cleanSeen <= clampedKeep {
                         keptClean += 1
                     } else if r.bool(1) {
-                        oldCandidateIds.append(id)
-                    }
-                }
-            }
-
-            var toPrune: [Int64] = []
-            if !oldCandidateIds.isEmpty {
-                toPrune.reserveCapacity(oldCandidateIds.count)
-                for id in oldCandidateIds {
-                    if try conn.queryOne(inspectSQL, id, tombstone, map: { $0.i(0) }) != nil {
                         toPrune.append(id)
                     }
                 }
@@ -599,16 +584,31 @@ extension DatabaseManager {
                 var writeProtectedIds = Set<Int64>()
                 try conn.forEachRow(protectedSQL) { writeProtectedIds.insert($0.i64(0)) }
 
-                var confirmedToPrune: [(id: Int64, bytes: Int)] = []
-                confirmedToPrune.reserveCapacity(discovery.toPrune.count)
+                var eligibleIds: [Int64] = []
+                eligibleIds.reserveCapacity(discovery.toPrune.count)
                 var newlyProtected = 0
                 for id in discovery.toPrune {
                     if writeProtectedIds.contains(id) {
                         newlyProtected += 1
-                        continue
+                    } else {
+                        eligibleIds.append(id)
                     }
-                    if let currentBytes = try conn.queryOne(inspectSQL, id, tombstone, map: { $0.i(0) }) {
-                        confirmedToPrune.append((id: id, bytes: currentBytes))
+                }
+
+                var confirmedToPrune: [(id: Int64, bytes: Int)] = []
+                if !eligibleIds.isEmpty {
+                    confirmedToPrune.reserveCapacity(eligibleIds.count)
+                    for offset in stride(from: 0, to: eligibleIds.count, by: 500) {
+                        let chunk = Array(eligibleIds[offset..<min(offset + 500, eligibleIds.count)])
+                        let ph = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+                        let batchInspectSQL = """
+                        SELECT id, LENGTH(CAST(payload_json AS BLOB))
+                        FROM raw_captures
+                        WHERE id IN (\(ph)) AND status = 'parsed' AND payload_json != ?;
+                        """
+                        try conn.forEachRow(batchInspectSQL, chunk, tombstone, cacheable: false) { r in
+                            confirmedToPrune.append((id: r.i64(0), bytes: r.i(1)))
+                        }
                     }
                 }
 
@@ -1150,7 +1150,7 @@ extension DatabaseManager {
         var totalRuns = 0, byOutcome: [String: Int] = [:], byParseSource: [String: Int] = [:]
         var snapshotFallbackCount = 0, domFallbackCount = 0
         var parseVals: [Double] = [], mediaVals: [Double] = [], dbVals: [Double] = []
-        var groupStates: [String: (hasSuccess: Bool, hasFailure: Bool)] = [:]
+        var effectiveAcc = CaptureEffectiveAttemptAccumulator()
 
         try conn.forEachRow(runsSQL, f.values, cacheable: false) { r in
             totalRuns += 1
@@ -1169,20 +1169,12 @@ extension DatabaseManager {
             if mediaMs > 0 && mediaMs.isFinite { mediaVals.append(mediaMs) }
             if dbMs > 0 && dbMs.isFinite { dbVals.append(dbMs) }
             if let parsedOutcome = ObsCaptureOutcome(rawValue: outcomeStr) {
-                var st = groupStates[attemptGroup] ?? (false, false)
-                if parsedOutcome == .saved || parsedOutcome == .upgraded { st.hasSuccess = true }
-                else if parsedOutcome.isFailure { st.hasFailure = true }
-                groupStates[attemptGroup] = st
+                effectiveAcc.record(attemptGroup: attemptGroup, outcome: parsedOutcome)
             }
         }
 
         func oc(_ o: ObsCaptureOutcome) -> Int { byOutcome[o.rawValue, default: 0] }
         let ok = oc(.saved) + oc(.upgraded), dup = oc(.skippedDuplicate), fail = oc(.incomplete) + oc(.parseError) + oc(.mediaFailed)
-        var effectiveOk = 0, effectiveFail = 0
-        for st in groupStates.values {
-            if st.hasSuccess { effectiveOk += 1 } else if st.hasFailure { effectiveFail += 1 }
-        }
-        let effectiveDenom = effectiveOk + effectiveFail
 
         func timingStats(_ values: [Double]) -> (avg: Double, p50: Double, p95: Double, p99: Double) {
             guard !values.isEmpty else { return (0, 0, 0, 0) }
@@ -1250,9 +1242,9 @@ extension DatabaseManager {
                 total_runs: totalRuns, success_count: ok, skipped_duplicate_count: dup, failure_count: fail,
                 cancelled_count: oc(.cancelledSuperseded), user_dismissed_count: oc(.userDismissed),
                 snapshot_fallback_count: snapshotFallbackCount, dom_fallback_count: domFallbackCount,
-                attempt_group_count: groupStates.count,
+                attempt_group_count: effectiveAcc.attemptGroupCount,
                 overall_success_rate: totalRuns > 0 ? Self.roundScale(Double(ok + dup) / Double(totalRuns), scale: 10_000) : 0,
-                effective_success_rate: effectiveDenom > 0 ? Self.roundScale(Double(effectiveOk) / Double(effectiveDenom), scale: 10_000) : 0,
+                effective_success_rate: effectiveAcc.effectiveSuccessRate(),
                 avg_parse_ms: pStat.avg, p50_parse_ms: pStat.p50, p95_parse_ms: pStat.p95, p99_parse_ms: pStat.p99,
                 avg_media_ms: mStat.avg, p50_media_ms: mStat.p50, p95_media_ms: mStat.p95, p99_media_ms: mStat.p99,
                 avg_db_ms: dStat.avg, p50_db_ms: dStat.p50, p95_db_ms: dStat.p95, p99_db_ms: dStat.p99,
@@ -1270,6 +1262,33 @@ extension DatabaseManager {
         var totalCount: Int = 0
         var openCount: Int = 0
         var totalDurationMs: Int64 = 0
+    }
+
+    private struct CaptureEffectiveAttemptAccumulator {
+        private var groupStates: [String: (hasSuccess: Bool, hasFailure: Bool)] = [:]
+
+        var attemptGroupCount: Int { groupStates.count }
+
+        mutating func record(attemptGroup: String, outcome: ObsCaptureOutcome) {
+            var st = groupStates[attemptGroup] ?? (false, false)
+            if outcome == .saved || outcome == .upgraded {
+                st.hasSuccess = true
+            } else if outcome.isFailure {
+                st.hasFailure = true
+            }
+            groupStates[attemptGroup] = st
+        }
+
+        func effectiveSuccessRate() -> Double {
+            var effectiveOk = 0, effectiveFail = 0
+            for st in groupStates.values {
+                if st.hasSuccess { effectiveOk += 1 } else if st.hasFailure { effectiveFail += 1 }
+            }
+            let effectiveDenom = effectiveOk + effectiveFail
+            return effectiveDenom > 0
+                ? DatabaseManager.roundScale(Double(effectiveOk) / Double(effectiveDenom), scale: 10_000)
+                : 0
+        }
     }
 
     private struct AudioLogPartAgg {
@@ -1839,7 +1858,7 @@ extension DatabaseManager {
         }
 
         var totalRuns = 0, ok = 0, dup = 0, fail = 0
-        var groupStates: [String: (hasSuccess: Bool, hasFailure: Bool)] = [:]
+        var effectiveAcc = CaptureEffectiveAttemptAccumulator()
         try conn.forEachRow(
             "SELECT run_id, outcome, attempt_group_id FROM obs_capture_runs \(f.whereClause);",
             f.values, cacheable: false
@@ -1854,17 +1873,9 @@ extension DatabaseManager {
                 case .incomplete, .parseError, .mediaFailed: fail += 1
                 case .cancelledSuperseded, .userDismissed: break
                 }
-                var st = groupStates[attemptGroup] ?? (false, false)
-                if parsedOutcome == .saved || parsedOutcome == .upgraded { st.hasSuccess = true }
-                else if parsedOutcome.isFailure { st.hasFailure = true }
-                groupStates[attemptGroup] = st
+                effectiveAcc.record(attemptGroup: attemptGroup, outcome: parsedOutcome)
             }
         }
-        var effectiveOk = 0, effectiveFail = 0
-        for st in groupStates.values {
-            if st.hasSuccess { effectiveOk += 1 } else if st.hasFailure { effectiveFail += 1 }
-        }
-        let effectiveDenom = effectiveOk + effectiveFail
 
         let byEventType: [String: Int] = uiErrorCount > 0 ? [ObsUIEventType.uiError.rawValue: uiErrorCount] : [:]
         let reviewDrillsSummary: ObsReviewDrillsSummary? = hasReviewDrills
@@ -1902,9 +1913,9 @@ extension DatabaseManager {
             capture_runs: ObsCaptureRunsSummary(
                 total_runs: totalRuns, success_count: ok, skipped_duplicate_count: dup, failure_count: fail,
                 cancelled_count: 0, user_dismissed_count: 0, snapshot_fallback_count: 0, dom_fallback_count: 0,
-                attempt_group_count: groupStates.count,
+                attempt_group_count: effectiveAcc.attemptGroupCount,
                 overall_success_rate: totalRuns > 0 ? Self.roundScale(Double(ok + dup) / Double(totalRuns), scale: 10_000) : 0,
-                effective_success_rate: effectiveDenom > 0 ? Self.roundScale(Double(effectiveOk) / Double(effectiveDenom), scale: 10_000) : 0,
+                effective_success_rate: effectiveAcc.effectiveSuccessRate(),
                 avg_parse_ms: 0, p50_parse_ms: 0, p95_parse_ms: 0,
                 avg_media_ms: 0, p50_media_ms: 0, p95_media_ms: 0,
                 avg_db_ms: 0, p50_db_ms: 0, p95_db_ms: 0,
@@ -1996,10 +2007,16 @@ extension DatabaseManager {
 
         let cap = summary.capture_runs
         if cap.total_runs > 0 {
-            let capStatus: ObsSLOStatus = cap.effective_success_rate < 0.90 ? .critical : (cap.effective_success_rate < 0.98 ? .warning : .healthy)
-            addCheck("capture_effective_success", "抓取有效成功率", capStatus,
-                     "有效率 \(fmtPct(cap.effective_success_rate)) · 去重率 \(fmtPct(cap.dedup_hit_rate)) (\(cap.total_runs) 次)",
-                     "按组有效成功率 ≥ 98%", samples: cap.total_runs, value: cap.effective_success_rate)
+            if cap.success_count + cap.failure_count > 0 {
+                let capStatus: ObsSLOStatus = cap.effective_success_rate < 0.90 ? .critical : (cap.effective_success_rate < 0.98 ? .warning : .healthy)
+                addCheck("capture_effective_success", "抓取有效成功率", capStatus,
+                         "有效率 \(fmtPct(cap.effective_success_rate)) · 去重率 \(fmtPct(cap.dedup_hit_rate)) (\(cap.total_runs) 次)",
+                         "按组有效成功率 ≥ 98%", samples: cap.total_runs, value: cap.effective_success_rate)
+            } else {
+                addCheck("capture_effective_success", "抓取有效成功率", .noData,
+                         "暂无有效抓取尝试 · 去重率 \(fmtPct(cap.dedup_hit_rate)) (\(cap.total_runs) 次)",
+                         "按组有效成功率 ≥ 98%")
+            }
             addCheck("capture_regressions", "抓取质量无回归", audit.regression_count > 0 ? .critical : .healthy,
                      "回归 \(audit.regression_count) 次 · 异常 \(audit.anomalous_count) 次", "regression = 0",
                      samples: audit.total_runs_scanned, value: Double(audit.regression_count))

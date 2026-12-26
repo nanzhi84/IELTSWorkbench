@@ -458,21 +458,23 @@ print("OK")
                 (
                     "parsed_meta_days",
                     "SELECT id, CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END "
-                    "FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;",
+                    "FROM raw_captures WHERE status = 'parsed' AND payload_json != '{\"pruned\":true}' "
+                    "ORDER BY created_at DESC, id DESC;",
                     ("-14 days",),
-                    "COVERING INDEX idx_raw_captures_status_created",
+                    "idx_raw_captures_parsed_unpruned",
                 ),
                 (
                     "parsed_meta_zero_days",
-                    "SELECT id, 1 FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;",
+                    "SELECT id, 1 FROM raw_captures WHERE status = 'parsed' AND payload_json != '{\"pruned\":true}' "
+                    "ORDER BY created_at DESC, id DESC;",
                     (),
-                    "COVERING INDEX idx_raw_captures_status_created",
+                    "idx_raw_captures_parsed_unpruned",
                 ),
                 (
-                    "inspect_pk",
-                    "SELECT LENGTH(CAST(payload_json AS BLOB)) FROM raw_captures "
-                    "WHERE id = ? AND status = 'parsed' AND payload_json != ?;",
-                    (1, tombstone),
+                    "batch_inspect_pk",
+                    "SELECT id, LENGTH(CAST(payload_json AS BLOB)) FROM raw_captures "
+                    "WHERE id IN (?, ?, ?) AND status = 'parsed' AND payload_json != ?;",
+                    (1, 2, 3, tombstone),
                     "INTEGER PRIMARY KEY",
                 ),
             ]
@@ -488,9 +490,12 @@ print("OK")
         assert "if isReadOnly { throw DatabaseError.readOnlyDatabase }" in fn_body
         assert fn_body.index("if isReadOnly") < fn_body.index("performReadTx")
         assert fn_body.index("performReadTx") < fn_body.index("performRawCaptureRetentionWrite")
-        assert "WHERE status = 'parsed'" in fn_body
+        assert "WHERE status = 'parsed' AND payload_json != '\\(tombstone)'" in fn_body
         assert "ORDER BY created_at DESC, id DESC" in fn_body
         assert "discovery.toPrune.isEmpty" in fn_body
+        assert "let inspectSQL" not in fn_body
+        assert "stride(from: 0, to: eligibleIds.count, by: 500)" in fn_body
+        assert "WHERE id IN (\\(ph)) AND status = 'parsed' AND payload_json != ?" in fn_body
         assert "WHERE id = ? AND status = 'parsed' AND payload_json != ?" in fn_body
 
         # Steady-state benchmark & concurrent writer probe (600 rows, ~37 MiB total, 0 eligible to prune)
@@ -517,7 +522,8 @@ print("OK")
         indexed_failed_sql = "SELECT COUNT(*) FROM raw_captures WHERE status = 'failed';"
         indexed_parsed_sql = (
             "SELECT id, CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END "
-            "FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;"
+            "FROM raw_captures WHERE status = 'parsed' AND payload_json != '{\"pruned\":true}' "
+            "ORDER BY created_at DESC, id DESC;"
         )
 
         reader = sqlite3.connect(db_path, isolation_level=None)
@@ -557,6 +563,73 @@ print("OK")
             indexed_med = statistics.median(indexed_samples_ms)
             assert indexed_med < legacy_med, (
                 f"Expected indexed discovery ({indexed_med:.2f} ms) to beat legacy full scan ({legacy_med:.2f} ms)"
+            )
+
+            # Steady-state scaling regression with 10,000 historical tombstoned rows
+            tombstone_rows = [
+                (
+                    f"https://ielts.koolearn.com/t/{i}",
+                    f"tombstone_{i}",
+                    "listening",
+                    tombstone,
+                    "parsed",
+                    f"2021-01-{(i % 28) + 1:02d} {(i // 3600) % 24:02d}:{(i // 60) % 60:02d}:{i % 60:02d}",
+                )
+                for i in range(10_000)
+            ]
+            writer.execute("BEGIN IMMEDIATE;")
+            writer.executemany(
+                "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?);",
+                tombstone_rows,
+            )
+            writer.execute("COMMIT;")
+
+            unfiltered_parsed_sql = (
+                "SELECT id, CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END "
+                "FROM raw_captures WHERE status = 'parsed' ORDER BY created_at DESC, id DESC;"
+            )
+            legacy_inspect_sql = (
+                "SELECT LENGTH(CAST(payload_json AS BLOB)) FROM raw_captures "
+                "WHERE id = ? AND status = 'parsed' AND payload_json != ?;"
+            )
+
+            n1_samples_ms: list[float] = []
+            partial_samples_ms: list[float] = []
+            n1_query_count = 0
+            partial_query_count = 0
+            for _ in range(3):
+                t0 = time.perf_counter()
+                reader.execute("BEGIN DEFERRED;")
+                all_parsed = reader.execute(unfiltered_parsed_sql, ("-14 days",)).fetchall()
+                q_count = 1
+                old_candidates = [row[0] for row in all_parsed[20:] if row[1]]
+                n1_to_prune = []
+                for rid in old_candidates:
+                    q_count += 1
+                    if reader.execute(legacy_inspect_sql, (rid, tombstone)).fetchone() is not None:
+                        n1_to_prune.append(rid)
+                reader.execute("COMMIT;")
+                n1_samples_ms.append((time.perf_counter() - t0) * 1000.0)
+                n1_query_count = q_count
+                assert n1_to_prune == []
+
+                t1 = time.perf_counter()
+                reader.execute("BEGIN DEFERRED;")
+                unpruned_parsed = reader.execute(indexed_parsed_sql, ("-14 days",)).fetchall()
+                p_count = 1
+                partial_to_prune = [row[0] for row in unpruned_parsed[20:] if row[1]]
+                reader.execute("COMMIT;")
+                partial_samples_ms.append((time.perf_counter() - t1) * 1000.0)
+                partial_query_count = p_count
+                assert len(unpruned_parsed) == 20 and partial_to_prune == []
+
+            assert n1_query_count == 10_001
+            assert partial_query_count == 1
+            n1_med = statistics.median(n1_samples_ms)
+            partial_med = statistics.median(partial_samples_ms)
+            assert partial_med < n1_med, (
+                f"Expected partial-index discovery ({partial_med:.2f} ms) to beat N+1 tombstone scan ({n1_med:.2f} ms)"
             )
         finally:
             reader.close()
@@ -1815,7 +1888,7 @@ struct TraceSpanProbe {{
             "render_review_split", kind: .viewRender, metricName: ObsPerfMetricName.viewRenderMs,
             parent: trace, attributes: ["pane": "split"]
         ) {{
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            try? await Task.sleep(for: .milliseconds(5), clock: .suspending)
             return "rendered"
         }}
         precondition(renderVal == "rendered")
@@ -2139,11 +2212,63 @@ struct BackpressureProbe {{
         by_id = {c["id"]: c["status"] for c in d_slo["checks"]}
         assert by_id["cold_launch_tti"] == "critical"
         assert by_id["main_thread_fluidity"] == "critical"
+        assert by_id["capture_effective_success"] == "critical"
         assert by_id["capture_regressions"] == "critical"
         assert by_id["optimistic_reliability"] == "critical"
         assert by_id["recorder_self_health"] == "critical"
         assert d_slo["dropped_overflow_total"] == 5
         assert d_slo["error_rate"] == pytest.approx(0.5, abs=1e-4)
+
+        for label, outcome in (
+            ("dedup_only", "skipped_duplicate"),
+            ("dismissed_only", "user_dismissed"),
+            ("superseded_only", "cancelled_superseded"),
+        ):
+            non_effective_db = tmp_path / f"slo_{label}.db"
+            init_db(non_effective_db, timeout=15.0)
+            _obs("obs-record-batch", non_effective_db, {
+                "session_id": f"sess-slo-{label}",
+                "capture_runs": [
+                    {
+                        "run_id": f"r-{label}-1",
+                        "source_url": "https://ielts.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": outcome,
+                        "anomalies_json": "[]",
+                        "attempt_group_id": f"ag-{label}-1",
+                    },
+                ],
+            })
+            ne_slo = _obs("obs-slo", non_effective_db)
+            assert ne_slo["overall_status"] == "healthy"
+            assert ne_slo["critical_count"] == 0 and ne_slo["warning_count"] == 0
+            ne_checks = {c["id"]: c for c in ne_slo["checks"]}
+            assert ne_checks["capture_effective_success"]["status"] == "no_data"
+            assert ne_checks["capture_effective_success"].get("metric_value") is None
+            assert ne_checks["capture_regressions"]["status"] == "healthy"
+
+        dismissed_reg_db = tmp_path / "slo_dismissed_regression.db"
+        init_db(dismissed_reg_db, timeout=15.0)
+        _obs("obs-record-batch", dismissed_reg_db, {
+            "session_id": "sess-slo-dismissed-reg",
+            "capture_runs": [
+                {
+                    "run_id": "r-dismissed-reg-1",
+                    "source_url": "https://ielts.koolearn.com/r/1",
+                    "page_kind": "writing",
+                    "outcome": "user_dismissed",
+                    "richness_before": 250,
+                    "richness_after": 90,
+                    "attempt_group_id": "ag-dismissed-reg-1",
+                },
+            ],
+        })
+        dr_slo = _obs("obs-slo", dismissed_reg_db)
+        dr_checks = {c["id"]: c for c in dr_slo["checks"]}
+        assert dr_checks["capture_effective_success"]["status"] == "no_data"
+        assert dr_checks["capture_effective_success"].get("metric_value") is None
+        assert dr_checks["capture_regressions"]["status"] == "critical"
+        assert dr_slo["overall_status"] == "critical"
 
     def test_v14_inputs_audio_events_speaking_takes_trace_index_skill_isolation_and_no_ttl_slo(
         self, tmp_path: Path

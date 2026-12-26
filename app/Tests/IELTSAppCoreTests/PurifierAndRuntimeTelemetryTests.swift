@@ -5,51 +5,17 @@ import IELTSWeb
 
 final class PurifierAndRuntimeTelemetryTests: XCTestCase {
     private var tempDir: URL!
-    private var defaultsSuiteName: String!
+    private var testDefaults: UserDefaults!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let uuid = UUID().uuidString
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-purifier-runtime-telemetry-tests-\(uuid)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-        defaultsSuiteName = "io.github.nanzhi84.IELTSWorkbench.tests.purifier.\(uuid)"
-    }
-
-    override func tearDownWithError() throws {
-        if let suite = defaultsSuiteName {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
-        defaultsSuiteName = nil
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    @MainActor
-    private func makeControllerAndDB(name: String) throws -> (KoolearnWebController, DatabaseManager, ObservabilityRecorder) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(database: db, sessionId: "test-session-\(name)")
-        let defaults = UserDefaults(suiteName: defaultsSuiteName) ?? .standard
-        let controller = KoolearnWebController(userDefaults: defaults)
-        controller.observabilityRecorder = recorder
-        return (controller, db, recorder)
-    }
-
-    private func decodeMetaDict(_ raw: String?) -> [String: Any] {
-        guard let raw, let data = raw.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return [:] }
-        return obj
+        tempDir = try makeTempDirectory(prefix: "ielts-purifier-runtime-telemetry-tests")
+        testDefaults = makeIsolatedUserDefaults(prefix: "io.github.nanzhi84.IELTSWorkbench.tests.purifier")
     }
 
     @MainActor
     func testRecordWebRuntimeTelemetryMapsPurifierCountersWithoutRecentErrorsOnCleanPayload() async throws {
-        let (controller, db, recorder) = try makeControllerAndDB(name: "clean_counters")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "clean_counters", userDefaults: testDefaults)
         let url = URL(string: "https://liuxue.koolearn.com/ielts/write/result/?id=101")!
         let payload: [String: Any] = [
             "purifier": [
@@ -79,7 +45,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
         XCTAssertEqual(events[0].entity_type, "js_runtime")
         XCTAssertEqual(events[0].entity_id, "surface_leave")
 
-        let meta = decodeMetaDict(events[0].meta_json)
+        let meta = IELTSTestSupport.decodeMetaDict(events[0].meta_json)
         XCTAssertEqual(meta["purifier_runs"] as? String, "8")
         XCTAssertEqual(meta["purifier_clutter_marked"] as? String, "15")
         XCTAssertEqual(meta["purifier_ai_correct_marked"] as? String, "4")
@@ -93,7 +59,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
 
     @MainActor
     func testRecordWebRuntimeTelemetryRecordsParseErrorAndRecentErrorForEmptyAndInvalidPayloads() async throws {
-        let (controller, db, recorder) = try makeControllerAndDB(name: "parse_errors")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "parse_errors", userDefaults: testDefaults)
         let url = URL(string: "https://liuxue.koolearn.com/ielts/practice/listen/")!
 
         controller.recordWebRuntimeTelemetry(trigger: "surface_leave", rawResult: nil, error: nil, url: url)
@@ -104,7 +70,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
         let events = try db.fetchObservabilityEvents(eventType: "web_health", limit: 20)
         XCTAssertEqual(events.count, 3)
 
-        let parseErrors = events.compactMap { decodeMetaDict($0.meta_json)["parse_error"] as? String }
+        let parseErrors = events.compactMap { IELTSTestSupport.decodeMetaDict($0.meta_json)["parse_error"] as? String }
         XCTAssertEqual(parseErrors.filter { $0 == "empty_result" }.count, 2)
         XCTAssertEqual(parseErrors.filter { $0 == "invalid_json" }.count, 1)
 
@@ -117,7 +83,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
 
     @MainActor
     func testRecordWebRuntimeTelemetrySurfacesRecentErrorsForEvalPruneAndPurifierErrors() async throws {
-        let (controller, db, recorder) = try makeControllerAndDB(name: "runtime_errors")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "runtime_errors", userDefaults: testDefaults)
         let url = URL(string: "https://liuxue.koolearn.com/ielts/newmock/result/?testResultId=77")!
 
         let evalErr = NSError(
@@ -152,7 +118,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
         let events = try db.fetchObservabilityEvents(eventType: "web_health", limit: 20)
         XCTAssertEqual(events.count, 3)
 
-        let metas = events.map { decodeMetaDict($0.meta_json) }
+        let metas = events.map { IELTSTestSupport.decodeMetaDict($0.meta_json) }
         let evalMeta = try XCTUnwrap(metas.first { $0["eval_error"] != nil })
         XCTAssertEqual(evalMeta["trigger"] as? String, "surface_leave_mock_preserved")
         XCTAssertFalse((evalMeta["eval_error"] as? String ?? "").contains("SECRET_EVAL_TOKEN"))
@@ -217,7 +183,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
 
     @MainActor
     func testHandlePureModeScriptErrorRecordsWebHealthEventAndRecentError() async throws {
-        let (controller, db, recorder) = try makeControllerAndDB(name: "pure_mode_error")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "pure_mode_error", userDefaults: testDefaults)
         let url = URL(string: "https://liuxue.koolearn.com/ielts/practice/read/")!
         let err = NSError(
             domain: "WKErrorDomain",
@@ -234,7 +200,7 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
         XCTAssertTrue(events.allSatisfy { $0.entity_type == "pure_mode" })
         XCTAssertEqual(Set(events.compactMap(\.entity_id)), Set(["syncPureMode_failed", "applyPureMode_failed"]))
         for event in events {
-            let meta = decodeMetaDict(event.meta_json)
+            let meta = IELTSTestSupport.decodeMetaDict(event.meta_json)
             XCTAssertEqual(meta["event"] as? String, "pure_mode_script_failed")
             let detail = try XCTUnwrap(meta["error_detail"] as? String)
             XCTAssertFalse(detail.contains("SECRET_PURE_TOK"))

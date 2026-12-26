@@ -325,6 +325,16 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
+    public struct PracticeActivityWorkerThreadMetrics: Equatable, Sendable {
+        public let processedOffMainThread: Bool
+        public let recordedEventCount: Int
+
+        public init(processedOffMainThread: Bool, recordedEventCount: Int) {
+            self.processedOffMainThread = processedOffMainThread
+            self.recordedEventCount = recordedEventCount
+        }
+    }
+
     private enum CachedAutoCapturePayload {
         case data(Data)
         case utf8String(String)
@@ -348,6 +358,24 @@ public final class KoolearnWebController: ObservableObject {
     private enum AutoCaptureMessagePayload: Sendable {
         case jsonString(String)
         case dictionary(SendableAutoCaptureDictionary)
+    }
+
+    private struct SendablePracticeActivityDictionary: @unchecked Sendable {
+        let value: [String: Any]
+    }
+
+    private enum PracticeActivityMessagePayload: Sendable {
+        case jsonString(String)
+        case dictionary(SendablePracticeActivityDictionary)
+
+        nonisolated func decodeEnvelope() -> [String: Any]? {
+            switch self {
+            case .jsonString(let raw):
+                return WebSharedJSON.decodeDict(from: raw)
+            case .dictionary(let dict):
+                return WebSharedJSON.decodeDict(from: dict.value)
+            }
+        }
     }
 
     private enum AutoCaptureWorkerResult: Sendable {
@@ -414,6 +442,7 @@ public final class KoolearnWebController: ObservableObject {
     private var compiledRuleList: WKContentRuleList?, ruleListLoadTask: Task<WKContentRuleList?, Never>?
     private var managedTasks: [ManagedTaskSlot: (id: UUID, task: Task<Void, Never>)] = [:]
     private var loginAuthConfirmedValue: Bool?, lastInstalledPureMode: Bool?
+    private var hasToggledPureModeInSession = false
     private var loginAuthConfirmedGeneration: UInt64 = 0, navigationGeneration: UInt64 = 0
     private var lastBridgeLoginMessageGeneration: UInt64 = 0, explicitLoadGeneration: UInt64 = 0, autoCaptureParseGeneration: UInt64 = 0
     private var isAwaitingLoginCompletion = false, isWindowVisible = true, didCommitCurrentNavigation = false
@@ -427,6 +456,12 @@ public final class KoolearnWebController: ObservableObject {
     private var recentAutoCaptureByCanonicalKey: [String: RecentAutoCaptureReceipt] = [:], recentAutoCaptureOrder: [String] = []
     private var lastAutoCapturePayloadForFailure: (routeKey: String, fingerprint: String, payload: CachedAutoCapturePayload)?
     public var onAutoCaptureWorkerMetricsForTesting: ((AutoCaptureWorkerThreadMetrics) -> Void)?
+    public var onPracticeActivityBatchProcessedForTesting: (@Sendable (PracticeActivityWorkerThreadMetrics) -> Void)?
+    private let practiceActivityQueue = DispatchQueue(
+        label: "io.github.nanzhi84.IELTSWorkbench.practiceActivity",
+        qos: .utility
+    )
+    public var jsEvaluatorForTesting: (@MainActor (String, WKWebView) -> (result: Any?, error: Error?))?
     private var lastAttemptGroupByRoute: (gen: UInt64, routeKey: String, groupID: String)?
     private var persistedFailureRawKeys: Set<String> = []
     private var lastRecordedNavHostPath = "", lastPrefetchRouteKey = ""
@@ -475,6 +510,11 @@ public final class KoolearnWebController: ObservableObject {
     private func evalJS(
         _ script: String, in webView: WKWebView, _ completion: @escaping @MainActor (KoolearnWebController, WKWebView, Any?, Error?) -> Void
     ) {
+        if let testEval = jsEvaluatorForTesting {
+            let outcome = testEval(script, webView)
+            completion(self, webView, outcome.result, outcome.error)
+            return
+        }
         webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
             Self.performOnMain { [weak self, weak webView] in if let self, let webView { completion(self, webView, result, error) } }
         }
@@ -681,6 +721,7 @@ public final class KoolearnWebController: ObservableObject {
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         webView.pageZoom = CGFloat(pageZoom)
         lastInstalledPureMode = nil
+        hasToggledPureModeInSession = false
         installUserScripts(on: webView.configuration.userContentController, pureModeEnabled: isPureModeEnabled)
     }
 
@@ -1049,6 +1090,7 @@ public final class KoolearnWebController: ObservableObject {
         clearFailureCache()
         clearRecentAutoCaptureCache()
         lastInstalledPureMode = nil
+        hasToggledPureModeInSession = false
         lastNavigationError = nil
         activeSelectionClip = nil
         observations.forEach { $0.invalidate() }
@@ -1060,6 +1102,7 @@ public final class KoolearnWebController: ObservableObject {
             WebViewTeardownBox.detachHandlers(from: wv, messageNames: ScriptMessageName.allNames, cookieObserver: cookieObserver)
             wv.controller = nil
         }
+        practiceActivityQueue.sync {}
         webView = nil
         navigationBridge = nil
         cookieObserver = nil
@@ -1298,18 +1341,6 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
-    private func syncPageHighlightState(in webView: WKWebView) {
-        let js = """
-        (() => { const b = window.__ieltsWorkbenchBridge; if (!b || typeof b.getPageHighlightState !== "function") return null;
-          if (typeof b.renderHighlights === "function") b.renderHighlights(); return JSON.stringify(b.getPageHighlightState()); })();
-        """
-        evalJS(js, in: webView) { this, _, result, _ in
-            if let dict = result.flatMap(WebSharedJSON.decodeDict(from:)), let count = WebSharedJSON.intValue(dict["count"]) {
-                this.selectionState.updatePageHighlightCount(count)
-            }
-        }
-    }
-
     private static let isSiteHiddenJSSnippet = """
     const isSiteHidden = (el) => {
       for (let c = el, d = 0; c && c.nodeType === 1 && d < 8; c = c.parentElement, d += 1) {
@@ -1371,7 +1402,10 @@ public final class KoolearnWebController: ObservableObject {
         }
         do {
             if withTimeout { _ = try await evaluateStringResultWithTimeout(webView: webView, script: injectScript) }
-            else { _ = try await webView.evaluateJavaScript(injectScript) }
+            else if let testEval = jsEvaluatorForTesting {
+                let outcome = testEval(injectScript, webView)
+                if let error = outcome.error { throw error }
+            } else { _ = try await webView.evaluateJavaScript(injectScript) }
             let okId = "\(prefix)late_bridge_injected"
             recordWebHealthEvent(entityType: "script", entityId: okId, url: url, meta: ["event": okId, "status": "ok"])
             return (true, nil)
@@ -1561,11 +1595,6 @@ public final class KoolearnWebController: ObservableObject {
         return true
     }
 
-    private func syncHighlightsIfNeeded(in webView: WKWebView, for url: URL?) {
-        if Self.shouldSyncPageHighlights(for: url) { syncPageHighlightState(in: webView) }
-        else if selectionState.pageHighlightCount != 0 { selectionState.updatePageHighlightCount(0) }
-    }
-
     internal func handleNavigationCommitted(in webView: WKWebView) {
         let previousURL = lastLoadedURL ?? currentURL
         let preserveSettledLogin: Bool = {
@@ -1612,14 +1641,29 @@ public final class KoolearnWebController: ObservableObject {
             handleNavigationCommitted(in: webView)
             didCommitCurrentNavigation = false
         }
-        if Self.isKoolearnLogoutURL(webView.url) {
+        let isLogout = Self.isKoolearnLogoutURL(webView.url)
+        var shouldDetectLogin = false
+        if isLogout {
             applyLoginStateSignal(loggedIn: false, confidence: .authoritative, source: "navigation_finish", reason: "logout_url")
         } else if isEffectiveWebViewVisible {
             needsLoginStateCheckWhenVisible = false
-            if !isBridgeLoginSettledForCurrentNav { scheduleLoginStateChecks(in: webView) }
-        } else { needsLoginStateCheckWhenVisible = true }
-        syncHighlightsIfNeeded(in: webView, for: webView.url)
-        ensureCaptureBridgeInstalledIfNeeded(in: webView)
+            shouldDetectLogin = !isBridgeLoginSettledForCurrentNav
+        } else {
+            needsLoginStateCheckWhenVisible = true
+        }
+        let shouldSyncHighlights = Self.shouldSyncPageHighlights(for: webView.url)
+        if !shouldSyncHighlights && selectionState.pageHighlightCount != 0 {
+            selectionState.updatePageHighlightCount(0)
+        }
+        guard let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
+        coalesceNavigationSync(
+            in: webView,
+            url: url,
+            syncRoute: Self.isAutoCaptureResultURL(url),
+            syncHighlights: shouldSyncHighlights,
+            detectLogin: shouldDetectLogin,
+            allowLateBridgeInstall: true
+        )
     }
 
     public static func isAutoCaptureResultURL(_ url: URL?) -> Bool {
@@ -1633,18 +1677,59 @@ public final class KoolearnWebController: ObservableObject {
             || (s.count >= 3 && s[0] == "ielts" && ["listen", "read", "write"].contains(s[1]) && s[2] == "detail")
     }
 
-    private func syncBridgeRouteFromHost(in webView: WKWebView, url: URL, allowDeferredInstall: Bool = true) {
-        guard Self.isAllowedPracticeURL(url) else { return }
-        let expectedGen = navigationGeneration
-        let script = Self.bridgeInvokeJS(
-            "syncRouteFromHost", args: [WebSharedJSON.jsStringLiteral(url.absoluteString)],
-            returnExpr: #"r ? "synced" : "noop""#, missingReturn: #""bridge_missing""#
+    public static func makeCoalescedNavigationSyncScript(
+        urlString: String,
+        syncRoute: Bool,
+        syncHighlights: Bool,
+        detectLogin: Bool
+    ) -> String {
+        let urlLiteral = WebSharedJSON.jsStringLiteral(urlString)
+        let routeFlag = syncRoute ? "true" : "false"
+        let highlightsFlag = syncHighlights ? "true" : "false"
+        let loginFlag = detectLogin ? "true" : "false"
+        return """
+        (() => {
+          const b = window.__ieltsWorkbenchBridge;
+          const installed = Boolean(window.__ieltsWorkbenchBridge && window.__ieltsWorkbenchBridge.__installed);
+          const out = { installed };
+          if (installed) {
+            if (\(routeFlag) && typeof b.syncRouteFromHost === "function") {
+              try { out.route_synced = Boolean(b.syncRouteFromHost(\(urlLiteral))); } catch (_) { out.route_synced = false; }
+            }
+            if (\(highlightsFlag) && typeof b.getPageHighlightState === "function") {
+              try {
+                if (typeof b.renderHighlights === "function") b.renderHighlights();
+                out.highlights = b.getPageHighlightState();
+              } catch (_) {}
+            }
+            if (\(loginFlag) && typeof b.detectLoginState === "function") {
+              try { out.login = b.detectLoginState(); } catch (_) {}
+            }
+          }
+          return JSON.stringify(out);
+        })();
+        """
+    }
+
+    private func applyCoalescedLoginSignal(_ loginDict: [String: Any]?, in webView: WKWebView) {
+        guard isEffectiveWebViewVisible else {
+            if !isBridgeLoginSettledForCurrentNav { needsLoginStateCheckWhenVisible = true }
+            return
+        }
+        guard !isBridgeLoginSettledForCurrentNav else { return }
+        let confidence = loginDict.flatMap { KoolearnLoginSignalConfidence(rawValue: ($0["confidence"] as? String) ?? "") } ?? .none
+        let rawReason = loginDict?["reason"] as? String
+        let rawSource = loginDict?["source"] as? String
+        let settled = applyLoginStateSignal(
+            loggedIn: loginDict?["logged_in"] as? Bool,
+            confidence: confidence,
+            isFinalCheck: false,
+            awaitingLogin: isAwaitingLoginCompletion,
+            source: rawSource ?? "navigation_finish",
+            reason: rawReason
         )
-        evalJS(script, in: webView) { this, webView, result, error in
-            guard allowDeferredInstall, error == nil, (result as? String) == "bridge_missing",
-                  this.navigationGeneration == expectedGen,
-                  let activeURL = webView.url, Self.isAutoCaptureResultURL(activeURL) else { return }
-            this.ensureCaptureBridgeInstalledIfNeeded(in: webView)
+        if !settled && !isBridgeLoginSettledForCurrentNav {
+            scheduleLoginStateChecks(in: webView, awaitingLogin: isAwaitingLoginCompletion, afterPiggyback: true)
         }
     }
 
@@ -1691,11 +1776,23 @@ public final class KoolearnWebController: ObservableObject {
         return true
     }
 
-    private func ensureCaptureBridgeInstalledIfNeeded(in webView: WKWebView) {
-        guard let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
+    private func coalesceNavigationSync(
+        in webView: WKWebView,
+        url: URL,
+        syncRoute: Bool,
+        syncHighlights: Bool,
+        detectLogin: Bool,
+        allowLateBridgeInstall: Bool
+    ) {
+        guard Self.isAllowedPracticeURL(url) else { return }
         let expectedGen = navigationGeneration
-        let checkScript = "Boolean(window.__ieltsWorkbenchBridge && window.__ieltsWorkbenchBridge.__installed);"
-        evalJS(checkScript, in: webView) { this, webView, result, error in
+        let script = Self.makeCoalescedNavigationSyncScript(
+            urlString: url.absoluteString,
+            syncRoute: syncRoute,
+            syncHighlights: syncHighlights,
+            detectLogin: detectLogin
+        )
+        evalJS(script, in: webView) { this, webView, result, error in
             if let error {
                 let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
                 Self.logger.warning("Capture bridge presence check failed: \(desc, privacy: .public)")
@@ -1703,27 +1800,57 @@ public final class KoolearnWebController: ObservableObject {
                     entityType: "script", entityId: "bridge_presence_check_failed", url: webView.url ?? url,
                     meta: ["event": "bridge_presence_check_failed", "error_detail": desc]
                 )
+                if detectLogin, this.navigationGeneration == expectedGen,
+                   this.isEffectiveWebViewVisible, !this.isBridgeLoginSettledForCurrentNav {
+                    this.scheduleLoginStateChecks(in: webView, awaitingLogin: this.isAwaitingLoginCompletion)
+                }
                 return
             }
             guard this.navigationGeneration == expectedGen,
                   let activeURL = webView.url, Self.isAllowedPracticeURL(activeURL) else { return }
-            let needsSync = Self.isAutoCaptureResultURL(activeURL)
-            if (result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false) {
-                if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
+            let dict = result.flatMap(WebSharedJSON.decodeDict(from:))
+            let installed = (dict?["installed"] as? Bool) ?? ((dict?["installed"] as? NSNumber)?.boolValue ?? false)
+            if installed {
+                if syncHighlights,
+                   let hlDict = dict?["highlights"] as? [String: Any],
+                   let count = WebSharedJSON.intValue(hlDict["count"]) {
+                    this.selectionState.updatePageHighlightCount(count)
+                }
+                if detectLogin {
+                    this.applyCoalescedLoginSignal(dict?["login"] as? [String: Any], in: webView)
+                }
+                return
+            }
+            guard allowLateBridgeInstall else {
+                if detectLogin && this.isEffectiveWebViewVisible && !this.isBridgeLoginSettledForCurrentNav {
+                    this.scheduleLoginStateChecks(in: webView, awaitingLogin: this.isAwaitingLoginCompletion)
+                }
                 return
             }
             Task { @MainActor [weak this, weak webView] in
-                guard let this, let webView else { return }
+                guard let this, let webView, this.navigationGeneration == expectedGen else { return }
                 let late = await this.injectLateCaptureBridge(
                     in: webView, caller: "deferred_install", prefix: "", url: activeURL, withTimeout: false
                 )
+                guard this.navigationGeneration == expectedGen else { return }
                 if late.injected {
-                    if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
-                } else if this.navigationGeneration == expectedGen {
+                    let replayURL = (webView.url.flatMap { Self.isAllowedPracticeURL($0) ? $0 : nil }) ?? activeURL
+                    this.coalesceNavigationSync(
+                        in: webView,
+                        url: replayURL,
+                        syncRoute: syncRoute || Self.isAutoCaptureResultURL(replayURL),
+                        syncHighlights: syncHighlights,
+                        detectLogin: detectLogin,
+                        allowLateBridgeInstall: false
+                    )
+                } else {
                     this.reportLateBridgeInjectionFailure(
                         url: activeURL,
                         detail: late.errorDetail ?? "late_bridge_source_missing"
                     )
+                    if detectLogin && this.isEffectiveWebViewVisible && !this.isBridgeLoginSettledForCurrentNav {
+                        this.scheduleLoginStateChecks(in: webView, awaitingLogin: this.isAwaitingLoginCompletion)
+                    }
                 }
             }
         }
@@ -1764,6 +1891,12 @@ public final class KoolearnWebController: ObservableObject {
     private func syncPureModeStateIfNeeded(in webView: WKWebView) {
         let current = webView.url
         let enabled = isPureModeEnabled
+        if lastInstalledPureMode == enabled
+            && !webView.configuration.userContentController.userScripts.isEmpty
+            && !hasToggledPureModeInSession {
+            lastSyncedPureMode = (navigationGeneration, current, enabled)
+            return
+        }
         if lastSyncedPureMode.gen == navigationGeneration && lastSyncedPureMode.url == current
             && lastSyncedPureMode.enabled == enabled { return }
         lastSyncedPureMode = (navigationGeneration, current, enabled)
@@ -1936,6 +2069,14 @@ public final class KoolearnWebController: ObservableObject {
 
     public func receivePracticeActivityMessage(_ body: Any) { handlePracticeActivityMessage(body) }
 
+    public func drainPracticeActivityQueueForTesting() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            practiceActivityQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     nonisolated private static let blockedActivityPathTokens: [String] = [
         "login", "sso", "signin", "auth", "register", "logout",
         "account", "user", "pay", "vip", "order", "checkout",
@@ -1999,13 +2140,42 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func handlePracticeActivityMessage(_ body: Any) {
-        guard let recorder = observabilityRecorder,
-              let envelope = WebSharedJSON.decodeDict(from: body),
+        guard let recorder = observabilityRecorder else { return }
+        let payload: PracticeActivityMessagePayload
+        if let rawJSON = body as? String {
+            payload = .jsonString(rawJSON)
+        } else if let dict = body as? [String: Any] {
+            payload = .dictionary(SendablePracticeActivityDictionary(value: dict))
+        } else {
+            return
+        }
+        let fallbackURL = (webView?.url ?? currentURL)?.absoluteString ?? ""
+        let metricsHandler = onPracticeActivityBatchProcessedForTesting
+        practiceActivityQueue.async {
+            let processedOffMainThread = !Thread.isMainThread
+            let recordedCount = Self.processPracticeActivityPayload(
+                payload,
+                fallbackURL: fallbackURL,
+                recorder: recorder
+            )
+            metricsHandler?(PracticeActivityWorkerThreadMetrics(
+                processedOffMainThread: processedOffMainThread,
+                recordedEventCount: recordedCount
+            ))
+        }
+    }
+
+    nonisolated private static func processPracticeActivityPayload(
+        _ payload: PracticeActivityMessagePayload,
+        fallbackURL: String,
+        recorder: ObservabilityRecorder
+    ) -> Int {
+        guard let envelope = payload.decodeEnvelope(),
               WebSharedJSON.intValue(envelope["schema_version"]) == 1,
               let rawEvents = envelope["events"] as? [[String: Any]], !rawEvents.isEmpty
-        else { return }
+        else { return 0 }
 
-        let fallbackURL = (webView?.url ?? currentURL)?.absoluteString ?? ""
+        var recordedCount = 0
         for event in rawEvents.prefix(Self.maxPracticeActivityBatchSize) {
             let kind = (event["kind"] as? String)?.webLowerTrimmed ?? ""
             guard !kind.isEmpty else { continue }
@@ -2064,6 +2234,7 @@ public final class KoolearnWebController: ObservableObject {
                     meta: meta,
                     ts: ts
                 )
+                recordedCount += 1
 
             case "web_route":
                 let rawNext = ((payload["next_url"] as? String)?.webTrimmed).flatMap { $0.isEmpty ? nil : $0 } ?? rawRouteURL
@@ -2087,6 +2258,7 @@ public final class KoolearnWebController: ObservableObject {
                     surface: surface,
                     controlId: "route_change"
                 )
+                recordedCount += 1
 
             case "web_input_commit":
                 let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
@@ -2110,6 +2282,7 @@ public final class KoolearnWebController: ObservableObject {
                     outcome: "committed",
                     metaJSON: Self.sanitizedActivityMetaJSON(meta)
                 ))
+                recordedCount += 1
 
             case "web_option_select":
                 let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
@@ -2133,6 +2306,7 @@ public final class KoolearnWebController: ObservableObject {
                     outcome: "selected",
                     metaJSON: Self.sanitizedActivityMetaJSON(meta)
                 ))
+                recordedCount += 1
 
             case "web_draft_snapshot":
                 let essayText = ObsSanitizer.capLearningContent(
@@ -2161,6 +2335,7 @@ public final class KoolearnWebController: ObservableObject {
                     outcome: "captured",
                     metaJSON: Self.sanitizedActivityMetaJSON(meta)
                 ))
+                recordedCount += 1
 
             case "web_submit":
                 let endpoint = ObsSanitizer.capLearningContent(((payload["endpoint"] as? String)?.webTrimmed ?? "submit"), maxLength: 160)
@@ -2221,6 +2396,7 @@ public final class KoolearnWebController: ObservableObject {
                         metaJSON: Self.sanitizedActivityMetaJSON(meta)
                     ))
                 }
+                recordedCount += 1
 
             case "web_audio":
                 let rawAction = (payload["action"] as? String)?.webLowerTrimmed ?? ""
@@ -2272,11 +2448,13 @@ public final class KoolearnWebController: ObservableObject {
                         endReason: rawAction
                     ))
                 }
+                recordedCount += 1
 
             default:
                 continue
             }
         }
+        return recordedCount
     }
 
     fileprivate func recordWebContextMenuEvent(
@@ -3269,6 +3447,11 @@ public final class KoolearnWebController: ObservableObject {
     private func applyPureModeToWebView(_ enabled: Bool) {
         if !enabled { activeSelectionClip = nil }
         guard let webView else { return }
+        applyPureModeToWebView(enabled, in: webView)
+    }
+
+    internal func applyPureModeToWebView(_ enabled: Bool, in webView: WKWebView) {
+        hasToggledPureModeInSession = true
         let ucc = webView.configuration.userContentController
         installUserScripts(on: ucc, pureModeEnabled: enabled)
         let current = webView.url
@@ -3282,6 +3465,26 @@ public final class KoolearnWebController: ObservableObject {
             attachPureModeRuleListIfNeeded(to: webView)
             if let url = webView.url { _ = redirectMarketingEntryIfNeeded(url: url, in: webView, checkThrottle: false) }
         } else { ucc.removeAllContentRuleLists() }
+    }
+
+    public func applyPureModeForTesting(_ enabled: Bool, in webView: WKWebView) {
+        applyPureModeToWebView(enabled, in: webView)
+    }
+
+    public func installUserScriptsForTesting(on ucc: WKUserContentController, pureModeEnabled: Bool) {
+        installUserScripts(on: ucc, pureModeEnabled: pureModeEnabled)
+    }
+
+    public func handleNavigationCommittedForTesting(in webView: WKWebView) {
+        handleNavigationCommitted(in: webView)
+    }
+
+    public func handleNavigationFinishedForTesting(in webView: WKWebView) {
+        handleNavigationFinished(in: webView)
+    }
+
+    public func handleObservedURLChangeForTesting(_ value: URL?, in webView: WKWebView?) {
+        handleObservedURLChange(value, in: webView)
     }
 
     private static let allowedAuthReasonTokens: Set<String> = [
@@ -3459,19 +3662,33 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
-    private func scheduleLoginStateChecks(in webView: WKWebView, awaitingLogin: Bool = false) {
+    public static func loginStateCheckDelays(awaitingLogin: Bool, afterPiggyback: Bool = false) -> [Duration] {
+        if awaitingLogin {
+            return afterPiggyback
+                ? [.milliseconds(600), .milliseconds(1200), .milliseconds(1700)]
+                : [.zero, .milliseconds(600), .milliseconds(1200), .milliseconds(1700)]
+        }
+        return afterPiggyback
+            ? [.milliseconds(1200), .milliseconds(2500)]
+            : [.milliseconds(250), .milliseconds(1250), .milliseconds(2500)]
+    }
+
+    private func scheduleLoginStateChecks(
+        in webView: WKWebView,
+        awaitingLogin: Bool = false,
+        afterPiggyback: Bool = false
+    ) {
         cancelManagedTask(.loginState)
         guard let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
         let expectedGen = navigationGeneration
-        let delays: [Duration] = awaitingLogin
-            ? [.zero, .milliseconds(600), .milliseconds(1200), .milliseconds(1700)]
-            : [.milliseconds(250), .milliseconds(750), .milliseconds(1300), .milliseconds(1700)]
+        let delays = Self.loginStateCheckDelays(awaitingLogin: awaitingLogin, afterPiggyback: afterPiggyback)
         scheduleManagedTask(.loginState) { [weak self, weak webView] in
             var lastReason = ""
             for (index, delay) in delays.enumerated() {
                 if delay > .zero { try? await Task.sleep(for: delay, clock: .suspending) }
                 guard !Task.isCancelled, let self, self.isEffectiveWebViewVisible,
                       let activeWV = self.webView ?? webView else { return }
+                if !awaitingLogin && self.navigationGeneration != expectedGen { return }
                 let alreadySettled: Bool
                 if awaitingLogin {
                     alreadySettled = self.loginAuthConfirmedGeneration == expectedGen
@@ -3518,7 +3735,13 @@ public final class KoolearnWebController: ObservableObject {
           return JSON.stringify({ logged_in: null, confidence: "none", reason: "dom_unknown" });
         })();
         """
-        let rawJSON = (try? await webView.evaluateJavaScript(script)) as? String
+        let rawJSON: String?
+        if let testEval = jsEvaluatorForTesting {
+            let outcome = testEval(script, webView)
+            rawJSON = outcome.error == nil ? (outcome.result as? String) : nil
+        } else {
+            rawJSON = (try? await webView.evaluateJavaScript(script)) as? String
+        }
         let dict = rawJSON.flatMap(WebSharedJSON.decodeDict(from:))
         let confidence = dict.flatMap { KoolearnLoginSignalConfidence(rawValue: ($0["confidence"] as? String) ?? "") } ?? .none
         let rawReason = dict?["reason"] as? String
@@ -3569,23 +3792,39 @@ public final class KoolearnWebController: ObservableObject {
         if Thread.isMainThread { MainActor.assumeIsolated(block) } else { Task { @MainActor in block() } }
     }
 
-    private func handleObservedURLChange(_ value: URL?, in wv: WKWebView?) {
+    internal func handleObservedURLChange(_ value: URL?, in wv: WKWebView?) {
         let previousURL = currentURL
         if previousURL != value {
             if activeSelectionClip != nil { activeSelectionClip = nil }
             cancelProactivePrefetchIfRouteChanged(to: value)
             currentURL = value
-            if Self.isKoolearnLogoutURL(value) {
+            let isLogout = Self.isKoolearnLogoutURL(value)
+            if isLogout {
                 applyLoginStateSignal(loggedIn: false, confidence: .authoritative, source: "url_change", reason: "logout_url")
             } else if !(wv?.isLoading ?? false) {
                 let sameOrigin = value.map {
                     Self.isAllowedPracticeURL($0) && previousURL?.host?.lowercased() == $0.host?.lowercased()
                 } ?? false
                 if !(sameOrigin && loginAuthConfirmedValue == true) { clearLoginAuthConfirmation() }
-                if let wv { syncHighlightsIfNeeded(in: wv, for: value) }
             }
-            if let wv, !wv.isLoading, let value, Self.isAutoCaptureResultURL(value) || Self.isAutoCaptureResultURL(previousURL) {
-                syncBridgeRouteFromHost(in: wv, url: value)
+            if let wv, !wv.isLoading {
+                let shouldSyncHighlights = !isLogout && Self.shouldSyncPageHighlights(for: value)
+                if !shouldSyncHighlights && !isLogout && selectionState.pageHighlightCount != 0 {
+                    selectionState.updatePageHighlightCount(0)
+                }
+                let shouldSyncRoute = value.map {
+                    Self.isAutoCaptureResultURL($0) || Self.isAutoCaptureResultURL(previousURL)
+                } ?? false
+                if let value, Self.isAllowedPracticeURL(value), shouldSyncHighlights || shouldSyncRoute {
+                    coalesceNavigationSync(
+                        in: wv,
+                        url: value,
+                        syncRoute: shouldSyncRoute,
+                        syncHighlights: shouldSyncHighlights,
+                        detectLogin: false,
+                        allowLateBridgeInstall: Self.isAutoCaptureResultURL(value)
+                    )
+                }
             }
         }
         guard let value else { return }

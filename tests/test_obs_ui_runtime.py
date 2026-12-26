@@ -280,7 +280,9 @@ class TestListeningAudioPlaySpans:
         assert "flushActiveSpan" in sync_body and "openActiveSpan" in sync_body
         assert '"part_boundary"' in audio_raw and '"playback_boundary"' in audio_raw
 
-        assert extract_method_body(audio_code, r"\bfunc\s+attachObservers\b[^{]*\{").count("flushActiveSpan") >= 3
+        attach_body = extract_method_body(audio_code, r"\bfunc\s+attachObservers\b[^{]*\{")
+        assert attach_body.count("flushActiveSpan") >= 2
+        assert "telemetryTracker.recordComplete(" in attach_body
         assert "ObservabilityLifecycleBridge.shared.register" in audio_code
         assert "flushActiveSpanForTermination" in audio_code
 

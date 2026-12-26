@@ -985,23 +985,16 @@ public struct VocabClipsView: View {
     }
 
     private func recordBrowseTTSAudio(clip: StudyClip, text: String, sentence: Bool, wasPlaying: Bool, trigger: String) {
-        let trimmed = text.dsTrimmed
-        guard !trimmed.isEmpty, ClipsHelpers.hasSpeakableContent(trimmed) else { return }
-        observabilityRecorder?.recordAudioEvent(
+        ClipsTelemetry.recordTTSAudio(
+            recorder: observabilityRecorder,
+            clipId: clip.id,
+            text: text,
+            sentence: sentence,
             action: wasPlaying ? .stop : .play,
-            source: "native",
-            skill: "clips_tts",
-            barSurface: sentence ? "clips_sentence_tts" : "clips_headword_tts",
-            entityType: "study_clip",
-            entityId: clip.id,
-            trackKind: sentence ? "sentence" : "headword",
             wasPlaying: wasPlaying,
             trigger: trigger,
-            meta: [
-                "text": trimmed,
-                "accent": speechPlayer.accent.rawValue,
-                "surface": trigger == "hotkey" ? "clips.browse" : "clips.detail",
-            ]
+            accent: speechPlayer.accent.rawValue,
+            surface: trigger == "hotkey" ? "clips.browse" : "clips.detail"
         )
     }
 
@@ -1288,32 +1281,31 @@ public struct VocabClipsView: View {
             let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
             switch result {
             case .success(let saved):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .committed,
-                    durationMs: elapsedMs, extra: ["detached": isDetached ? "1" : "0", "trigger": trigger.rawValue]
-                )
-                recordClipAction(
-                    "save_note", entityType: "clip", entityId: "\(clipId)",
-                    meta: [
-                        "has_note": saved.note.isEmpty ? "0" : "1",
-                        "trigger": trigger.rawValue,
-                        "selected_text": clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText,
-                    ]
-                )
-                observabilityRecorder?.recordInputEvent(
+                let resolvedSelectedText = clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText
+                ClipsTelemetry.recordNoteSaveCommitted(
+                    recorder: observabilityRecorder,
+                    action: "note_save",
                     surface: "clips.detail",
-                    fieldName: "clip_note",
-                    action: "save",
+                    clipId: clipId,
                     contentText: saved.note,
                     previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
                     trigger: trigger.rawValue,
-                    outcome: "committed",
-                    meta: [
+                    elapsedMs: elapsedMs,
+                    optimisticExtra: ["detached": isDetached ? "1" : "0", "trigger": trigger.rawValue],
+                    inputMeta: [
                         "detached": isDetached ? "1" : "0",
-                        "selected_text": clipSelectedText.isEmpty ? saved.selectedText : clipSelectedText,
-                    ]
+                        "selected_text": resolvedSelectedText,
+                    ],
+                    onBeforeInputEvent: {
+                        recordClipAction(
+                            "save_note", entityType: "clip", entityId: "\(clipId)",
+                            meta: [
+                                "has_note": saved.note.isEmpty ? "0" : "1",
+                                "trigger": trigger.rawValue,
+                                "selected_text": resolvedSelectedText,
+                            ]
+                        )
+                    }
                 )
                 if isDetached { noteFlusher.markPersisted(saved.note, for: clipId); return }
                 let latestDraft = noteFlusher.activeClipId == clipId ? noteFlusher.draftNote.dsTrimmed : nil
@@ -1325,25 +1317,18 @@ public struct VocabClipsView: View {
                 }
                 onClipsMutated(false)
             case .failure(let error):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "note_save", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
-                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
-                )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_detail_note", code: "note_save",
-                    message: error.localizedDescription, recovery: .rollback
-                )
-                observabilityRecorder?.recordInputEvent(
+                ClipsTelemetry.recordNoteSaveFailed(
+                    recorder: observabilityRecorder,
+                    action: "note_save",
                     surface: "clips.detail",
-                    fieldName: "clip_note",
-                    action: "save",
+                    errorSource: "clips_detail_note",
+                    clipId: clipId,
                     contentText: trimmed,
                     previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
                     trigger: trigger.rawValue,
-                    outcome: "failed",
-                    meta: [
+                    elapsedMs: elapsedMs,
+                    errorMessage: error.localizedDescription,
+                    inputMeta: [
                         "detached": isDetached ? "1" : "0",
                         "selected_text": clipSelectedText,
                     ]

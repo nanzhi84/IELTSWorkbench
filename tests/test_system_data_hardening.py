@@ -449,8 +449,13 @@ print("OK")
             assert takes[0]["source_kind"] == "koolearn_capture"
             idxs = db_indexes(conn)
             assert (
-                len(idxs) == 64
+                len(idxs) == 67
+                and "idx_raw_captures_parsed_unpruned" in idxs
                 and "idx_sturns_closed_loop_cover" in idxs
+                and "idx_clips_mastered_skill_source_date" in idxs
+                and "idx_clips_skill_source_date" in idxs
+                and "idx_clips_skill_source_loop_cover" in idxs
+                and "idx_clips_skill_source" not in idxs
                 and "idx_clips_loop_summary_cover" in idxs
                 and "idx_clips_norm_text_ctx" in idxs
                 and "idx_clips_writing_norm_text" in idxs
@@ -908,7 +913,7 @@ class TestP2QueryPlansMemoryPurgeLocksAndModularSplit:
             p_clips = plan_text(
                 "SELECT id FROM study_clips WHERE skill = 'reading' AND source_test = '剑18 Test 1' ORDER BY created_at DESC;"
             )
-            assert "idx_clips_skill_source" in p_clips, p_clips
+            assert "idx_clips_skill_source_date" in p_clips and "TEMP B-TREE" not in p_clips.upper(), p_clips
 
             p_fp = plan_text(
                 "SELECT 1 FROM practice_logs WHERE capture_fingerprint = 'koolearn:reading:result:1' "
@@ -917,7 +922,7 @@ class TestP2QueryPlansMemoryPurgeLocksAndModularSplit:
             assert "idx_logs_capture_fingerprint" in p_fp, p_fp
 
         clips_src = (APP_SOURCES / "Data" / "DatabaseManager+Clips.swift").read_text(encoding="utf-8")
-        assert "TRIM(source_test)" not in clips_src, "TRIM(source_test) must not prevent idx_clips_skill_source usage!"
+        assert "TRIM(source_test)" not in clips_src, "TRIM(source_test) must not prevent idx_clips_skill_source_* usage!"
 
     def test_two_step_fingerprint_exists_memory_purge_hooks_and_bounded_async_stress(self, tmp_path: Path) -> None:
         db_path = tmp_path / "p2_runtime.db"

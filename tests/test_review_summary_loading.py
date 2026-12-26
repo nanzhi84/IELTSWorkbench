@@ -327,3 +327,201 @@ class TestReviewSummarySQLiteParityAndPayloadReduction:
                 _ = conn.execute(w_sum_sql).fetchall()
                 timings_ms.append((time.perf_counter() - t0) * 1000.0)
             assert statistics.median(timings_ms) < 5.0
+
+    def test_inspect_review_drills_static_contract_query_plan_parity_and_payload_reduction(
+        self, tmp_path: Path
+    ) -> None:
+        raw = DB_DRILLS_SWIFT.read_text(encoding="utf-8")
+        inspect_body = extract_method_body(raw, r"\bpublic\s+func\s+inspectReviewDrills\s*\(")
+
+        # Static regressions: no unconditional essay_text / review_json / full speaking_turns scan
+        assert "SELECT id, test_name, essay_text, status, review_json, practiced_date FROM writing_submissions" not in inspect_body
+        assert "SELECT id, session_id, part, examiner_question, model_answer_text, user_transcript, analysis_json FROM speaking_turns;" not in inspect_body
+        assert "SELECT id, topic_title, practiced_date, status, review_json FROM speaking_sessions" not in inspect_body
+        assert "TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review" in inspect_body
+        assert "HAVING MAX(CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END) = 1;" in inspect_body
+        assert "SELECT id, essay_text FROM writing_submissions WHERE id IN (" in inspect_body
+        assert "SELECT session_id, id FROM speaking_turns WHERE session_id IN (" in inspect_body
+        assert "SELECT id, part, examiner_question, model_answer_text, user_transcript FROM speaking_turns WHERE id IN (" in inspect_body
+        assert "if submittedOnly {" in inspect_body
+
+        db_path = tmp_path / "inspect_drills_parity.db"
+        init_db(db_path)
+
+        essay_blob = ("Urban transit systems lower carbon footprints and ease congestion across major cities. ") * 25
+        review_blob = '{"overall_comment":"' + ("Comprehensive band 7 review detail. " * 40) + '"}'
+        analysis_blob = '{"fluency":"' + ("Detailed turn-level speaking diagnosis. " * 30) + '"}'
+        transcript_blob = ("I generally prefer traveling by train because it is comfortable and predictable. ") * 10
+        model_blob = ("When it comes to long-distance travel, I tend to favour rail networks for reliability. ") * 10
+
+        with open_conn(db_path) as conn:
+            # Verify SQLite uses idx_sturns_closed_loop_cover for the grouped analyzed-session query
+            analyzed_sql = (
+                "SELECT session_id FROM speaking_turns GROUP BY session_id "
+                "HAVING MAX(CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END) = 1;"
+            )
+            plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {analyzed_sql}").fetchall()
+            plan_text = " ".join(str(r[-1]) for r in plan_rows)
+            assert "idx_sturns_closed_loop_cover" in plan_text, f"Expected covering index in plan: {plan_rows}"
+
+            # Seed 30 writing submissions and 30 speaking sessions (only 2 each have drills)
+            writing_with_drills: set[int] = set()
+            speaking_with_drills: set[int] = set()
+            submitted_turn_ids: set[int] = set()
+            for idx in range(1, 31):
+                if idx == 1:
+                    w_rev, w_status = " \n\t {} \r ", "submitted"
+                elif idx % 4 == 0:
+                    w_rev, w_status = review_blob, "submitted"
+                elif idx % 3 == 0:
+                    w_rev, w_status = review_blob, "graded"
+                else:
+                    w_rev, w_status = "", "submitted"
+                wid = int(
+                    conn.execute(
+                        """
+                        INSERT INTO writing_submissions (
+                            practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
+                            word_count, duration_sec, status, review_json, attempt_status
+                        ) VALUES (?, 'task2', ?, 'Prompt', '[]', ?, 280, 1800, ?, ?, 'active');
+                        """,
+                        (f"2026-12-{1 + (idx % 28):02d}", f"Writing #{idx}", essay_blob, w_status, w_rev),
+                    ).lastrowid
+                )
+                if idx in (3, 6):
+                    writing_with_drills.add(wid)
+
+                if idx == 1:
+                    s_rev, s_status = " \n\t {} \r ", "recorded"
+                elif idx % 3 == 0:
+                    s_rev, s_status = review_blob, "graded"
+                else:
+                    s_rev, s_status = "{}", "recorded"
+                sid = int(
+                    conn.execute(
+                        """
+                        INSERT INTO speaking_sessions (
+                            practiced_date, topic_title, part_scope, status, review_json, attempt_status
+                        ) VALUES (?, ?, 'part1_2_3', ?, ?, 'active');
+                        """,
+                        (f"2026-12-{1 + (idx % 28):02d}", f"Speaking #{idx}", s_status, s_rev),
+                    ).lastrowid
+                )
+                if idx in (3, 6):
+                    speaking_with_drills.add(sid)
+                for p in (1, 2, 3):
+                    turn_analysis = "   {}   " if idx == 1 else (analysis_blob if (idx % 2 == 0 and p == 1) else "{}")
+                    tid = int(
+                        conn.execute(
+                            """
+                            INSERT INTO speaking_turns (
+                                session_id, part, turn_order, examiner_question, user_transcript,
+                                analysis_json, model_answer_text
+                            ) VALUES (?, ?, 1, ?, ?, ?, ?);
+                            """,
+                            (sid, p, f"Examiner Q {idx}-{p}", transcript_blob, turn_analysis, model_blob),
+                        ).lastrowid
+                    )
+                    if idx == 3 and p == 1:
+                        submitted_turn_ids.add(tid)
+            conn.commit()
+
+            # Legacy full-scan queries
+            old_w = conn.execute(
+                "SELECT id, test_name, essay_text, status, review_json, practiced_date "
+                "FROM writing_submissions WHERE attempt_status = 'active' ORDER BY practiced_date DESC, id DESC;"
+            ).fetchall()
+            old_st = conn.execute(
+                "SELECT id, session_id, part, examiner_question, model_answer_text, user_transcript, analysis_json "
+                "FROM speaking_turns;"
+            ).fetchall()
+            old_ss = conn.execute(
+                "SELECT id, topic_title, practiced_date, status, review_json "
+                "FROM speaking_sessions WHERE attempt_status = 'active' ORDER BY practiced_date DESC, id DESC;"
+            ).fetchall()
+
+            # New projected + lazy queries
+            new_w = conn.execute(
+                "SELECT id, test_name, status, "
+                "CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review, "
+                "practiced_date FROM writing_submissions WHERE attempt_status = 'active' ORDER BY practiced_date DESC, id DESC;"
+            ).fetchall()
+            w_ph = ",".join("?" for _ in writing_with_drills)
+            new_essays = conn.execute(
+                f"SELECT id, essay_text FROM writing_submissions WHERE id IN ({w_ph});",
+                sorted(writing_with_drills),
+            ).fetchall()
+
+            new_analyzed = conn.execute(analyzed_sql).fetchall()
+            new_ss = conn.execute(
+                "SELECT id, topic_title, practiced_date, status, "
+                "CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review "
+                "FROM speaking_sessions WHERE attempt_status = 'active' ORDER BY practiced_date DESC, id DESC;"
+            ).fetchall()
+            s_ph = ",".join("?" for _ in speaking_with_drills)
+            new_turn_ids = conn.execute(
+                f"SELECT session_id, id FROM speaking_turns WHERE session_id IN ({s_ph});",
+                sorted(speaking_with_drills),
+            ).fetchall()
+            t_ph = ",".join("?" for _ in submitted_turn_ids)
+            new_turn_meta = conn.execute(
+                f"SELECT id, part, examiner_question, model_answer_text, user_transcript FROM speaking_turns WHERE id IN ({t_ph});",
+                sorted(submitted_turn_ids),
+            ).fetchall()
+
+            # Exact parity checks
+            old_w_graded = {
+                r[0]: (r[3] == "graded" or (r[4].strip() not in ("", "{}")) or r[0] in writing_with_drills)
+                for r in old_w
+            }
+            new_w_graded = {
+                r[0]: (r[2] == "graded" or bool(r[3]) or r[0] in writing_with_drills)
+                for r in new_w
+            }
+            assert new_w_graded == old_w_graded
+            assert dict(new_essays) == {r[0]: r[2] for r in old_w if r[0] in writing_with_drills}
+
+            old_analyzed_set = {r[1] for r in old_st if r[6].strip() not in ("", "{}")}
+            new_analyzed_set = {r[0] for r in new_analyzed}
+            assert new_analyzed_set == old_analyzed_set
+
+            old_s_graded = {
+                r[0]: (
+                    r[3] == "graded"
+                    or (r[4].strip() not in ("", "{}"))
+                    or r[0] in old_analyzed_set
+                    or r[0] in speaking_with_drills
+                )
+                for r in old_ss
+            }
+            new_s_graded = {
+                r[0]: (
+                    r[3] == "graded"
+                    or bool(r[4])
+                    or r[0] in new_analyzed_set
+                    or r[0] in speaking_with_drills
+                )
+                for r in new_ss
+            }
+            assert new_s_graded == old_s_graded
+
+            old_turn_ids_for_drills = {(r[1], r[0]) for r in old_st if r[1] in speaking_with_drills}
+            assert set(new_turn_ids) == old_turn_ids_for_drills
+            old_meta_for_submitted = {
+                r[0]: (r[2], r[3], r[4], r[5]) for r in old_st if r[0] in submitted_turn_ids
+            }
+            assert {r[0]: r[1:] for r in new_turn_meta} == old_meta_for_submitted
+
+            # Payload reduction check (>90% reduction for both submittedOnly=False and submittedOnly=True)
+            old_bytes = _row_transfer_bytes(old_w) + _row_transfer_bytes(old_st) + _row_transfer_bytes(old_ss)
+            new_bytes_not_sub = (
+                _row_transfer_bytes(new_w)
+                + _row_transfer_bytes(new_essays)
+                + _row_transfer_bytes(new_analyzed)
+                + _row_transfer_bytes(new_ss)
+                + _row_transfer_bytes(new_turn_ids)
+            )
+            new_bytes_sub = new_bytes_not_sub + _row_transfer_bytes(new_turn_meta)
+            assert old_bytes > 200_000
+            assert (1.0 - new_bytes_not_sub / old_bytes) > 0.90
+            assert (1.0 - new_bytes_sub / old_bytes) > 0.90

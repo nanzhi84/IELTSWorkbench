@@ -9,33 +9,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-audio-telemetry-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func makeTestDBAndRecorder(
-        name: String,
-        sessionId: String
-    ) throws -> (db: DatabaseManager, dbURL: URL, recorder: ObservabilityRecorder) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(
-            database: db,
-            sessionId: sessionId,
-            flushBatchSize: 200,
-            flushIntervalSeconds: 60.0
-        )
-        return (db, dbURL, recorder)
+        tempDir = try makeTempDirectory(prefix: "ielts-audio-telemetry-tests")
     }
 
     private struct PersistedAudioSpanRow {
@@ -167,7 +141,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testPlaySessionIdContinuityAndResetAcrossTransitions() throws {
         let sessionId = "sess-audio-continuity"
-        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_continuity", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_continuity", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let trackA = AudioTrackContext(
@@ -315,7 +289,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testPausedAndPlayingDiscreteAudioEventsAndScrubLifecycle() throws {
         let sessionId = "sess-audio-paused-events"
-        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_paused", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_paused", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -394,7 +368,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testEnrichedV14PlaySpansThresholdLifecycleFlushAndSQLiteRoundTrip() throws {
         let sessionId = "sess-audio-v14-roundtrip"
-        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_v14_roundtrip", sessionId: sessionId)
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_v14_roundtrip", sessionId: sessionId)
 
         // Verify fallback resolution through ObservabilityLifecycleBridge.shared.recorder as well
         let previousBridgeRecorder = ObservabilityLifecycleBridge.shared.recorder
@@ -492,7 +466,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testDirectRecordSeekWhilePausedAndPlaying() throws {
         let sessionId = "sess-audio-direct-seek"
-        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_direct_seek", sessionId: sessionId)
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_direct_seek", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -566,7 +540,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testRecordStopNoOpAndPauseStopFlushOrderEdgeCases() throws {
         let sessionId = "sess-audio-stop-noop"
-        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_stop_noop", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_stop_noop", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -621,5 +595,166 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(pauseEvent.to_sec ?? -1, 12.5, accuracy: 0.001)
         XCTAssertEqual(pauseEvent.delta_sec ?? -1, 0.0, accuracy: 0.001)
         XCTAssertTrue(pauseEvent.meta_json?.contains("\"max_reached_sec\":\"12.50\"") == true)
+    }
+
+    @MainActor
+    func testActivePlaybackScrubCancelReopensSpanAndCompletePreservesNonZeroDelta() throws {
+        let sessionId = "sess-audio-scrub-cancel-reopen"
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_scrub_cancel_reopen", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let ctx = AudioTrackContext(
+            skill: "listening",
+            entityType: "practice_log",
+            entityId: 55,
+            partIndex: 1,
+            barSurface: "listening_main_bar",
+            trackKind: "listening_part",
+            audioLocalPath: "attachments/audio/listening_p1.mp3",
+            trackDurationSec: 100.0
+        )
+        tracker.setContext(ctx)
+
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.25, trigger: "play_button")
+        let playSessionId = try XCTUnwrap(tracker.activePlaySessionId)
+        XCTAssertTrue(tracker.hasActiveSpan)
+
+        // Scrub start flushes [0, 20] and clears activeSpan
+        tracker.recordScrubStart(at: 20.0, wasPlaying: true)
+        XCTAssertTrue(tracker.isScrubActive)
+        XCTAssertFalse(tracker.hasActiveSpan)
+
+        // Scrub cancel while playing with reopenSpanIfPlaying: true reopens activeSpan at 25.0
+        tracker.recordScrubCancel(
+            at: 25.0,
+            wasPlaying: true,
+            reopenSpanIfPlaying: true,
+            playbackRate: 1.25
+        )
+        XCTAssertFalse(tracker.isScrubActive)
+        XCTAssertTrue(tracker.hasActiveSpan)
+        XCTAssertEqual(tracker.activePlaySessionId, playSessionId)
+
+        // Duplicate scrub cancel must be ignored (no second event, reopened span start stays at 25.0)
+        tracker.recordScrubCancel(
+            at: 30.0,
+            wasPlaying: true,
+            reopenSpanIfPlaying: true,
+            playbackRate: 1.25
+        )
+        XCTAssertTrue(tracker.hasActiveSpan)
+
+        // Subsequent pause persists the reopened span [25, 50] with trigger "scrub_cancel"
+        tracker.recordPause(at: 50.0, wasPlaying: true, trigger: "play_button", endReason: "pause")
+        XCTAssertFalse(tracker.hasActiveSpan)
+        XCTAssertEqual(tracker.activePlaySessionId, playSessionId)
+
+        // Resume and complete without pre-flushing: recordComplete reads activeSpan?.startSec (50.0)
+        tracker.recordPlayStarted(fromSec: 50.0, playbackRate: 1.25, trigger: "play_button")
+        XCTAssertTrue(tracker.hasActiveSpan)
+        tracker.recordComplete(at: 100.0, trigger: "playback_end")
+        XCTAssertFalse(tracker.hasActiveSpan)
+        XCTAssertNil(tracker.activePlaySessionId)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(
+            events.map(\.action),
+            ["play", "scrub_start", "scrub_cancel", "pause", "resume", "complete"]
+        )
+
+        let scrubCancelEvent = events[2]
+        XCTAssertEqual(scrubCancelEvent.play_session_id, playSessionId)
+        XCTAssertEqual(scrubCancelEvent.from_sec ?? -1, 20.0, accuracy: 0.001)
+        XCTAssertEqual(scrubCancelEvent.to_sec ?? -1, 25.0, accuracy: 0.001)
+        XCTAssertEqual(scrubCancelEvent.delta_sec ?? -1, 5.0, accuracy: 0.001)
+        XCTAssertEqual(scrubCancelEvent.was_playing, true)
+        XCTAssertEqual(scrubCancelEvent.end_reason, "scrub_cancel")
+
+        let completeEvent = events[5]
+        XCTAssertEqual(completeEvent.play_session_id, playSessionId)
+        XCTAssertEqual(completeEvent.from_sec ?? -1, 50.0, accuracy: 0.001)
+        XCTAssertEqual(completeEvent.to_sec ?? -1, 100.0, accuracy: 0.001)
+        XCTAssertEqual(completeEvent.delta_sec ?? -1, 50.0, accuracy: 0.001)
+        XCTAssertEqual(completeEvent.end_reason, "complete")
+        XCTAssertTrue(completeEvent.meta_json?.contains("\"coverage_ratio\":\"0.9500\"") == true)
+
+        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        XCTAssertEqual(spans.count, 3)
+
+        XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endSec, 20.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endReason, "scrub")
+        XCTAssertEqual(spans[0].coverageRatio ?? -1, 0.20, accuracy: 0.0005)
+
+        XCTAssertEqual(spans[1].startSec, 25.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].endSec, 50.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].playbackRate, 1.25, accuracy: 0.001)
+        XCTAssertEqual(spans[1].trigger, "scrub_cancel")
+        XCTAssertEqual(spans[1].endReason, "pause")
+        XCTAssertEqual(spans[1].playSessionId, playSessionId)
+        XCTAssertEqual(spans[1].coverageRatio ?? -1, 0.45, accuracy: 0.0005)
+
+        XCTAssertEqual(spans[2].startSec, 50.0, accuracy: 0.001)
+        XCTAssertEqual(spans[2].endSec, 100.0, accuracy: 0.001)
+        XCTAssertEqual(spans[2].endReason, "complete")
+        XCTAssertEqual(spans[2].playSessionId, playSessionId)
+        XCTAssertEqual(spans[2].coverageRatio ?? -1, 0.95, accuracy: 0.0005)
+    }
+
+    @MainActor
+    func testScrubCancelDoesNotReopenSpanWhenOptOutOrPausedBeforeCancel() throws {
+        let sessionId = "sess-audio-scrub-cancel-no-reopen"
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_scrub_cancel_no_reopen", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let ctx = AudioTrackContext(
+            skill: "speaking",
+            entityType: "review_drill",
+            entityId: 66,
+            partIndex: 2,
+            barSurface: "spoken_drill_previous",
+            trackKind: "drill_previous",
+            audioLocalPath: "attachments/audio/drill66.m4a",
+            trackDurationSec: 80.0
+        )
+        tracker.setContext(ctx)
+
+        // Pause / haltPlayback cancels scrub with wasPlaying: true and reopenSpanIfPlaying: false
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordScrubStart(at: 15.0, wasPlaying: true)
+        XCTAssertFalse(tracker.hasActiveSpan)
+        tracker.recordScrubCancel(at: 15.0, wasPlaying: true, reopenSpanIfPlaying: false)
+        XCTAssertFalse(tracker.hasActiveSpan)
+        XCTAssertFalse(tracker.isScrubActive)
+        tracker.recordPause(at: 15.0, wasPlaying: true, trigger: "play_button", endReason: "pause")
+        XCTAssertFalse(tracker.hasActiveSpan)
+
+        // Scrub started while playing, but playback paused before cancel (wasPlaying: false)
+        tracker.recordPlayStarted(fromSec: 15.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordScrubStart(at: 30.0, wasPlaying: true)
+        tracker.recordScrubCancel(at: 30.0, wasPlaying: false, reopenSpanIfPlaying: true, playbackRate: 1.0)
+        XCTAssertFalse(tracker.hasActiveSpan, "Span must not reopen when playback is already paused at cancel time")
+        XCTAssertFalse(tracker.isScrubActive)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(
+            events.map(\.action),
+            ["play", "scrub_start", "scrub_cancel", "pause", "resume", "scrub_start", "scrub_cancel"]
+        )
+        XCTAssertEqual(events[2].was_playing, true)
+        XCTAssertEqual(events[6].was_playing, true)
+
+        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        XCTAssertEqual(spans.count, 2, "Only the two pre-scrub spans should persist with no dangling spans")
+        XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endSec, 15.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endReason, "scrub")
+        XCTAssertEqual(spans[1].startSec, 15.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].endSec, 30.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].endReason, "scrub")
     }
 }

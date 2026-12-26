@@ -54,6 +54,8 @@ class TestStage3ViewsStaticContracts:
         assert "NSMutableParagraphStyle(" not in make_plain
 
         assert "public final class ClippedTextMatcher" in code and "class ClippedTextMatcherCache" in code
+        assert "nonWhitespaceMask" in code and "normalizedTokens" in code
+        assert "func appendFlexibleWhitespaceMatches(" in code
         mc_match = re.search(r"\bclass\s+ClippedTextMatcherCache\b[^{]*\{", code)
         assert mc_match is not None
         mc_body = extract_brace_block(code, mc_match.end() - 1)
@@ -107,6 +109,12 @@ class TestStage3ViewsStaticContracts:
         assert "preparedHaystack: ClippedTextMatcher.PreparedHaystack" in surface_code
         find_clipped = extract_method_body(surface_code, r"\bprivate\s+func\s+findAllClippedRanges\b[^{]*\{")
         assert "normalizeForMatching(" not in find_clipped and "record.preparedHaystack" in find_clipped
+        assert "SourceTextRegexCache" not in find_clipped
+        assert "flexibleWhitespaceRegex(" not in find_clipped
+        assert "NSRegularExpression" not in find_clipped
+        assert "matcher.appendFlexibleWhitespaceMatches(" in find_clipped
+        find_substr = extract_method_body(surface_code, r"\bprivate\s+static\s+func\s+findSubstringRange\b[^{]*\{")
+        assert "SourceTextRegexCache.flexibleWhitespaceRegex(" in find_substr
 
     def test_clips_and_dashboard_optimizations(self) -> None:
         _, clips_code = _read(VIEWS_DIR / "Clips" / "VocabClipsView.swift")

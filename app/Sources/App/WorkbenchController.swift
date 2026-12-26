@@ -793,43 +793,6 @@ public final class WorkbenchController: ObservableObject {
         Self.appendBounded(draft, to: &pendingEarlyUIEvents, limit: 64)
     }
 
-    public func recordAudioEvent(
-        action: ObsAudioEventAction,
-        playSessionId: String = "",
-        source: String = "native",
-        skill: String = "",
-        barSurface: String = "",
-        entityType: String = "",
-        entityId: Int64 = 0,
-        speakingTurnId: Int64? = nil,
-        reviewDrillId: Int64? = nil,
-        trackKind: String = "",
-        audioTakeId: Int64? = nil,
-        audioLocalPath: String = "",
-        fromSec: Double? = nil,
-        toSec: Double? = nil,
-        deltaSec: Double? = nil,
-        trackDurationSec: Double? = nil,
-        fromRate: Double? = nil,
-        toRate: Double? = nil,
-        wasPlaying: Bool? = nil,
-        trigger: String = "",
-        endReason: String = "",
-        trace: ObsTraceContext? = nil,
-        meta: [String: String]? = nil
-    ) {
-        guard !isCaptureBatchMode else { return }
-        observabilityRecorder?.recordAudioEvent(
-            action: action, playSessionId: playSessionId, source: source, skill: skill,
-            barSurface: barSurface, entityType: entityType, entityId: entityId,
-            speakingTurnId: speakingTurnId, reviewDrillId: reviewDrillId,
-            trackKind: trackKind, audioTakeId: audioTakeId, audioLocalPath: audioLocalPath,
-            fromSec: fromSec, toSec: toSec, deltaSec: deltaSec, trackDurationSec: trackDurationSec,
-            fromRate: fromRate, toRate: toRate, wasPlaying: wasPlaying,
-            trigger: trigger, endReason: endReason, trace: trace, meta: meta
-        )
-    }
-
     private func recordUI(
         _ type: ObsUIEventType, entityType: String, entityId: String, durationMs: Int? = nil, meta: [String: String],
         surface: String = "", controlId: String = ""

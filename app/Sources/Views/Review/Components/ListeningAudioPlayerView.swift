@@ -256,9 +256,68 @@ public final class ListeningAudioController: ObservableObject {
         } else if (telemetryTracker.context?.audioLocalPath.isEmpty ?? false), let localURL {
             telemetryTracker.updateAudioLocalPath(AudioTrackContext.normalizedAudioPath(from: localURL))
         }
-        let url: URL
-        switch LocalAudioPlaybackEngine.validateLocalFile(localURL) {
-        case .valid(let validated): url = validated
+        if let localURL, loadedURL == localURL, ((isReady && player != nil) || isLoading), loadErrorMessage == nil { return }
+
+        teardownPlayer(endReason: "track_switch")
+        loadStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        resetPlaybackState(loadedURL: localURL, isLoading: true, errorMessage: nil)
+        let expectedGeneration = engine.playerGeneration
+        engine.startPreparePlayer(
+            for: localURL,
+            isStillCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.engine.playerGeneration == expectedGeneration && self.loadedURL == localURL
+            },
+            onComplete: { [weak self] result in
+                guard let self, self.engine.playerGeneration == expectedGeneration, self.loadedURL == localURL else { return }
+                switch result {
+                case .invalid(let validation):
+                    self.handleValidationFailure(validation, for: localURL)
+                case .ready(let session):
+                    let url = session.asset.url
+                    self.attachObservers(to: session.player, item: session.item, generation: session.generation)
+                    self.engine.startDurationValidation(
+                        for: session, isStillCurrent: { [weak self] in self?.loadedURL == url },
+                        onDurationLoaded: { [weak self] dur in
+                            self?.duration = dur
+                            self?.telemetryTracker.updateDuration(dur)
+                        },
+                        onUnplayable: { [weak self] msg in
+                            guard let self else { return }
+                            let pos = self.resolvedPlaybackPositionSeconds()
+                            let wasPlaying = self.isPlaying
+                            self.loadStartNs = nil
+                            self.markFailed(msg)
+                            self.telemetryTracker.recordLoadError(
+                                code: "audio_unplayable", message: "\(msg) (\(url.lastPathComponent))",
+                                at: pos, wasPlaying: wasPlaying
+                            )
+                            self.onAudioError?("audio_unplayable", "\(msg) (\(url.lastPathComponent))")
+                        },
+                        onDecodeError: { [weak self] msg in
+                            guard let self, !self.isReady && self.loadErrorMessage == nil else { return }
+                            self.loadStartNs = nil
+                            self.isLoading = false
+                            self.loadErrorMessage = msg
+                        },
+                        onDecodeFailureDetail: { [weak self] detail, _ in
+                            guard let self else { return }
+                            self.telemetryTracker.recordLoadError(
+                                code: "audio_decode_failed", message: "\(url.lastPathComponent): \(detail)",
+                                at: self.resolvedPlaybackPositionSeconds(), wasPlaying: self.isPlaying
+                            )
+                            self.onAudioError?("audio_decode_failed", "\(url.lastPathComponent): \(detail)")
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    private func handleValidationFailure(_ validation: LocalAudioFileValidation, for localURL: URL?) {
+        switch validation {
+        case .valid:
+            break
         case .missing:
             if let msg = missingFileErrorMessage {
                 let name = localURL?.lastPathComponent ?? "nil"
@@ -269,7 +328,7 @@ public final class ListeningAudioController: ObservableObject {
                 )
                 onAudioError?("audio_file_missing", "\(msg) (\(name))")
             }
-            return failLoad(loadedURL: missingFileErrorMessage != nil ? localURL : nil, errorMessage: missingFileErrorMessage)
+            failLoad(loadedURL: missingFileErrorMessage != nil ? localURL : nil, errorMessage: missingFileErrorMessage)
         case .emptyOrDirectory(let message):
             let name = localURL?.lastPathComponent ?? "nil"
             ObsLog.ui.error("Local audio file empty/dir (\(name, privacy: .public)): \(message, privacy: .public)")
@@ -278,7 +337,7 @@ public final class ListeningAudioController: ObservableObject {
                 at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying
             )
             onAudioError?("audio_file_empty", "\(message) (\(name))")
-            return failLoad(loadedURL: localURL, errorMessage: message)
+            failLoad(loadedURL: localURL, errorMessage: message)
         case .unreadable(let message):
             let name = localURL?.lastPathComponent ?? "nil"
             ObsLog.ui.error("Local audio file unreadable (\(name, privacy: .public)): \(message, privacy: .public)")
@@ -287,51 +346,12 @@ public final class ListeningAudioController: ObservableObject {
                 at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying
             )
             onAudioError?("audio_file_unreadable", "\(message) (\(name))")
-            return failLoad(loadedURL: localURL, errorMessage: message)
+            failLoad(loadedURL: localURL, errorMessage: message)
         }
-        if loadedURL == url, player != nil, (isReady || isLoading), loadErrorMessage == nil { return }
-
-        teardownPlayer(endReason: "track_switch")
-        loadStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        let session = engine.preparePlayer(for: url)
-        resetPlaybackState(loadedURL: url, isLoading: true, errorMessage: nil)
-        attachObservers(to: session.player, item: session.item, generation: session.generation)
-        engine.startDurationValidation(
-            for: session, isStillCurrent: { [weak self] in self?.loadedURL == url },
-            onDurationLoaded: { [weak self] dur in
-                self?.duration = dur
-                self?.telemetryTracker.updateDuration(dur)
-            },
-            onUnplayable: { [weak self] msg in
-                guard let self else { return }
-                let pos = self.resolvedPlaybackPositionSeconds()
-                let wasPlaying = self.isPlaying
-                self.loadStartNs = nil
-                self.markFailed(msg)
-                self.telemetryTracker.recordLoadError(
-                    code: "audio_unplayable", message: "\(msg) (\(url.lastPathComponent))",
-                    at: pos, wasPlaying: wasPlaying
-                )
-                self.onAudioError?("audio_unplayable", "\(msg) (\(url.lastPathComponent))")
-            },
-            onDecodeError: { [weak self] msg in
-                guard let self, !self.isReady && self.loadErrorMessage == nil else { return }
-                self.loadStartNs = nil
-                self.isLoading = false
-                self.loadErrorMessage = msg
-            },
-            onDecodeFailureDetail: { [weak self] detail, _ in
-                guard let self else { return }
-                self.telemetryTracker.recordLoadError(
-                    code: "audio_decode_failed", message: "\(url.lastPathComponent): \(detail)",
-                    at: self.resolvedPlaybackPositionSeconds(), wasPlaying: self.isPlaying
-                )
-                self.onAudioError?("audio_decode_failed", "\(url.lastPathComponent): \(detail)")
-            }
-        )
     }
 
     private func failLoad(loadedURL: URL?, errorMessage: String?) {
+        loadStartNs = nil
         teardownPlayer(endReason: "error")
         resetPlaybackState(loadedURL: loadedURL, errorMessage: errorMessage)
     }
@@ -350,7 +370,7 @@ public final class ListeningAudioController: ObservableObject {
             return
         }
         let targetURL = targetAudioURL(for: segment)
-        let isSameFile = targetURL != nil && targetURL == loadedURL && player != nil && loadErrorMessage == nil
+        let isSameFile = targetURL != nil && targetURL == loadedURL && ((isReady && player != nil) || isLoading) && loadErrorMessage == nil
         if !isSameFile {
             syncPartSwitchContextAndLoad(
                 part: part,
@@ -371,7 +391,7 @@ public final class ListeningAudioController: ObservableObject {
     }
 
     func play(trigger: String = ObsAudioTrigger.playButton.rawValue) {
-        if isLoading && !isReady && player != nil {
+        if isLoading && !isReady {
             pendingPlayAfterReady = true
             pendingPlayTrigger = trigger
             return
@@ -454,7 +474,12 @@ public final class ListeningAudioController: ObservableObject {
 
     func cancelPendingScrub(recordEvent: Bool = true) {
         if recordEvent {
-            telemetryTracker.recordScrubCancel(at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying)
+            telemetryTracker.recordScrubCancel(
+                at: resolvedPlaybackPositionSeconds(),
+                wasPlaying: isPlaying,
+                reopenSpanIfPlaying: isPlaying,
+                playbackRate: playbackRate
+            )
         }
         engine.cancelPendingScrub()
     }
@@ -480,7 +505,7 @@ public final class ListeningAudioController: ObservableObject {
                 trigger: trigger, action: eventAction, meta: eventMeta
             )
         }
-        if isLoading && !isReady && player != nil {
+        if isLoading && !isReady {
             let safe = max(0, seconds)
             pendingSeekAfterReady = (safe, autoPlay, trigger, false)
             setCurrentTime(safe)
@@ -702,7 +727,6 @@ public final class ListeningAudioController: ObservableObject {
             onDidPlayToEnd: { [weak self] in
                 guard let self else { return }
                 let endSec = self.duration > 0 ? self.duration : self.resolvedPlaybackPositionSeconds()
-                self.flushActiveSpan(endSec: endSec, endReason: "complete")
                 self.telemetryTracker.recordComplete(at: endSec, trigger: "playback_end")
                 self.isPlaying = false
                 if self.duration > 0 { self.setCurrentTime(self.duration) }
@@ -752,8 +776,8 @@ public final class ListeningAudioController: ObservableObject {
         pendingSeekAfterReady = nil
         pendingPlayAfterReady = false
         engine.resetGenerationsAndTasks()
-        cleanupBox.cleanupOnMain()
         engine.clearPlayerReference()
+        cleanupBox.cleanupOnMain()
     }
 
     private func syncActivePartForCurrentTime(_ seconds: Double, fromPlaybackTick: Bool) {

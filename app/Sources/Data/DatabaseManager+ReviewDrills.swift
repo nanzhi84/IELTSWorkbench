@@ -1598,36 +1598,99 @@ extension DatabaseManager {
                         ))
                     }
                 case .writing:
-                    let subs: [(id: Int64, title: String, essay: String, status: String, reviewJSON: String, date: String)] = try conn.queryRows(
-                        "SELECT id, test_name, essay_text, status, review_json, practiced_date FROM writing_submissions WHERE attempt_status = 'active' ORDER BY practiced_date DESC, id DESC;"
-                    ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4), $0.str(5)) }
+                    let subs: [(id: Int64, title: String, status: String, hasReview: Bool, date: String)] = try conn.queryRows(
+                        """
+                        SELECT id, test_name, status,
+                               CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review,
+                               practiced_date
+                        FROM writing_submissions
+                        WHERE attempt_status = 'active'
+                        ORDER BY practiced_date DESC, id DESC;
+                        """
+                    ) { ($0.i64(0), $0.str(1), $0.str(2), $0.bool(3), $0.str(4)) }
+                    let withDrills = subs.map(\.id).filter { !(byWriting[$0]?.isEmpty ?? true) }
+                    var essayBySub: [Int64: String] = [:]
+                    if !withDrills.isEmpty {
+                        essayBySub.reserveCapacity(withDrills.count)
+                        for off in stride(from: 0, to: withDrills.count, by: 400) {
+                            let slice = Array(withDrills[off..<min(off + 400, withDrills.count)])
+                            let ph = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                            try conn.forEachRow("SELECT id, essay_text FROM writing_submissions WHERE id IN (\(ph));", slice, cacheable: false) {
+                                essayBySub[$0.i64(0)] = $0.str(1)
+                            }
+                        }
+                    }
                     for sub in subs {
-                        let drills = byWriting[sub.id] ?? [], revTrim = sub.reviewJSON.trimmed
-                        let isGraded = sub.status == WritingStatus.graded.rawValue || (!revTrim.isEmpty && revTrim != "{}") || !drills.isEmpty
+                        let drills = byWriting[sub.id] ?? []
+                        let isGraded = sub.status == WritingStatus.graded.rawValue || sub.hasReview || !drills.isEmpty
                         scanned.append(buildInspectDrillItem(
                             skill: .writing, targetType: "writing_submission", recordId: sub.id,
                             title: sub.title.trimmed.isEmpty ? "Writing #\(sub.id)" : sub.title, practicedDate: sub.date,
                             isGraded: isGraded, wrongOrGuessedCount: nil, drills: drills,
-                            context: drills.isEmpty ? nil : ReviewDrillAlignmentContext(essayText: sub.essay),
+                            context: drills.isEmpty ? nil : ReviewDrillAlignmentContext(essayText: essayBySub[sub.id] ?? ""),
                             speakingTurnMeta: [:], includeDrillsWhenNotSubmittedOnly: false, submittedOnly: submittedOnly,
                             allAlignmentErrors: &allErrors
                         ))
                     }
                 case .speaking:
-                    var turnIdsBySession: [Int64: Set<Int64>] = [:], analyzed = Set<Int64>(), turnMeta: [Int64: SpeakingTurnDrillMeta] = [:]
-                    try conn.forEachRow("SELECT id, session_id, part, examiner_question, model_answer_text, user_transcript, analysis_json FROM speaking_turns;") { r in
-                        let tid = r.i64(0), sid = r.i64(1)
-                        turnIdsBySession[sid, default: []].insert(tid)
-                        turnMeta[tid] = SpeakingTurnDrillMeta(part: r.i(2), examinerQuestion: r.str(3), modelAnswerText: r.str(4), originalUserTranscript: r.str(5))
-                        let a = r.str(6).trimmed
-                        if !a.isEmpty && a != "{}" { analyzed.insert(sid) }
+                    var analyzed = Set<Int64>()
+                    try conn.forEachRow(
+                        """
+                        SELECT session_id
+                        FROM speaking_turns
+                        GROUP BY session_id
+                        HAVING MAX(CASE WHEN TRIM(analysis_json) != '' AND TRIM(analysis_json) != '{}' THEN 1 ELSE 0 END) = 1;
+                        """
+                    ) { analyzed.insert($0.i64(0)) }
+                    let sessions: [(id: Int64, title: String, date: String, status: String, hasReview: Bool)] = try conn.queryRows(
+                        """
+                        SELECT id, topic_title, practiced_date, status,
+                               CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review
+                        FROM speaking_sessions
+                        WHERE attempt_status = 'active'
+                        ORDER BY practiced_date DESC, id DESC;
+                        """
+                    ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.bool(4)) }
+                    let withDrills = sessions.map(\.id).filter { !(bySpeaking[$0]?.isEmpty ?? true) }
+                    var turnIdsBySession: [Int64: Set<Int64>] = [:], turnMeta: [Int64: SpeakingTurnDrillMeta] = [:]
+                    if !withDrills.isEmpty {
+                        turnIdsBySession.reserveCapacity(withDrills.count)
+                        for off in stride(from: 0, to: withDrills.count, by: 400) {
+                            let slice = Array(withDrills[off..<min(off + 400, withDrills.count)])
+                            let ph = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                            try conn.forEachRow("SELECT session_id, id FROM speaking_turns WHERE session_id IN (\(ph));", slice, cacheable: false) {
+                                turnIdsBySession[$0.i64(0), default: []].insert($0.i64(1))
+                            }
+                        }
+                        if submittedOnly {
+                            var submittedTurnIdSet = Set<Int64>()
+                            for sid in withDrills {
+                                for d in bySpeaking[sid] ?? [] where d.reviewStatus == .submitted {
+                                    if let tid = d.speakingTurnId { submittedTurnIdSet.insert(tid) }
+                                }
+                            }
+                            let submittedTurnIds = Array(submittedTurnIdSet)
+                            if !submittedTurnIds.isEmpty {
+                                turnMeta.reserveCapacity(submittedTurnIds.count)
+                                for off in stride(from: 0, to: submittedTurnIds.count, by: 400) {
+                                    let slice = Array(submittedTurnIds[off..<min(off + 400, submittedTurnIds.count)])
+                                    let ph = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                                    try conn.forEachRow(
+                                        "SELECT id, part, examiner_question, model_answer_text, user_transcript FROM speaking_turns WHERE id IN (\(ph));",
+                                        slice, cacheable: false
+                                    ) {
+                                        turnMeta[$0.i64(0)] = SpeakingTurnDrillMeta(
+                                            part: $0.i(1), examinerQuestion: $0.str(2),
+                                            modelAnswerText: $0.str(3), originalUserTranscript: $0.str(4)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    let sessions: [(id: Int64, title: String, date: String, status: String, reviewJSON: String)] = try conn.queryRows(
-                        "SELECT id, topic_title, practiced_date, status, review_json FROM speaking_sessions WHERE attempt_status = 'active' ORDER BY practiced_date DESC, id DESC;"
-                    ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4)) }
                     for sess in sessions {
-                        let drills = bySpeaking[sess.id] ?? [], revTrim = sess.reviewJSON.trimmed
-                        let isGraded = sess.status == SpeakingStatus.graded.rawValue || (!revTrim.isEmpty && revTrim != "{}") || analyzed.contains(sess.id) || !drills.isEmpty
+                        let drills = bySpeaking[sess.id] ?? []
+                        let isGraded = sess.status == SpeakingStatus.graded.rawValue || sess.hasReview || analyzed.contains(sess.id) || !drills.isEmpty
                         scanned.append(buildInspectDrillItem(
                             skill: .speaking, targetType: "speaking_session", recordId: sess.id, title: sess.title, practicedDate: sess.date,
                             isGraded: isGraded, wrongOrGuessedCount: nil, drills: drills,

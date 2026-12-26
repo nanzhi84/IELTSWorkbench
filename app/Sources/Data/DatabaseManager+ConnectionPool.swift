@@ -479,16 +479,6 @@ extension DatabaseManager {
         }
     }
 
-    internal func isExternalFileStampUnchanged() -> Bool {
-        guard !isInMemoryDatabase else { return false }
-        return versionProbeLock.withLock {
-            guard let expected = cachedFileStamp,
-                  let cur = probeExternalFileStampLocked(), cur == expected
-            else { return false }
-            return true
-        }
-    }
-
     @discardableResult
     internal func refreshExternalDataVersionIfNeeded(onlyIfProbeOpen: Bool = false) -> Bool {
         if isInMemoryDatabase { return false }

@@ -9,37 +9,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-selection-clip-host-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed: \(desc)")
-        }
+        tempDir = try makeTempDirectory(prefix: "ielts-selection-clip-host-tests")
     }
 
     private struct UIEventRow {
@@ -85,20 +55,6 @@ final class SelectionClipHostControllerTests: XCTestCase {
         return rows
     }
 
-    @MainActor
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        pollInterval: Duration = .milliseconds(15),
-        _ predicate: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: pollInterval, clock: .suspending)
-        }
-        return predicate()
-    }
-
     private func makeDraft(
         selectedText: String = "mitigate",
         contextSentence: String = "Policies can mitigate urban heat island effects.",
@@ -126,7 +82,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         let controller = box.controller
         controller.observabilityRecorder = recorder
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             CREATE TRIGGER fail_study_clip_insert
@@ -152,7 +108,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         XCTAssertEqual(controller.statusMessage, "已收入")
         XCTAssertFalse(controller.isStatusError)
 
-        let settled = await waitUntil { errorMessage != nil && rolledBackText != nil }
+        let settled = await IELTSTestSupport.waitUntil { errorMessage != nil && rolledBackText != nil }
         XCTAssertTrue(settled, "Expected save failure rollback and onError callbacks to run")
         XCTAssertEqual(rolledBackText, "mitigate")
         XCTAssertTrue(errorMessage?.contains("simulated clip save failure") == true)
@@ -199,7 +155,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         let controller = box.controller
         controller.observabilityRecorder = recorder
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             CREATE TRIGGER fail_study_clip_insert_banner
@@ -222,7 +178,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         )
         XCTAssertTrue(accepted)
 
-        let settled = await waitUntil { rolledBack && controller.isStatusError }
+        let settled = await IELTSTestSupport.waitUntil { rolledBack && controller.isStatusError }
         XCTAssertTrue(settled, "Expected localized error banner on save failure when onError is nil")
         XCTAssertTrue(controller.isStatusError)
         XCTAssertTrue(controller.statusMessage?.hasPrefix("保存词句失败：") == true)
@@ -250,13 +206,13 @@ final class SelectionClipHostControllerTests: XCTestCase {
         let draft = makeDraft(skill: .writing)
         var saved = false
         XCTAssertTrue(controller.save(draft, databaseManager: db, trigger: "seed_save", onSaved: { saved = true }))
-        let seedDone = await waitUntil { saved }
+        let seedDone = await IELTSTestSupport.waitUntil { saved }
         XCTAssertTrue(seedDone)
 
         controller.present(draft)
         XCTAssertTrue(controller.isActiveDraftClipped, "Clip should be tracked in sessionSavedKeys before removal")
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             CREATE TRIGGER fail_study_clip_delete
@@ -281,7 +237,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         XCTAssertEqual(controller.statusMessage, "已取消收录")
         XCTAssertFalse(controller.isStatusError)
 
-        let settled = await waitUntil { errorMessage != nil && rolledBackText != nil }
+        let settled = await IELTSTestSupport.waitUntil { errorMessage != nil && rolledBackText != nil }
         XCTAssertTrue(settled, "Expected remove failure rollback and onError callbacks to run")
         XCTAssertEqual(rolledBackText, "mitigate")
         XCTAssertTrue(errorMessage?.contains("simulated clip remove failure") == true)
@@ -330,10 +286,10 @@ final class SelectionClipHostControllerTests: XCTestCase {
         let draft = makeDraft(skill: .speaking)
         var saved = false
         XCTAssertTrue(controller.save(draft, databaseManager: db, trigger: "seed_save", onSaved: { saved = true }))
-        let seedDone = await waitUntil { saved }
+        let seedDone = await IELTSTestSupport.waitUntil { saved }
         XCTAssertTrue(seedDone)
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             CREATE TRIGGER fail_study_clip_delete_banner
@@ -354,7 +310,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         )
         XCTAssertTrue(accepted)
 
-        let settled = await waitUntil { rolledBack && controller.isStatusError }
+        let settled = await IELTSTestSupport.waitUntil { rolledBack && controller.isStatusError }
         XCTAssertTrue(settled, "Expected localized error banner on remove failure when onError is nil")
         XCTAssertTrue(controller.isStatusError)
         XCTAssertTrue(controller.statusMessage?.hasPrefix("取消收录失败：") == true)
@@ -376,7 +332,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         let db = try DatabaseManager(path: dbURL.path)
         let recorder = ObservabilityRecorder(database: db)
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             CREATE TRIGGER fail_study_clip_insert_dealloc
@@ -409,7 +365,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
 
         XCTAssertNil(weakController, "Controller should deallocate while queued mutation is in flight")
 
-        let settled = await waitUntil { errorMessage != nil && rolledBackText != nil }
+        let settled = await IELTSTestSupport.waitUntil { errorMessage != nil && rolledBackText != nil }
         XCTAssertTrue(settled, "Rollback and onError must still execute when controller deallocated")
         XCTAssertEqual(rolledBackText, "mitigate")
         XCTAssertTrue(errorMessage?.contains("simulated dealloc save failure") == true)

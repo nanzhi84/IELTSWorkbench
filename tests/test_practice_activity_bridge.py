@@ -325,7 +325,10 @@ function runScenario({ withMutationObserver }) {
 
   const countEvents = () => {
     win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
-    return activityPosts.reduce((acc, m) => acc + (m?.events?.length || 0), 0);
+    return activityPosts.reduce((acc, m) => {
+      const decoded = typeof m === "string" ? JSON.parse(m) : m;
+      return acc + (decoded?.events?.length || 0);
+    }, 0);
   };
 
   const installScans = dxloginQsaCalls.length;
@@ -1174,7 +1177,7 @@ async function main() {
   const cached = win.__ieltsWorkbenchBridge.getCachedResponses();
   const jsonCachedEntry = cached.find((c) => String(c.url || "").includes("resultId=334455"));
   const captureDiag = win.__ieltsWorkbenchBridge.capture();
-  const events = activityPosts.flatMap((m) => m.events || []);
+  const events = activityPosts.flatMap((m) => (typeof m === "string" ? JSON.parse(m) : m).events || []);
 
   process.stdout.write(JSON.stringify({
     fetchMetrics,
@@ -1512,3 +1515,135 @@ class TestActivityBatchingFlushAndZeroRegression:
         # Activity captured both the click and the result fetch
         kinds = [e["kind"] for e in _all_events(with_activity)]
         assert "web_click" in kinds and "web_submit" in kinds
+
+    def test_single_pass_flush_reuses_text_encoder_posts_json_strings_and_handles_post_errors(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+let textEncoderConstructs = 0;
+let textEncoderEncodes = 0;
+let stringifyCalls = 0;
+let shouldThrowOnPost = false;
+const rawPosts = [];
+const winListeners = new Map();
+
+class CountingTextEncoder extends TextEncoder {
+  constructor(...args) {
+    super(...args);
+    textEncoderConstructs += 1;
+  }
+  encode(str) {
+    textEncoderEncodes += 1;
+    return super.encode(str);
+  }
+}
+
+const href = "https://liuxue.koolearn.com/ielts/write/answer/?id=7001&taskType=2";
+const bodyEl = { nodeType: 1, tagName: "BODY", isConnected: true, children: [], parentElement: null, getAttribute: () => null };
+const btns = Array.from({ length: 5 }, (_, i) => ({
+  nodeType: 1, tagName: "BUTTON", id: `b${i}`, className: "style_btn__a1",
+  textContent: `Btn ${i}`, isConnected: true, parentElement: bodyEl,
+  getAttribute: (k) => (k === "id" ? `b${i}` : k === "class" ? "style_btn__a1" : null),
+}));
+const textarea = {
+  nodeType: 1, tagName: "TEXTAREA", id: "essayArea", className: "style_editor__a1",
+  value: "Urban transport investment strengthens cities. ".repeat(700),
+  isConnected: true, parentElement: bodyEl,
+  getAttribute: (k) => (k === "id" ? "essayArea" : k === "class" ? "style_editor__a1" : null),
+};
+const doc = {
+  URL: href, readyState: "complete", title: "Writing Task 2",
+  body: bodyEl, documentElement: { nodeType: 1, tagName: "HTML", isConnected: true },
+  querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, removeEventListener() {},
+};
+const win = {
+  location: { href },
+  fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
+  XMLHttpRequest: function() {},
+  history: { pushState() {}, replaceState() {} },
+  webkit: {
+    messageHandlers: {
+      ieltsWorkbenchPracticeActivity: {
+        postMessage(msg) {
+          if (shouldThrowOnPost) throw new Error("post_boom");
+          rawPosts.push(msg);
+        },
+      },
+    },
+  },
+  addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+  removeEventListener() {},
+  dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
+  document: doc,
+};
+win.XMLHttpRequest.prototype.open = function() {};
+win.XMLHttpRequest.prototype.send = function() {};
+win.self = win; win.top = win;
+
+const ctx = vm.createContext({
+  window: win, document: doc, URL, URLSearchParams, TextEncoder: CountingTextEncoder,
+  setTimeout: () => 1, clearTimeout: () => {}, console,
+  __onStringify: () => { stringifyCalls += 1; },
+});
+vm.runInContext(`
+  const __origStringify = JSON.stringify;
+  JSON.stringify = function(...args) {
+    __onStringify();
+    return __origStringify.apply(this, args);
+  };
+`, ctx);
+vm.runInContext(bridgeSrc, ctx);
+
+const initEncoders = textEncoderConstructs;
+for (const btn of btns) {
+  win.dispatchEvent({ type: "click", target: btn, isTrusted: true, composedPath: () => [btn] });
+}
+win.dispatchEvent({ type: "input", target: textarea, isTrusted: true, isComposing: false });
+win.dispatchEvent({ type: "blur", target: textarea, isTrusted: true });
+
+textEncoderConstructs = 0;
+textEncoderEncodes = 0;
+stringifyCalls = 0;
+const sentCount = win.__ieltsWorkbenchBridge.flushPracticeActivity();
+const flushEncoderConstructs = textEncoderConstructs;
+const flushEncoderEncodes = textEncoderEncodes;
+const flushStringifyCalls = stringifyCalls;
+
+const firstPost = rawPosts[0];
+const parsed = typeof firstPost === "string" ? JSON.parse(firstPost) : null;
+const canonicalRoundTrip = parsed ? JSON.stringify(parsed) : null;
+
+// Verify postMessage failure still records ipc_practice_activity bridge error
+shouldThrowOnPost = true;
+win.dispatchEvent({ type: "click", target: btns[0], isTrusted: true, composedPath: () => [btns[0]] });
+win.__ieltsWorkbenchBridge.flushPracticeActivity();
+const diag = win.__ieltsWorkbenchBridge.capture();
+
+process.stdout.write(JSON.stringify({
+  initEncoders,
+  flushEncoderConstructs,
+  flushEncoderEncodes,
+  flushStringifyCalls,
+  sentCount,
+  postType: typeof firstPost,
+  eventCount: parsed?.events?.length ?? 0,
+  exactJsonMatch: firstPost === canonicalRoundTrip,
+  errorStages: (diag.bridge_telemetry?.recent_errors || []).map((e) => e.stage),
+}));
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+        assert out["initEncoders"] == 1
+        assert out["flushEncoderConstructs"] == 0
+        assert out["sentCount"] == 1
+        assert out["postType"] == "string"
+        assert out["eventCount"] == 6
+        assert out["flushStringifyCalls"] == 6
+        assert out["flushEncoderEncodes"] == 6
+        assert out["exactJsonMatch"] is True
+        assert "ipc_practice_activity" in out["errorStages"]

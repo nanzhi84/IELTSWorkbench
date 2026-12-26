@@ -5532,10 +5532,12 @@
     };
   }
 
+  const ACTIVITY_UTF8_ENCODER = typeof TextEncoder === "function" ? tryRun(() => new TextEncoder(), null) : null;
+
   function utf8ByteLength(str) {
     const s = String(str || "");
-    if (typeof TextEncoder === "function") {
-      const n = tryRun(() => new TextEncoder().encode(s).length, -1);
+    if (ACTIVITY_UTF8_ENCODER) {
+      const n = tryRun(() => ACTIVITY_UTF8_ENCODER.encode(s).length, -1);
       if (n >= 0) return n;
     }
     let bytes = 0;
@@ -5549,17 +5551,25 @@
     return bytes;
   }
 
-  function fitSingleActivityEventToBudget(event) {
-    const singleBytes = (ev) => utf8ByteLength(JSON.stringify({ schema_version: ACTIVITY_SCHEMA_VERSION, events: [ev] }));
-    if (singleBytes(event) <= ACTIVITY_MAX_POST_BYTES) return event;
+  const ACTIVITY_ENVELOPE_PREFIX = `{"schema_version":${ACTIVITY_SCHEMA_VERSION},"events":[`;
+  const ACTIVITY_ENVELOPE_SUFFIX = "]}";
+  const ACTIVITY_ENVELOPE_OVERHEAD = utf8ByteLength(ACTIVITY_ENVELOPE_PREFIX + ACTIVITY_ENVELOPE_SUFFIX);
+  const ACTIVITY_SINGLE_EVENT_BUDGET = ACTIVITY_MAX_POST_BYTES - ACTIVITY_ENVELOPE_OVERHEAD;
+
+  function fitSingleActivityEventToBudget(event, maxEventBytes = ACTIVITY_SINGLE_EVENT_BUDGET) {
+    let json = JSON.stringify(event);
+    let bytes = utf8ByteLength(json);
+    if (bytes <= maxEventBytes) return { json, bytes };
     const copy = { ...event, payload: { ...(event.payload || {}) } };
     for (const key of ["essay_text", "submitted_answer", "value", "prev_value"]) {
-      while (typeof copy.payload[key] === "string" && copy.payload[key].length > 256 && singleBytes(copy) > ACTIVITY_MAX_POST_BYTES) {
+      while (typeof copy.payload[key] === "string" && copy.payload[key].length > 256 && bytes > maxEventBytes) {
         const nextLen = Math.max(256, Math.floor(copy.payload[key].length * 0.7));
         copy.payload[key] = copy.payload[key].slice(0, nextLen);
+        json = JSON.stringify(copy);
+        bytes = utf8ByteLength(json);
       }
     }
-    return copy;
+    return { json, bytes };
   }
 
   function flushActivityQueue() {
@@ -5575,26 +5585,32 @@
     let chunk = [];
     const postChunk = () => {
       if (!chunk.length) return;
-      const envelope = { schema_version: ACTIVITY_SCHEMA_VERSION, events: chunk };
+      const envelopeJson = `${ACTIVITY_ENVELOPE_PREFIX}${chunk.join(",")}${ACTIVITY_ENVELOPE_SUFFIX}`;
       chunk = [];
       try {
-        handler.postMessage(envelope);
+        handler.postMessage(envelopeJson);
         sentPosts += 1;
       } catch (err) {
         recordBridgeError("ipc_practice_activity", err);
       }
     };
-    const baseOverhead = utf8ByteLength(`{"schema_version":${ACTIVITY_SCHEMA_VERSION},"events":[]}`);
-    let chunkBytes = baseOverhead;
+    let chunkBytes = ACTIVITY_ENVELOPE_OVERHEAD;
     for (const rawEv of items) {
-      const ev = fitSingleActivityEventToBudget(rawEv);
-      const evBytes = utf8ByteLength(JSON.stringify(ev)) + 1;
-      if (chunk.length > 0 && (chunk.length >= ACTIVITY_MAX_EVENTS_PER_POST || chunkBytes + evBytes > ACTIVITY_MAX_POST_BYTES)) {
-        postChunk();
-        chunkBytes = baseOverhead;
+      let fitted;
+      try {
+        fitted = fitSingleActivityEventToBudget(rawEv);
+      } catch (err) {
+        recordBridgeError("ipc_practice_activity", err);
+        continue;
       }
-      chunk.push(ev);
-      chunkBytes += evBytes;
+      if (typeof fitted.json !== "string") continue;
+      const sepBytes = chunk.length > 0 ? 1 : 0;
+      if (chunk.length > 0 && (chunk.length >= ACTIVITY_MAX_EVENTS_PER_POST || chunkBytes + sepBytes + fitted.bytes > ACTIVITY_MAX_POST_BYTES)) {
+        postChunk();
+        chunkBytes = ACTIVITY_ENVELOPE_OVERHEAD;
+      }
+      chunkBytes += (chunk.length > 0 ? 1 : 0) + fitted.bytes;
+      chunk.push(fitted.json);
     }
     postChunk();
     return sentPosts;
