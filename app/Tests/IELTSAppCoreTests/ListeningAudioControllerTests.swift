@@ -323,7 +323,19 @@ final class ListeningAudioControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testSamePartReloadInSelectPartAndPlayFromDoesNotEmitTrackSwitch() throws {
+    private func waitUntil(
+        timeoutSeconds: Double = 5.0,
+        condition: () -> Bool
+    ) async -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeoutSeconds)
+        while !condition() && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10), clock: .suspending)
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testSamePartReloadInSelectPartAndPlayFromDoesNotEmitTrackSwitch() async throws {
         let sessionId = "sess-listening-same-part-reload"
         let (db, recorder) = try makeTestDBAndRecorder(name: "same_part_reload", sessionId: sessionId)
         let (controller, rateKey) = makeController(missingFileError: "missing")
@@ -339,10 +351,17 @@ final class ListeningAudioControllerTests: XCTestCase {
         ]
 
         controller.configure(parts: parts, initialPart: 1, logId: 77)
+        let configuredFailed = await waitUntil { controller.loadErrorMessage != nil && !controller.isLoading }
+        XCTAssertTrue(configuredFailed, "Missing file validation should complete asynchronously")
         XCTAssertNotNil(controller.loadErrorMessage)
 
         controller.selectPart(1, autoPlay: false, trigger: "tab")
+        let selectFailed = await waitUntil { controller.loadErrorMessage != nil && !controller.isLoading }
+        XCTAssertTrue(selectFailed)
+
         controller.playFrom(part: 1, seconds: 2.0, leadIn: 0.0, trigger: "replay")
+        let playFromFailed = await waitUntil { controller.loadErrorMessage != nil && !controller.isLoading }
+        XCTAssertTrue(playFromFailed)
 
         XCTAssertEqual(controller.telemetryTracker.context?.entityId, 77)
         XCTAssertEqual(controller.telemetryTracker.context?.partIndex, 1)
@@ -351,5 +370,86 @@ final class ListeningAudioControllerTests: XCTestCase {
         let switchEvents = try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100)
             .filter { $0.action == ObsAudioEventAction.trackSwitch.rawValue }
         XCTAssertTrue(switchEvents.isEmpty, "Reloading the same part must preserve emitTrackSwitch == false")
+    }
+
+    @MainActor
+    func testRapidPartSwitchesCancelStaleLoadsAndSettleOnLatestPart() async throws {
+        let (controller, rateKey) = makeController()
+        defer {
+            controller.cleanup()
+            UserDefaults.standard.removeObject(forKey: rateKey)
+        }
+
+        let part1URL = try writeSilentWAV(named: "rapid_switch_p1.wav", durationSeconds: 0.3)
+        let part2URL = try writeSilentWAV(named: "rapid_switch_p2.wav", durationSeconds: 0.4)
+        let part3URL = try writeSilentWAV(named: "rapid_switch_p3.wav", durationSeconds: 0.5)
+        let parts = [
+            AudioPartSegment(part: 1, title: "Part 1", localAudioURL: part1URL),
+            AudioPartSegment(part: 2, title: "Part 2", localAudioURL: part2URL),
+            AudioPartSegment(part: 3, title: "Part 3", localAudioURL: part3URL),
+        ]
+
+        controller.configure(parts: parts, initialPart: 1, logId: 50)
+        controller.selectPart(2, autoPlay: false, trigger: "tab")
+        controller.selectPart(3, autoPlay: false, trigger: "tab")
+
+        XCTAssertEqual(controller.activePart, 3)
+        XCTAssertEqual(controller.loadedURL, part3URL)
+        XCTAssertTrue(controller.isLoading)
+
+        let ready = await waitUntil { controller.isReady && !controller.isLoading }
+        XCTAssertTrue(ready, "Latest part should become ready after rapid switches")
+        XCTAssertEqual(controller.activePart, 3)
+        XCTAssertEqual(controller.loadedURL, part3URL)
+        XCTAssertNil(controller.loadErrorMessage)
+        XCTAssertGreaterThan(controller.duration, 0)
+    }
+
+    @MainActor
+    func testPendingPlayAndPlayFromReplayAfterAsyncSetup() async throws {
+        let (controller, rateKey) = makeController()
+        defer {
+            controller.cleanup()
+            UserDefaults.standard.removeObject(forKey: rateKey)
+        }
+
+        let part1URL = try writeSilentWAV(named: "pending_p1.wav", durationSeconds: 1.0)
+        let part2URL = try writeSilentWAV(named: "pending_p2.wav", durationSeconds: 1.0)
+        let parts = [
+            AudioPartSegment(part: 1, title: "Part 1", localAudioURL: part1URL),
+            AudioPartSegment(part: 2, title: "Part 2", localAudioURL: part2URL),
+        ]
+
+        controller.configure(parts: parts, initialPart: 1, logId: 60)
+        controller.selectPart(2, autoPlay: true, trigger: "tab")
+
+        let playingPart2 = await waitUntil { controller.isReady && controller.isPlaying }
+        XCTAssertTrue(playingPart2, "Queued autoPlay during async preparation should start playback once ready")
+        XCTAssertEqual(controller.activePart, 2)
+        XCTAssertEqual(controller.loadedURL, part2URL)
+
+        controller.playFrom(part: 1, seconds: 0.2, leadIn: 0.0, trigger: "replay")
+        let playingPart1 = await waitUntil { controller.isReady && controller.isPlaying && controller.loadedURL == part1URL }
+        XCTAssertTrue(playingPart1, "Queued playFrom seek+autoPlay during async preparation should replay once ready")
+        XCTAssertEqual(controller.activePart, 1)
+    }
+
+    @MainActor
+    func testDrillClipAudioControllerAsyncConfigureSliceAndRapidSwitch() async throws {
+        let wav1 = try writeSilentWAV(named: "drill_slice_1.wav", durationSeconds: 1.0)
+        let wav2 = try writeSilentWAV(named: "drill_slice_2.wav", durationSeconds: 1.0)
+
+        let drillAudio = DrillClipAudioController()
+        defer { drillAudio.cleanup() }
+
+        let stim1 = ClozeStimulus(kind: .audioClip, part: 1, audioStartSec: 0.0, audioEndSec: 0.6)
+        let stim2 = ClozeStimulus(kind: .audioClip, part: 2, audioStartSec: 0.1, audioEndSec: 0.8)
+
+        drillAudio.configureSlice(trackKey: "drill:1", url: wav1, stimulus: stim1, drillId: 1, autoPlay: false)
+        drillAudio.configureSlice(trackKey: "drill:2", url: wav2, stimulus: stim2, drillId: 2, autoPlay: true)
+
+        let readyAndPlaying = await waitUntil { drillAudio.isReady && drillAudio.isPlaying }
+        XCTAssertTrue(readyAndPlaying, "DrillClipAudioController should finish async setup and start queued autoPlay")
+        XCTAssertGreaterThan(drillAudio.clipDurationSec, 0)
     }
 }

@@ -127,7 +127,7 @@ public final class DrillClipAudioController: ObservableObject {
         )
         currentDrillId = drillId
         currentStimulus = stimulus
-        if activeTrackKey == trackKey, loadedURL == url, engine.player != nil, (isReady || isLoading), loadErrorMessage == nil {
+        if activeTrackKey == trackKey, loadedURL == url, ((isReady && engine.player != nil) || isLoading), loadErrorMessage == nil {
             applyWindowBounds(start: start, end: end)
             telemetryTracker.setContext(
                 ctx,
@@ -160,7 +160,7 @@ public final class DrillClipAudioController: ObservableObject {
         knownDurationSec: Double? = nil,
         trigger: String = ObsAudioTrigger.playButton.rawValue
     ) {
-        if activeTrackKey == trackKey, loadedURL == url, engine.player != nil, loadErrorMessage == nil, (isReady || isLoading) {
+        if activeTrackKey == trackKey, loadedURL == url, ((isReady && engine.player != nil) || isLoading), loadErrorMessage == nil {
             togglePlayPause(trigger: trigger)
             return
         }
@@ -193,7 +193,7 @@ public final class DrillClipAudioController: ObservableObject {
     }
 
     func play(trigger: String = ObsAudioTrigger.playButton.rawValue) {
-        if isLoading && !isReady && engine.player != nil {
+        if isLoading && !isReady {
             pendingAutoPlayAfterReady = true
             pendingPlayTrigger = trigger
             return
@@ -220,7 +220,7 @@ public final class DrillClipAudioController: ObservableObject {
         guard loadedURL != nil else { return }
         let fromPos = fromRelSec ?? currentRelativePlaybackPosition()
         let wasPlaying = isPlaying
-        if isLoading && !isReady && engine.player != nil {
+        if isLoading && !isReady {
             pendingSeekAfterReady = (
                 seconds: windowStartSec, autoPlay: true, trigger: trigger,
                 playActionOverride: actionOverride, fromRelSec: fromPos
@@ -394,18 +394,6 @@ public final class DrillClipAudioController: ObservableObject {
         (activeTrackKey, loadedURL, windowStartSec, windowEndSec, assetDuration) = (trackKey, url, max(0, startSec), endSec, 0)
         engine.updateClocks(0)
 
-        let validatedURL: URL
-        let name = url?.lastPathComponent ?? "nil"
-        switch LocalAudioPlaybackEngine.validateLocalFile(url) {
-        case .valid(let valid): validatedURL = valid
-        case .missing:
-            return reportAudioError(code: "audio_file_missing", userMessage: "本地切片音频文件不可用", detail: "Missing local audio file (\(name))")
-        case .emptyOrDirectory(let message):
-            return reportAudioError(code: "audio_file_empty", userMessage: message, detail: "\(message) (\(name))")
-        case .unreadable(let message):
-            return reportAudioError(code: "audio_file_unreadable", userMessage: message, detail: "\(message) (\(name))")
-        }
-
         loadStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         pendingAutoPlayAfterReady = autoPlay
         pendingPlayTrigger = playTrigger
@@ -414,27 +402,60 @@ public final class DrillClipAudioController: ObservableObject {
             : nil
         (isLoading, isReady, isPlaying, loadErrorMessage) = (true, false, false, nil)
 
-        let session = engine.preparePlayer(for: validatedURL)
-        attachObservers(to: session.player, item: session.item, generation: session.generation, url: validatedURL)
-        engine.startDurationValidation(
-            for: session,
-            isStillCurrent: { [weak self] in self?.activeTrackKey == trackKey && self?.loadedURL == validatedURL },
-            onDurationLoaded: { [weak self] in self?.handleDurationLoaded($0) },
-            onUnplayable: { [weak self] msg in
-                self?.loadStartNs = nil
-                self?.reportAudioError(code: "audio_unplayable", userMessage: msg, detail: "\(msg) (\(validatedURL.lastPathComponent))")
+        let expectedGeneration = engine.playerGeneration
+        let name = url?.lastPathComponent ?? "nil"
+        engine.startPreparePlayer(
+            for: url,
+            isStillCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.engine.playerGeneration == expectedGeneration
+                    && self.activeTrackKey == trackKey
+                    && self.loadedURL == url
             },
-            onDecodeError: { [weak self] msg in
-                guard let self, !self.isReady && self.loadErrorMessage == nil else { return }
-                (self.loadStartNs, self.isLoading, self.loadErrorMessage) = (nil, false, msg)
-            },
-            onDecodeFailureDetail: { [weak self] detail, _ in
-                guard let self else { return }
-                self.telemetryTracker.recordLoadError(
-                    code: "audio_decode_failed", message: "\(validatedURL.lastPathComponent): \(detail)",
-                    at: self.currentRelativePlaybackPosition(), wasPlaying: self.isPlaying
-                )
-                self.recordAudioErrorTelemetry(code: "audio_decode_failed", detail: "\(validatedURL.lastPathComponent): \(detail)")
+            onComplete: { [weak self] result in
+                guard let self,
+                      self.engine.playerGeneration == expectedGeneration,
+                      self.activeTrackKey == trackKey,
+                      self.loadedURL == url
+                else { return }
+                switch result {
+                case .invalid(let validation):
+                    self.loadStartNs = nil
+                    switch validation {
+                    case .valid:
+                        break
+                    case .missing:
+                        self.reportAudioError(code: "audio_file_missing", userMessage: "本地切片音频文件不可用", detail: "Missing local audio file (\(name))")
+                    case .emptyOrDirectory(let message):
+                        self.reportAudioError(code: "audio_file_empty", userMessage: message, detail: "\(message) (\(name))")
+                    case .unreadable(let message):
+                        self.reportAudioError(code: "audio_file_unreadable", userMessage: message, detail: "\(message) (\(name))")
+                    }
+                case .ready(let session):
+                    let validatedURL = session.asset.url
+                    self.attachObservers(to: session.player, item: session.item, generation: session.generation, url: validatedURL)
+                    self.engine.startDurationValidation(
+                        for: session,
+                        isStillCurrent: { [weak self] in self?.activeTrackKey == trackKey && self?.loadedURL == validatedURL },
+                        onDurationLoaded: { [weak self] in self?.handleDurationLoaded($0) },
+                        onUnplayable: { [weak self] msg in
+                            self?.loadStartNs = nil
+                            self?.reportAudioError(code: "audio_unplayable", userMessage: msg, detail: "\(msg) (\(validatedURL.lastPathComponent))")
+                        },
+                        onDecodeError: { [weak self] msg in
+                            guard let self, !self.isReady && self.loadErrorMessage == nil else { return }
+                            (self.loadStartNs, self.isLoading, self.loadErrorMessage) = (nil, false, msg)
+                        },
+                        onDecodeFailureDetail: { [weak self] detail, _ in
+                            guard let self else { return }
+                            self.telemetryTracker.recordLoadError(
+                                code: "audio_decode_failed", message: "\(validatedURL.lastPathComponent): \(detail)",
+                                at: self.currentRelativePlaybackPosition(), wasPlaying: self.isPlaying
+                            )
+                            self.recordAudioErrorTelemetry(code: "audio_decode_failed", detail: "\(validatedURL.lastPathComponent): \(detail)")
+                        }
+                    )
+                }
             }
         )
     }
@@ -643,8 +664,8 @@ public final class DrillClipAudioController: ObservableObject {
         (loadStartNs, pendingAutoPlayAfterReady, pendingSeekAfterReady) = (nil, false, nil)
         engine.resetGenerationsAndTasks()
         boundaryBox.removeOnMain()
-        engine.cleanupBox.cleanupOnMain()
         engine.clearPlayerReference()
+        engine.cleanupBox.cleanupOnMain()
     }
 
     private func reportAudioError(code: String, userMessage: String, detail: String) {

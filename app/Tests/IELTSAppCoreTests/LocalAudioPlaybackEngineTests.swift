@@ -240,4 +240,132 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
         XCTAssertNil(engine.pendingScrubTargetSeconds)
         XCTAssertEqual(engine.playerGeneration, gen0 + 3)
     }
+
+    @MainActor
+    func testStartPreparePlayerValidatesAndBuildsOffMainActor() async throws {
+        let wavURL = tempDir.appendingPathComponent("async_prepare.wav")
+        try writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
+
+        let engine = LocalAudioPlaybackEngine()
+        defer {
+            engine.resetGenerationsAndTasks()
+            engine.clearPlayerReference()
+            engine.cleanupBox.cleanupOnMain()
+        }
+
+        let prepExp = expectation(description: "Async player preparation completes on MainActor")
+        var preparedSession: LocalAudioPlaybackSession?
+        engine.startPreparePlayer(for: wavURL) { result in
+            if case .ready(let session) = result {
+                preparedSession = session
+            } else {
+                XCTFail("Expected valid WAV to prepare cleanly")
+            }
+            prepExp.fulfill()
+        }
+
+        XCTAssertNil(engine.player, "startPreparePlayer should not construct AVPlayer synchronously on MainActor")
+
+        await fulfillment(of: [prepExp], timeout: 5.0)
+        let session = try XCTUnwrap(preparedSession)
+        XCTAssertTrue(engine.player === session.player)
+        XCTAssertTrue(engine.cleanupBox.player === session.player)
+        XCTAssertEqual(session.asset.url, wavURL)
+
+        let durExp = expectation(description: "Prepared session loads duration")
+        var loadedDuration: Double = 0
+        engine.startDurationValidation(
+            for: session,
+            isStillCurrent: { true },
+            onDurationLoaded: { secs in
+                loadedDuration = secs
+                durExp.fulfill()
+            },
+            onUnplayable: { msg in XCTFail("Unexpected unplayable: \(msg)") },
+            onDecodeError: { msg in XCTFail("Unexpected decode error: \(msg)") }
+        )
+        await fulfillment(of: [durExp], timeout: 5.0)
+        XCTAssertEqual(loadedDuration, 0.5, accuracy: 0.05)
+    }
+
+    @MainActor
+    func testStartPreparePlayerReportsInvalidFilesAsync() async throws {
+        let engine = LocalAudioPlaybackEngine()
+        defer {
+            engine.resetGenerationsAndTasks()
+            engine.clearPlayerReference()
+            engine.cleanupBox.cleanupOnMain()
+        }
+
+        let missingExp = expectation(description: "Missing file reports .missing")
+        var missingValidation: LocalAudioFileValidation?
+        engine.startPreparePlayer(for: tempDir.appendingPathComponent("nonexistent.wav")) { result in
+            if case .invalid(let validation) = result {
+                missingValidation = validation
+            } else {
+                XCTFail("Expected missing file to fail validation")
+            }
+            missingExp.fulfill()
+        }
+        await fulfillment(of: [missingExp], timeout: 5.0)
+        XCTAssertEqual(missingValidation, .missing)
+        XCTAssertNil(engine.player)
+
+        let emptyURL = tempDir.appendingPathComponent("empty_async.wav")
+        try Data().write(to: emptyURL)
+        let emptyExp = expectation(description: "Empty file reports .emptyOrDirectory")
+        var isEmptyFailure = false
+        engine.startPreparePlayer(for: emptyURL) { result in
+            if case .invalid(.emptyOrDirectory(let message)) = result {
+                isEmptyFailure = !message.isEmpty
+            } else {
+                XCTFail("Expected zero-byte file to fail with .emptyOrDirectory")
+            }
+            emptyExp.fulfill()
+        }
+        await fulfillment(of: [emptyExp], timeout: 5.0)
+        XCTAssertTrue(isEmptyFailure)
+        XCTAssertNil(engine.player)
+    }
+
+    @MainActor
+    func testStartPreparePlayerCancelsStaleGenerationOnRapidSwitch() async throws {
+        let wav1 = tempDir.appendingPathComponent("rapid_1.wav")
+        let wav2 = tempDir.appendingPathComponent("rapid_2.wav")
+        try writeSilentWAV(to: wav1, durationSeconds: 0.3)
+        try writeSilentWAV(to: wav2, durationSeconds: 0.4)
+
+        let engine = LocalAudioPlaybackEngine()
+        defer {
+            engine.resetGenerationsAndTasks()
+            engine.clearPlayerReference()
+            engine.cleanupBox.cleanupOnMain()
+        }
+
+        var staleCompletionCalled = false
+        engine.startPreparePlayer(for: wav1) { _ in
+            staleCompletionCalled = true
+        }
+
+        engine.resetGenerationsAndTasks()
+        let latestExp = expectation(description: "Latest generation preparation completes")
+        var latestSession: LocalAudioPlaybackSession?
+        engine.startPreparePlayer(for: wav2) { result in
+            if case .ready(let session) = result {
+                latestSession = session
+            } else {
+                XCTFail("Expected second track preparation to succeed")
+            }
+            latestExp.fulfill()
+        }
+
+        await fulfillment(of: [latestExp], timeout: 5.0)
+        try? await Task.sleep(for: .milliseconds(50), clock: .suspending)
+
+        XCTAssertFalse(staleCompletionCalled, "Stale preparation callback must not fire after generation reset")
+        let session = try XCTUnwrap(latestSession)
+        XCTAssertEqual(session.asset.url, wav2)
+        XCTAssertTrue(engine.player === session.player)
+        XCTAssertTrue(engine.cleanupBox.player === session.player)
+    }
 }
