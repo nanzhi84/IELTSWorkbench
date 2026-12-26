@@ -156,7 +156,7 @@ jobs:
         run: swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors
 
       - name: Run SwiftPM unit tests
-        run: swift test --package-path app --disable-index-store
+        run: swift test --package-path app --disable-index-store -Xswiftc -warnings-as-errors
 
       - name: Run pytest suite
         run: |

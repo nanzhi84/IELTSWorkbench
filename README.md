@@ -66,7 +66,7 @@ open dist/IELTSWorkbench.app
 
 ```bash
 swift build --package-path app -Xswiftc -warnings-as-errors
-swift test --package-path app
+swift test --package-path app -Xswiftc -warnings-as-errors
 uv run --frozen pytest tests/ -v
 ```
 

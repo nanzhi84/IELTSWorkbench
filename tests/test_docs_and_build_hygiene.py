@@ -179,8 +179,8 @@ class TestSchemaAndDocsAlignment:
             "Expected .testTarget declaration in app/Package.swift"
         )
 
-        swift_test_cmd = "swift test --package-path app"
-        harness_swift_test_cmd = "harness watch --timeout 3m -- swift test --package-path app"
+        swift_test_cmd = "swift test --package-path app -Xswiftc -warnings-as-errors"
+        harness_swift_test_cmd = "harness watch --timeout 3m -- swift test --package-path app -Xswiftc -warnings-as-errors"
 
         agents_text = AGENTS_DOC.read_text(encoding="utf-8")
         assert harness_swift_test_cmd in agents_text, (
@@ -307,7 +307,7 @@ class TestBuildAndCodesignHygiene:
         assert "'app/scripts/build_app.sh'" in build_key_match.group(1)
 
         assert "swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
-        assert "swift test --package-path app --disable-index-store" in build_job
+        assert "swift test --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
         assert "pytest-swift-cache.marker" in build_job
         assert build_job.index("pytest-swift-cache.marker") < build_job.index("uv run --frozen pytest tests/ -v")
         assert "find app/.build/pytest-swift-cache" in build_job
