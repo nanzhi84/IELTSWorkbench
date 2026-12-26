@@ -498,21 +498,123 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
         XCTAssertEqual(afterUpsert.first, "newly_clipped")
         XCTAssertEqual(afterUpsert, ["newly_clipped", "tie_second_id", "tie_first_id", "dup_phrase", "older_primary"])
 
-        // EXPLAIN QUERY PLAN uses idx_clips_skill_source without full-table scan for both 1-source and 2-source queries
+        // EXPLAIN QUERY PLAN uses idx_clips_skill_source_date without full-table scan or TEMP B-TREE for 1-source queries
         let singlePlan = explainQueryPlan(
             at: dbURL.path,
             sql: "SELECT selected_text FROM study_clips WHERE skill = ? AND source_test IN (?) ORDER BY created_at DESC, id DESC;",
             params: ["reading", "剑18 Test 1"]
         )
-        XCTAssertTrue(singlePlan.contains { $0.contains("idx_clips_skill_source") }, "Expected idx_clips_skill_source in plan: \(singlePlan)")
+        XCTAssertTrue(singlePlan.contains { $0.contains("idx_clips_skill_source_date") }, "Expected idx_clips_skill_source_date in plan: \(singlePlan)")
         XCTAssertFalse(singlePlan.contains { $0.contains("SCAN study_clips") }, "Unexpected full-table scan in plan: \(singlePlan)")
+        XCTAssertFalse(singlePlan.contains { $0.uppercased().contains("TEMP B-TREE") }, "Unexpected TEMP B-TREE in plan: \(singlePlan)")
 
         let dualPlan = explainQueryPlan(
             at: dbURL.path,
             sql: "SELECT selected_text FROM study_clips WHERE skill = ? AND source_test IN (?, ?) ORDER BY created_at DESC, id DESC;",
             params: ["reading", "剑18 Test 1", "剑18 Test 1 Passage 1"]
         )
-        XCTAssertTrue(dualPlan.contains { $0.contains("idx_clips_skill_source") }, "Expected idx_clips_skill_source in plan: \(dualPlan)")
+        XCTAssertTrue(dualPlan.contains { $0.contains("idx_clips_skill_source") }, "Expected idx_clips_skill_source* in plan: \(dualPlan)")
         XCTAssertFalse(dualPlan.contains { $0.contains("SCAN study_clips") }, "Unexpected full-table scan in plan: \(dualPlan)")
+    }
+
+    func testConsolidationSummaryReadCacheHitsInvalidationDayRolloverAndCustomCalendarBypass() throws {
+        let dbURL = tempDir.appendingPathComponent("summary_cache.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        let localCal = Calendar.current
+        let todayStart = localCal.startOfDay(for: Date())
+        let yesterday = localCal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+        let tomorrowStart = localCal.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart
+        let day1Morning = localCal.date(byAdding: .hour, value: 9, to: todayStart) ?? todayStart
+        let day1Evening = localCal.date(byAdding: .hour, value: 21, to: todayStart) ?? todayStart
+        let day2Morning = localCal.date(byAdding: .hour, value: 9, to: tomorrowStart) ?? tomorrowStart
+
+        let fmt = DateFormatter()
+        fmt.calendar = localCal
+        fmt.timeZone = localCal.timeZone
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        let yesterdayStr = fmt.string(from: yesterday)
+
+        try executeRawSQL(at: dbURL.path, sql: """
+        BEGIN IMMEDIATE;
+        INSERT INTO study_clips (
+            id, selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,
+            is_mastered, mastered_at, recall_streak, last_recalled_at, created_at, updated_at
+        ) VALUES
+            (1, 'due_clip', 'Context for due_clip.', 0, 8, 'reading', '剑18 Test 1', 0, NULL, 0, NULL, '\(yesterdayStr) 08:00:00', '\(yesterdayStr) 08:00:00'),
+            (2, 'cooling_clip', 'Context for cooling_clip.', 0, 12, 'reading', '剑18 Test 1', 0, NULL, 1, '\(yesterdayStr) 10:00:00', '\(yesterdayStr) 08:00:00', '\(yesterdayStr) 10:00:00'),
+            (3, 'listening_clip', 'Context for listening_clip.', 0, 14, 'listening', '剑18 Test 2', 0, NULL, 0, NULL, '\(yesterdayStr) 08:00:00', '\(yesterdayStr) 08:00:00');
+        COMMIT;
+        """)
+
+        let readingFilter: ClipNavigationFilter = .skill(.reading)
+
+        // 1. Cold read populates cache; repeat on same civil day hits ReadCache with zero SQL queries
+        let q0 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let first = try db.fetchConsolidationSummary(filter: readingFilter, now: day1Morning, calendar: localCal)
+        let q1 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertEqual(first, StudyClipConsolidationSummary(totalCount: 2, readyDueCount: 1, coolingDownCount: 1, earliestNextReadyDays: 1))
+        XCTAssertGreaterThan(q1, q0)
+
+        let second = try db.fetchConsolidationSummary(filter: readingFilter, now: day1Evening, calendar: localCal)
+        let q2 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(q2, q1, "Expected ReadCache hit on same civil day and filter")
+
+        // 2. Civil-day rollover keys by nowDay, causing a cache miss and returning updated counts without DB writes
+        let rolledOver = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: localCal)
+        let q3 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertEqual(rolledOver, StudyClipConsolidationSummary(totalCount: 2, readyDueCount: 2, coolingDownCount: 0, earliestNextReadyDays: nil))
+        XCTAssertGreaterThan(q3, q2, "Expected cache miss on civil-day rollover")
+
+        // Repeat on day 2 hits cache
+        let rolledOverCached = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: localCal)
+        XCTAssertEqual(rolledOverCached, rolledOver)
+        XCTAssertEqual(ObsQueryRuntimeTracker.shared.snapshot().total_queries, q3)
+
+        // 3. Mastery write invalidates .studyClips ReadCache
+        _ = try db.toggleStudyClipMastered(id: 1, isMastered: true)
+        let qAfterMasteryWrite = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let afterMastery = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: localCal)
+        let qAfterMasteryRead = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertGreaterThan(qAfterMasteryRead, qAfterMasteryWrite, "Expected cache invalidation after toggleStudyClipMastered")
+        XCTAssertEqual(afterMastery.totalCount, 2)
+        XCTAssertEqual(afterMastery.readyDueCount, 1)
+        XCTAssertEqual(afterMastery.coolingDownCount, 0)
+
+        // 4. Recall write invalidates .studyClips ReadCache
+        _ = try db.recordStudyClipRecall(id: 2, passed: true, now: day2Morning, calendar: localCal)
+        let qAfterRecallWrite = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let afterRecall = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: localCal)
+        let qAfterRecallRead = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertGreaterThan(qAfterRecallRead, qAfterRecallWrite, "Expected cache invalidation after recordStudyClipRecall")
+        XCTAssertEqual(afterRecall.totalCount, 2)
+        XCTAssertEqual(afterRecall.readyDueCount, 0)
+        XCTAssertEqual(afterRecall.coolingDownCount, 1)
+        XCTAssertEqual(afterRecall.earliestNextReadyDays, 7)
+
+        // 5. Custom calendar / non-local timezone always bypasses ReadCache
+        var japaneseCal = Calendar(identifier: .japanese)
+        japaneseCal.timeZone = TimeZone(secondsFromGMT: 9 * 3600) ?? .current
+        let qCustom0 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let custom1 = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: japaneseCal)
+        let qCustom1 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        let custom2 = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: japaneseCal)
+        let qCustom2 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertEqual(custom1, custom2)
+        XCTAssertGreaterThan(qCustom1, qCustom0, "Expected non-Gregorian calendar to execute SQL")
+        XCTAssertGreaterThan(qCustom2, qCustom1, "Expected repeated non-Gregorian calendar call to bypass ReadCache")
+
+        let altOffset = localCal.timeZone.secondsFromGMT() == 0 ? 3600 : 0
+        var nonLocalGregorian = Calendar(identifier: .gregorian)
+        nonLocalGregorian.timeZone = TimeZone(secondsFromGMT: altOffset) ?? .current
+        let qTz0 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        _ = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: nonLocalGregorian)
+        let qTz1 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        _ = try db.fetchConsolidationSummary(filter: readingFilter, now: day2Morning, calendar: nonLocalGregorian)
+        let qTz2 = ObsQueryRuntimeTracker.shared.snapshot().total_queries
+        XCTAssertGreaterThan(qTz1, qTz0, "Expected non-local timezone Gregorian calendar to execute SQL")
+        XCTAssertGreaterThan(qTz2, qTz1, "Expected repeated non-local timezone Gregorian calendar call to bypass ReadCache")
     }
 }

@@ -70,7 +70,8 @@ class TestConcurrentInitAndAtomicMigrations:
             assert check.execute("PRAGMA user_version;").fetchone() == (1400,)
             indexes = db_indexes(check)
             required = {
-                "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_clips_skill_source",
+                "idx_question_items_log_qnum", "idx_qitems_log_part_qnum",
+                "idx_clips_mastered_skill_source_date", "idx_clips_skill_source_date", "idx_clips_skill_source_loop_cover",
                 "idx_raw_captures_status_created", "idx_writing_status_task", "idx_writing_date_id",
                 "idx_review_drills_log", "idx_review_drills_writing_cover", "idx_review_drills_speaking_cover",
                 "idx_review_drills_qitem", "idx_review_drills_sturn",

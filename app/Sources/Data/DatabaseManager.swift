@@ -649,6 +649,10 @@ public final class DatabaseManager: @unchecked Sendable {
         let skill: Skill
         let sourceTests: [String]
     }
+    internal struct ConsolidationSummaryCacheKey: Hashable {
+        let filter: ClipNavigationFilter
+        let nowDay: Int
+    }
     internal struct CaptureRichnessCacheKey: Hashable {
         let fingerprint: String
         let scope: String
@@ -663,6 +667,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var practiceLogs: [String: [PracticeLog]] = [:]
         var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:]
         var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:], clipCounts: [ClipNavigationFilter: Int] = [:]
+        var consolidationSummaries: [ConsolidationSummaryCacheKey: StudyClipConsolidationSummary] = [:]
         var studyClipById: [Int64: StudyClip] = [:], writingClipsBySource: [WritingClipSourceBucket]?
         var clippedTextsBySource: [ClippedTextsCacheKey: [String]] = [:]
         var writingClippedTexts: [WritingClipMatchCacheKey: [String]] = [:], persistedCaptureRichness: [CaptureRichnessCacheKey: CachedCaptureRichnessEntry] = [:]
@@ -692,6 +697,7 @@ public final class DatabaseManager: @unchecked Sendable {
             if domains.contains(.studyClips) {
                 dashboardClipLoopSummaries = [:]
                 studyClipsNav = [:]; clipsForConsolidation = [:]; clipCounts = [:]
+                consolidationSummaries = [:]
                 studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
                 clippedTextsBySource = [:]
             }
@@ -1360,7 +1366,9 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_qitems_wrong_or_guessed_cover ON question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1;
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_date ON study_clips(is_mastered, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_mastered_priority_date ON study_clips(is_mastered, priority DESC, created_at DESC, id DESC);
-    CREATE INDEX IF NOT EXISTS idx_clips_skill_source ON study_clips(skill, source_test);
+    CREATE INDEX IF NOT EXISTS idx_clips_mastered_skill_source_date ON study_clips(is_mastered, skill, source_test, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_clips_skill_source_date ON study_clips(skill, source_test, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_clips_skill_source_loop_cover ON study_clips(skill, source_test, is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at);
     CREATE INDEX IF NOT EXISTS idx_clips_loop_summary_cover ON study_clips(is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at);
     CREATE INDEX IF NOT EXISTS idx_clips_norm_text_ctx ON study_clips(LOWER(TRIM(selected_text)), LOWER(TRIM(context_sentence)));
     CREATE INDEX IF NOT EXISTS idx_clips_writing_norm_text ON study_clips(LOWER(TRIM(selected_text)), source_test) WHERE skill = 'writing' AND source_test != '';

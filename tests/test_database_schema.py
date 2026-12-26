@@ -121,7 +121,8 @@ EXPECTED_INDEXES: set[str] = {
     "idx_speaking_status_active_date", "idx_speaking_active_canonical",
     "idx_sturns_session", "idx_sturns_session_qkey_uniq", "idx_sturns_closed_loop_cover",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
-    "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_clips_mastered_date", "idx_clips_mastered_priority_date",
+    "idx_clips_mastered_skill_source_date", "idx_clips_skill_source_date", "idx_clips_skill_source_loop_cover",
     "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
     "idx_raw_captures_status_created",
     "idx_obs_sessions_started",
@@ -184,7 +185,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 64
+            assert len(EXPECTED_INDEXES) == 66
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -261,6 +262,79 @@ class TestDatabaseInitialization:
             )
             assert "TEMP B-TREE" not in sturns_plan.upper(), (
                 f"Unexpected TEMP B-TREE in speaking_turns closed-loop plan: {sturns_plan}"
+            )
+            clip_group_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT skill, source_test, COUNT(*), MAX(created_at) "
+                    "FROM study_clips WHERE is_mastered = 0 GROUP BY skill, source_test;"
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_clips_mastered_skill_source_date" in clip_group_plan, (
+                f"Unexpected unmastered clip group plan: {clip_group_plan}"
+            )
+            assert "TEMP B-TREE" not in clip_group_plan.upper(), (
+                f"Unexpected TEMP B-TREE in unmastered clip group plan: {clip_group_plan}"
+            )
+            clip_filtered_summary_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at "
+                    "FROM study_clips WHERE skill = 'reading';"
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_clips_skill_source_loop_cover" in clip_filtered_summary_plan, (
+                f"Unexpected filtered clip summary plan: {clip_filtered_summary_plan}"
+            )
+
+    def test_study_clips_covering_indexes_replace_legacy_index_on_upgrade(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "study_clips_cover_upgrade.db"
+        init_db(db_path)
+
+        with _open(db_path) as conn:
+            conn.execute("DROP INDEX idx_clips_mastered_skill_source_date;")
+            conn.execute("DROP INDEX idx_clips_skill_source_date;")
+            conn.execute("DROP INDEX idx_clips_skill_source_loop_cover;")
+            conn.execute("CREATE INDEX idx_clips_skill_source ON study_clips(skill, source_test);")
+            conn.commit()
+            assert "idx_clips_skill_source" in db_indexes(conn)
+
+        init_db(db_path)
+
+        with _open(db_path) as conn:
+            indexes = db_indexes(conn)
+            assert "idx_clips_skill_source" not in indexes
+            assert {
+                "idx_clips_mastered_skill_source_date",
+                "idx_clips_skill_source_date",
+                "idx_clips_skill_source_loop_cover",
+            }.issubset(indexes)
+            unmastered_group_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT skill, source_test, COUNT(*), MAX(created_at) "
+                    "FROM study_clips WHERE is_mastered = 0 GROUP BY skill, source_test;"
+                ).fetchall()
+            )
+            assert "USING COVERING INDEX idx_clips_mastered_skill_source_date" in unmastered_group_plan, (
+                f"Unexpected unmastered group plan after upgrade: {unmastered_group_plan}"
+            )
+            assert "TEMP B-TREE" not in unmastered_group_plan.upper(), (
+                f"Unexpected TEMP B-TREE after upgrade: {unmastered_group_plan}"
+            )
+            filtered_summary_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at "
+                    "FROM study_clips WHERE skill = 'reading' AND source_test = '剑18 Test 1';"
+                ).fetchall()
+            )
+            assert "USING COVERING INDEX idx_clips_skill_source_loop_cover" in filtered_summary_plan, (
+                f"Unexpected filtered summary plan after upgrade: {filtered_summary_plan}"
             )
 
     def test_speaking_turns_closed_loop_covering_index_auto_created_on_v14_upgrade(

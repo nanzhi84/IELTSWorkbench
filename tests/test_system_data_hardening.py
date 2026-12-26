@@ -908,7 +908,7 @@ class TestP2QueryPlansMemoryPurgeLocksAndModularSplit:
             p_clips = plan_text(
                 "SELECT id FROM study_clips WHERE skill = 'reading' AND source_test = '剑18 Test 1' ORDER BY created_at DESC;"
             )
-            assert "idx_clips_skill_source" in p_clips, p_clips
+            assert "idx_clips_skill_source_date" in p_clips and "TEMP B-TREE" not in p_clips.upper(), p_clips
 
             p_fp = plan_text(
                 "SELECT 1 FROM practice_logs WHERE capture_fingerprint = 'koolearn:reading:result:1' "
