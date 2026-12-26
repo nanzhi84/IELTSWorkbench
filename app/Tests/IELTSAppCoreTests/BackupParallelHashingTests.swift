@@ -10,38 +10,10 @@ final class BackupParallelHashingTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-backup-parallel-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
+        tempDir = try makeTempDirectory(prefix: "ielts-backup-parallel-tests")
         DatabaseManager.clearAttachmentHashCacheForTesting()
-    }
-
-    override func tearDownWithError() throws {
-        DatabaseManager.clearAttachmentHashCacheForTesting()
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed (\(sql)): \(desc)")
+        addTeardownBlock {
+            DatabaseManager.clearAttachmentHashCacheForTesting()
         }
     }
 
@@ -318,7 +290,7 @@ final class BackupParallelHashingTests: XCTestCase {
         }
 
         DatabaseManager.clearAttachmentHashCacheForTesting()
-        try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
         let migrated = try DatabaseManager(path: dbURL.path)
         defer { migrated.close() }
 

@@ -28,10 +28,31 @@ public final class LocalAudioPlayerCleanupBox: @unchecked Sendable {
         }
         itemObservers.forEach(NotificationCenter.default.removeObserver)
         itemObservers.removeAll()
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
+        let stalePlayer = player
         player = nil
+        stalePlayer?.pause()
+        if let stalePlayer {
+            Self.disposePlayerOffMain(stalePlayer)
+        }
     }
+
+    internal static func disposePlayerOffMain(_ player: AVPlayer) {
+        let box = UncheckedSendableBox(player)
+        Task.detached(priority: .utility) {
+            box.value.replaceCurrentItem(with: nil)
+        }
+    }
+}
+
+public enum LocalAudioPreparationResult {
+    case ready(LocalAudioPlaybackSession)
+    case invalid(LocalAudioFileValidation)
+}
+
+private enum DetachedPreparationPayload: @unchecked Sendable {
+    case cancelled
+    case prepared(asset: AVURLAsset, item: AVPlayerItem, player: AVPlayer)
+    case invalid(LocalAudioFileValidation)
 }
 
 public struct LocalAudioPlaybackSession {
@@ -55,6 +76,7 @@ public final class LocalAudioPlaybackEngine {
     public private(set) var pendingScrubTargetSeconds: Double?
 
     private var seekGeneration: UInt64 = 0
+    private var prepareLoadTask: Task<Void, Never>?
     private var durationLoadTask: Task<Void, Never>?
     private var scrubSeekTask: Task<Void, Never>?
     private var lastLiveScrubSeekUptime: TimeInterval = 0
@@ -62,6 +84,7 @@ public final class LocalAudioPlaybackEngine {
     public init() {}
 
     deinit {
+        prepareLoadTask?.cancel()
         durationLoadTask?.cancel()
         scrubSeekTask?.cancel()
         let box = cleanupBox
@@ -128,6 +151,66 @@ public final class LocalAudioPlaybackEngine {
         player = newPlayer
         cleanupBox.player = newPlayer
         return LocalAudioPlaybackSession(player: newPlayer, item: item, asset: asset, generation: playerGeneration)
+    }
+
+    public func startPreparePlayer(
+        for url: URL?,
+        isStillCurrent: @escaping @MainActor @Sendable () -> Bool = { true },
+        onComplete: @escaping @MainActor @Sendable (LocalAudioPreparationResult) -> Void
+    ) {
+        prepareLoadTask?.cancel()
+        let expectedGeneration = playerGeneration
+        prepareLoadTask = Task { @MainActor [weak self] in
+            let detachedTask = Task.detached(priority: .userInitiated) { () -> DetachedPreparationPayload in
+                guard !Task.isCancelled else { return .cancelled }
+                let validation = Self.validateLocalFile(url)
+                switch validation {
+                case .valid(let validURL):
+                    guard !Task.isCancelled else { return .cancelled }
+                    let asset = AVURLAsset(url: validURL)
+                    let item = AVPlayerItem(asset: asset)
+                    let newPlayer = AVPlayer(playerItem: item)
+                    newPlayer.automaticallyWaitsToMinimizeStalling = false
+                    if Task.isCancelled {
+                        newPlayer.replaceCurrentItem(with: nil)
+                        return .cancelled
+                    }
+                    return .prepared(asset: asset, item: item, player: newPlayer)
+                case .missing, .emptyOrDirectory, .unreadable:
+                    return .invalid(validation)
+                }
+            }
+            let payload = await withTaskCancellationHandler {
+                await detachedTask.value
+            } onCancel: {
+                detachedTask.cancel()
+            }
+
+            guard !Task.isCancelled, let self, self.playerGeneration == expectedGeneration, isStillCurrent() else {
+                if case .prepared(_, _, let stalePlayer) = payload {
+                    LocalAudioPlayerCleanupBox.disposePlayerOffMain(stalePlayer)
+                }
+                return
+            }
+
+            self.prepareLoadTask = nil
+            switch payload {
+            case .cancelled:
+                return
+            case .invalid(let validation):
+                onComplete(.invalid(validation))
+            case .prepared(let asset, let item, let newPlayer):
+                self.player = newPlayer
+                self.cleanupBox.player = newPlayer
+                let session = LocalAudioPlaybackSession(
+                    player: newPlayer,
+                    item: item,
+                    asset: asset,
+                    generation: expectedGeneration
+                )
+                onComplete(.ready(session))
+            }
+        }
     }
 
     public func startDurationValidation(
@@ -252,6 +335,8 @@ public final class LocalAudioPlaybackEngine {
         playerGeneration &+= 1
         cancelPendingSeek()
         cancelPendingScrub()
+        prepareLoadTask?.cancel()
+        prepareLoadTask = nil
         durationLoadTask?.cancel()
         durationLoadTask = nil
     }

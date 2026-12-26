@@ -334,7 +334,8 @@ struct CaptureBenchmarkLayer2Runner {
     static func main() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let request = try decoder.decode(Layer2BatchRequest.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let inputData = try FileHandle.standardInput.readToEnd() ?? Data()
+        let request = try decoder.decode(Layer2BatchRequest.self, from: inputData)
 
         var dbManagers: [String: DatabaseManager] = [:]
         var results: [Layer2TaskResult] = []
@@ -470,6 +471,7 @@ struct CaptureBenchmarkLayer2Runner {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys]
-        FileHandle.standardOutput.write(try encoder.encode(Layer2BatchResponse(results: results)))
+        let outputData = try encoder.encode(Layer2BatchResponse(results: results))
+        try FileHandle.standardOutput.write(contentsOf: outputData)
     }
 }

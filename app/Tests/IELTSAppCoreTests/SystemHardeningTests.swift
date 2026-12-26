@@ -12,37 +12,7 @@ final class SystemHardeningTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-system-hardening-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed (\(sql)): \(desc)")
-        }
+        tempDir = try makeTempDirectory(prefix: "ielts-system-hardening-tests")
     }
 
     func testPreV13AutoBackupAttachmentsManifestAndVerifyBackupSnapshot() throws {
@@ -72,7 +42,7 @@ final class SystemHardeningTests: XCTestCase {
         }
 
         // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1400 auto-backup.
-        try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
         let migrated = try DatabaseManager(path: dbURL.path)
 
         let health = try migrated.fetchDatabaseHealth()
@@ -105,7 +75,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(cleanReport.error_count, 0)
 
         // Inject invalid JSON and out-of-bounds band score into writing_submissions.
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             INSERT INTO writing_submissions (
@@ -124,6 +94,61 @@ final class SystemHardeningTests: XCTestCase {
         let writingIssues = badReport.issues.filter { $0.table == "writing_submissions" }
         XCTAssertTrue(writingIssues.contains { $0.field == "review_json" }, "Expected review_json lint issue")
         XCTAssertTrue(writingIssues.contains { $0.field == "band_overall" }, "Expected band_overall bounds issue")
+    }
+
+    func testAgyLintSchemaVersionMismatch() throws {
+        let dbURL = tempDir.appendingPathComponent("agy_lint_schema_mismatch.db")
+        let currentUserVersion: Int64
+        do {
+            let db = try DatabaseManager(path: dbURL.path)
+            currentUserVersion = try db.fetchDatabaseHealth().user_version
+        }
+
+        let outdatedVersion = currentUserVersion - 100
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = \(outdatedVersion);")
+        let outdatedDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let outdatedReport = try outdatedDB.runAgyLint()
+        XCTAssertFalse(outdatedReport.ok)
+        XCTAssertEqual(outdatedReport.database_path, dbURL.path)
+        XCTAssertEqual(outdatedReport.error_count, 1)
+        XCTAssertEqual(outdatedReport.warning_count, 0)
+        XCTAssertEqual(outdatedReport.rows_scanned.values.reduce(0, +), 0)
+        XCTAssertTrue(outdatedReport.rows_scanned.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(outdatedReport.issues.count, 1)
+        let outdatedIssue = try XCTUnwrap(outdatedReport.issues.first)
+        XCTAssertEqual(outdatedIssue.severity, "error")
+        XCTAssertEqual(outdatedIssue.table, "schema")
+        XCTAssertEqual(outdatedIssue.row_id, 0)
+        XCTAssertEqual(outdatedIssue.field, "user_version")
+        XCTAssertEqual(outdatedIssue.code, "schema_version_outdated")
+        XCTAssertEqual(
+            outdatedIssue.message,
+            "Database schema is outdated (user_version=\(outdatedVersion) < \(currentUserVersion)); run migration first (e.g. `python3 scripts/init_db.py --db <path>` or open in IELTSWorkbench)."
+        )
+        outdatedDB.close()
+
+        let futureVersion = currentUserVersion + 100
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = \(futureVersion);")
+        let futureDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let futureReport = try futureDB.runAgyLint()
+        XCTAssertFalse(futureReport.ok)
+        XCTAssertEqual(futureReport.database_path, dbURL.path)
+        XCTAssertEqual(futureReport.error_count, 1)
+        XCTAssertEqual(futureReport.warning_count, 0)
+        XCTAssertEqual(futureReport.rows_scanned.values.reduce(0, +), 0)
+        XCTAssertTrue(futureReport.rows_scanned.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(futureReport.issues.count, 1)
+        let futureIssue = try XCTUnwrap(futureReport.issues.first)
+        XCTAssertEqual(futureIssue.severity, "error")
+        XCTAssertEqual(futureIssue.table, "schema")
+        XCTAssertEqual(futureIssue.row_id, 0)
+        XCTAssertEqual(futureIssue.field, "user_version")
+        XCTAssertEqual(futureIssue.code, "schema_version_unsupported")
+        XCTAssertEqual(
+            futureIssue.message,
+            "Database schema is newer than supported (user_version=\(futureVersion) > \(currentUserVersion)); update IELTSWorkbench before running agy-lint."
+        )
+        futureDB.close()
     }
 
     func testObservabilityRecorderSingleEntryRingBufferAndCap() throws {
@@ -2733,7 +2758,7 @@ final class SystemHardeningTests: XCTestCase {
         let sloAfterObs = try db.fetchSLOReport()
         XCTAssertGreaterThan(sloAfterObs.obs_row_ratio, 0)
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             PRAGMA foreign_keys = OFF;
@@ -2851,7 +2876,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(healthTableRowCount(initial.health, "speaking_turns"), 0)
 
         // External SQLite connection introduces an orphan speaking_turns row.
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             PRAGMA foreign_keys = OFF;

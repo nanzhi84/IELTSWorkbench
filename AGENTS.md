@@ -7,8 +7,8 @@
 ```bash
 harness watch --timeout 30s -- harness doctor
 harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-as-errors
-harness watch --timeout 3m -- swift test --package-path app
-! grep -rnF "Task.sleep(nanoseconds:" app/Sources app/Tests
+harness watch --timeout 3m -- swift test --package-path app -Xswiftc -warnings-as-errors
+! grep -rnF --exclude-dir=__pycache__ "Task.sleep(nanoseconds:" app/Sources app/Tests tests
 harness watch --timeout 1m -- uv run --frozen pytest -m linux_fast -v
 harness run verify-tests --timeout 2m -- uv run --frozen pytest tests/ -v
 ```

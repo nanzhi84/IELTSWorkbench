@@ -7,7 +7,6 @@ import plistlib
 import re
 import sqlite3
 import stat
-import wave
 from pathlib import Path
 from typing import Any
 
@@ -24,18 +23,9 @@ from conftest import (
     open_conn,
     run_cli_json,
     run_cli_raw,
+    write_test_wav,
 )
 from test_design_system_lint import strip_swift_comments_and_strings
-
-def _write_test_wav(path: Path, duration_sec: float = 0.4, sample_rate: int = 16_000, seed: int = 1) -> Path:
-    n_frames = max(160, int(duration_sec * sample_rate))
-    frame = bytes([(seed & 0xFF), ((seed >> 8) & 0x7F)])
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(frame * n_frames)
-    return path
 
 def _run_swift_data_json(tmp_path: Path, name: str, source: str, args: list[str] | None = None) -> dict[str, Any]:
     out = compile_and_run_swift(
@@ -1471,7 +1461,7 @@ struct AttemptProbe {{
         db_path = tmp_path / "speaking_atomic.db"
         init_db(db_path)
         sid, tid, qkey = _seed_speaking_session(db_path, status="recorded")
-        model_wav = _write_test_wav(tmp_path / "model_ans.wav", 0.5, seed=7)
+        model_wav = write_test_wav(tmp_path / "model_ans.wav", 0.5, seed=7)
 
         base_update = {
             "status": "graded",
@@ -1684,6 +1674,127 @@ struct AttemptProbe {{
         assert not missing_db.exists()
         assert not Path(str(missing_db) + "-wal").exists()
         assert not Path(str(missing_db) + "-shm").exists()
+
+    def test_inspect_review_drills_lazy_projection_edge_cases_and_enrichment(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "inspect_lazy_edges.db"
+        init_db(db_path)
+
+        w_ws_empty = _seed_writing_submission(db_path, review_json=" \n\t {} \r ", status="submitted")
+        w_rev_only = _seed_writing_submission(
+            db_path, review_json=json.dumps(_build_valid_writing_review(), ensure_ascii=False), status="submitted"
+        )
+        w_with_drill = _seed_writing_submission(
+            db_path, review_json=json.dumps(_build_valid_writing_review(), ensure_ascii=False), status="graded"
+        )
+        s_ws_empty, s_ws_turn, _ = _seed_speaking_session(db_path, status="recorded")
+        s_analyzed_only, s_analyzed_turn, _ = _seed_speaking_session(db_path, status="recorded")
+        s_with_drills, s_drill_turn1, _ = _seed_speaking_session(
+            db_path,
+            status="graded",
+            model_answer_text="I generally prefer studying on my own so I can stay focused.",
+        )
+        s_drill_turn2 = _seed_speaking_turn(db_path, session_id=s_with_drills)
+
+        with open_conn(db_path) as conn:
+            conn.execute("UPDATE speaking_sessions SET review_json = ' \n\t {} \r ' WHERE id = ?;", (s_ws_empty,))
+            conn.execute("UPDATE speaking_turns SET analysis_json = '   {}   ' WHERE id = ?;", (s_ws_turn,))
+            conn.execute("UPDATE speaking_sessions SET review_json = '{}' WHERE id = ?;", (s_analyzed_only,))
+            conn.execute(
+                "UPDATE speaking_turns SET analysis_json = '{\"fluency\":\"steady\"}' WHERE id = ?;",
+                (s_analyzed_turn,),
+            )
+            conn.commit()
+
+        # Empty-drill database: both submittedOnly=False and submittedOnly=True must succeed cleanly
+        empty_all = run_cli_json(["review-drills-inspect", "--db", str(db_path)], db_path=db_path)
+        assert empty_all["scanned_record_count"] == 6
+        assert empty_all["total_records_with_drills"] == 0
+        by_key = {(it["target_type"], it["record_id"]): it for it in empty_all["items"]}
+        assert by_key[("writing_submission", w_ws_empty)]["is_graded"] is False
+        assert by_key[("writing_submission", w_ws_empty)]["is_missing_drills"] is False
+        assert by_key[("writing_submission", w_rev_only)]["is_graded"] is True
+        assert by_key[("writing_submission", w_rev_only)]["is_missing_drills"] is True
+        assert by_key[("speaking_session", s_ws_empty)]["is_graded"] is False
+        assert by_key[("speaking_session", s_ws_empty)]["is_missing_drills"] is False
+        assert by_key[("speaking_session", s_analyzed_only)]["is_graded"] is True
+        assert by_key[("speaking_session", s_analyzed_only)]["is_missing_drills"] is True
+
+        empty_sub = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--submitted"], db_path=db_path)
+        assert empty_sub["submitted_only"] is True
+        assert empty_sub["scanned_record_count"] == 6
+        assert empty_sub["items"] == []
+
+        # Sync drills on writing + speaking
+        run_cli_json(
+            ["review-drills-sync", "--db", str(db_path), "--strict"],
+            db_path=db_path,
+            payload={"writing_submission_id": w_with_drill, "review_drills": [_valid_writing_drill()]},
+        )
+        sp_sync = run_cli_json(
+            ["review-drills-sync", "--db", str(db_path), "--strict"],
+            db_path=db_path,
+            payload={
+                "speaking_session_id": s_with_drills,
+                "review_drills": [
+                    {
+                        "speaking_turn_id": s_drill_turn1,
+                        "sort_order": 0,
+                        "payload": {"schema_version": 1, "semantic_points_zh": ["说明偏好独自学习"]},
+                    },
+                    {
+                        "speaking_turn_id": s_drill_turn2,
+                        "sort_order": 1,
+                        "payload": {"schema_version": 1, "semantic_points_zh": ["描述安静的图书馆空间"]},
+                    },
+                ],
+            },
+        )
+        sp_drill1_id = int(sp_sync["drills"][0]["id"])
+
+        # submittedOnly=True when drills exist but none are submitted
+        no_sub_yet = run_cli_json(
+            ["review-drills-inspect", "--db", str(db_path), "--skill", "speaking", "--submitted"], db_path=db_path
+        )
+        assert no_sub_yet["total_records_with_drills"] == 1
+        assert no_sub_yet["submitted_count"] == 0
+        assert no_sub_yet["items"] == []
+
+        # Submit one speaking drill and verify enrichment on --submitted vs omission without --submitted
+        audio_rel = "attachments/audio/lazy_submitted_turn1.m4a"
+        audio_abs = db_path.parent / audio_rel
+        audio_abs.parent.mkdir(parents=True, exist_ok=True)
+        audio_abs.write_bytes(b"FAKE-M4A-LAZY-ENRICH")
+        with open_conn(db_path) as conn:
+            conn.execute(
+                "UPDATE review_drills SET review_status = 'submitted', user_audio_local_path = ?, "
+                "user_audio_duration_sec = 11.2 WHERE id = ?;",
+                (audio_rel, sp_drill1_id),
+            )
+            conn.commit()
+
+        all_after = run_cli_json(["review-drills-inspect", "--db", str(db_path)], db_path=db_path)
+        assert all_after["total_records_with_drills"] == 2
+        assert all_after["alignment_error_count"] == 0
+        after_by_key = {(it["target_type"], it["record_id"]): it for it in all_after["items"]}
+        assert after_by_key[("writing_submission", w_with_drill)]["drills"] == []
+        assert after_by_key[("speaking_session", s_with_drills)]["drills"] == []
+        assert after_by_key[("speaking_session", s_with_drills)]["submitted_count"] == 1
+
+        sub_after = run_cli_json(
+            ["review-drills-inspect", "--db", str(db_path), "--skill", "speaking", "--submitted"], db_path=db_path
+        )
+        assert sub_after["submitted_only"] is True
+        assert sub_after["submitted_count"] == 1
+        assert len(sub_after["items"]) == 1
+        sp_item = sub_after["items"][0]
+        assert sp_item["record_id"] == s_with_drills
+        assert [d["id"] for d in sp_item["drills"]] == [sp_drill1_id]
+        ctx = sp_item["drills"][0]["speaking_turn_context"]
+        assert ctx["speaking_turn_part"] == 1
+        assert ctx["examiner_question"] == "Do you prefer studying alone or in a group?"
+        assert "prefer studying on my own" in ctx["model_answer_text"]
+        assert "I very like study alone" in ctx["original_user_transcript"]
+        assert ctx["user_audio_exists"] is True and Path(ctx["user_audio_abs_path"]).is_file()
 
 class TestReviewVerificationObservabilitySpeechAndUI:
     @pytest.mark.requires_macos
@@ -2527,7 +2638,7 @@ struct TeardownRecordingTelemetryProbe {{
             "InlineClozeFlowLayout.sizeThatFits must guard against non-finite (.infinity) width proposals"
         )
 
-        probe_wav = _write_test_wav(tmp_path / "drill_slice_30s.wav", duration_sec=30.0, sample_rate=8_000, seed=3)
+        probe_wav = write_test_wav(tmp_path / "drill_slice_30s.wav", duration_sec=30.0, sample_rate=8_000, seed=3)
         tokenizer_probe = f"""
 import Foundation
 import IELTSData

@@ -14,6 +14,7 @@ from conftest import (
     FIXTURES_DIR,
     REPO_ROOT,
     VIEWS_DIR,
+    assert_study_clips_query_plans,
     compile_and_run_swift,
     db_indexes,
     db_tables,
@@ -31,7 +32,8 @@ EXPECTED_STUDY_CLIPS_COLUMNS = {
     "is_mastered", "mastered_at", "recall_streak", "last_recalled_at", "created_at", "updated_at",
 }
 EXPECTED_STUDY_CLIPS_INDEXES = {
-    "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_clips_mastered_date", "idx_clips_mastered_priority_date",
+    "idx_clips_mastered_skill_source_date", "idx_clips_skill_source_date", "idx_clips_skill_source_loop_cover",
     "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
 }
 
@@ -94,6 +96,26 @@ class TestStudyClipsSchemaAndMigration:
             assert table_columns(conn, "study_clips") == EXPECTED_STUDY_CLIPS_COLUMNS
             indexes = db_indexes(conn)
             assert EXPECTED_STUDY_CLIPS_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_STUDY_CLIPS_INDEXES - indexes}"
+            assert "idx_clips_skill_source" not in indexes
+            group_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT skill, source_test, COUNT(*), MAX(created_at) "
+                    "FROM study_clips WHERE is_mastered = 0 GROUP BY skill, source_test;"
+                ).fetchall()
+            )
+            assert "USING COVERING INDEX idx_clips_mastered_skill_source_date" in group_plan, f"Unexpected plan: {group_plan}"
+            assert "TEMP B-TREE" not in group_plan.upper(), f"Unexpected TEMP B-TREE: {group_plan}"
+            summary_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at "
+                    "FROM study_clips WHERE skill = 'reading';"
+                ).fetchall()
+            )
+            assert "USING COVERING INDEX idx_clips_skill_source_loop_cover" in summary_plan, f"Unexpected plan: {summary_plan}"
             assert "capture_fingerprint" in table_columns(conn, "practice_logs")
             assert "capture_fingerprint" in table_columns(conn, "writing_submissions")
 
@@ -116,33 +138,7 @@ class TestStudyClipsSchemaAndMigration:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            checks = [
-                (
-                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ? "
-                    "ORDER BY id ASC LIMIT 1;",
-                    ("ubiquitous", "sensors are ubiquitous today."),
-                    "idx_clips_norm_text_ctx",
-                ),
-                (
-                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?;",
-                    ("ubiquitous", "sensors are ubiquitous today."),
-                    "idx_clips_norm_text_ctx",
-                ),
-                (
-                    "SELECT id, source_test FROM study_clips WHERE skill = 'writing' AND source_test != '' "
-                    "AND LOWER(TRIM(selected_text)) = ?;",
-                    ("cohesive",),
-                    "idx_clips_writing_norm_text",
-                ),
-            ]
-            for sql, params, expected_index in checks:
-                plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
-                assert (
-                    f"SEARCH study_clips USING INDEX {expected_index}" in plan
-                    or f"SEARCH study_clips USING COVERING INDEX {expected_index}" in plan
-                ), f"Expected indexed SEARCH via {expected_index} for {sql}, got: {plan}"
-                assert "SCAN study_clips" not in plan, f"Unexpected full-table SCAN for {sql}: {plan}"
-                assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE for {sql}: {plan}"
+            assert_study_clips_query_plans(conn)
 
         db_mgr_src = (APP_SOURCES / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
         clips_src = (APP_SOURCES / "Data" / "DatabaseManager+Clips.swift").read_text(encoding="utf-8")
@@ -1818,6 +1814,22 @@ class TestClipsStage2ObservabilityWiringContracts:
         assert "onNoteErrorRecovery?(.retry, errorMessage)" in detail_src
         assert "onNoteErrorRecovery?(.dismiss, errorMessage)" in detail_src
 
+        telemetry_src = (VIEWS_DIR / "Clips" / "ClipsTelemetry.swift").read_text(encoding="utf-8")
+        for tok in (
+            "public enum ClipsTelemetry",
+            "func recordTTSAudio(",
+            "func recordNoteSaveCommitted(",
+            "func recordNoteSaveFailed(",
+            'skill: "clips_tts"',
+            "ClipsHelpers.hasSpeakableContent(",
+        ):
+            assert tok in telemetry_src
+        for src in (vocab_src, sprint_src):
+            assert "ClipsTelemetry.recordTTSAudio(" in src
+            assert "ClipsTelemetry.recordNoteSaveCommitted(" in src
+            assert "ClipsTelemetry.recordNoteSaveFailed(" in src
+            assert 'skill: "clips_tts"' not in src
+
 
 @pytest.mark.requires_macos
 class TestClipsNoteEditorFocusRuntime:
@@ -2146,7 +2158,7 @@ struct ClipToggleRuntimeProbe {{
             require(coordinator.clipController(for: 0).activeDraft == nil, "direct bookmark toggle must NOT open popover")
             require(clipState.contains(phrase), "direct toggle add must immediately update ReviewClipState")
 
-            try await Task.sleep(nanoseconds: 250_000_000)
+            try await Task.sleep(for: .milliseconds(250), clock: .suspending)
             let afterAdd = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
             require(afterAdd.count == 1 && afterAdd[0].selectedText == phrase, "direct toggle add must persist clip to SQLite")
             require(savedCallbacks == 1, "onClipSaved must fire once after direct save")
@@ -2158,7 +2170,7 @@ struct ClipToggleRuntimeProbe {{
             require(coordinator.clipController(for: 0).activeDraft == nil, "direct bookmark unclip must NOT open popover")
             require(!clipState.contains(phrase), "direct toggle remove must immediately remove phrase from ReviewClipState")
 
-            try await Task.sleep(nanoseconds: 250_000_000)
+            try await Task.sleep(for: .milliseconds(250), clock: .suspending)
             let afterRemove = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
             require(afterRemove.isEmpty, "direct toggle remove must delete clip from SQLite")
             require(removedCallbacks == 1, "onClipRemoved must fire once after direct unclip")
@@ -2173,7 +2185,7 @@ struct ClipToggleRuntimeProbe {{
             coordinator.removeDraft(draft, in: 1, save: saveCtx, trigger: "hover_popover")
             require(!clipState.contains(phrase), "rapid cross-pane save+remove must leave state unclipped")
 
-            try await Task.sleep(nanoseconds: 350_000_000)
+            try await Task.sleep(for: .milliseconds(350), clock: .suspending)
             let afterRapid = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
             require(afterRapid.isEmpty, "serialized mutationChain must ensure DB ends deleted after rapid save+remove")
             require(removedCallbacks == 2, "onClipRemoved must fire after popover remove")

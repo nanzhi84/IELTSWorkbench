@@ -973,46 +973,33 @@ struct ClipConsolidationSprintView: View {
             let trimmed = text.dsTrimmed
             guard !trimmed.isEmpty, ClipsHelpers.hasSpeakableContent(trimmed) else { return }
             let wasPlaying = speechPlayer.isPlaying(key: "sprint-sentence:\(clip.id)")
-            observabilityRecorder?.recordAudioEvent(
+            ClipsTelemetry.recordTTSAudio(
+                recorder: observabilityRecorder,
+                clipId: clip.id,
+                text: trimmed,
+                sentence: true,
                 action: .play,
-                source: "native",
-                skill: "clips_tts",
-                barSurface: "clips_sentence_tts",
-                entityType: "study_clip",
-                entityId: clip.id,
-                trackKind: "sentence",
                 wasPlaying: wasPlaying,
                 trigger: trigger,
-                meta: [
-                    "text": trimmed,
-                    "accent": speechPlayer.accent.rawValue,
-                    "surface": "clips.sprint",
-                    "mode": activeMode.rawValue,
-                ]
+                accent: speechPlayer.accent.rawValue,
+                surface: "clips.sprint",
+                extraMeta: ["mode": activeMode.rawValue]
             )
             speechPlayer.play(key: "sprint-sentence:\(clip.id)", text: text, isSentence: true)
         } else {
-            let trimmed = cache.speakablePrimaryText.dsTrimmed
-            if !trimmed.isEmpty, ClipsHelpers.hasSpeakableContent(trimmed) {
-                let wasPlaying = speechPlayer.isPlaying(key: "sprint-prompt:\(clip.id)")
-                observabilityRecorder?.recordAudioEvent(
-                    action: .play,
-                    source: "native",
-                    skill: "clips_tts",
-                    barSurface: "clips_headword_tts",
-                    entityType: "study_clip",
-                    entityId: clip.id,
-                    trackKind: "headword",
-                    wasPlaying: wasPlaying,
-                    trigger: trigger,
-                    meta: [
-                        "text": trimmed,
-                        "accent": speechPlayer.accent.rawValue,
-                        "surface": "clips.sprint",
-                        "mode": activeMode.rawValue,
-                    ]
-                )
-            }
+            let wasPlaying = speechPlayer.isPlaying(key: "sprint-prompt:\(clip.id)")
+            ClipsTelemetry.recordTTSAudio(
+                recorder: observabilityRecorder,
+                clipId: clip.id,
+                text: cache.speakablePrimaryText,
+                sentence: false,
+                action: .play,
+                wasPlaying: wasPlaying,
+                trigger: trigger,
+                accent: speechPlayer.accent.rawValue,
+                surface: "clips.sprint",
+                extraMeta: ["mode": activeMode.rawValue]
+            )
             speechPlayer.play(key: "sprint-prompt:\(clip.id)", text: cache.speakablePrimaryText, isSentence: cache.metadata.isFullSentence)
         }
     }
@@ -1257,44 +1244,33 @@ struct ClipConsolidationSprintView: View {
             let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
             switch result {
             case .success(let saved):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)",
-                    outcome: .committed, durationMs: elapsedMs, extra: ["trigger": trigger]
-                )
-                observabilityRecorder?.recordInputEvent(
+                ClipsTelemetry.recordNoteSaveCommitted(
+                    recorder: observabilityRecorder,
+                    action: "sprint_quick_note",
                     surface: "clips.sprint",
-                    fieldName: "clip_note",
-                    action: "save",
+                    clipId: clipId,
                     contentText: saved.note,
                     previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
                     trigger: trigger,
-                    outcome: "committed",
-                    meta: ["selected_text": saved.selectedText]
+                    elapsedMs: elapsedMs,
+                    optimisticExtra: ["trigger": trigger],
+                    inputMeta: ["selected_text": saved.selectedText]
                 )
                 guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
                 applyClipUpdateInSprint(saved, colorSchemeOverride: activeScheme)
             case .failure(let error):
-                observabilityRecorder?.recordOptimisticUpdate(
-                    action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
-                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
-                )
-                observabilityRecorder?.recordErrorAndRecovery(
-                    category: .optimisticRollback, source: "clips_sprint_note", code: "sprint_quick_note",
-                    message: error.localizedDescription, recovery: .rollback
-                )
-                observabilityRecorder?.recordInputEvent(
+                ClipsTelemetry.recordNoteSaveFailed(
+                    recorder: observabilityRecorder,
+                    action: "sprint_quick_note",
                     surface: "clips.sprint",
-                    fieldName: "clip_note",
-                    action: "save",
+                    errorSource: "clips_sprint_note",
+                    clipId: clipId,
                     contentText: trimmed,
                     previousText: previousNote,
-                    entityType: "study_clip",
-                    entityId: "\(clipId)",
                     trigger: trigger,
-                    outcome: "failed",
-                    meta: ["selected_text": previousClip.selectedText]
+                    elapsedMs: elapsedMs,
+                    errorMessage: error.localizedDescription,
+                    inputMeta: ["selected_text": previousClip.selectedText]
                 )
                 guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
                 applyClipUpdateInSprint(previousClip, colorSchemeOverride: activeScheme)

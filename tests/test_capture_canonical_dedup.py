@@ -261,7 +261,7 @@ struct SlotDedupAndArchiveProbe {{
                 captureFingerprint: d1.captureFingerprint, triggerSource: "network:objective_result", completenessTier: 3
             )
         )
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
         _ = await recorder.flushNow()
         precondition(presentedCount == 0, "Archived revisit must never present capture sheet")
         print("OK:\\(id1):\\(id2)")
@@ -1346,7 +1346,7 @@ struct ColdRestartAndReloadProbe {{
             let raw = try String(contentsOfFile: path, encoding: .utf8)
             webController.receiveAutoCaptureMessage(raw)
         }}
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(for: .milliseconds(500), clock: .suspending)
         _ = await recorder.flushNow()
 
         precondition(presentedCount == 0, "Cold restart revisit must produce 0 phantom sheets, got \\(presentedCount)")

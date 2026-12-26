@@ -7,18 +7,7 @@ final class Swift612CompatibilityTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-swift612-compat-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
+        tempDir = try makeTempDirectory(prefix: "ielts-swift612-compat-tests")
     }
 
     func testNonASCIIRenderAttributedSpansPreserveExactRangesAndIntents() {

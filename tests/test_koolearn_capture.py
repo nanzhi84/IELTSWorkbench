@@ -1338,7 +1338,8 @@ struct Output: Encodable {
     let multiMcqGroupType: String
 }
 
-let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+let inputData = try FileHandle.standardInput.readToEnd() ?? Data()
+let input = try JSONDecoder().decode(Input.self, from: inputData)
 let normalizedOut = input.materials.map { m -> NormalizedMatOut in
     let rawMat = PracticeMaterial(id: 1, logId: 1, part: m.part, title: m.title, contentBlocks: m.blocks)
     let once = ObjectiveMaterialNormalizer.normalizeReadingMaterial(rawMat)
@@ -1412,7 +1413,8 @@ let out = Output(
     singleMcqGroupType: singleBundle.groups.first?.questionType ?? "",
     multiMcqGroupType: multiBundle.groups.first?.questionType ?? ""
 )
-FileHandle.standardOutput.write(try JSONEncoder().encode(out))
+let outputData = try JSONEncoder().encode(out)
+try FileHandle.standardOutput.write(contentsOf: outputData)
 """
         payload = {
             "materials": [
@@ -1477,9 +1479,11 @@ import Foundation
 import IELTSData
 struct Input: Decodable { let stems: [String: String] }
 struct Output: Encodable { let results: [String: [NoteStemLine]] }
-let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+let inputData = try FileHandle.standardInput.readToEnd() ?? Data()
+let input = try JSONDecoder().decode(Input.self, from: inputData)
 let results = input.stems.mapValues { ObjectiveMaterialNormalizer.formatStructuredNotesStem($0) }
-FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results)))
+let outputData = try JSONEncoder().encode(Output(results: results))
+try FileHandle.standardOutput.write(contentsOf: outputData)
 """
         stems = {
             "polar_bears": (

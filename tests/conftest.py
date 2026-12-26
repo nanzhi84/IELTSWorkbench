@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,35 @@ def db_indexes(conn: sqlite3.Connection) -> set[str]:
 
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+
+def assert_study_clips_query_plans(conn: sqlite3.Connection) -> None:
+    checks = [
+        (
+            "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ? "
+            "ORDER BY id ASC LIMIT 1;",
+            ("ubiquitous", "sensors are ubiquitous today."),
+            "idx_clips_norm_text_ctx",
+        ),
+        (
+            "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?;",
+            ("ubiquitous", "sensors are ubiquitous today."),
+            "idx_clips_norm_text_ctx",
+        ),
+        (
+            "SELECT id, source_test FROM study_clips WHERE skill = 'writing' AND source_test != '' "
+            "AND LOWER(TRIM(selected_text)) = ?;",
+            ("cohesive",),
+            "idx_clips_writing_norm_text",
+        ),
+    ]
+    for sql, params, expected_index in checks:
+        plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+        assert (
+            f"SEARCH study_clips USING INDEX {expected_index}" in plan
+            or f"SEARCH study_clips USING COVERING INDEX {expected_index}" in plan
+        ), f"Expected indexed SEARCH via {expected_index} for {sql}, got: {plan}"
+        assert "SCAN study_clips" not in plan, f"Unexpected full-table SCAN for {sql}: {plan}"
+        assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE for {sql}: {plan}"
 
 def resolve_cli_bin() -> Path:
     env_bin = os.environ.get("IELTS_CLI_BIN")
@@ -718,6 +748,16 @@ def create_attachment(db_path: Path, rel_path: str, payload: bytes) -> Path:
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_bytes(payload)
     return full_path
+
+def write_test_wav(path: Path, duration_sec: float = 0.5, sample_rate: int = 16_000, seed: int = 0) -> Path:
+    n_frames = max(160, int(duration_sec * sample_rate))
+    frame = bytes([(seed & 0xFF), ((seed >> 8) & 0x7F)])
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(frame * n_frames)
+    return path
 
 def line_number_at(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1

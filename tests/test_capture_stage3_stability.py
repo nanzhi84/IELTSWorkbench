@@ -901,7 +901,7 @@ struct Stage3IdempotencyProbe {
         }
         func sendAndWait(_ data: Data) async {
             controller.receiveAutoCaptureMessage(String(decoding: data, as: UTF8.self))
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(for: .milliseconds(120), clock: .suspending)
         }
 
         await sendAndWait(pA)
@@ -932,7 +932,7 @@ struct Stage3IdempotencyProbe {
         )
         controller.receiveAutoCaptureMessage(String(decoding: pBurstA, as: UTF8.self))
         controller.receiveAutoCaptureMessage(String(decoding: pBurstB, as: UTF8.self))
-        try? await Task.sleep(nanoseconds: 150_000_000)
+        try? await Task.sleep(for: .milliseconds(150), clock: .suspending)
         precondition(captured.count == 5, "Concurrent alias burst must coalesce to 1 capture, got \\(captured.count)")
 
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -1143,7 +1143,7 @@ struct Stage2WebObsProbe {{
 
         func sendAndWait(_ jsonStr: String) async {{
             controller.receiveAutoCaptureMessage(jsonStr)
-            try? await Task.sleep(nanoseconds: 140_000_000)
+            try? await Task.sleep(for: .milliseconds(140), clock: .suspending)
         }}
 
         let p1 = try makePayload(

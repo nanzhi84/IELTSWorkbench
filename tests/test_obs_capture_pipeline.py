@@ -56,37 +56,48 @@ def _run_telemetry(
     return posted_raw, out["manualCapture"]
 
 
+def _build_listening_fetch_responses(
+    result_url: str,
+    question_url: str,
+    test_result_id: int,
+    extra_responses: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    responses: dict[str, Any] = {
+        result_url: {
+            "code": 0,
+            "data": {
+                "testResultId": test_result_id,
+                "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
+            },
+        },
+        question_url: {
+            "code": 0,
+            "data": {"questionInfo": {
+                "questionName": "Cambridge 18 Test 2 Listening Part 1",
+                "questionType": "listen",
+                "children": [
+                    {
+                        "childQuestionCode": "Q1",
+                        "question": {
+                            "stem": "<p>Where does the tour start?</p>",
+                            "validation": {"valid_response": {"value": ["library"]}},
+                        },
+                    }
+                ],
+            }},
+        },
+    }
+    if extra_responses:
+        responses.update(extra_responses)
+    return responses
+
+
 class TestBridgeTelemetryMetadata:
     def test_auto_capture_envelope_retries_trigger_source_and_diagnostics(self) -> None:
         result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88001"
         question_url = "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=12345"
         noisy = {f"https://liuxue.koolearn.com/chuguoapi/ielts/question/paper?idx={i}": {"code": 0, "data": {"idx": i}} for i in range(18)}
-        fetch_responses = {
-            result_url: {
-                "code": 0,
-                "data": {
-                    "testResultId": 88001,
-                    "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
-                },
-            },
-            question_url: {
-                "code": 0,
-                "data": {"questionInfo": {
-                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
-                    "questionType": "listen",
-                    "children": [
-                        {
-                            "childQuestionCode": "Q1",
-                            "question": {
-                                "stem": "<p>Where does the tour start?</p>",
-                                "validation": {"valid_response": {"value": ["library"]}},
-                            },
-                        }
-                    ],
-                }},
-            },
-            **noisy,
-        }
+        fetch_responses = _build_listening_fetch_responses(result_url, question_url, 88001, noisy)
         fp = "koolearn:listening:result:88001"
         steps = [
             {"type": "fetch", "url": result_url}, {"type": "fetch", "url": question_url}, {"type": "advance", "ms": 1000},
@@ -417,13 +428,13 @@ struct PipelineE2EHarness {{
         ])
         let validStr = String(data: validData, encoding: .utf8)!
         controller.receiveAutoCaptureMessage(validStr)
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(for: .milliseconds(500), clock: .suspending)
 
         controller.receiveAutoCaptureMessage(validStr.replacingOccurrences(of: "66001", with: "66099"))
         controller.reload()
         controller.selectTab(.mock)
         controller.selectTab(.zhenjing)
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         guard detectedDraft != nil, let ctx = detectedContext else {{
             preconditionFailure("Expected valid structured draft callback")
@@ -643,10 +654,10 @@ struct PipelineE2EHarness {{
             sentinel: "STALE_ACCEPTED_SENTINEL_MARKER"
         )
         controller.receiveAutoCaptureMessage(staleAccepted)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(for: .milliseconds(200), clock: .suspending)
         controller.notifyAutoCaptureResult(fingerprint: "koolearn:listening:result:66008", status: "accepted")
         controller.receiveAutoCaptureMessage(failEvent(fp: "koolearn:listening:result:66008", id: 66008, retries: 2))
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         let staleMem = try markerJSON(
             fp: "koolearn:listening:result:66009",
@@ -655,10 +666,10 @@ struct PipelineE2EHarness {{
             sentinel: "STALE_MEM_PRESSURE_SENTINEL"
         )
         controller.receiveAutoCaptureMessage(staleMem)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(for: .milliseconds(200), clock: .suspending)
         controller.handleMemoryPressure()
         controller.receiveAutoCaptureMessage(failEvent(fp: "koolearn:listening:result:66009", id: 66009, retries: 1))
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         let silent = KoolearnWebController()
         silent.configureDatabaseManager(db)
@@ -666,7 +677,7 @@ struct PipelineE2EHarness {{
         silent.observabilityRecorder = nil
         silent.receiveAutoCaptureMessage("{{broken while nil recorder")
         silent.selectTab(.mock)
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150), clock: .suspending)
         _ = await recorder.flushNow()
         print("OK")
     }}
@@ -934,7 +945,7 @@ struct CoordinatorStateMachineHarness {{
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         while Date() < deadline {{
             if cond() {{ return }}
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10), clock: .suspending)
         }}
         precondition(cond(), "waitUntil timed out")
     }}
@@ -987,7 +998,7 @@ struct CoordinatorStateMachineHarness {{
             fingerprint: p1.captureFingerprint, expectDismissCallback: true
         )
         precondition(coord.isAwaitingSheetDismissal && coord.isPresentingSheet)
-        try await Task.sleep(nanoseconds: 40_000_000)
+        try await Task.sleep(for: .milliseconds(40), clock: .suspending)
         precondition(presented.count == 1)
 
         coord.handleSheetDidFinishDismissing(trigger: "sheet_dismiss")
@@ -1016,7 +1027,7 @@ struct CoordinatorStateMachineHarness {{
             fingerprint: p2.captureFingerprint,
             runContext: mkCtx("run-c16-p2-suppressed", p2.sourceUrl, "reading", p2.captureFingerprint)
         )
-        try await Task.sleep(nanoseconds: 80_000_000)
+        try await Task.sleep(for: .milliseconds(80), clock: .suspending)
         precondition(presented.count == 3)
         PracticeAutoCaptureSession.shared.clearAllDismissed()
         let ctxP2Retry = mkCtx(
@@ -1157,7 +1168,7 @@ struct CoordinatorStateMachineHarness {{
         await mustWait {{ presented.count == 7 }}
         coord.handleSheetDidFinishDismissing(trigger: "sheet_dismiss")
 
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150), clock: .suspending)
         _ = await recorder.flushNow()
         print("OK")
     }}
@@ -1245,32 +1256,7 @@ class TestCaptureObservabilityV81Telemetry:
             }
             for i in range(26)
         }
-        fetch_responses = {
-            result_url: {
-                "code": 0,
-                "data": {
-                    "testResultId": 88101,
-                    "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
-                },
-            },
-            question_url: {
-                "code": 0,
-                "data": {"questionInfo": {
-                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
-                    "questionType": "listen",
-                    "children": [
-                        {
-                            "childQuestionCode": "Q1",
-                            "question": {
-                                "stem": "<p>Where does the tour start?</p>",
-                                "validation": {"valid_response": {"value": ["library"]}},
-                            },
-                        }
-                    ],
-                }},
-            },
-            **noisy,
-        }
+        fetch_responses = _build_listening_fetch_responses(result_url, question_url, 88101, noisy)
         fp = "koolearn:listening:result:88101"
         steps = [
             {"type": "fetch", "url": result_url},

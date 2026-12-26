@@ -892,7 +892,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
     static func waitUntil(timeoutMs: Int = 3000, _ predicate: () -> Bool) async {{
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         while !predicate() && Date() < deadline {{
-            try? await Task.sleep(nanoseconds: 15_000_000)
+            try? await Task.sleep(for: .milliseconds(15), clock: .suspending)
         }}
     }}
 
@@ -1071,7 +1071,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
                 completenessTier: 3
             )
         )
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        try? await Task.sleep(for: .milliseconds(250), clock: .suspending)
         _ = await recorder.flushNow()
 
         precondition(savedToastCount == 0, "Stale my_record must NEVER fire onSpeakingAutoSaved toast, got \\(savedToastCount)")
