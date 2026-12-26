@@ -1365,6 +1365,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_clips_norm_text_ctx ON study_clips(LOWER(TRIM(selected_text)), LOWER(TRIM(context_sentence)));
     CREATE INDEX IF NOT EXISTS idx_clips_writing_norm_text ON study_clips(LOWER(TRIM(selected_text)), source_test) WHERE skill = 'writing' AND source_test != '';
     CREATE INDEX IF NOT EXISTS idx_raw_captures_status_created ON raw_captures(status, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_raw_captures_parsed_unpruned ON raw_captures(status, created_at DESC, id DESC) WHERE status = 'parsed' AND payload_json != '{"pruned":true}';
     CREATE INDEX IF NOT EXISTS idx_obs_sessions_started ON obs_sessions(started_at DESC);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_session_ts ON obs_ui_events(session_id, ts);

@@ -367,6 +367,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_clips_norm_text_ctx", "study_clips(LOWER(TRIM(selected_text)), LOWER(TRIM(context_sentence)))", False),
     ("idx_clips_writing_norm_text", "study_clips(LOWER(TRIM(selected_text)), source_test) WHERE skill = 'writing' AND source_test != ''", False),
     ("idx_raw_captures_status_created", "raw_captures(status, created_at DESC, id DESC)", False),
+    ("idx_raw_captures_parsed_unpruned", "raw_captures(status, created_at DESC, id DESC) WHERE status = 'parsed' AND payload_json != '{\"pruned\":true}'", False),
     ("idx_obs_sessions_started", "obs_sessions(started_at DESC)", False),
     ("idx_obs_ui_events_ts", "obs_ui_events(ts)", False),
     ("idx_obs_ui_events_session_ts", "obs_ui_events(session_id, ts)", False),
