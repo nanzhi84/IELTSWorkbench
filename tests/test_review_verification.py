@@ -7,7 +7,6 @@ import plistlib
 import re
 import sqlite3
 import stat
-import wave
 from pathlib import Path
 from typing import Any
 
@@ -24,18 +23,9 @@ from conftest import (
     open_conn,
     run_cli_json,
     run_cli_raw,
+    write_test_wav,
 )
 from test_design_system_lint import strip_swift_comments_and_strings
-
-def _write_test_wav(path: Path, duration_sec: float = 0.4, sample_rate: int = 16_000, seed: int = 1) -> Path:
-    n_frames = max(160, int(duration_sec * sample_rate))
-    frame = bytes([(seed & 0xFF), ((seed >> 8) & 0x7F)])
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(frame * n_frames)
-    return path
 
 def _run_swift_data_json(tmp_path: Path, name: str, source: str, args: list[str] | None = None) -> dict[str, Any]:
     out = compile_and_run_swift(
@@ -1468,7 +1458,7 @@ struct AttemptProbe {{
         db_path = tmp_path / "speaking_atomic.db"
         init_db(db_path)
         sid, tid, qkey = _seed_speaking_session(db_path, status="recorded")
-        model_wav = _write_test_wav(tmp_path / "model_ans.wav", 0.5, seed=7)
+        model_wav = write_test_wav(tmp_path / "model_ans.wav", 0.5, seed=7)
 
         base_update = {
             "status": "graded",
@@ -2520,7 +2510,7 @@ struct TeardownRecordingTelemetryProbe {{
             "InlineClozeFlowLayout.sizeThatFits must guard against non-finite (.infinity) width proposals"
         )
 
-        probe_wav = _write_test_wav(tmp_path / "drill_slice_30s.wav", duration_sec=30.0, sample_rate=8_000, seed=3)
+        probe_wav = write_test_wav(tmp_path / "drill_slice_30s.wav", duration_sec=30.0, sample_rate=8_000, seed=3)
         tokenizer_probe = f"""
 import Foundation
 import IELTSData
