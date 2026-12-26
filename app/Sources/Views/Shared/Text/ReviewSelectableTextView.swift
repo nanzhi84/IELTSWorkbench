@@ -236,12 +236,26 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     public struct CompiledNeedle: Sendable {
         public let rawTrimmed: String
         public let normalized: String
+        public let normalizedTokens: [String]
         let asciiLower: [UInt16]?
+        let asciiLowerTokens: [[UInt16]]?
         let requiredMask: UInt64
+        let nonWhitespaceMask: UInt64
+        let minFlexibleLength: Int
         let firstUnit: UInt16
         let checkLeading: Bool
         let checkTrailing: Bool
         let hasWhitespace: Bool
+    }
+
+    public struct BlockMatch: Equatable, Sendable {
+        public let blockIndex: Int
+        public let range: NSRange
+
+        public init(blockIndex: Int, range: NSRange) {
+            self.blockIndex = blockIndex
+            self.range = range
+        }
     }
 
     public static let empty = ClippedTextMatcher(clippedTexts: [])
@@ -250,6 +264,20 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     private static func isSafeCJK(_ u: UInt16) -> Bool {
         (u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3001 && u <= 0x301F)
             || u == 0xFF0C || u == 0xFF1A || u == 0xFF1B || u == 0xFF01 || u == 0xFF1F || u == 0xFF08 || u == 0xFF09
+    }
+
+    @inline(__always)
+    private static func isASCIIWhitespace(_ u: UInt16) -> Bool {
+        u == 0x0020 || (u >= 0x0009 && u <= 0x000D)
+    }
+
+    private static func asciiNonWhitespaceMask(of string: String) -> UInt64 {
+        var mask: UInt64 = 0
+        for u in string.utf16 where u < 0x0080 && !isASCIIWhitespace(u) {
+            let lo = (u >= 65 && u <= 90) ? (u | 32) : u
+            mask |= UInt64(1) &<< UInt64(lo & 63)
+        }
+        return mask
     }
 
     fileprivate static func scanUTF16Lower(_ string: String, allowCJK: Bool) -> (units: [UInt16], mask: UInt64)? {
@@ -294,10 +322,45 @@ public final class ClippedTextMatcher: @unchecked Sendable {
             let dedupKey = ascii.map { String(utf16CodeUnits: $0.units, count: $0.units.count) } ?? normalized
             guard seen.insert(dedupKey).inserted else { continue }
             if let ascii, !ascii.units.isEmpty { minLen = min(minLen, ascii.units.count) } else { anyUnicode = true }
+
+            let hasWhitespace = normalized.contains(where: { $0.isWhitespace || $0.isNewline })
+            let normalizedTokens = hasWhitespace
+                ? normalized.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).map(String.init)
+                : [normalized]
+            var asciiTokens: [[UInt16]]? = nil
+            var nonWhitespaceMask: UInt64 = 0
+            var minFlexibleLength = 0
+            if normalizedTokens.count >= 2 {
+                var tokenUnits: [[UInt16]] = []
+                tokenUnits.reserveCapacity(normalizedTokens.count)
+                var allASCII = true
+                for token in normalizedTokens {
+                    if let scanned = Self.scanUTF16Lower(token, allowCJK: false) {
+                        tokenUnits.append(scanned.units)
+                        nonWhitespaceMask |= scanned.mask
+                        minFlexibleLength += scanned.units.count
+                    } else {
+                        allASCII = false
+                        nonWhitespaceMask |= Self.asciiNonWhitespaceMask(of: token)
+                    }
+                }
+                if allASCII {
+                    asciiTokens = tokenUnits
+                    minFlexibleLength += normalizedTokens.count - 1
+                } else {
+                    minFlexibleLength = 0
+                }
+            } else {
+                nonWhitespaceMask = Self.asciiNonWhitespaceMask(of: normalized)
+                minFlexibleLength = ascii?.units.count ?? 0
+            }
+
             compiled.append(CompiledNeedle(
-                rawTrimmed: trimmed, normalized: normalized, asciiLower: ascii?.units,
-                requiredMask: ascii?.mask ?? 0, firstUnit: ascii?.units.first ?? 0,
-                checkLeading: lead, checkTrailing: trail, hasWhitespace: normalized.contains(where: \.isWhitespace)
+                rawTrimmed: trimmed, normalized: normalized, normalizedTokens: normalizedTokens,
+                asciiLower: ascii?.units, asciiLowerTokens: asciiTokens,
+                requiredMask: ascii?.mask ?? 0, nonWhitespaceMask: nonWhitespaceMask,
+                minFlexibleLength: minFlexibleLength, firstUnit: ascii?.units.first ?? 0,
+                checkLeading: lead, checkTrailing: trail, hasWhitespace: hasWhitespace
             ))
         }
         self.entries = compiled
@@ -335,6 +398,50 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         return ranges
     }
 
+    public func flexibleWhitespaceMatchedRanges(in text: String, maxMatchesPerNeedle: Int = 3) -> [NSRange] {
+        guard !entries.isEmpty, !text.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
+        let haystack = PreparedHaystack(text)
+        guard haystack.utf16Length > 0 else { return [] }
+        var ranges: [NSRange] = []
+        var localMatches: [NSRange] = []
+        localMatches.reserveCapacity(maxMatchesPerNeedle)
+        for entry in entries {
+            localMatches.removeAll(keepingCapacity: true)
+            appendMatches(for: entry, in: haystack, maxMatches: maxMatchesPerNeedle, into: &localMatches)
+            if !localMatches.isEmpty {
+                ranges.append(contentsOf: localMatches)
+            } else if entry.hasWhitespace {
+                appendFlexibleWhitespaceMatches(for: entry, in: haystack, maxMatches: maxMatchesPerNeedle, into: &localMatches)
+                if !localMatches.isEmpty { ranges.append(contentsOf: localMatches) }
+            }
+        }
+        return ranges
+    }
+
+    public func matchedRangesAcrossBlocks(_ blocks: [String], maxMatchesPerNeedle: Int = 3) -> [BlockMatch] {
+        guard !entries.isEmpty, !blocks.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
+        let haystacks = blocks.map(PreparedHaystack.init)
+        var results: [BlockMatch] = []
+        var localMatches: [NSRange] = []
+        localMatches.reserveCapacity(maxMatchesPerNeedle)
+        for entry in entries {
+            var entryHits = 0
+            for (blockIndex, haystack) in haystacks.enumerated() where entryHits < maxMatchesPerNeedle {
+                localMatches.removeAll(keepingCapacity: true)
+                let remaining = maxMatchesPerNeedle - entryHits
+                appendMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
+                if localMatches.isEmpty && entry.hasWhitespace {
+                    appendFlexibleWhitespaceMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
+                }
+                for range in localMatches {
+                    results.append(BlockMatch(blockIndex: blockIndex, range: range))
+                    entryHits += 1
+                }
+            }
+        }
+        return results
+    }
+
     internal func appendMatches(
         for entry: CompiledNeedle, in haystack: PreparedHaystack, maxMatches: Int, into outRanges: inout [NSRange]
     ) {
@@ -350,6 +457,25 @@ public final class ClippedTextMatcher: @unchecked Sendable {
             let r = NSRange(sr, in: haystack.normalizedText)
             if GlyphHighlightGeometry.isValidRange(r, inLength: haystack.utf16Length), r.length > 0 { outRanges.append(r) }
         }
+    }
+
+    internal func appendFlexibleWhitespaceMatches(
+        for entry: CompiledNeedle, in haystack: PreparedHaystack, maxMatches: Int, into outRanges: inout [NSRange]
+    ) {
+        guard maxMatches > 0, haystack.utf16Length > 0, entry.normalizedTokens.count >= 2 else { return }
+        if let lower = haystack.fastLower {
+            if entry.nonWhitespaceMask != 0 && (entry.nonWhitespaceMask & ~haystack.asciiMask) != 0 { return }
+            if let asciiTokens = entry.asciiLowerTokens {
+                guard lower.count >= entry.minFlexibleLength else { return }
+                return Self.scanUTF16FlexibleWhitespace(
+                    tokens: asciiTokens, entry: entry, in: lower, maxMatches: maxMatches, into: &outRanges
+                )
+            }
+        }
+        Self.scanUnicodeFlexibleWhitespace(
+            tokens: entry.normalizedTokens, entry: entry, in: haystack.normalizedText,
+            utf16Length: haystack.utf16Length, maxMatches: maxMatches, into: &outRanges
+        )
     }
 
     @inline(__always)
@@ -386,6 +512,129 @@ public final class ClippedTextMatcher: @unchecked Sendable {
                     pos = endPos
                 }
             }
+        }
+    }
+
+    private static func scanUTF16FlexibleWhitespace(
+        tokens: [[UInt16]], entry: CompiledNeedle, in haystack: [UInt16], maxMatches: Int, into outRanges: inout [NSRange]
+    ) {
+        let hCount = haystack.count
+        let minLen = entry.minFlexibleLength
+        guard tokens.count >= 2, minLen > 0, hCount >= minLen else { return }
+        let firstToken = tokens[0]
+        let firstLen = firstToken.count
+        guard firstLen > 0 else { return }
+        let firstUnit = firstToken[0]
+        let lastStart = hCount - minLen
+        let tokenCount = tokens.count
+
+        haystack.withUnsafeBufferPointer { hBuf in
+            guard let hPtr = hBuf.baseAddress else { return }
+            var foundCount = 0
+            var pos = 0
+            while pos <= lastStart && foundCount < maxMatches {
+                if hPtr[pos] != firstUnit {
+                    pos += 1
+                    continue
+                }
+                var k = 1
+                while k < firstLen && hPtr[pos + k] == firstToken[k] { k += 1 }
+                guard k == firstLen else {
+                    pos += 1
+                    continue
+                }
+
+                var cursor = pos + firstLen
+                var matchedAll = true
+                var tokenIdx = 1
+                while tokenIdx < tokenCount {
+                    let wsStart = cursor
+                    while cursor < hCount && isASCIIWhitespace(hPtr[cursor]) { cursor += 1 }
+                    guard cursor > wsStart else {
+                        matchedAll = false
+                        break
+                    }
+                    let token = tokens[tokenIdx]
+                    let tLen = token.count
+                    guard cursor + tLen <= hCount else {
+                        matchedAll = false
+                        break
+                    }
+                    var j = 0
+                    while j < tLen && hPtr[cursor + j] == token[j] { j += 1 }
+                    guard j == tLen else {
+                        matchedAll = false
+                        break
+                    }
+                    cursor += tLen
+                    tokenIdx += 1
+                }
+
+                guard matchedAll else {
+                    pos += 1
+                    continue
+                }
+
+                let endPos = cursor
+                if (!entry.checkLeading || pos == 0 || !isASCIIWordLower(hPtr[pos - 1]))
+                    && (!entry.checkTrailing || endPos == hCount || !isASCIIWordLower(hPtr[endPos])) {
+                    outRanges.append(NSRange(location: pos, length: endPos - pos))
+                    foundCount += 1
+                }
+                pos = endPos
+            }
+        }
+    }
+
+    private static func scanUnicodeFlexibleWhitespace(
+        tokens: [String], entry: CompiledNeedle, in haystack: String, utf16Length: Int,
+        maxMatches: Int, into outRanges: inout [NSRange]
+    ) {
+        guard tokens.count >= 2, !haystack.isEmpty, maxMatches > 0 else { return }
+        let firstToken = tokens[0]
+        guard !firstToken.isEmpty else { return }
+        let end = haystack.endIndex
+        var searchStart = haystack.startIndex
+        var foundCount = 0
+
+        while searchStart < end && foundCount < maxMatches,
+              let firstRange = haystack.range(of: firstToken, options: [.caseInsensitive], range: searchStart..<end) {
+            var cursor = firstRange.upperBound
+            var matchedAll = true
+            for tokenIdx in 1..<tokens.count {
+                let wsStart = cursor
+                while cursor < end && (haystack[cursor].isWhitespace || haystack[cursor].isNewline) {
+                    cursor = haystack.index(after: cursor)
+                }
+                guard cursor > wsStart else {
+                    matchedAll = false
+                    break
+                }
+                guard let tokenRange = haystack.range(
+                    of: tokens[tokenIdx], options: [.caseInsensitive, .anchored], range: cursor..<end
+                ) else {
+                    matchedAll = false
+                    break
+                }
+                cursor = tokenRange.upperBound
+            }
+
+            guard matchedAll else {
+                searchStart = firstRange.lowerBound < end ? haystack.index(after: firstRange.lowerBound) : end
+                continue
+            }
+
+            let matchRange = firstRange.lowerBound..<cursor
+            if ReviewTextSpanSearch.isWordBoundarySafe(
+                matchRange, in: haystack, checkLeading: entry.checkLeading, checkTrailing: entry.checkTrailing, allowUnderscore: true
+            ) {
+                let nsRange = NSRange(matchRange, in: haystack)
+                if GlyphHighlightGeometry.isValidRange(nsRange, inLength: utf16Length), nsRange.length > 0 {
+                    outRanges.append(nsRange)
+                    foundCount += 1
+                }
+            }
+            searchStart = cursor
         }
     }
 }
