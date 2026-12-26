@@ -7,55 +7,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-audio-engine-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    /// Generates a tiny valid 16-bit mono PCM silent WAV file in temp storage (zero repo binary assets).
-    private func writeSilentWAV(to url: URL, sampleRate: UInt32 = 8000, durationSeconds: Double = 0.5) throws {
-        let numChannels: UInt16 = 1
-        let bitsPerSample: UInt16 = 16
-        let sampleCount = UInt32(max(1, Int((Double(sampleRate) * durationSeconds).rounded())))
-        let byteRate: UInt32 = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
-        let blockAlign: UInt16 = numChannels * (bitsPerSample / 8)
-        let dataSize: UInt32 = sampleCount * UInt32(blockAlign)
-        let chunkSize: UInt32 = 36 + dataSize
-
-        var data = Data()
-        data.reserveCapacity(44 + Int(dataSize))
-
-        func appendASCII(_ str: String) { data.append(contentsOf: str.utf8) }
-        func appendLE<T: FixedWidthInteger>(_ val: T) {
-            var le = val.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
-
-        appendASCII("RIFF")
-        appendLE(chunkSize)
-        appendASCII("WAVE")
-        appendASCII("fmt ")
-        appendLE(UInt32(16)) // PCM subchunk size
-        appendLE(UInt16(1))  // PCM format
-        appendLE(numChannels)
-        appendLE(sampleRate)
-        appendLE(byteRate)
-        appendLE(blockAlign)
-        appendLE(bitsPerSample)
-        appendASCII("data")
-        appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
-
-        try data.write(to: url, options: .atomic)
+        tempDir = try makeTempDirectory(prefix: "ielts-audio-engine-tests")
     }
 
     func testValidateLocalFileHandlesMissingDirectoryEmptyAndValidWAV() throws {
@@ -79,7 +31,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
         }
 
         let validURL = tempDir.appendingPathComponent("valid.wav")
-        try writeSilentWAV(to: validURL, durationSeconds: 0.5)
+        try IELTSTestSupport.writeSilentWAV(to: validURL, durationSeconds: 0.5)
         XCTAssertEqual(LocalAudioPlaybackEngine.validateLocalFile(validURL), .valid(validURL))
     }
 
@@ -150,7 +102,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
 
         // Real silent WAV load + duration validation + exact seek
         let wavURL = tempDir.appendingPathComponent("silent_half_sec.wav")
-        try writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
+        try IELTSTestSupport.writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
         let session = engine.preparePlayer(for: wavURL)
 
         let durExp = expectation(description: "Valid silent WAV loads duration")
@@ -214,7 +166,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
     @MainActor
     func testPauseStopAndTeardownAreIdempotent() throws {
         let wavURL = tempDir.appendingPathComponent("teardown_test.wav")
-        try writeSilentWAV(to: wavURL, durationSeconds: 0.3)
+        try IELTSTestSupport.writeSilentWAV(to: wavURL, durationSeconds: 0.3)
 
         let engine = LocalAudioPlaybackEngine()
         let session = engine.preparePlayer(for: wavURL)
@@ -244,7 +196,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
     @MainActor
     func testStartPreparePlayerValidatesAndBuildsOffMainActor() async throws {
         let wavURL = tempDir.appendingPathComponent("async_prepare.wav")
-        try writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
+        try IELTSTestSupport.writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
 
         let engine = LocalAudioPlaybackEngine()
         defer {
@@ -332,8 +284,8 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
     func testStartPreparePlayerCancelsStaleGenerationOnRapidSwitch() async throws {
         let wav1 = tempDir.appendingPathComponent("rapid_1.wav")
         let wav2 = tempDir.appendingPathComponent("rapid_2.wav")
-        try writeSilentWAV(to: wav1, durationSeconds: 0.3)
-        try writeSilentWAV(to: wav2, durationSeconds: 0.4)
+        try IELTSTestSupport.writeSilentWAV(to: wav1, durationSeconds: 0.3)
+        try IELTSTestSupport.writeSilentWAV(to: wav2, durationSeconds: 0.4)
 
         let engine = LocalAudioPlaybackEngine()
         defer {

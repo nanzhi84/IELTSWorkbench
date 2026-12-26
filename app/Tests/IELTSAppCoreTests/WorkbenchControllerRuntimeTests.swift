@@ -10,43 +10,13 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-workbench-ctrl-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
+        tempDir = try makeTempDirectory(prefix: "ielts-workbench-ctrl-tests")
     }
 
     private func makeCleanEnvironment(dbPath: String, extra: [String: String] = [:]) -> [String: String] {
         var env: [String: String] = ["IELTS_DB_PATH": dbPath]
         for (k, v) in extra { env[k] = v }
         return env
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open raw SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed (\(sql)): \(desc)")
-        }
     }
 
     private func queryRows(at dbPath: String, sql: String) throws -> [[String?]] {
@@ -85,23 +55,9 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        pollInterval: Duration = .milliseconds(15),
-        _ predicate: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: pollInterval, clock: .suspending)
-        }
-        return predicate()
-    }
-
-    @MainActor
     func testDatabaseInitRejectsFutureSchemaWithoutMutationAndRecoversOnRetry() async throws {
         let dbURL = tempDir.appendingPathComponent("future_schema.db")
-        try executeRawSQL(at: dbURL.path, sql: "CREATE TABLE sentinel (id INTEGER PRIMARY KEY); PRAGMA user_version = 9999;")
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "CREATE TABLE sentinel (id INTEGER PRIMARY KEY); PRAGMA user_version = 9999;", createIfMissing: true)
         let beforeBytes = try Data(contentsOf: dbURL)
 
         XCTAssertThrowsError(try DatabaseManager(path: dbURL.path)) { error in
@@ -116,7 +72,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
-        let failedLoaded = await waitUntil { !controller.isDatabaseLoading && controller.dbInitError != nil }
+        let failedLoaded = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.dbInitError != nil }
         XCTAssertTrue(failedLoaded, "Controller should surface dbInitError for future schema")
         XCTAssertNil(controller.databaseManager)
         XCTAssertTrue(controller.dbInitError?.contains("9999") == true)
@@ -124,7 +80,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         try FileManager.default.removeItem(at: dbURL)
         controller.retryDatabaseInitialization()
 
-        let recovered = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let recovered = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(recovered, "Controller should recover after retry on valid DB path")
         XCTAssertNil(controller.dbInitError)
         XCTAssertNotNil(controller.observabilityRecorder)
@@ -136,7 +92,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testDatabaseInitRejectsUnsupportedLegacySchemaWithoutMutation() async throws {
         let dbURL = tempDir.appendingPathComponent("legacy_schema.db")
-        try executeRawSQL(at: dbURL.path, sql: "CREATE TABLE legacy_t (id INTEGER PRIMARY KEY); PRAGMA user_version = 1000;")
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "CREATE TABLE legacy_t (id INTEGER PRIMARY KEY); PRAGMA user_version = 1000;", createIfMissing: true)
         let beforeBytes = try Data(contentsOf: dbURL)
 
         XCTAssertThrowsError(try DatabaseManager(path: dbURL.path)) { error in
@@ -151,7 +107,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
-        let settled = await waitUntil { !controller.isDatabaseLoading && controller.dbInitError != nil }
+        let settled = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.dbInitError != nil }
         XCTAssertTrue(settled)
         XCTAssertNil(controller.databaseManager)
         XCTAssertTrue(controller.dbInitError?.contains("1000") == true)
@@ -165,7 +121,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         )
         defer { controller.shutdownForTermination() }
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
         let db = try XCTUnwrap(controller.databaseManager)
         let recorder = try XCTUnwrap(controller.observabilityRecorder)
@@ -204,15 +160,16 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertTrue(warmRows[0][0]?.contains("\"db_changed\":\"0\"") == true, "Expected db_changed=0, got \(warmRows[0][0] ?? "nil")")
 
         // External write via a separate SQLite connection bumps PRAGMA data_version (ext: changes).
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
-            sql: "INSERT OR REPLACE INTO settings (key, value) VALUES ('external_sync_test', '1');"
+            sql: "INSERT OR REPLACE INTO settings (key, value) VALUES ('external_sync_test', '1');",
+            createIfMissing: true
         )
 
         let extResumeStart = ProcessInfo.processInfo.systemUptime
         controller.refreshFromDatabase(force: false, warmResume: (extResumeStart, 5.0))
 
-        let clipsBumped = await waitUntil { controller.clipsStore.refreshVersion > baselineClipsVersion }
+        let clipsBumped = await IELTSTestSupport.waitUntil { controller.clipsStore.refreshVersion > baselineClipsVersion }
         XCTAssertTrue(clipsBumped, "External SQLite write must trigger refresh and bump clipsStore.refreshVersion")
 
         for _ in 0..<40 {
@@ -234,7 +191,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
         let recorder = try XCTUnwrap(controller.observabilityRecorder)
         _ = await recorder.flushNow()
@@ -292,7 +249,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
         let db = try XCTUnwrap(controller.databaseManager)
         let recorder = try XCTUnwrap(controller.observabilityRecorder)
@@ -311,7 +268,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         controller.handleMemoryPressure()
 
-        let swept = await waitUntil { !FileManager.default.fileExists(atPath: staleTmp.path) }
+        let swept = await IELTSTestSupport.waitUntil { !FileManager.default.fileExists(atPath: staleTmp.path) }
         XCTAssertTrue(swept, "handleMemoryPressure must asynchronously sweep stale .tmp attachment files")
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshTmp.path), "Fresh .tmp file must not be deleted")
         XCTAssertGreaterThanOrEqual(purgeBox.value, 1, "ViewsMemoryCacheRegistry purge handlers must be invoked")
@@ -335,11 +292,11 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let dbURL = tempDir.appendingPathComponent("shutdown_idempotent.db")
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
 
         // Wait for async recordSessionStart to land before termination closes the session.
-        let sessionStarted = await waitUntil {
+        let sessionStarted = await IELTSTestSupport.waitUntil {
             let rows = (try? self.queryRows(at: dbURL.path, sql: "SELECT session_id FROM obs_sessions;")) ?? []
             return !rows.isEmpty
         }
@@ -373,7 +330,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
 
         controller.showNotice("SQLite read timeout", kind: .error, sourceModule: "clips")
@@ -396,7 +353,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         // Emit a click before async DB open completes — must be buffered and replayed once DB is ready!
         controller.recordClick(controlId: "early.banner.btn", surface: "startup_shell", meta: ["phase": "pre_db"])
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
 
         controller.selectTab(.review, trigger: "menu_shortcut")
@@ -427,7 +384,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
-        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
         let db = try XCTUnwrap(controller.databaseManager)
         let recorder = try XCTUnwrap(controller.observabilityRecorder)
@@ -439,7 +396,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         controller.handleAppWillResignActive()
 
-        let recorded = await waitUntil {
+        let recorded = await IELTSTestSupport.waitUntil {
             recorder.recentErrorEvents(limit: 20).contains {
                 $0.source == "database" && $0.code == "wal_checkpoint_failed"
             }

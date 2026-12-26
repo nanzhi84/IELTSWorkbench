@@ -6,39 +6,12 @@ import IELTSWeb
 
 final class PracticeActivityTelemetryTests: XCTestCase {
     private var tempDir: URL!
-    private var defaultsSuiteName: String!
+    private var testDefaults: UserDefaults!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let uuid = UUID().uuidString
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-practice-activity-tests-\(uuid)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-        defaultsSuiteName = "io.github.nanzhi84.IELTSWorkbench.tests.\(uuid)"
-    }
-
-    override func tearDownWithError() throws {
-        if let suite = defaultsSuiteName {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
-        defaultsSuiteName = nil
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    @MainActor
-    private func makeControllerAndDB(name: String) throws -> (KoolearnWebController, DatabaseManager, ObservabilityRecorder, String) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(database: db, sessionId: "test-session-\(name)")
-        let defaults = UserDefaults(suiteName: defaultsSuiteName) ?? .standard
-        let controller = KoolearnWebController(userDefaults: defaults)
-        controller.observabilityRecorder = recorder
-        return (controller, db, recorder, dbURL.path)
+        tempDir = try makeTempDirectory(prefix: "ielts-practice-activity-tests")
+        testDefaults = makeIsolatedUserDefaults(prefix: "io.github.nanzhi84.IELTSWorkbench.tests")
     }
 
     private struct RawAudioSpanRow {
@@ -107,13 +80,6 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             ))
         }
         return rows
-    }
-
-    private func decodeMetaDict(_ raw: String?) -> [String: Any] {
-        guard let raw, let data = raw.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return [:] }
-        return obj
     }
 
     private func makeEvent(
@@ -253,7 +219,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
 
     @MainActor
     func testReceivePracticeActivityEnforcesSchemaVersionBatchCapOriginGateAndURLSanitization() async throws {
-        let (controller, db, recorder, _) = try makeControllerAndDB(name: "security_caps")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "security_caps", userDefaults: testDefaults)
 
         // 1) Wrong schema_version is ignored.
         controller.receivePracticeActivityMessage(makeEnvelope(
@@ -321,7 +287,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         _ = await recorder.flushNow()
         let clickRows = try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 50)
         XCTAssertEqual(clickRows.count, 1)
-        let clickMeta = decodeMetaDict(clickRows[0].meta_json)
+        let clickMeta = IELTSTestSupport.decodeMetaDict(clickRows[0].meta_json)
         let routeURL = clickMeta["route_url"] as? String ?? ""
         let href = clickMeta["href"] as? String ?? ""
         XCTAssertTrue(routeURL.contains("id=4220"))
@@ -353,7 +319,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
 
     @MainActor
     func testReceivePracticeActivityRoutesAllSevenKindsAndPreservesLearningContent() async throws {
-        let (controller, db, recorder, dbPath) = try makeControllerAndDB(name: "all_seven_kinds")
+        let (controller, db, recorder, dbPath) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "all_seven_kinds", userDefaults: testDefaults)
 
         let longLabel = String(repeating: "L", count: 160)
         let longBlankInput = String(repeating: "B", count: 620)
@@ -599,7 +565,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(webClicks.count, 1)
         XCTAssertEqual(webClicks[0].surface, "koolearn.reading")
         XCTAssertEqual(webClicks[0].control_id, "titleNum9")
-        let clickMeta = decodeMetaDict(webClicks[0].meta_json)
+        let clickMeta = IELTSTestSupport.decodeMetaDict(webClicks[0].meta_json)
         XCTAssertEqual((clickMeta["label"] as? String)?.count, 120)
         XCTAssertEqual(clickMeta["q_num"] as? String, "9")
 
@@ -608,7 +574,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(webRoutes.count, 1)
         XCTAssertEqual(webRoutes[0].surface, "koolearn.speaking")
         XCTAssertEqual(webRoutes[0].control_id, "route_change")
-        let routeMeta = decodeMetaDict(webRoutes[0].meta_json)
+        let routeMeta = IELTSTestSupport.decodeMetaDict(webRoutes[0].meta_json)
         let nextURL = routeMeta["next_url"] as? String ?? ""
         XCTAssertTrue(nextURL.contains("questionNo=3"))
         XCTAssertFalse(nextURL.contains("DROP_ME"))
@@ -627,7 +593,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(options.count, 1)
         XCTAssertEqual(options[0].action, "select")
         XCTAssertEqual(options[0].content_text, "TRUE")
-        XCTAssertEqual(decodeMetaDict(options[0].meta_json)["checked"] as? String, "true")
+        XCTAssertEqual(IELTSTestSupport.decodeMetaDict(options[0].meta_json)["checked"] as? String, "true")
 
         // Verify web_draft_snapshot (raw learning text preserved without sanitizeText + 32,768 cap + JS content_hash preserved).
         let drafts = try db.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_draft_snapshot", limit: 20)
@@ -697,8 +663,8 @@ final class PracticeActivityTelemetryTests: XCTestCase {
 
     @MainActor
     func testPracticeActivityProcessesOffMainThreadWithStringAndDictionaryParity() async throws {
-        let (stringController, stringDB, stringRecorder, _) = try makeControllerAndDB(name: "parity_string")
-        let (dictController, dictDB, dictRecorder, _) = try makeControllerAndDB(name: "parity_dict")
+        let (stringController, stringDB, stringRecorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "parity_string", userDefaults: testDefaults)
+        let (dictController, dictDB, dictRecorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "parity_dict", userDefaults: testDefaults)
 
         let stringMetrics = MetricsCollector()
         let dictMetrics = MetricsCollector()
@@ -803,7 +769,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
 
     @MainActor
     func testPracticeActivitySerialQueuePreservesOrderAcrossConsecutiveBatches() async throws {
-        let (controller, db, recorder, _) = try makeControllerAndDB(name: "serial_ordering")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "serial_ordering", userDefaults: testDefaults)
         let metrics = MetricsCollector()
         controller.onPracticeActivityBatchProcessedForTesting = { metrics.append($0) }
 
@@ -843,7 +809,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
 
     @MainActor
     func testTearDownSynchronouslyDrainsPendingPracticeActivityBeforeTerminationFlush() throws {
-        let (controller, db, recorder, _) = try makeControllerAndDB(name: "teardown_drain")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "teardown_drain", userDefaults: testDefaults)
         let batchEvents: [[String: Any]] = (1...12).map { idx in
             makeEvent(
                 tsMs: 1_796_700_600_000 + idx,

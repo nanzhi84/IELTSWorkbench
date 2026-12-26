@@ -10,18 +10,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-metrickit-probe-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
+        tempDir = try makeTempDirectory(prefix: "ielts-metrickit-probe-tests")
     }
 
     private func fetchPerfSamples(

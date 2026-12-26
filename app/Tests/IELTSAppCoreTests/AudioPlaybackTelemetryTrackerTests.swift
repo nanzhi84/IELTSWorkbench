@@ -9,33 +9,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-audio-telemetry-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func makeTestDBAndRecorder(
-        name: String,
-        sessionId: String
-    ) throws -> (db: DatabaseManager, dbURL: URL, recorder: ObservabilityRecorder) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(
-            database: db,
-            sessionId: sessionId,
-            flushBatchSize: 200,
-            flushIntervalSeconds: 60.0
-        )
-        return (db, dbURL, recorder)
+        tempDir = try makeTempDirectory(prefix: "ielts-audio-telemetry-tests")
     }
 
     private struct PersistedAudioSpanRow {
@@ -167,7 +141,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testPlaySessionIdContinuityAndResetAcrossTransitions() throws {
         let sessionId = "sess-audio-continuity"
-        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_continuity", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_continuity", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let trackA = AudioTrackContext(
@@ -315,7 +289,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testPausedAndPlayingDiscreteAudioEventsAndScrubLifecycle() throws {
         let sessionId = "sess-audio-paused-events"
-        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_paused", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_paused", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -394,7 +368,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testEnrichedV14PlaySpansThresholdLifecycleFlushAndSQLiteRoundTrip() throws {
         let sessionId = "sess-audio-v14-roundtrip"
-        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_v14_roundtrip", sessionId: sessionId)
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_v14_roundtrip", sessionId: sessionId)
 
         // Verify fallback resolution through ObservabilityLifecycleBridge.shared.recorder as well
         let previousBridgeRecorder = ObservabilityLifecycleBridge.shared.recorder
@@ -492,7 +466,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testDirectRecordSeekWhilePausedAndPlaying() throws {
         let sessionId = "sess-audio-direct-seek"
-        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_direct_seek", sessionId: sessionId)
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_direct_seek", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -566,7 +540,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testRecordStopNoOpAndPauseStopFlushOrderEdgeCases() throws {
         let sessionId = "sess-audio-stop-noop"
-        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_stop_noop", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_stop_noop", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -626,7 +600,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testActivePlaybackScrubCancelReopensSpanAndCompletePreservesNonZeroDelta() throws {
         let sessionId = "sess-audio-scrub-cancel-reopen"
-        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_scrub_cancel_reopen", sessionId: sessionId)
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_scrub_cancel_reopen", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(
@@ -732,7 +706,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     @MainActor
     func testScrubCancelDoesNotReopenSpanWhenOptOutOrPausedBeforeCancel() throws {
         let sessionId = "sess-audio-scrub-cancel-no-reopen"
-        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_scrub_cancel_no_reopen", sessionId: sessionId)
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_scrub_cancel_no_reopen", sessionId: sessionId)
         let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
 
         let ctx = AudioTrackContext(

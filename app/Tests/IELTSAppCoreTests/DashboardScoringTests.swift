@@ -8,18 +8,7 @@ final class DashboardScoringTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-dashboard-scoring-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
+        tempDir = try makeTempDirectory(prefix: "ielts-dashboard-scoring-tests")
     }
 
     private func record(
@@ -53,25 +42,6 @@ final class DashboardScoringTests: XCTestCase {
             record(baseId + 2, dates.2, .writing, bands.2, key: key),
             record(baseId + 3, dates.3, .speaking, bands.3, key: key),
         ]
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed (\(sql)): \(desc)")
-        }
     }
 
     func testCrossSkillTestKeyAllowlistAndStructuredOrdering() {
@@ -227,7 +197,7 @@ final class DashboardScoringTests: XCTestCase {
         let db = try DatabaseManager(path: dbURL.path)
 
         // Seed 3 skills on 剑16 Test 1 + Reading on 剑16 Test 2 (incomplete 4-skill set -> overall must be nil)
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             INSERT INTO practice_logs (practiced_date, skill, test_name, band_score)
@@ -252,7 +222,7 @@ final class DashboardScoringTests: XCTestCase {
         XCTAssertNil(snapBefore.overallResult.skills.speaking)
 
         // Complete the 4th skill (Speaking) for 剑16 Test 1 via external write -> cache refreshes and overall computes 5.5
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             INSERT INTO speaking_sessions (
