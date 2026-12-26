@@ -1,0 +1,372 @@
+#if canImport(AppKit)
+import AppKit
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+import IELTSData
+import IELTSViews
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.withLock { count += 1 }
+    }
+
+    var value: Int {
+        lock.withLock { count }
+    }
+}
+
+final class AttachmentStoreImageCacheTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        AttachmentStore.purgeAllMemoryCaches()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ielts-attachment-image-cache-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempDir = dir
+    }
+
+    override func tearDownWithError() throws {
+        AttachmentStore.purgeAllMemoryCaches()
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        tempDir = nil
+        try super.tearDownWithError()
+    }
+
+    private func makePNGData(seed: UInt8) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixels: [UInt8] = [
+            seed,
+            seed &+ 53,
+            seed &+ 107,
+            255,
+            seed &+ 17,
+            seed &+ 71,
+            seed &+ 131,
+            255,
+            seed &+ 29,
+            seed &+ 89,
+            seed &+ 149,
+            255,
+            seed &+ 43,
+            seed &+ 97,
+            seed &+ 163,
+            255,
+        ]
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: 2,
+            height: 2,
+            bitsPerComponent: 8,
+            bytesPerRow: 8,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ), let cgImage = ctx.makeImage() else {
+            throw NSError(domain: "AttachmentStoreImageCacheTests", code: 1)
+        }
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw NSError(domain: "AttachmentStoreImageCacheTests", code: 2)
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw NSError(domain: "AttachmentStoreImageCacheTests", code: 3)
+        }
+        return mutableData as Data
+    }
+
+    func testWarmCacheHitsAndPostWriteAndOrphanPruneInvalidation() throws {
+        let dbURL = tempDir.appendingPathComponent("image_cache_invalidation.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let pngData = try makePNGData(seed: 42)
+        let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        let aliasRelPath = "data/\(relPath)"
+        let absURL = try XCTUnwrap(store.resolveAbsoluteURL(forRelativePath: relPath))
+
+        // Cold cache before first load
+        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+
+        // Populate cache via both canonical and alias relative paths
+        XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(store.loadImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+
+        // Warm cache hits succeed for absolute, canonical relative, and alias relative paths
+        XCTAssertNotNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+
+        let warmedMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(warmedMetrics.relativeVersionCount, 2)
+        XCTAssertEqual(warmedMetrics.reverseIndexBucketCount, 1)
+        XCTAssertEqual(warmedMetrics.reverseIndexTotalKeyCount, 2)
+
+        // Post-write invalidation (reuse existing payload path) clears path, relative, and alias keys
+        let epochBeforeWrite = AttachmentStore.currentMutationEpoch
+        _ = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeWrite)
+        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+
+        let postWriteMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(postWriteMetrics.relativeVersionCount, 0)
+        XCTAssertEqual(postWriteMetrics.reverseIndexBucketCount, 0)
+        XCTAssertEqual(postWriteMetrics.reverseIndexTotalKeyCount, 0)
+
+        // Re-warm cache, then delete via orphan prune and verify invalidation
+        XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(store.loadImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+
+        let now = Date()
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-7200)],
+            ofItemAtPath: absURL.path
+        )
+        let epochBeforePrune = AttachmentStore.currentMutationEpoch
+        let pruned = store.pruneOrphanAttachments(referencedPaths: [], minimumAgeSeconds: 60, now: now)
+        XCTAssertEqual(pruned, 1)
+        XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforePrune)
+        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+
+        let postPruneMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(postPruneMetrics.relativeVersionCount, 0)
+        XCTAssertEqual(postPruneMetrics.reverseIndexBucketCount, 0)
+        XCTAssertEqual(postPruneMetrics.reverseIndexTotalKeyCount, 0)
+    }
+
+    func testReverseIndexCleanupAt512EntryCapAndPurge() throws {
+        let dbURL = tempDir.appendingPathComponent("image_cache_cap.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let pngData = try makePNGData(seed: 7)
+        let fm = FileManager.default
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+
+        // Populate exactly 512 distinct relative keys and canonical files
+        for idx in 0..<512 {
+            let fileName = String(format: "cap_%04d.png", idx)
+            let fileURL = imagesDir.appendingPathComponent(fileName, isDirectory: false)
+            try pngData.write(to: fileURL, options: [.atomic])
+            let relPath = "attachments/images/\(fileName)"
+            XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: 64))
+        }
+
+        let atCapMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(atCapMetrics.relativeVersionCount, 512)
+        XCTAssertEqual(atCapMetrics.reverseIndexBucketCount, 512)
+        XCTAssertEqual(atCapMetrics.reverseIndexTotalKeyCount, 512)
+
+        // Updating an existing key at cap must not reset the cache or leak reverse-index entries
+        XCTAssertNotNil(store.loadImage(forRelativePath: "attachments/images/cap_0000.png", maxPixelSize: 64))
+        let updatedAtCapMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(updatedAtCapMetrics.relativeVersionCount, 512)
+        XCTAssertEqual(updatedAtCapMetrics.reverseIndexBucketCount, 512)
+        XCTAssertEqual(updatedAtCapMetrics.reverseIndexTotalKeyCount, 512)
+
+        // Inserting the 513th distinct key resets both relativeVersionCache and relativeKeysByCanonicalPath
+        let overflowName = "cap_0512.png"
+        let overflowURL = imagesDir.appendingPathComponent(overflowName, isDirectory: false)
+        try pngData.write(to: overflowURL, options: [.atomic])
+        let overflowRelPath = "attachments/images/\(overflowName)"
+        XCTAssertNotNil(store.loadImage(forRelativePath: overflowRelPath, maxPixelSize: 64))
+
+        let postResetMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(postResetMetrics.relativeVersionCount, 1)
+        XCTAssertEqual(postResetMetrics.reverseIndexBucketCount, 1)
+        XCTAssertEqual(postResetMetrics.reverseIndexTotalKeyCount, 1)
+
+        // Invalidating the surviving overflow entry clears the reverse index completely
+        store.invalidateCachedImageKeys(forAbsolutePath: overflowURL.path, relativePath: overflowRelPath)
+        let postInvalidateMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(postInvalidateMetrics.relativeVersionCount, 0)
+        XCTAssertEqual(postInvalidateMetrics.reverseIndexBucketCount, 0)
+        XCTAssertEqual(postInvalidateMetrics.reverseIndexTotalKeyCount, 0)
+
+        // Re-populate and verify purgeAllMemoryCaches clears all maps
+        XCTAssertNotNil(store.loadImage(forRelativePath: overflowRelPath, maxPixelSize: 64))
+        AttachmentStore.purgeAllMemoryCaches()
+        let postPurgeMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(postPurgeMetrics.pathVersionCount, 0)
+        XCTAssertEqual(postPurgeMetrics.relativeVersionCount, 0)
+        XCTAssertEqual(postPurgeMetrics.reverseIndexBucketCount, 0)
+        XCTAssertEqual(postPurgeMetrics.reverseIndexTotalKeyCount, 0)
+    }
+
+    @MainActor
+    func testReviewImageTileSkipsDetachedRevalidationOnWarmHitsAndReloadsOnRetryOrInvalidation() async throws {
+        let dbURL = tempDir.appendingPathComponent("review_tile_warm_hit.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let pngData = try makePNGData(seed: 99)
+        let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        let absURL = try XCTUnwrap(store.resolveAbsoluteURL(forRelativePath: relPath))
+
+        let detachedCounter = LockedCounter()
+        let countDetached: @Sendable () -> Void = {
+            detachedCounter.increment()
+        }
+
+        // 1. Cold miss spawns exactly 1 detached load and populates warm cache
+        let coldRes = await ReviewImageTileLoader.resolveImageLoad(
+            targetPath: absURL.path,
+            currentLoadedPath: nil,
+            currentLoadedImage: nil,
+            reloadNonce: 0,
+            onDetachedLoadAttempt: countDetached
+        )
+        XCTAssertTrue(coldRes.didSpawnDetachedLoad)
+        XCTAssertFalse(coldRes.wasWarmHit)
+        XCTAssertTrue(coldRes.didAttemptLoad)
+        XCTAssertNotNil(coldRes.image)
+        XCTAssertEqual(detachedCounter.value, 1)
+
+        // 2. Warm cache hits with reloadNonce == 0 spawn 0 detached tasks
+        let warmIterations = 50
+        for _ in 0..<warmIterations {
+            let warmRes = await ReviewImageTileLoader.resolveImageLoad(
+                targetPath: absURL.path,
+                currentLoadedPath: nil,
+                currentLoadedImage: nil,
+                reloadNonce: 0,
+                onDetachedLoadAttempt: countDetached
+            )
+            XCTAssertFalse(warmRes.didSpawnDetachedLoad)
+            XCTAssertTrue(warmRes.wasWarmHit)
+            XCTAssertTrue(warmRes.didAttemptLoad)
+            XCTAssertNotNil(warmRes.image)
+        }
+        let warmSpawns = detachedCounter.value - 1
+        XCTAssertEqual(warmSpawns, 0, "Warm cache hits with reloadNonce == 0 must spawn 0 detached tasks")
+
+        // 3. Explicit retry (reloadNonce > 0) still runs detached load even if warm
+        let retryRes = await ReviewImageTileLoader.resolveImageLoad(
+            targetPath: absURL.path,
+            currentLoadedPath: absURL.path,
+            currentLoadedImage: coldRes.image,
+            reloadNonce: 1,
+            onDetachedLoadAttempt: countDetached
+        )
+        XCTAssertTrue(retryRes.didSpawnDetachedLoad)
+        XCTAssertTrue(retryRes.didAttemptLoad)
+        XCTAssertNotNil(retryRes.image)
+        XCTAssertEqual(detachedCounter.value, 2)
+
+        // 4. After AttachmentStore invalidation, warm hit misses and spawns 1 detached reload
+        _ = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        let postInvalidationRes = await ReviewImageTileLoader.resolveImageLoad(
+            targetPath: absURL.path,
+            currentLoadedPath: nil,
+            currentLoadedImage: nil,
+            reloadNonce: 0,
+            onDetachedLoadAttempt: countDetached
+        )
+        XCTAssertTrue(postInvalidationRes.didSpawnDetachedLoad)
+        XCTAssertFalse(postInvalidationRes.wasWarmHit)
+        XCTAssertNotNil(postInvalidationRes.image)
+        XCTAssertEqual(detachedCounter.value, 3)
+
+        print(
+            String(
+                format: "[ReviewImageTileBench] warmMounts=%d baselineDetachedTasks=%d afterDetachedTasks=%d",
+                warmIterations, warmIterations, warmSpawns
+            )
+        )
+    }
+
+    func testInvalidateCachedImageKeysLockHoldTimeBenchmark() throws {
+        let dbURL = tempDir.appendingPathComponent("invalidate_lock_bench.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+        let pngData = try makePNGData(seed: 123)
+        let fm = FileManager.default
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+
+        let entryCount = 450
+        var targetFiles: [(absPath: String, relPath: String)] = []
+        targetFiles.reserveCapacity(entryCount)
+        for idx in 0..<entryCount {
+            let fileName = String(format: "bench_%04d.png", idx)
+            let fileURL = imagesDir.appendingPathComponent(fileName, isDirectory: false)
+            try pngData.write(to: fileURL, options: [.atomic])
+            let relPath = "attachments/images/\(fileName)"
+            XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: 64))
+            targetFiles.append((absPath: fileURL.path, relPath: relPath))
+        }
+
+        // Measure pre-change baseline: holding lock across symlink resolution + O(N) dictionary filter
+        let iterations = 120
+        var baselineCache: [String: String] = [:]
+        baselineCache.reserveCapacity(entryCount)
+        for entry in targetFiles {
+            let canonical = URL(fileURLWithPath: entry.absPath).standardizedFileURL.resolvingSymlinksInPath().path
+            baselineCache["\(tempDir.path)|\(entry.relPath)"] = "\(canonical)|1700000000000|64"
+        }
+        let baselineLock = NSLock()
+        var baselineLockHoldNs: UInt64 = 0
+        for idx in 0..<iterations {
+            let entry = targetFiles[idx]
+            let start = DispatchTime.now().uptimeNanoseconds
+            baselineLock.withLock {
+                let url = URL(fileURLWithPath: entry.absPath).standardizedFileURL
+                _ = fm.fileExists(atPath: url.path)
+                let canonical = url.resolvingSymlinksInPath().path
+                let prefix = canonical + "|"
+                baselineCache.removeValue(forKey: "\(tempDir.path)|\(entry.relPath)")
+                baselineCache = baselineCache.filter { !$0.value.hasPrefix(prefix) }
+            }
+            let end = DispatchTime.now().uptimeNanoseconds
+            baselineLockHoldNs &+= (end >= start ? (end - start) : 0)
+        }
+        let baselineLockHoldMs = Double(baselineLockHoldNs) / 1_000_000.0
+
+        // Measure post-change lock hold time: symlink resolution outside lock + O(1) reverse-index removal inside lock
+        var afterLockHoldNs: UInt64 = 0
+        for idx in 0..<iterations {
+            let entry = targetFiles[idx]
+            afterLockHoldNs &+= store.invalidateCachedImageKeysMeasuringLockHoldNs(
+                forAbsolutePath: entry.absPath,
+                relativePath: entry.relPath
+            )
+        }
+        let afterLockHoldMs = Double(afterLockHoldNs) / 1_000_000.0
+
+        // Verify remaining non-invalidated entries are still warm in cache
+        let surviving = targetFiles[entryCount - 1]
+        XCTAssertNotNil(store.cachedImage(forRelativePath: surviving.relPath, maxPixelSize: 64))
+        XCTAssertEqual(AttachmentStore.imageVersionCacheMetrics().relativeVersionCount, entryCount - iterations)
+        XCTAssertEqual(AttachmentStore.imageVersionCacheMetrics().reverseIndexBucketCount, entryCount - iterations)
+
+        XCTAssertLessThan(
+            afterLockHoldMs,
+            baselineLockHoldMs,
+            "Lock hold time with reverse index and off-lock symlink resolution (\(String(format: "%.3f", afterLockHoldMs))ms) must be lower than baseline (\(String(format: "%.3f", baselineLockHoldMs))ms)"
+        )
+
+        print(
+            String(
+                format: "[AttachmentStoreInvalidateBench] entries=%d iterations=%d baselineLockHoldMs=%.3f afterLockHoldMs=%.3f",
+                entryCount, iterations, baselineLockHoldMs, afterLockHoldMs
+            )
+        )
+    }
+}
+#endif

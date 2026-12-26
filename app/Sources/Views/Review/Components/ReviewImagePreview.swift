@@ -39,6 +39,71 @@ struct ReviewImageSkeletonPlaceholder: View {
     }
 }
 
+public enum ReviewImageTileLoader {
+    public static let tileMaxPx: CGFloat = 1600
+
+    public struct LoadResolution {
+        public let image: NSImage?
+        public let loadedPath: String?
+        public let didAttemptLoad: Bool
+        public let wasWarmHit: Bool
+        public let didSpawnDetachedLoad: Bool
+        public let loadMs: Double
+    }
+
+    public static func shouldSkipDetachedLoad(wasWarmHit: Bool, reloadNonce: Int) -> Bool {
+        wasWarmHit && reloadNonce == 0
+    }
+
+    @MainActor
+    public static func resolveImageLoad(
+        targetPath: String,
+        currentLoadedPath: String?,
+        currentLoadedImage: NSImage?,
+        reloadNonce: Int,
+        onDetachedLoadAttempt: (@Sendable () -> Void)? = nil
+    ) async -> LoadResolution {
+        let warmImage: NSImage?
+        let resolvedLoadedPath: String?
+        let wasWarmHit: Bool
+        if currentLoadedPath != targetPath {
+            let warm = AttachmentStore.cachedImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx)
+            warmImage = warm
+            resolvedLoadedPath = warm != nil ? targetPath : nil
+            wasWarmHit = warm != nil
+        } else {
+            warmImage = currentLoadedImage
+            resolvedLoadedPath = currentLoadedPath
+            wasWarmHit = currentLoadedImage != nil
+        }
+        if shouldSkipDetachedLoad(wasWarmHit: wasWarmHit, reloadNonce: reloadNonce) {
+            return LoadResolution(
+                image: warmImage,
+                loadedPath: resolvedLoadedPath,
+                didAttemptLoad: true,
+                wasWarmHit: true,
+                didSpawnDetachedLoad: false,
+                loadMs: 0
+            )
+        }
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let fresh = await Task.detached(priority: .userInitiated) {
+            onDetachedLoadAttempt?()
+            return AttachmentStore.loadImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx).map(UncheckedSendableBox.init)
+        }.value?.value
+        let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let loadMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
+        return LoadResolution(
+            image: fresh,
+            loadedPath: fresh != nil ? targetPath : nil,
+            didAttemptLoad: true,
+            wasWarmHit: wasWarmHit,
+            didSpawnDetachedLoad: true,
+            loadMs: loadMs
+        )
+    }
+}
+
 struct ReviewImageTile: View {
     let resolvedPath: String
     let title: String
@@ -54,7 +119,7 @@ struct ReviewImageTile: View {
     @State private var loadedPath: String?
     @State private var didAttemptLoad = false
     @State private var reloadNonce = 0
-    private nonisolated static let tileMaxPx: CGFloat = 1600
+    private nonisolated static let tileMaxPx: CGFloat = ReviewImageTileLoader.tileMaxPx
 
     init(
         resolvedPath: String, title: String, maxImageHeight: CGFloat = 320,
@@ -124,23 +189,25 @@ struct ReviewImageTile: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: renderState)
         .task(id: "\(resolvedPath)#\(reloadNonce)") {
             let targetPath = resolvedPath
-            let wasWarmHit: Bool
             if loadedPath != targetPath {
                 let warm = AttachmentStore.cachedImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx)
                 loadedImage = warm
                 loadedPath = warm != nil ? targetPath : nil
                 didAttemptLoad = false
-                wasWarmHit = warm != nil
-            } else {
-                wasWarmHit = loadedImage != nil
             }
-            let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-            let fresh = await Task.detached(priority: .userInitiated) {
-                AttachmentStore.loadImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx).map(UncheckedSendableBox.init)
-            }.value?.value
+            let resolution = await ReviewImageTileLoader.resolveImageLoad(
+                targetPath: targetPath,
+                currentLoadedPath: loadedPath,
+                currentLoadedImage: loadedImage,
+                reloadNonce: reloadNonce
+            )
             guard !Task.isCancelled, resolvedPath == targetPath else { return }
-            let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-            let loadMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
+            if !resolution.didSpawnDetachedLoad {
+                didAttemptLoad = true
+                return
+            }
+            let fresh = resolution.image
+            let loadMs = resolution.loadMs
             let fileName = URL(fileURLWithPath: targetPath).lastPathComponent
             if fresh == nil {
                 ObsLog.ui.warning("Review image decode failed (\(fileName, privacy: .public), elapsed=\(String(format: "%.1f", loadMs), privacy: .public)ms)")
@@ -158,7 +225,7 @@ struct ReviewImageTile: View {
                     extra: ["file": fileName]
                 )
             }
-            if !wasWarmHit && loadMs > 50.0 {
+            if !resolution.wasWarmHit && loadMs > 50.0 {
                 observabilityRecorder?.recordPerfSample(
                     kind: .fluidity, metricName: ObsPerfMetricName.imageLoadMs,
                     value: (loadMs * 1000.0).rounded() / 1000.0, unit: "ms",
