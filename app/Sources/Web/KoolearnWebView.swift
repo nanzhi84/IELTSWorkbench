@@ -326,6 +326,16 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
+    public struct PracticeActivityWorkerThreadMetrics: Equatable, Sendable {
+        public let processedOffMainThread: Bool
+        public let recordedEventCount: Int
+
+        public init(processedOffMainThread: Bool, recordedEventCount: Int) {
+            self.processedOffMainThread = processedOffMainThread
+            self.recordedEventCount = recordedEventCount
+        }
+    }
+
     private enum CachedAutoCapturePayload {
         case data(Data)
         case utf8String(String)
@@ -349,6 +359,24 @@ public final class KoolearnWebController: ObservableObject {
     private enum AutoCaptureMessagePayload: Sendable {
         case jsonString(String)
         case dictionary(SendableAutoCaptureDictionary)
+    }
+
+    private struct SendablePracticeActivityDictionary: @unchecked Sendable {
+        let value: [String: Any]
+    }
+
+    private enum PracticeActivityMessagePayload: Sendable {
+        case jsonString(String)
+        case dictionary(SendablePracticeActivityDictionary)
+
+        nonisolated func decodeEnvelope() -> [String: Any]? {
+            switch self {
+            case .jsonString(let raw):
+                return WebSharedJSON.decodeDict(from: raw)
+            case .dictionary(let dict):
+                return WebSharedJSON.decodeDict(from: dict.value)
+            }
+        }
     }
 
     private enum AutoCaptureWorkerResult: Sendable {
@@ -428,6 +456,11 @@ public final class KoolearnWebController: ObservableObject {
     private var recentAutoCaptureByCanonicalKey: [String: RecentAutoCaptureReceipt] = [:], recentAutoCaptureOrder: [String] = []
     private var lastAutoCapturePayloadForFailure: (routeKey: String, fingerprint: String, payload: CachedAutoCapturePayload)?
     public var onAutoCaptureWorkerMetricsForTesting: ((AutoCaptureWorkerThreadMetrics) -> Void)?
+    public var onPracticeActivityBatchProcessedForTesting: (@Sendable (PracticeActivityWorkerThreadMetrics) -> Void)?
+    private let practiceActivityQueue = DispatchQueue(
+        label: "io.github.nanzhi84.IELTSWorkbench.practiceActivity",
+        qos: .utility
+    )
     private var lastAttemptGroupByRoute: (gen: UInt64, routeKey: String, groupID: String)?
     private var persistedFailureRawKeys: Set<String> = []
     private var lastRecordedNavHostPath = "", lastPrefetchRouteKey = ""
@@ -1096,6 +1129,7 @@ public final class KoolearnWebController: ObservableObject {
             WebViewTeardownBox.detachHandlers(from: wv, messageNames: ScriptMessageName.allNames, cookieObserver: cookieObserver)
             wv.controller = nil
         }
+        practiceActivityQueue.sync {}
         webView = nil
         navigationBridge = nil
         cookieObserver = nil
@@ -1971,6 +2005,14 @@ public final class KoolearnWebController: ObservableObject {
 
     public func receivePracticeActivityMessage(_ body: Any) { handlePracticeActivityMessage(body) }
 
+    public func drainPracticeActivityQueueForTesting() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            practiceActivityQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     nonisolated private static let blockedActivityPathTokens: [String] = [
         "login", "sso", "signin", "auth", "register", "logout",
         "account", "user", "pay", "vip", "order", "checkout",
@@ -2034,13 +2076,42 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func handlePracticeActivityMessage(_ body: Any) {
-        guard let recorder = observabilityRecorder,
-              let envelope = WebSharedJSON.decodeDict(from: body),
+        guard let recorder = observabilityRecorder else { return }
+        let payload: PracticeActivityMessagePayload
+        if let rawJSON = body as? String {
+            payload = .jsonString(rawJSON)
+        } else if let dict = body as? [String: Any] {
+            payload = .dictionary(SendablePracticeActivityDictionary(value: dict))
+        } else {
+            return
+        }
+        let fallbackURL = (webView?.url ?? currentURL)?.absoluteString ?? ""
+        let metricsHandler = onPracticeActivityBatchProcessedForTesting
+        practiceActivityQueue.async {
+            let processedOffMainThread = !Thread.isMainThread
+            let recordedCount = Self.processPracticeActivityPayload(
+                payload,
+                fallbackURL: fallbackURL,
+                recorder: recorder
+            )
+            metricsHandler?(PracticeActivityWorkerThreadMetrics(
+                processedOffMainThread: processedOffMainThread,
+                recordedEventCount: recordedCount
+            ))
+        }
+    }
+
+    nonisolated private static func processPracticeActivityPayload(
+        _ payload: PracticeActivityMessagePayload,
+        fallbackURL: String,
+        recorder: ObservabilityRecorder
+    ) -> Int {
+        guard let envelope = payload.decodeEnvelope(),
               WebSharedJSON.intValue(envelope["schema_version"]) == 1,
               let rawEvents = envelope["events"] as? [[String: Any]], !rawEvents.isEmpty
-        else { return }
+        else { return 0 }
 
-        let fallbackURL = (webView?.url ?? currentURL)?.absoluteString ?? ""
+        var recordedCount = 0
         for event in rawEvents.prefix(Self.maxPracticeActivityBatchSize) {
             let kind = (event["kind"] as? String)?.webLowerTrimmed ?? ""
             guard !kind.isEmpty else { continue }
@@ -2099,6 +2170,7 @@ public final class KoolearnWebController: ObservableObject {
                     meta: meta,
                     ts: ts
                 )
+                recordedCount += 1
 
             case "web_route":
                 let rawNext = ((payload["next_url"] as? String)?.webTrimmed).flatMap { $0.isEmpty ? nil : $0 } ?? rawRouteURL
@@ -2122,6 +2194,7 @@ public final class KoolearnWebController: ObservableObject {
                     surface: surface,
                     controlId: "route_change"
                 )
+                recordedCount += 1
 
             case "web_input_commit":
                 let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
@@ -2145,6 +2218,7 @@ public final class KoolearnWebController: ObservableObject {
                     outcome: "committed",
                     metaJSON: Self.sanitizedActivityMetaJSON(meta)
                 ))
+                recordedCount += 1
 
             case "web_option_select":
                 let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
@@ -2168,6 +2242,7 @@ public final class KoolearnWebController: ObservableObject {
                     outcome: "selected",
                     metaJSON: Self.sanitizedActivityMetaJSON(meta)
                 ))
+                recordedCount += 1
 
             case "web_draft_snapshot":
                 let essayText = ObsSanitizer.capLearningContent(
@@ -2196,6 +2271,7 @@ public final class KoolearnWebController: ObservableObject {
                     outcome: "captured",
                     metaJSON: Self.sanitizedActivityMetaJSON(meta)
                 ))
+                recordedCount += 1
 
             case "web_submit":
                 let endpoint = ObsSanitizer.capLearningContent(((payload["endpoint"] as? String)?.webTrimmed ?? "submit"), maxLength: 160)
@@ -2256,6 +2332,7 @@ public final class KoolearnWebController: ObservableObject {
                         metaJSON: Self.sanitizedActivityMetaJSON(meta)
                     ))
                 }
+                recordedCount += 1
 
             case "web_audio":
                 let rawAction = (payload["action"] as? String)?.webLowerTrimmed ?? ""
@@ -2307,11 +2384,13 @@ public final class KoolearnWebController: ObservableObject {
                         endReason: rawAction
                     ))
                 }
+                recordedCount += 1
 
             default:
                 continue
             }
         }
+        return recordedCount
     }
 
     fileprivate func recordWebContextMenuEvent(
