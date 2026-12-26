@@ -8,37 +8,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-clip-consolidation-summary-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed: \(desc)")
-        }
+        tempDir = try makeTempDirectory(prefix: "ielts-clip-consolidation-summary-tests")
     }
 
     private func makeLocalDate(year: Int, month: Int, day: Int, hour: Int = 12, calendar: Calendar = .current) -> Date {
@@ -147,7 +117,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
             """)
         }
         sqlParts.append("COMMIT;")
-        try executeRawSQL(at: dbURL.path, sql: sqlParts.joined(separator: "\n"))
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: sqlParts.joined(separator: "\n"))
 
         let filters: [(String, ClipNavigationFilter)] = [
             ("all", .all),
@@ -196,7 +166,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
         let dbURL = tempDir.appendingPathComponent("calendar_fallback.db")
         let db = try DatabaseManager(path: dbURL.path)
 
-        try executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
         BEGIN IMMEDIATE;
         INSERT INTO study_clips (
             selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,
@@ -286,7 +256,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
             """)
         }
         sqlLines.append("COMMIT;")
-        try executeRawSQL(at: dbURL.path, sql: sqlLines.joined(separator: "\n"))
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: sqlLines.joined(separator: "\n"))
 
         struct PathMetrics {
             let elapsedMs: Double
@@ -445,7 +415,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
         let dbURL = tempDir.appendingPathComponent("clipped_texts.db")
         let db = try DatabaseManager(path: dbURL.path)
 
-        try executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
         BEGIN IMMEDIATE;
         INSERT INTO study_clips (
             selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,

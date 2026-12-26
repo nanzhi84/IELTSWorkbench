@@ -12,37 +12,7 @@ final class SystemHardeningTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-system-hardening-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed (\(sql)): \(desc)")
-        }
+        tempDir = try makeTempDirectory(prefix: "ielts-system-hardening-tests")
     }
 
     func testPreV13AutoBackupAttachmentsManifestAndVerifyBackupSnapshot() throws {
@@ -72,7 +42,7 @@ final class SystemHardeningTests: XCTestCase {
         }
 
         // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1400 auto-backup.
-        try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
         let migrated = try DatabaseManager(path: dbURL.path)
 
         let health = try migrated.fetchDatabaseHealth()
@@ -105,7 +75,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(cleanReport.error_count, 0)
 
         // Inject invalid JSON and out-of-bounds band score into writing_submissions.
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             INSERT INTO writing_submissions (
@@ -2733,7 +2703,7 @@ final class SystemHardeningTests: XCTestCase {
         let sloAfterObs = try db.fetchSLOReport()
         XCTAssertGreaterThan(sloAfterObs.obs_row_ratio, 0)
 
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             PRAGMA foreign_keys = OFF;
@@ -2851,7 +2821,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(healthTableRowCount(initial.health, "speaking_turns"), 0)
 
         // External SQLite connection introduces an orphan speaking_turns row.
-        try executeRawSQL(
+        IELTSTestSupport.executeRawSQL(
             at: dbURL.path,
             sql: """
             PRAGMA foreign_keys = OFF;

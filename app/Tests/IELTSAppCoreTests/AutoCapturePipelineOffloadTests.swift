@@ -21,19 +21,6 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
             lock.withLock { storage.removeAll() }
         }
     }
-    @MainActor
-    private func waitUntil(
-        timeout: TimeInterval = 5.0,
-        pollInterval: Duration = .milliseconds(15),
-        _ predicate: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: pollInterval, clock: .suspending)
-        }
-        return predicate()
-    }
 
     private func sampleObjectiveEnvelope(resultId: Int = 88401) -> [String: Any] {
         [
@@ -106,7 +93,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         stringController.onAutoCaptureDetectedWithContext = { draft, _, _ in stringDraft = draft }
         stringController.receiveAutoCaptureMessage(jsonString)
 
-        let stringReady = await waitUntil { stringDraft != nil && stringMetrics != nil }
+        let stringReady = await IELTSTestSupport.waitUntil { stringDraft != nil && stringMetrics != nil }
         XCTAssertTrue(stringReady, "String auto-capture should complete asynchronously")
 
         let dictController = KoolearnWebController()
@@ -116,7 +103,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         dictController.onAutoCaptureDetectedWithContext = { draft, _, _ in dictDraft = draft }
         dictController.receiveAutoCaptureMessage(envelope)
 
-        let dictReady = await waitUntil { dictDraft != nil && dictMetrics != nil }
+        let dictReady = await IELTSTestSupport.waitUntil { dictDraft != nil && dictMetrics != nil }
         XCTAssertTrue(dictReady, "Dictionary auto-capture should complete asynchronously")
 
         let unwrappedStringDraft = try XCTUnwrap(stringDraft)
@@ -177,7 +164,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         var metrics: KoolearnWebController.AutoCaptureWorkerThreadMetrics?
         controller.onAutoCaptureWorkerMetricsForTesting = { metrics = $0 }
         controller.receiveAutoCaptureMessage(String(decoding: snapData, as: UTF8.self))
-        let snapDone = await waitUntil { metrics != nil }
+        let snapDone = await IELTSTestSupport.waitUntil { metrics != nil }
         XCTAssertTrue(snapDone)
         XCTAssertEqual(metrics?.encodedOffMainThread, true)
         XCTAssertEqual(metrics?.auditedOffMainThread, true)
@@ -185,10 +172,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         // Invalid fallback dictionaries must be rejected synchronously before overwriting failure cache
         // or cancelling an in-flight parse for the same source_fingerprint.
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("auto-capture-invalid-dict-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDirectory(prefix: "auto-capture-invalid-dict")
         let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-invalid-dict", flushBatchSize: 100, flushIntervalSeconds: 60.0
@@ -202,7 +186,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         controller.onAutoCaptureDetectedWithContext = { draft, _, _ in completedDraft = draft }
         controller.receiveAutoCaptureMessage(validEnvelope)
         controller.receiveAutoCaptureMessage(["source_fingerprint": "koolearn:listening:result:88403", "bad": Date()])
-        let validStillCompleted = await waitUntil { completedDraft != nil && completedMetrics != nil }
+        let validStillCompleted = await IELTSTestSupport.waitUntil { completedDraft != nil && completedMetrics != nil }
         XCTAssertTrue(validStillCompleted, "Invalid fallback dict must not cancel in-flight parse of the same taskKey")
         XCTAssertTrue(
             recorder.recentErrorEvents(limit: 10).contains { $0.code == "ipc_invalid_json_object" },
@@ -253,10 +237,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         PracticeAutoCaptureSession.shared.clearAllDismissed()
         defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
 
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("coord-richness-offload-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDirectory(prefix: "coord-richness-offload")
 
         let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
         let audioRel = try db.attachmentStore.saveAttachment(
@@ -279,7 +260,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         // 1. handleAutoCaptureDetected evaluates richness off MainActor before presenting
         coord.handleAutoCaptureDetected(draft: .objectiveTest(cachedDraft), fingerprint: cachedDraft.captureFingerprint)
-        let didPresent = await waitUntil { presented.count == 1 }
+        let didPresent = await IELTSTestSupport.waitUntil { presented.count == 1 }
         XCTAssertTrue(didPresent, "Auto-capture draft should present after off-main richness evaluation")
 
         let detectEvents = eventBox.snapshot().filter { $0.source == .autoCaptureDetected }
@@ -303,7 +284,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         coord.beginManualSheetPresentation(sheetId: manualSheetId, draft: .objectiveTest(missingAudioDraft), runContext: nil)
         XCTAssertTrue(coord.isPresentingSheet)
 
-        let sheetEvalDone = await waitUntil {
+        let sheetEvalDone = await IELTSTestSupport.waitUntil {
             eventBox.snapshot().contains { $0.source == .activateSheet }
         }
         XCTAssertTrue(sheetEvalDone, "activateSheet should evaluate richness off MainActor")
@@ -316,7 +297,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         coord.handleAutoCaptureDetected(
             draft: .objectiveTest(resolvedCachedDraft), fingerprint: resolvedCachedDraft.captureFingerprint
         )
-        let enqueuedRicher = await waitUntil { coord.pendingQueueCount == 1 }
+        let enqueuedRicher = await IELTSTestSupport.waitUntil { coord.pendingQueueCount == 1 }
         XCTAssertTrue(enqueuedRicher, "Richer draft with cached audio should enqueue after activeSheet richness update")
         coord.cancelPendingWork()
     }
@@ -326,10 +307,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         PracticeAutoCaptureSession.shared.clearAllDismissed()
         defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
 
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("coord-save-single-eval-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDirectory(prefix: "coord-save-single-eval")
 
         let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
         let audioRel = try db.attachmentStore.saveAttachment(
@@ -351,11 +329,11 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         let richerA = makeListeningDraft(resultId: 9201, questionCount: 2, audioLocalPath: audioRel)
         let sheetA = UUID()
         coord.beginManualSheetPresentation(sheetId: sheetA, draft: .objectiveTest(lowerA), runContext: nil)
-        let activateADone = await waitUntil { eventBox.snapshot().contains { $0.source == .activateSheet } }
+        let activateADone = await IELTSTestSupport.waitUntil { eventBox.snapshot().contains { $0.source == .activateSheet } }
         XCTAssertTrue(activateADone)
 
         coord.handleAutoCaptureDetected(draft: .objectiveTest(richerA), fingerprint: richerA.captureFingerprint)
-        let queuedA = await waitUntil { coord.pendingQueueCount == 1 }
+        let queuedA = await IELTSTestSupport.waitUntil { coord.pendingQueueCount == 1 }
         XCTAssertTrue(queuedA)
         eventBox.reset()
 
@@ -363,7 +341,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
             sheetId: sheetA, draft: .objectiveTest(richerA), fingerprint: richerA.captureFingerprint,
             richness: nil, expectDismissCallback: true
         )
-        let prunedA = await waitUntil { coord.pendingQueueCount == 0 && !eventBox.snapshot().isEmpty }
+        let prunedA = await IELTSTestSupport.waitUntil { coord.pendingQueueCount == 0 && !eventBox.snapshot().isEmpty }
         XCTAssertTrue(prunedA, "Direct handleSheetSaved(richness: nil) should prune queue after off-main evaluation")
         let saveEventsA = eventBox.snapshot()
         XCTAssertEqual(saveEventsA.count, 1, "handleSheetSaved(richness: nil) must evaluate richness exactly once")
@@ -379,11 +357,11 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         let richerB = makeListeningDraft(resultId: 9202, questionCount: 2, audioLocalPath: audioRel)
         let sheetB = UUID()
         coord.beginManualSheetPresentation(sheetId: sheetB, draft: .objectiveTest(lowerB), runContext: nil)
-        let activateBDone = await waitUntil { eventBox.snapshot().contains { $0.source == .activateSheet } }
+        let activateBDone = await IELTSTestSupport.waitUntil { eventBox.snapshot().contains { $0.source == .activateSheet } }
         XCTAssertTrue(activateBDone)
 
         coord.handleAutoCaptureDetected(draft: .objectiveTest(richerB), fingerprint: richerB.captureFingerprint)
-        let queuedB = await waitUntil { coord.pendingQueueCount == 1 }
+        let queuedB = await IELTSTestSupport.waitUntil { coord.pendingQueueCount == 1 }
         XCTAssertTrue(queuedB)
 
         let precomputed = CaptureRichnessScore.evaluate(.objectiveTest(richerB), attachmentStore: db.attachmentStore)
@@ -403,10 +381,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         PracticeAutoCaptureSession.shared.clearAllDismissed()
         defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
 
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("coord-richness-cancel-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDirectory(prefix: "coord-richness-cancel")
 
         let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
         var presented: [(UUID, CaptureDraft, CaptureRunContext?)] = []
@@ -435,7 +410,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         coord.handleAutoCaptureDetected(draft: .objectiveTest(draftB), fingerprint: draftB.captureFingerprint)
         coord.handleExplicitReload(routeURL: URL(string: urlA))
 
-        let presentedB = await waitUntil { presented.count == 1 }
+        let presentedB = await IELTSTestSupport.waitUntil { presented.count == 1 }
         XCTAssertTrue(presentedB, "Unrelated route B must still complete and present")
         try? await Task.sleep(for: .milliseconds(80), clock: .suspending)
         XCTAssertEqual(presented.count, 1, "Reloaded route A must stay cancelled and never present")
@@ -453,10 +428,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         PracticeAutoCaptureSession.shared.clearAllDismissed()
         defer { PracticeAutoCaptureSession.shared.clearAllDismissed() }
 
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("coord-speaking-30turns-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = try makeTempDirectory(prefix: "coord-speaking-30turns")
 
         let db = try DatabaseManager(path: tempDir.appendingPathComponent("test.db").path)
         var questions: [CapturedSpeakingQuestionDraft] = []
@@ -508,7 +480,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         )
 
         coord.handleAutoCaptureDetected(draft: .speaking(speakingDraft), fingerprint: speakingDraft.captureFingerprint)
-        let saved = await waitUntil(timeout: 8.0) { savedCount == 1 }
+        let saved = await IELTSTestSupport.waitUntil(timeout: 8.0) { savedCount == 1 }
         XCTAssertTrue(saved, "30-turn speaking draft should complete silent auto-save")
 
         let events = eventBox.snapshot()

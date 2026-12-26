@@ -8,73 +8,14 @@ final class ListeningAudioControllerTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-listening-controller-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
+        tempDir = try makeTempDirectory(prefix: "ielts-listening-controller-tests")
     }
 
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func makeTestDBAndRecorder(
-        name: String,
-        sessionId: String
-    ) throws -> (db: DatabaseManager, recorder: ObservabilityRecorder) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(
-            database: db,
-            sessionId: sessionId,
-            flushBatchSize: 200,
-            flushIntervalSeconds: 60.0
-        )
-        return (db, recorder)
-    }
-
-    private func writeSilentWAV(named fileName: String, sampleRate: UInt32 = 8000, durationSeconds: Double = 0.25) throws -> URL {
-        let audioDir = tempDir.appendingPathComponent("attachments/audio", isDirectory: true)
-        try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
-        let url = audioDir.appendingPathComponent(fileName)
-
-        let numChannels: UInt16 = 1
-        let bitsPerSample: UInt16 = 16
-        let sampleCount = UInt32(max(1, Int((Double(sampleRate) * durationSeconds).rounded())))
-        let byteRate: UInt32 = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
-        let blockAlign: UInt16 = numChannels * (bitsPerSample / 8)
-        let dataSize: UInt32 = sampleCount * UInt32(blockAlign)
-        let chunkSize: UInt32 = 36 + dataSize
-
-        var data = Data()
-        data.reserveCapacity(44 + Int(dataSize))
-
-        func appendASCII(_ str: String) { data.append(contentsOf: str.utf8) }
-        func appendLE<T: FixedWidthInteger>(_ val: T) {
-            var le = val.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
-
-        appendASCII("RIFF")
-        appendLE(chunkSize)
-        appendASCII("WAVE")
-        appendASCII("fmt ")
-        appendLE(UInt32(16))
-        appendLE(UInt16(1))
-        appendLE(numChannels)
-        appendLE(sampleRate)
-        appendLE(byteRate)
-        appendLE(blockAlign)
-        appendLE(bitsPerSample)
-        appendASCII("data")
-        appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
-
-        try data.write(to: url, options: .atomic)
+    private func makeListeningAudioFile(named fileName: String) throws -> URL {
+        let url = tempDir
+            .appendingPathComponent("attachments/audio", isDirectory: true)
+            .appendingPathComponent(fileName)
+        try IELTSTestSupport.writeSilentWAV(to: url, sampleRate: 8000, durationSeconds: 0.25)
         return url
     }
 
@@ -91,7 +32,7 @@ final class ListeningAudioControllerTests: XCTestCase {
     @MainActor
     func testConfigureSelectPartAndPlayFromEmitIdenticalListeningTrackContextMetadata() throws {
         let sessionId = "sess-listening-context-parity"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "context_parity", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "context_parity", sessionId: sessionId)
         let (controller, rateKey) = makeController()
         defer {
             controller.cleanup()
@@ -99,9 +40,9 @@ final class ListeningAudioControllerTests: XCTestCase {
         }
         controller.attachObservabilityRecorder(recorder)
 
-        let part1URL = try writeSilentWAV(named: "listening_p1.wav")
-        let part2URL = try writeSilentWAV(named: "listening_p2.wav")
-        let part3URL = try writeSilentWAV(named: "listening_p3.wav")
+        let part1URL = try makeListeningAudioFile(named: "listening_p1.wav")
+        let part2URL = try makeListeningAudioFile(named: "listening_p2.wav")
+        let part3URL = try makeListeningAudioFile(named: "listening_p3.wav")
         let parts = [
             AudioPartSegment(part: 1, title: "Part 1", localAudioURL: part1URL),
             AudioPartSegment(part: 2, title: "Part 2", localAudioURL: part2URL),
@@ -185,7 +126,7 @@ final class ListeningAudioControllerTests: XCTestCase {
     @MainActor
     func testConfigurePreservesSwitchedLogEndReasonAndEmitTrackSwitch() throws {
         let sessionId = "sess-listening-configure-switch"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "configure_switch", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "configure_switch", sessionId: sessionId)
         let (controller, rateKey) = makeController()
         defer {
             controller.cleanup()
@@ -193,8 +134,8 @@ final class ListeningAudioControllerTests: XCTestCase {
         }
         controller.attachObservabilityRecorder(recorder)
 
-        let part1URL = try writeSilentWAV(named: "cfg_p1.wav")
-        let part2URL = try writeSilentWAV(named: "cfg_p2.wav")
+        let part1URL = try makeListeningAudioFile(named: "cfg_p1.wav")
+        let part2URL = try makeListeningAudioFile(named: "cfg_p2.wav")
         let parts = [
             AudioPartSegment(part: 1, title: "Part 1", localAudioURL: part1URL),
             AudioPartSegment(part: 2, title: "Part 2", localAudioURL: part2URL),
@@ -231,7 +172,7 @@ final class ListeningAudioControllerTests: XCTestCase {
     @MainActor
     func testSelectPartAndPlayFromDoNotOverwriteCustomTrackContext() throws {
         let sessionId = "sess-listening-custom-context"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "custom_context", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "custom_context", sessionId: sessionId)
         let (controller, rateKey) = makeController()
         defer {
             controller.cleanup()
@@ -239,9 +180,9 @@ final class ListeningAudioControllerTests: XCTestCase {
         }
         controller.attachObservabilityRecorder(recorder)
 
-        let part1URL = try writeSilentWAV(named: "custom_p1.wav")
-        let part2URL = try writeSilentWAV(named: "custom_p2.wav")
-        let part3URL = try writeSilentWAV(named: "custom_p3.wav")
+        let part1URL = try makeListeningAudioFile(named: "custom_p1.wav")
+        let part2URL = try makeListeningAudioFile(named: "custom_p2.wav")
+        let part3URL = try makeListeningAudioFile(named: "custom_p3.wav")
         let parts = [
             AudioPartSegment(part: 1, title: "Part 1", localAudioURL: part1URL),
             AudioPartSegment(part: 2, title: "Part 2", localAudioURL: part2URL),
@@ -301,9 +242,9 @@ final class ListeningAudioControllerTests: XCTestCase {
             UserDefaults.standard.removeObject(forKey: rateKey)
         }
 
-        let part1URL = try writeSilentWAV(named: "nolog_p1.wav")
-        let part2URL = try writeSilentWAV(named: "nolog_p2.wav")
-        let part3URL = try writeSilentWAV(named: "nolog_p3.wav")
+        let part1URL = try makeListeningAudioFile(named: "nolog_p1.wav")
+        let part2URL = try makeListeningAudioFile(named: "nolog_p2.wav")
+        let part3URL = try makeListeningAudioFile(named: "nolog_p3.wav")
         let parts = [
             AudioPartSegment(part: 1, title: "Part 1", localAudioURL: part1URL),
             AudioPartSegment(part: 2, title: "Part 2", localAudioURL: part2URL),
@@ -325,7 +266,7 @@ final class ListeningAudioControllerTests: XCTestCase {
     @MainActor
     func testSamePartReloadInSelectPartAndPlayFromDoesNotEmitTrackSwitch() throws {
         let sessionId = "sess-listening-same-part-reload"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "same_part_reload", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "same_part_reload", sessionId: sessionId)
         let (controller, rateKey) = makeController(missingFileError: "missing")
         defer {
             controller.cleanup()

@@ -7,39 +7,12 @@ import IELTSWeb
 
 final class WebTelemetryHardeningTests: XCTestCase {
     private var tempDir: URL!
-    private var defaultsSuiteName: String!
+    private var testDefaults: UserDefaults!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let uuid = UUID().uuidString
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-web-telemetry-hardening-\(uuid)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-        defaultsSuiteName = "io.github.nanzhi84.IELTSWorkbench.webTelemetryTests.\(uuid)"
-    }
-
-    override func tearDownWithError() throws {
-        if let suite = defaultsSuiteName {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
-        defaultsSuiteName = nil
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    @MainActor
-    private func makeControllerAndDB(name: String) throws -> (KoolearnWebController, DatabaseManager, ObservabilityRecorder) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(database: db, sessionId: "test-session-\(name)")
-        let defaults = UserDefaults(suiteName: defaultsSuiteName) ?? .standard
-        let controller = KoolearnWebController(userDefaults: defaults)
-        controller.observabilityRecorder = recorder
-        return (controller, db, recorder)
+        tempDir = try makeTempDirectory(prefix: "ielts-web-telemetry-hardening")
+        testDefaults = makeIsolatedUserDefaults(prefix: "io.github.nanzhi84.IELTSWorkbench.webTelemetryTests")
     }
 
     private func decodeMeta(_ metaJSON: String?) -> [String: String] {
@@ -123,7 +96,7 @@ final class WebTelemetryHardeningTests: XCTestCase {
 
     @MainActor
     func testRecordMediaCaptureDeniedEmitsSanitizedWebHealthAndRecentError() async throws {
-        let (controller, db, recorder) = try makeControllerAndDB(name: "media_capture_denied")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "media_capture_denied", userDefaults: testDefaults)
         let sensitiveURL = URL(string: "https://liuxue.koolearn.com/ielts/speak/test/?token=super_secret_tok&id=42")!
 
         controller.recordMediaCaptureDeniedEvent(
@@ -168,7 +141,7 @@ final class WebTelemetryHardeningTests: XCTestCase {
 
     @MainActor
     func testPureModeMarketingRedirectPolicyAndThrottleTelemetry() async throws {
-        let (controller, db, recorder) = try makeControllerAndDB(name: "marketing_redirect_policy")
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "marketing_redirect_policy", userDefaults: testDefaults)
         let marketingURL = URL(string: "https://ielts.koolearn.com/index.html?token=marketing_secret")!
         let practiceURL = URL(string: "https://liuxue.koolearn.com/ielts/practice/listen/?id=10")!
 

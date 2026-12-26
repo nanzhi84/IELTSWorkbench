@@ -9,37 +9,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-review-summary-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func executeRawSQL(at dbPath: String, sql: String) throws {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let desc = errMsg.map { String(cString: $0) } ?? "rc=\(execRC)"
-            sqlite3_free(errMsg)
-            XCTFail("SQLite exec failed: \(desc)")
-        }
+        tempDir = try makeTempDirectory(prefix: "ielts-review-summary-tests")
     }
 
     func testWritingAndSpeakingSummaryQueriesMatchFullRecordsAndInvalidateOnWrite() throws {
@@ -50,7 +20,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         let longEssay = String(repeating: "Public transportation reduces urban congestion and carbon emissions significantly. ", count: 25)
         let richReview = #"{"overall_comment":"Clear thesis and strong cohesion.","sentences":[]}"#
 
-        try executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
             INSERT INTO writing_submissions (
                 practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                 word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score,
@@ -261,7 +231,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         let db = try DatabaseManager(path: dbURL.path)
 
         let formattedPrompt = "   \n\t  Topic:\n\n          Some   people    believe\t\tthat cities should prioritize rail transit over highways in modern economies."
-        try executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
             INSERT INTO writing_submissions (
                 practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                 word_count, duration_sec, status, review_json, capture_fingerprint, source_url,
