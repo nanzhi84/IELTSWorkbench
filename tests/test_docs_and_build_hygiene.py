@@ -284,8 +284,14 @@ class TestBuildAndCodesignHygiene:
         )
 
         expected_prefix = (
-            "swift-build-v2-${{ runner.os }}-${{ runner.arch }}-"
+            "pytest-swift-cache-v1-${{ runner.os }}-${{ runner.arch }}-"
             "${{ steps.swift-version.outputs.swift_version_hash }}-"
+        )
+        assert build_job.count("path: app/.build/pytest-swift-cache") == 2, (
+            "build-and-test must restore and save only app/.build/pytest-swift-cache"
+        )
+        assert "path: app/.build\n" not in build_job, (
+            "build-and-test must not cache all of app/.build"
         )
         assert f"key: {expected_prefix}" in build_job, f"build-and-test primary cache key missing {expected_prefix}"
         assert f"restore-keys: |\n            {expected_prefix}" in build_job, (
@@ -295,16 +301,21 @@ class TestBuildAndCodesignHygiene:
             "build-and-test must guard cache save to push on main"
         )
         assert "cache-hit != 'true'" in build_job, "build-and-test must skip cache save on exact cache hit"
-        assert "steps.cache-swift-build.outputs.cache-primary-key" in build_job, (
+        assert "steps.cache-pytest-swift.outputs.cache-primary-key" in build_job, (
             "build-and-test must save using cache-primary-key from restore step"
         )
-        assert "*/index/store" in build_job, "build-and-test must prune index/store directories before save"
+        assert "*/index/store" not in build_job, (
+            "build-and-test does not need index/store pruning when only pytest-swift-cache is saved"
+        )
 
-        # build-and-test must hash app/scripts/build_app.sh without tests/**, disable index store, and prune before save
-        build_key_match = re.search(r"key:\s*(swift-build-v2-.+)", build_job)
+        # build-and-test must hash only app/Package.swift and app/Sources/**, disable index store, and prune before save
+        build_key_match = re.search(r"key:\s*(pytest-swift-cache-v1-.+)", build_job)
         assert build_key_match is not None
+        assert "'app/Package.swift'" in build_key_match.group(1)
+        assert "'app/Sources/**'" in build_key_match.group(1)
         assert "tests/**" not in build_key_match.group(1)
-        assert "'app/scripts/build_app.sh'" in build_key_match.group(1)
+        assert "'app/Tests/**'" not in build_key_match.group(1)
+        assert "'app/scripts/build_app.sh'" not in build_key_match.group(1)
 
         assert "swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
         assert "swift test --package-path app --disable-index-store" in build_job
@@ -313,10 +324,10 @@ class TestBuildAndCodesignHygiene:
         assert "find app/.build/pytest-swift-cache" in build_job
         assert "! -newer" in build_job
         assert (
-            build_job.index("bash app/scripts/build_app.sh")
-            < build_job.index("*/index/store")
+            build_job.index("uv run --frozen pytest tests/ -v")
+            < build_job.index("find app/.build/pytest-swift-cache")
             < build_job.index(f"actions/cache/save@{pinned_sha}")
-        ), "build-and-test must prune index stores after packaging and before saving cache"
+        ), "build-and-test must prune stale pytest Swift probe binaries after pytest and before saving cache"
 
     def test_entitlements_and_setup_local_codesign_script_valid(self) -> None:
         assert ENTITLEMENTS_PLIST.is_file()
