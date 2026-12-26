@@ -1812,6 +1812,22 @@ class TestClipsStage2ObservabilityWiringContracts:
         assert "onNoteErrorRecovery?(.retry, errorMessage)" in detail_src
         assert "onNoteErrorRecovery?(.dismiss, errorMessage)" in detail_src
 
+        telemetry_src = (VIEWS_DIR / "Clips" / "ClipsTelemetry.swift").read_text(encoding="utf-8")
+        for tok in (
+            "public enum ClipsTelemetry",
+            "func recordTTSAudio(",
+            "func recordNoteSaveCommitted(",
+            "func recordNoteSaveFailed(",
+            'skill: "clips_tts"',
+            "ClipsHelpers.hasSpeakableContent(",
+        ):
+            assert tok in telemetry_src
+        for src in (vocab_src, sprint_src):
+            assert "ClipsTelemetry.recordTTSAudio(" in src
+            assert "ClipsTelemetry.recordNoteSaveCommitted(" in src
+            assert "ClipsTelemetry.recordNoteSaveFailed(" in src
+            assert 'skill: "clips_tts"' not in src
+
 
 class TestClipsNoteEditorFocusRuntime:
     def test_note_editor_outside_click_monitor_blurs_and_cleans_up_runtime(self, tmp_path: Path) -> None:
