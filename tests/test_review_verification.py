@@ -2063,6 +2063,10 @@ struct LocalAudioRecorderProbe {{
         try Data("tmp".utf8).write(to: disposable)
         let existedBeforeDiscard = FileManager.default.fileExists(atPath: disposable.path)
         recorder.discardTempFile(disposable)
+        let discardDeadline = Date(timeIntervalSinceNow: 2.0)
+        while FileManager.default.fileExists(atPath: disposable.path) && Date() < discardDeadline {{
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }}
         let existsAfterDiscard = FileManager.default.fileExists(atPath: disposable.path)
 
         let out: [String: Any] = [
@@ -2173,6 +2177,10 @@ struct TeardownRecordingTelemetryProbe {{
 
         model.teardown(exitReason: "user_back")
         _ = recorder.flushSynchronouslyForTermination()
+        let tempCleanupDeadline = Date(timeIntervalSinceNow: 2.0)
+        while FileManager.default.fileExists(atPath: tempURL.path) && Date() < tempCleanupDeadline {{
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }}
 
         let recEvents = try db.fetchObservabilityEvents(sessionID: sessionId, eventType: "audio_recording")
         let sessEvents = try db.fetchObservabilityEvents(sessionID: sessionId, eventType: "drill_session")
