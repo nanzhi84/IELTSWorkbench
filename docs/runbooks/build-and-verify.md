@@ -82,9 +82,9 @@ uv run --frozen pytest tests/ -v
 2. **Swift 原生单元测试（`swift test`）**：在 `app/Package.swift` 拆分 `IELTSAppCore` 库目标并接入原生 `.testTarget`（`app/Tests/`）后，同步运行 SwiftPM 单元测试验证 `WorkbenchController`、`LocalAudioPlaybackEngine` 及应用层状态机：
 
 ```bash
-swift test --package-path app
+swift test --package-path app -Xswiftc -warnings-as-errors
 # 使用 harness 包裹：
-# harness watch --timeout 3m -- swift test --package-path app
+# harness watch --timeout 3m -- swift test --package-path app -Xswiftc -warnings-as-errors
 ```
 
 `tests/` 目录按领域组织，核心入口包括：
