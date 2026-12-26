@@ -646,4 +646,125 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         XCTAssertEqual(navAgg.count, 2, "Only the active deferred objective and cached subjective switches should emit nav_switch_ms")
         XCTAssertEqual(navAgg.latest, 7.0, accuracy: 0.01)
     }
+
+    func testInspectReviewDrillsLazyProjectionParityAndEdgeCases() throws {
+        let dbURL = tempDir.appendingPathComponent("inspect_drills_lazy.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        let essay = "Public transportation funding is rising very fast in modern cities today. Many citizens rely on buses."
+        let richReview = #"{"overall_comment":"Detailed feedback."}"#
+        let richAnalysis = #"{"fluency":"Good pacing."}"#
+
+        try executeRawSQL(at: dbURL.path, sql: """
+            INSERT INTO writing_submissions (
+                id, practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
+                word_count, duration_sec, status, review_json, attempt_status
+            ) VALUES
+            (1, '2026-12-20', 'task2', 'Writing Whitespace Empty', 'Prompt 1', '[]', '\(essay)',
+             18, 1200, 'submitted', ' \n\t {} \r ', 'active'),
+            (2, '2026-12-19', 'task2', 'Writing Review Only', 'Prompt 2', '[]', '\(essay)',
+             18, 1200, 'submitted', '\(richReview)', 'active'),
+            (3, '2026-12-18', 'task2', 'Writing With Drill', 'Prompt 3', '[]', '\(essay)',
+             18, 1200, 'graded', '\(richReview)', 'active'),
+            (4, '2026-12-17', 'task1', 'Writing Archived', 'Prompt 4', '[]', 'Archived essay text.',
+             3, 600, 'graded', '\(richReview)', 'archived');
+
+            INSERT INTO speaking_sessions (
+                id, practiced_date, topic_title, part_scope, status, review_json, attempt_status
+            ) VALUES
+            (10, '2026-12-20', 'Speaking Whitespace Empty', 'part1', 'recorded', ' \n\t {} \r ', 'active'),
+            (11, '2026-12-19', 'Speaking Analyzed Turn Only', 'part1', 'recorded', '{}', 'active'),
+            (12, '2026-12-18', 'Speaking With Drills', 'part1_2', 'graded', '\(richReview)', 'active'),
+            (13, '2026-12-17', 'Speaking Archived', 'part1', 'graded', '\(richReview)', 'archived');
+
+            INSERT INTO speaking_turns (
+                id, session_id, part, turn_order, examiner_question, user_transcript, analysis_json, model_answer_text
+            ) VALUES
+            (100, 10, 1, 1, 'Where are you from?', 'I come from Nanjing.', '   {}   ', ''),
+            (101, 11, 1, 1, 'Do you like reading?', 'Yes I enjoy novels.', '\(richAnalysis)', 'I am an avid reader.'),
+            (102, 12, 1, 1, 'Do you prefer studying alone?', 'I very like study alone.', '\(richAnalysis)', 'I generally prefer studying on my own.'),
+            (103, 12, 2, 1, 'Describe a quiet place.', 'I go to the library.', '\(richAnalysis)', 'A peaceful spot I regularly visit is the library.'),
+            (104, 13, 1, 1, 'Archived question?', 'Archived answer.', '\(richAnalysis)', 'Archived model.');
+            """)
+
+        // 1. Empty-drill database: must succeed with no SQLite empty IN () error
+        let emptyAll = try db.inspectReviewDrills(submittedOnly: false)
+        XCTAssertEqual(emptyAll.scannedRecordCount, 6)
+        XCTAssertEqual(emptyAll.totalRecordsWithDrills, 0)
+        let emptyByKey = Dictionary(uniqueKeysWithValues: emptyAll.items.map { ($0.id, $0) })
+        XCTAssertEqual(emptyByKey["writing_submission:1"]?.isGraded, false)
+        XCTAssertEqual(emptyByKey["writing_submission:1"]?.isMissingDrills, false)
+        XCTAssertEqual(emptyByKey["writing_submission:2"]?.isGraded, true)
+        XCTAssertEqual(emptyByKey["writing_submission:2"]?.isMissingDrills, true)
+        XCTAssertEqual(emptyByKey["speaking_session:10"]?.isGraded, false)
+        XCTAssertEqual(emptyByKey["speaking_session:10"]?.isMissingDrills, false)
+        XCTAssertEqual(emptyByKey["speaking_session:11"]?.isGraded, true)
+        XCTAssertEqual(emptyByKey["speaking_session:11"]?.isMissingDrills, true)
+
+        let emptySubmitted = try db.inspectReviewDrills(submittedOnly: true)
+        XCTAssertEqual(emptySubmitted.scannedRecordCount, 6)
+        XCTAssertTrue(emptySubmitted.items.isEmpty)
+
+        // 2. Add writing drill (aligned to lazy-loaded essay_text) and speaking drills (pending + submitted)
+        let writingPayload = #"{"schema_version":1,"template":"Over the past decade, solar adoption across rural provinces has {{1}}.","blanks":[{"index":1,"answer":"expanded rapidly","accepted_answers":["expanded rapidly","grown markedly"],"cue":"表迅速增长的动词短语"}],"stimulus":{"kind":"transfer_prompt","instruction":"在新能源迁移语境中用学术表达替换口语化增长描述","source_mistake_ref":"原作文误用 is rising very fast，需改为学术动词搭配"}}"#
+        let spokenPayload1 = #"{"schema_version":1,"semantic_points_zh":["说明偏好独自专注学习"]}"#
+        let spokenPayload2 = #"{"schema_version":1,"semantic_points_zh":["描述大学图书馆顶楼安静氛围"]}"#
+
+        try executeRawSQL(at: dbURL.path, sql: """
+            INSERT INTO review_drills (
+                id, skill, writing_submission_id, sort_order, payload_json, explanation, review_status
+            ) VALUES
+            (201, 'writing', 3, 0, '\(writingPayload)', 'Replace colloquial phrasing.', 'pending');
+
+            INSERT INTO review_drills (
+                id, skill, speaking_session_id, speaking_turn_id, sort_order, payload_json, explanation,
+                review_status, user_audio_local_path, user_audio_duration_sec
+            ) VALUES
+            (301, 'speaking', 12, 102, 0, '\(spokenPayload1)', 'Part 1 retell.', 'pending', '', NULL),
+            (302, 'speaking', 12, 103, 1, '\(spokenPayload2)', 'Part 2 retell.', 'pending', '', NULL);
+            """)
+
+        // submittedOnly: true when speaking drills exist but NONE are submitted (must skip empty turnMeta IN)
+        let noSubmittedYet = try db.inspectReviewDrills(skill: .speaking, submittedOnly: true)
+        XCTAssertEqual(noSubmittedYet.scannedRecordCount, 3)
+        XCTAssertEqual(noSubmittedYet.totalRecordsWithDrills, 1)
+        XCTAssertEqual(noSubmittedYet.totalSubmittedDrillCount, 0)
+        XCTAssertTrue(noSubmittedYet.items.isEmpty)
+
+        // Mark drill 301 as submitted and verify submittedOnly: false vs submittedOnly: true
+        try executeRawSQL(at: dbURL.path, sql: """
+            UPDATE review_drills
+            SET review_status = 'submitted',
+                user_audio_local_path = 'attachments/audio/submitted_301.m4a',
+                user_audio_duration_sec = 9.5
+            WHERE id = 301;
+            """)
+
+        let fullReport = try db.inspectReviewDrills(submittedOnly: false)
+        XCTAssertEqual(fullReport.scannedRecordCount, 6)
+        XCTAssertEqual(fullReport.totalRecordsWithDrills, 2)
+        XCTAssertEqual(fullReport.totalDrillCount, 3)
+        XCTAssertEqual(fullReport.totalSubmittedDrillCount, 1)
+        XCTAssertEqual(fullReport.alignmentErrorCount, 0, "Lazy-loaded essay_text and turn IDs should validate cleanly: \(fullReport.alignmentErrors)")
+        let fullByKey = Dictionary(uniqueKeysWithValues: fullReport.items.map { ($0.id, $0) })
+        XCTAssertEqual(fullByKey["writing_submission:3"]?.drills.count, 0)
+        XCTAssertEqual(fullByKey["speaking_session:12"]?.drills.count, 0)
+        XCTAssertEqual(fullByKey["speaking_session:12"]?.totalCount, 2)
+        XCTAssertEqual(fullByKey["speaking_session:12"]?.submittedCount, 1)
+
+        let submittedReport = try db.inspectReviewDrills(skill: .speaking, submittedOnly: true)
+        XCTAssertEqual(submittedReport.scannedRecordCount, 3)
+        XCTAssertEqual(submittedReport.totalSubmittedDrillCount, 1)
+        XCTAssertEqual(submittedReport.items.count, 1)
+        let speakingItem = try XCTUnwrap(submittedReport.items.first)
+        XCTAssertEqual(speakingItem.recordId, 12)
+        XCTAssertEqual(speakingItem.drills.count, 1)
+        let enriched = try XCTUnwrap(speakingItem.drills.first)
+        XCTAssertEqual(enriched.id, 301)
+        let ctx = try XCTUnwrap(enriched.speakingTurnContext)
+        XCTAssertEqual(ctx.speakingTurnPart, 1)
+        XCTAssertEqual(ctx.examinerQuestion, "Do you prefer studying alone?")
+        XCTAssertEqual(ctx.modelAnswerText, "I generally prefer studying on my own.")
+        XCTAssertEqual(ctx.originalUserTranscript, "I very like study alone.")
+    }
 }
