@@ -147,8 +147,8 @@ jobs:
       - name: Check for legacy Task.sleep(nanoseconds:) calls
         run: |
           set -euo pipefail
-          if grep -rnF "Task.sleep(nanoseconds:" app/Sources app/Tests; then
-            echo "Found legacy Task.sleep(nanoseconds:) call(s) under app/Sources or app/Tests. Use Task.sleep(for:clock:) with clock: .suspending instead." >&2
+          if grep -rnF "Task.sleep(nanoseconds:" app/Sources app/Tests tests; then
+            echo "Found legacy Task.sleep(nanoseconds:) call(s) under app/Sources, app/Tests, or tests. Use Task.sleep(for:clock:) with clock: .suspending instead." >&2
             exit 1
           fi
 

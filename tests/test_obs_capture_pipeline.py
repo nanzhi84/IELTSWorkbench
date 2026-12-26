@@ -416,13 +416,13 @@ struct PipelineE2EHarness {{
         ])
         let validStr = String(data: validData, encoding: .utf8)!
         controller.receiveAutoCaptureMessage(validStr)
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(for: .milliseconds(500), clock: .suspending)
 
         controller.receiveAutoCaptureMessage(validStr.replacingOccurrences(of: "66001", with: "66099"))
         controller.reload()
         controller.selectTab(.mock)
         controller.selectTab(.zhenjing)
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         guard detectedDraft != nil, let ctx = detectedContext else {{
             preconditionFailure("Expected valid structured draft callback")
@@ -642,10 +642,10 @@ struct PipelineE2EHarness {{
             sentinel: "STALE_ACCEPTED_SENTINEL_MARKER"
         )
         controller.receiveAutoCaptureMessage(staleAccepted)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(for: .milliseconds(200), clock: .suspending)
         controller.notifyAutoCaptureResult(fingerprint: "koolearn:listening:result:66008", status: "accepted")
         controller.receiveAutoCaptureMessage(failEvent(fp: "koolearn:listening:result:66008", id: 66008, retries: 2))
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         let staleMem = try markerJSON(
             fp: "koolearn:listening:result:66009",
@@ -654,10 +654,10 @@ struct PipelineE2EHarness {{
             sentinel: "STALE_MEM_PRESSURE_SENTINEL"
         )
         controller.receiveAutoCaptureMessage(staleMem)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(for: .milliseconds(200), clock: .suspending)
         controller.handleMemoryPressure()
         controller.receiveAutoCaptureMessage(failEvent(fp: "koolearn:listening:result:66009", id: 66009, retries: 1))
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(for: .milliseconds(250), clock: .suspending)
 
         let silent = KoolearnWebController()
         silent.configureDatabaseManager(db)
@@ -665,7 +665,7 @@ struct PipelineE2EHarness {{
         silent.observabilityRecorder = nil
         silent.receiveAutoCaptureMessage("{{broken while nil recorder")
         silent.selectTab(.mock)
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150), clock: .suspending)
         _ = await recorder.flushNow()
         print("OK")
     }}
@@ -932,7 +932,7 @@ struct CoordinatorStateMachineHarness {{
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         while Date() < deadline {{
             if cond() {{ return }}
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10), clock: .suspending)
         }}
         precondition(cond(), "waitUntil timed out")
     }}
@@ -985,7 +985,7 @@ struct CoordinatorStateMachineHarness {{
             fingerprint: p1.captureFingerprint, expectDismissCallback: true
         )
         precondition(coord.isAwaitingSheetDismissal && coord.isPresentingSheet)
-        try await Task.sleep(nanoseconds: 40_000_000)
+        try await Task.sleep(for: .milliseconds(40), clock: .suspending)
         precondition(presented.count == 1)
 
         coord.handleSheetDidFinishDismissing(trigger: "sheet_dismiss")
@@ -1014,7 +1014,7 @@ struct CoordinatorStateMachineHarness {{
             fingerprint: p2.captureFingerprint,
             runContext: mkCtx("run-c16-p2-suppressed", p2.sourceUrl, "reading", p2.captureFingerprint)
         )
-        try await Task.sleep(nanoseconds: 80_000_000)
+        try await Task.sleep(for: .milliseconds(80), clock: .suspending)
         precondition(presented.count == 3)
         PracticeAutoCaptureSession.shared.clearAllDismissed()
         let ctxP2Retry = mkCtx(
@@ -1155,7 +1155,7 @@ struct CoordinatorStateMachineHarness {{
         await mustWait {{ presented.count == 7 }}
         coord.handleSheetDidFinishDismissing(trigger: "sheet_dismiss")
 
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(for: .milliseconds(150), clock: .suspending)
         _ = await recorder.flushNow()
         print("OK")
     }}

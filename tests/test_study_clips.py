@@ -2138,7 +2138,7 @@ struct ClipToggleRuntimeProbe {{
             require(coordinator.clipController(for: 0).activeDraft == nil, "direct bookmark toggle must NOT open popover")
             require(clipState.contains(phrase), "direct toggle add must immediately update ReviewClipState")
 
-            try await Task.sleep(nanoseconds: 250_000_000)
+            try await Task.sleep(for: .milliseconds(250), clock: .suspending)
             let afterAdd = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
             require(afterAdd.count == 1 && afterAdd[0].selectedText == phrase, "direct toggle add must persist clip to SQLite")
             require(savedCallbacks == 1, "onClipSaved must fire once after direct save")
@@ -2150,7 +2150,7 @@ struct ClipToggleRuntimeProbe {{
             require(coordinator.clipController(for: 0).activeDraft == nil, "direct bookmark unclip must NOT open popover")
             require(!clipState.contains(phrase), "direct toggle remove must immediately remove phrase from ReviewClipState")
 
-            try await Task.sleep(nanoseconds: 250_000_000)
+            try await Task.sleep(for: .milliseconds(250), clock: .suspending)
             let afterRemove = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
             require(afterRemove.isEmpty, "direct toggle remove must delete clip from SQLite")
             require(removedCallbacks == 1, "onClipRemoved must fire once after direct unclip")
@@ -2165,7 +2165,7 @@ struct ClipToggleRuntimeProbe {{
             coordinator.removeDraft(draft, in: 1, save: saveCtx, trigger: "hover_popover")
             require(!clipState.contains(phrase), "rapid cross-pane save+remove must leave state unclipped")
 
-            try await Task.sleep(nanoseconds: 350_000_000)
+            try await Task.sleep(for: .milliseconds(350), clock: .suspending)
             let afterRapid = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
             require(afterRapid.isEmpty, "serialized mutationChain must ensure DB ends deleted after rapid save+remove")
             require(removedCallbacks == 2, "onClipRemoved must fire after popover remove")

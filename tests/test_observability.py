@@ -1815,7 +1815,7 @@ struct TraceSpanProbe {{
             "render_review_split", kind: .viewRender, metricName: ObsPerfMetricName.viewRenderMs,
             parent: trace, attributes: ["pane": "split"]
         ) {{
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            try? await Task.sleep(for: .milliseconds(5), clock: .suspending)
             return "rendered"
         }}
         precondition(renderVal == "rendered")
