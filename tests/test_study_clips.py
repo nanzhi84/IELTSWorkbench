@@ -32,7 +32,8 @@ EXPECTED_STUDY_CLIPS_COLUMNS = {
     "is_mastered", "mastered_at", "recall_streak", "last_recalled_at", "created_at", "updated_at",
 }
 EXPECTED_STUDY_CLIPS_INDEXES = {
-    "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_clips_mastered_date", "idx_clips_mastered_priority_date",
+    "idx_clips_mastered_skill_source_date", "idx_clips_skill_source_date", "idx_clips_skill_source_loop_cover",
     "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
 }
 
@@ -95,6 +96,26 @@ class TestStudyClipsSchemaAndMigration:
             assert table_columns(conn, "study_clips") == EXPECTED_STUDY_CLIPS_COLUMNS
             indexes = db_indexes(conn)
             assert EXPECTED_STUDY_CLIPS_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_STUDY_CLIPS_INDEXES - indexes}"
+            assert "idx_clips_skill_source" not in indexes
+            group_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT skill, source_test, COUNT(*), MAX(created_at) "
+                    "FROM study_clips WHERE is_mastered = 0 GROUP BY skill, source_test;"
+                ).fetchall()
+            )
+            assert "USING COVERING INDEX idx_clips_mastered_skill_source_date" in group_plan, f"Unexpected plan: {group_plan}"
+            assert "TEMP B-TREE" not in group_plan.upper(), f"Unexpected TEMP B-TREE: {group_plan}"
+            summary_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at "
+                    "FROM study_clips WHERE skill = 'reading';"
+                ).fetchall()
+            )
+            assert "USING COVERING INDEX idx_clips_skill_source_loop_cover" in summary_plan, f"Unexpected plan: {summary_plan}"
             assert "capture_fingerprint" in table_columns(conn, "practice_logs")
             assert "capture_fingerprint" in table_columns(conn, "writing_submissions")
 

@@ -362,7 +362,9 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1", False),
     ("idx_clips_mastered_date", "study_clips(is_mastered, created_at DESC, id DESC)", False),
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", False),
-    ("idx_clips_skill_source", "study_clips(skill, source_test)", False),
+    ("idx_clips_mastered_skill_source_date", "study_clips(is_mastered, skill, source_test, created_at DESC, id DESC)", False),
+    ("idx_clips_skill_source_date", "study_clips(skill, source_test, created_at DESC, id DESC)", False),
+    ("idx_clips_skill_source_loop_cover", "study_clips(skill, source_test, is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at)", False),
     ("idx_clips_loop_summary_cover", "study_clips(is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at)", False),
     ("idx_clips_norm_text_ctx", "study_clips(LOWER(TRIM(selected_text)), LOWER(TRIM(context_sentence)))", False),
     ("idx_clips_writing_norm_text", "study_clips(LOWER(TRIM(selected_text)), source_test) WHERE skill = 'writing' AND source_test != ''", False),
@@ -775,6 +777,7 @@ def init_db(db_path: Path | None = None) -> Path:
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             conn.execute("DROP INDEX IF EXISTS idx_review_drills_writing;")
             conn.execute("DROP INDEX IF EXISTS idx_review_drills_speaking;")
+            conn.execute("DROP INDEX IF EXISTS idx_clips_skill_source;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")
             for _, trigger_sql in TRIGGER_DEFINITIONS:

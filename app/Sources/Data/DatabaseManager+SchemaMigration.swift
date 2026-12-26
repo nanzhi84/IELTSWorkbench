@@ -231,6 +231,7 @@ extension DatabaseManager {
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_review_drills_writing;", on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_review_drills_speaking;", on: conn)
+            try executeRaw("DROP INDEX IF EXISTS idx_clips_skill_source;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
             try executeRaw(Self.schemaTriggersSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
@@ -283,7 +284,7 @@ extension DatabaseManager {
         ) ?? 0) == 1
         guard uv < 1300 || addedAnyColumn || !hasUniqueIndexes else { return }
 
-        // Normalize any legacy untrimmed source_test values so idx_clips_skill_source hits cleanly without TRIM()
+        // Normalize any legacy untrimmed source_test values so idx_clips_skill_source_* indexes hit cleanly without TRIM()
         try executeRaw("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);", on: conn)
 
         // 1. Deduplicate case-variant speaking_turns inside the same session before creating idx_sturns_session_qkey_uniq.
