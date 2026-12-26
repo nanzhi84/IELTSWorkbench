@@ -14,6 +14,7 @@ from conftest import (
     FIXTURES_DIR,
     REPO_ROOT,
     VIEWS_DIR,
+    assert_study_clips_query_plans,
     compile_and_run_swift,
     db_indexes,
     db_tables,
@@ -116,33 +117,7 @@ class TestStudyClipsSchemaAndMigration:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            checks = [
-                (
-                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ? "
-                    "ORDER BY id ASC LIMIT 1;",
-                    ("ubiquitous", "sensors are ubiquitous today."),
-                    "idx_clips_norm_text_ctx",
-                ),
-                (
-                    "SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?;",
-                    ("ubiquitous", "sensors are ubiquitous today."),
-                    "idx_clips_norm_text_ctx",
-                ),
-                (
-                    "SELECT id, source_test FROM study_clips WHERE skill = 'writing' AND source_test != '' "
-                    "AND LOWER(TRIM(selected_text)) = ?;",
-                    ("cohesive",),
-                    "idx_clips_writing_norm_text",
-                ),
-            ]
-            for sql, params, expected_index in checks:
-                plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
-                assert (
-                    f"SEARCH study_clips USING INDEX {expected_index}" in plan
-                    or f"SEARCH study_clips USING COVERING INDEX {expected_index}" in plan
-                ), f"Expected indexed SEARCH via {expected_index} for {sql}, got: {plan}"
-                assert "SCAN study_clips" not in plan, f"Unexpected full-table SCAN for {sql}: {plan}"
-                assert "TEMP B-TREE" not in plan.upper(), f"Unexpected TEMP B-TREE for {sql}: {plan}"
+            assert_study_clips_query_plans(conn)
 
         db_mgr_src = (APP_SOURCES / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
         clips_src = (APP_SOURCES / "Data" / "DatabaseManager+Clips.swift").read_text(encoding="utf-8")

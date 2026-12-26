@@ -56,37 +56,48 @@ def _run_telemetry(
     return posted_raw, out["manualCapture"]
 
 
+def _build_listening_fetch_responses(
+    result_url: str,
+    question_url: str,
+    test_result_id: int,
+    extra_responses: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    responses: dict[str, Any] = {
+        result_url: {
+            "code": 0,
+            "data": {
+                "testResultId": test_result_id,
+                "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
+            },
+        },
+        question_url: {
+            "code": 0,
+            "data": {"questionInfo": {
+                "questionName": "Cambridge 18 Test 2 Listening Part 1",
+                "questionType": "listen",
+                "children": [
+                    {
+                        "childQuestionCode": "Q1",
+                        "question": {
+                            "stem": "<p>Where does the tour start?</p>",
+                            "validation": {"valid_response": {"value": ["library"]}},
+                        },
+                    }
+                ],
+            }},
+        },
+    }
+    if extra_responses:
+        responses.update(extra_responses)
+    return responses
+
+
 class TestBridgeTelemetryMetadata:
     def test_auto_capture_envelope_retries_trigger_source_and_diagnostics(self) -> None:
         result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88001"
         question_url = "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=12345"
         noisy = {f"https://liuxue.koolearn.com/chuguoapi/ielts/question/paper?idx={i}": {"code": 0, "data": {"idx": i}} for i in range(18)}
-        fetch_responses = {
-            result_url: {
-                "code": 0,
-                "data": {
-                    "testResultId": 88001,
-                    "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
-                },
-            },
-            question_url: {
-                "code": 0,
-                "data": {"questionInfo": {
-                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
-                    "questionType": "listen",
-                    "children": [
-                        {
-                            "childQuestionCode": "Q1",
-                            "question": {
-                                "stem": "<p>Where does the tour start?</p>",
-                                "validation": {"valid_response": {"value": ["library"]}},
-                            },
-                        }
-                    ],
-                }},
-            },
-            **noisy,
-        }
+        fetch_responses = _build_listening_fetch_responses(result_url, question_url, 88001, noisy)
         fp = "koolearn:listening:result:88001"
         steps = [
             {"type": "fetch", "url": result_url}, {"type": "fetch", "url": question_url}, {"type": "advance", "ms": 1000},
@@ -1243,32 +1254,7 @@ class TestCaptureObservabilityV81Telemetry:
             }
             for i in range(26)
         }
-        fetch_responses = {
-            result_url: {
-                "code": 0,
-                "data": {
-                    "testResultId": 88101,
-                    "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
-                },
-            },
-            question_url: {
-                "code": 0,
-                "data": {"questionInfo": {
-                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
-                    "questionType": "listen",
-                    "children": [
-                        {
-                            "childQuestionCode": "Q1",
-                            "question": {
-                                "stem": "<p>Where does the tour start?</p>",
-                                "validation": {"valid_response": {"value": ["library"]}},
-                            },
-                        }
-                    ],
-                }},
-            },
-            **noisy,
-        }
+        fetch_responses = _build_listening_fetch_responses(result_url, question_url, 88101, noisy)
         fp = "koolearn:listening:result:88101"
         steps = [
             {"type": "fetch", "url": result_url},

@@ -3,23 +3,12 @@ from __future__ import annotations
 import json
 import os
 import time
-import wave
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import APP_SOURCES, FIXTURES_DIR, VIEWS_DIR, open_conn, run_cli_json, run_cli_raw
-
-def _write_test_wav(path: Path, duration_sec: float = 0.5, sample_rate: int = 16_000, byte_seed: int = 0) -> Path:
-    n_frames = max(160, int(duration_sec * sample_rate))
-    frame = bytes([(byte_seed & 0xFF), ((byte_seed >> 8) & 0x7F)])
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(frame * n_frames)
-    return path
+from conftest import APP_SOURCES, FIXTURES_DIR, VIEWS_DIR, open_conn, run_cli_json, run_cli_raw, write_test_wav
 
 def _cli(args: list[str], db_path: Path, payload: dict[str, Any] | str | None = None) -> Any:
     if isinstance(payload, str):
@@ -96,12 +85,12 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         db_path = tmp_path / "incremental_speaking.db"
         fp = "koolearn:speaking:q:4179"
 
-        q1_prompt_wav = _write_test_wav(tmp_path / "q1_prompt.wav", 0.4, byte_seed=1)
-        q1_user_v1_wav = _write_test_wav(tmp_path / "q1_user_v1.wav", 1.2, byte_seed=2)
-        q1_model_wav = _write_test_wav(tmp_path / "q1_model.wav", 1.5, byte_seed=3)
-        q2_prompt_wav = _write_test_wav(tmp_path / "q2_prompt.wav", 0.5, byte_seed=4)
-        q2_user_wav = _write_test_wav(tmp_path / "q2_user.wav", 1.1, byte_seed=5)
-        q1_user_v2_wav = _write_test_wav(tmp_path / "q1_user_v2.wav", 1.4, byte_seed=6)
+        q1_prompt_wav = write_test_wav(tmp_path / "q1_prompt.wav", 0.4, seed=1)
+        q1_user_v1_wav = write_test_wav(tmp_path / "q1_user_v1.wav", 1.2, seed=2)
+        q1_model_wav = write_test_wav(tmp_path / "q1_model.wav", 1.5, seed=3)
+        q2_prompt_wav = write_test_wav(tmp_path / "q2_prompt.wav", 0.5, seed=4)
+        q2_user_wav = write_test_wav(tmp_path / "q2_user.wav", 1.1, seed=5)
+        q1_user_v2_wav = write_test_wav(tmp_path / "q1_user_v2.wav", 1.4, seed=6)
 
         base_meta = {
             "source_site": "koolearn", "topic_title": "C16-T1-P1 Work or study",
@@ -229,7 +218,7 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "strict_speaking.db"
-        u_wav = _write_test_wav(tmp_path / "u.wav", 0.8, byte_seed=11)
+        u_wav = write_test_wav(tmp_path / "u.wav", 0.8, seed=11)
 
         session_id = _imp(db_path, {
             "topic_title": "Strict Alignment Check", "capture_fingerprint": "koolearn:speaking:q:9999:2026-12-07",
@@ -273,9 +262,9 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "dashboard_isolation.db"
-        q_wav = _write_test_wav(tmp_path / "q.wav", 0.4, byte_seed=21)
-        u_wav = _write_test_wav(tmp_path / "u.wav", 0.9, byte_seed=22)
-        m_wav = _write_test_wav(tmp_path / "m.wav", 1.3, byte_seed=23)
+        q_wav = write_test_wav(tmp_path / "q.wav", 0.4, seed=21)
+        u_wav = write_test_wav(tmp_path / "u.wav", 0.9, seed=22)
+        m_wav = write_test_wav(tmp_path / "m.wav", 1.3, seed=23)
 
         recorded_id = _imp(db_path, {
             "source_site": "koolearn", "topic_title": "C16-T1-P1 一起工作/学习的人", "part_scope": "part1",
@@ -418,7 +407,7 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
 class TestSpeakingAuditAndAttachmentSaveFileCLI:
     def test_obs_audit_draft_speaking_and_attachment_index_save_file(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_speaking.db"
-        sample_wav = _write_test_wav(tmp_path / "tts_sample.wav", 0.6, byte_seed=99)
+        sample_wav = write_test_wav(tmp_path / "tts_sample.wav", 0.6, seed=99)
         remote_url = "https://example.invalid/speaking/recordings/ieltsRecord_999.wav"
 
         rel = _cli(["attachment-index"], db_path, {
@@ -454,7 +443,7 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
     ) -> None:
         db_path = tmp_path / "preflight_guard.db"
         audio_dir = tmp_path / "attachments" / "audio"
-        valid_wav = _write_test_wav(tmp_path / "valid_turn1.wav", 0.8, byte_seed=77)
+        valid_wav = write_test_wav(tmp_path / "valid_turn1.wav", 0.8, seed=77)
         missing_wav = tmp_path / "does_not_exist.wav"
 
         err_imp = _cli_fail(["speaking-import", "--db", str(db_path)], db_path, {
@@ -518,7 +507,7 @@ class TestSpeakingUpgradeCleanContract:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "speaking_upgrade_clean.db"
-        u_wav = _write_test_wav(tmp_path / "u_clean.wav", 0.9, byte_seed=41)
+        u_wav = write_test_wav(tmp_path / "u_clean.wav", 0.9, seed=41)
 
         sid = _imp(db_path, {
             "source_site": "koolearn", "topic_title": "C16-T1-P1 Work or study", "part_scope": "part1",
