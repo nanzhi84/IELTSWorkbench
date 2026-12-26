@@ -620,14 +620,6 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
             return blockRecords.lazy.compactMap { Self.findSubstringRange(trimmed, inside: $0) }.first
         }
 
-        private static func matchesWordBoundaries(
-            _ range: Range<String.Index>, in haystack: String, entry: ClippedTextMatcher.CompiledNeedle
-        ) -> Bool {
-            ReviewTextSpanSearch.isWordBoundarySafe(
-                range, in: haystack, checkLeading: entry.checkLeading, checkTrailing: entry.checkTrailing, allowUnderscore: true
-            )
-        }
-
         private func findAllClippedRanges(
             for entry: ClippedTextMatcher.CompiledNeedle, matcher: ClippedTextMatcher, maxMatches: Int
         ) -> [NSRange] {
@@ -640,14 +632,12 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
                 matcher.appendMatches(for: entry, in: record.preparedHaystack, maxMatches: maxMatches - hits.count, into: &localMatches)
                 if !localMatches.isEmpty {
                     hits.append(contentsOf: localMatches.map { Self.docRange($0, in: record) })
-                } else if entry.hasWhitespace, let regex = SourceTextRegexCache.flexibleWhitespaceRegex(for: entry.rawTrimmed) {
-                    let haystack = record.text
-                    for match in regex.matches(in: haystack, range: NSRange(haystack.startIndex..., in: haystack))
-                        where hits.count < maxMatches {
-                        if match.range.location != NSNotFound, let range = Range(match.range, in: haystack),
-                           Self.matchesWordBoundaries(range, in: haystack, entry: entry) {
-                            hits.append(Self.docRange(match.range, in: record))
-                        }
+                } else if entry.hasWhitespace {
+                    matcher.appendFlexibleWhitespaceMatches(
+                        for: entry, in: record.preparedHaystack, maxMatches: maxMatches - hits.count, into: &localMatches
+                    )
+                    if !localMatches.isEmpty {
+                        hits.append(contentsOf: localMatches.map { Self.docRange($0, in: record) })
                     }
                 }
             }
