@@ -653,7 +653,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            assert len(after_indexes) == 64
+            assert len(after_indexes) == 65
             assert "idx_review_drills_writing" not in after_indexes
             assert "idx_review_drills_speaking" not in after_indexes
             assert "idx_review_drills_writing_cover" in after_indexes
@@ -720,7 +720,7 @@ print(String(data: data, encoding: .utf8)!)
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            assert len(indexes) == 64
+            assert len(indexes) == 65
             assert "idx_review_drills_writing" not in indexes
             assert "idx_review_drills_speaking" not in indexes
             assert "idx_review_drills_writing_cover" in indexes

@@ -449,7 +449,8 @@ print("OK")
             assert takes[0]["source_kind"] == "koolearn_capture"
             idxs = db_indexes(conn)
             assert (
-                len(idxs) == 64
+                len(idxs) == 65
+                and "idx_raw_captures_parsed_unpruned" in idxs
                 and "idx_sturns_closed_loop_cover" in idxs
                 and "idx_clips_loop_summary_cover" in idxs
                 and "idx_clips_norm_text_ctx" in idxs

@@ -123,7 +123,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
     "idx_clips_loop_summary_cover", "idx_clips_norm_text_ctx", "idx_clips_writing_norm_text",
-    "idx_raw_captures_status_created",
+    "idx_raw_captures_status_created", "idx_raw_captures_parsed_unpruned",
     "idx_obs_sessions_started",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
     "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
@@ -184,7 +184,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 64
+            assert len(EXPECTED_INDEXES) == 65
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():

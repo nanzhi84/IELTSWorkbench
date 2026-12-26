@@ -530,11 +530,6 @@ extension DatabaseManager {
         let protectedSQL = """
         SELECT DISTINCT raw_capture_id FROM obs_capture_runs WHERE raw_capture_id IS NOT NULL AND \(Self.obsIssuePredicateSQL);
         """
-        let inspectSQL = """
-        SELECT LENGTH(CAST(payload_json AS BLOB))
-        FROM raw_captures
-        WHERE id = ? AND status = 'parsed' AND payload_json != ?;
-        """
 
         let discovery = try performReadTx { conn -> (toPrune: [Int64], preserved: Int, keptClean: Int) in
             var protectedIds = Set<Int64>()
@@ -552,13 +547,13 @@ extension DatabaseManager {
             let parsedMetaSQL = """
             SELECT id, \(isOldExpr)
             FROM raw_captures
-            WHERE status = 'parsed'
+            WHERE status = 'parsed' AND payload_json != '\(tombstone)'
             ORDER BY created_at DESC, id DESC;
             """
 
             var keptClean = 0
             var cleanSeen = 0
-            var oldCandidateIds: [Int64] = []
+            var toPrune: [Int64] = []
             try conn.forEachRow(parsedMetaSQL, optBind(clampedDays > 0 ? "-\(clampedDays) days" : nil)) { r in
                 let id = r.i64(0)
                 if protectedIds.contains(id) {
@@ -568,16 +563,6 @@ extension DatabaseManager {
                     if cleanSeen <= clampedKeep {
                         keptClean += 1
                     } else if r.bool(1) {
-                        oldCandidateIds.append(id)
-                    }
-                }
-            }
-
-            var toPrune: [Int64] = []
-            if !oldCandidateIds.isEmpty {
-                toPrune.reserveCapacity(oldCandidateIds.count)
-                for id in oldCandidateIds {
-                    if try conn.queryOne(inspectSQL, id, tombstone, map: { $0.i(0) }) != nil {
                         toPrune.append(id)
                     }
                 }
@@ -599,16 +584,31 @@ extension DatabaseManager {
                 var writeProtectedIds = Set<Int64>()
                 try conn.forEachRow(protectedSQL) { writeProtectedIds.insert($0.i64(0)) }
 
-                var confirmedToPrune: [(id: Int64, bytes: Int)] = []
-                confirmedToPrune.reserveCapacity(discovery.toPrune.count)
+                var eligibleIds: [Int64] = []
+                eligibleIds.reserveCapacity(discovery.toPrune.count)
                 var newlyProtected = 0
                 for id in discovery.toPrune {
                     if writeProtectedIds.contains(id) {
                         newlyProtected += 1
-                        continue
+                    } else {
+                        eligibleIds.append(id)
                     }
-                    if let currentBytes = try conn.queryOne(inspectSQL, id, tombstone, map: { $0.i(0) }) {
-                        confirmedToPrune.append((id: id, bytes: currentBytes))
+                }
+
+                var confirmedToPrune: [(id: Int64, bytes: Int)] = []
+                if !eligibleIds.isEmpty {
+                    confirmedToPrune.reserveCapacity(eligibleIds.count)
+                    for offset in stride(from: 0, to: eligibleIds.count, by: 500) {
+                        let chunk = Array(eligibleIds[offset..<min(offset + 500, eligibleIds.count)])
+                        let ph = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+                        let batchInspectSQL = """
+                        SELECT id, LENGTH(CAST(payload_json AS BLOB))
+                        FROM raw_captures
+                        WHERE id IN (\(ph)) AND status = 'parsed' AND payload_json != ?;
+                        """
+                        try conn.forEachRow(batchInspectSQL, chunk, tombstone, cacheable: false) { r in
+                            confirmedToPrune.append((id: r.i64(0), bytes: r.i(1)))
+                        }
                     }
                 }
 
