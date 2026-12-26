@@ -236,7 +236,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     public struct CompiledNeedle: Sendable {
         public let rawTrimmed: String
         public let normalized: String
-        let asciiLower: [UInt16]?
+        public let asciiLower: [UInt16]?
         let requiredMask: UInt64
         let firstUnit: UInt16
         let checkLeading: Bool
@@ -247,22 +247,41 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     public static let empty = ClippedTextMatcher(clippedTexts: [])
 
     @inline(__always)
-    private static func isSafeCJK(_ u: UInt16) -> Bool {
-        (u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3001 && u <= 0x301F)
-            || u == 0xFF0C || u == 0xFF1A || u == 0xFF1B || u == 0xFF01 || u == 0xFF1F || u == 0xFF08 || u == 0xFF09
+    public static func isNonFoldingBMPUnit(_ u: UInt16) -> Bool {
+        // CJK Unified Ideographs and CJK Symbols/Punctuation (excluding 0x3000 space & 0x302A...0x302F combining marks).
+        if (u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3001 && u <= 0x301F) { return true }
+        // General Punctuation: dashes (en/em), quotes, bullet, ellipsis, primes, etc.
+        // Excludes 0x2000...0x200F (spaces/ZWJ/bidi) and 0x2028...0x202F (separators/bidi).
+        if (u >= 0x2010 && u <= 0x2027) || (u >= 0x2030 && u <= 0x205E) { return true }
+        // Fullwidth ASCII punctuation (excludes fullwidth digits 0xFF10...0xFF19 and letters 0xFF21...0xFF3A, 0xFF41...0xFF5A).
+        if (u >= 0xFF01 && u <= 0xFF0F) || (u >= 0xFF1A && u <= 0xFF20)
+            || (u >= 0xFF3B && u <= 0xFF40) || (u >= 0xFF5B && u <= 0xFF5E) { return true }
+        // Assigned Currency Symbols (includes Euro U+20AC; excludes 0x20A8 Rupee compatibility ligature).
+        if u >= 0x20A0 && u <= 0x20C0 && u != 0x20A8 { return true }
+        // Arrows (includes right arrow U+2192).
+        if u >= 0x2190 && u <= 0x21FF { return true }
+        // Latin-1 non-folding punctuation, currency (£, ¥), degree (°), middle dot (·), and basic math signs.
+        // Excludes ordinals, soft hyphen, compatibility superscripts (², ³, ¹), micro (µ), fractions, and all Latin letters.
+        if (u >= 0x00A1 && u <= 0x00A7)
+            || u == 0x00A9 || u == 0x00AB || u == 0x00AC || u == 0x00AE
+            || u == 0x00B0 || u == 0x00B1 || u == 0x00B6 || u == 0x00B7
+            || u == 0x00BB || u == 0x00BF || u == 0x00D7 || u == 0x00F7 { return true }
+        // Basic Math Operators without canonical ASCII decompositions (excludes ≠ U+2260, ≮ U+226E, ≯ U+226F).
+        return u == 0x2212 || u == 0x221E || u == 0x2248 || u == 0x2264 || u == 0x2265
     }
 
-    fileprivate static func scanUTF16Lower(_ string: String, allowCJK: Bool) -> (units: [UInt16], mask: UInt64)? {
+    fileprivate static func scanUTF16Lower(_ string: String, allowNonFoldingBMP: Bool) -> (units: [UInt16], mask: UInt64)? {
         var units: [UInt16] = []
         units.reserveCapacity(string.utf16.count)
         var mask: UInt64 = 0
         for u in string.utf16 {
             if u < 0x0080 {
-                if u == 0x000D { return nil }
+                // Route multiline needles containing LF/CR to ICU to preserve \r\n grapheme boundaries.
+                if !allowNonFoldingBMP && (u == 0x000A || u == 0x000D) { return nil }
                 let lo = (u >= 65 && u <= 90) ? (u | 32) : u
                 units.append(lo)
                 mask |= UInt64(1) &<< UInt64(lo & 63)
-            } else if allowCJK && isSafeCJK(u) {
+            } else if allowNonFoldingBMP && isNonFoldingBMPUnit(u) {
                 units.append(u)
             } else { return nil }
         }
@@ -290,7 +309,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
             let trail = normalized.last.map(ReviewSelectableTextView.isASCIIWordChar) ?? false
             if lead && trail && normalized.count < 3 { continue }
 
-            let ascii = Self.scanUTF16Lower(normalized, allowCJK: false)
+            let ascii = Self.scanUTF16Lower(normalized, allowNonFoldingBMP: false)
             let dedupKey = ascii.map { String(utf16CodeUnits: $0.units, count: $0.units.count) } ?? normalized
             guard seen.insert(dedupKey).inserted else { continue }
             if let ascii, !ascii.units.isEmpty { minLen = min(minLen, ascii.units.count) } else { anyUnicode = true }
@@ -309,15 +328,15 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         clippedTexts.isEmpty ? .empty : ClippedTextMatcherCache.shared.matcher(for: clippedTexts)
     }
 
-    internal struct PreparedHaystack {
-        let normalizedText: String
-        let utf16Length: Int
-        let fastLower: [UInt16]?
-        let asciiMask: UInt64
+    public struct PreparedHaystack: Sendable {
+        public let normalizedText: String
+        public let utf16Length: Int
+        public let fastLower: [UInt16]?
+        public let asciiMask: UInt64
 
-        init(_ rawText: String) {
+        public init(_ rawText: String) {
             let normalized = ReviewSentenceExtractor.normalizeForMatching(rawText)
-            let scanned = ClippedTextMatcher.scanUTF16Lower(normalized, allowCJK: true)
+            let scanned = ClippedTextMatcher.scanUTF16Lower(normalized, allowNonFoldingBMP: true)
             self.normalizedText = normalized
             self.utf16Length = scanned?.units.count ?? normalized.utf16.count
             self.fastLower = scanned?.units
@@ -706,7 +725,7 @@ public struct ReviewSelectableTextView: NSViewRepresentable {
 
     static func isASCIIWordChar(_ ch: Character) -> Bool { ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_") }
 
-    static func findWordBoundedRanges(
+    public static func findWordBoundedRanges(
         of needle: String, in haystack: String, maxMatches: Int,
         options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive], allowShortASCII: Bool = false
     ) -> [Range<String.Index>] {
