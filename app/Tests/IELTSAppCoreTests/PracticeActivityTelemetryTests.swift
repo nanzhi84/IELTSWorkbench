@@ -148,6 +148,28 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         ]
     }
 
+    private func makeEnvelopeJSONString(schemaVersion: Int = 1, events: [[String: Any]]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: makeEnvelope(schemaVersion: schemaVersion, events: events))
+        return try XCTUnwrap(String(data: data, encoding: .utf8))
+    }
+
+    private final class MetricsCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [KoolearnWebController.PracticeActivityWorkerThreadMetrics] = []
+
+        func append(_ item: KoolearnWebController.PracticeActivityWorkerThreadMetrics) {
+            lock.lock()
+            items.append(item)
+            lock.unlock()
+        }
+
+        func snapshot() -> [KoolearnWebController.PracticeActivityWorkerThreadMetrics] {
+            lock.lock()
+            defer { lock.unlock() }
+            return items
+        }
+    }
+
     func testIsAllowedScriptMessageGatesPracticeActivityChannel() {
         let channel = "ieltsWorkbenchPracticeActivity"
         XCTAssertTrue(KoolearnWebController.isAllowedScriptMessage(
@@ -246,6 +268,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
                 ),
             ]
         ))
+        await controller.drainPracticeActivityQueueForTesting()
         _ = await recorder.flushNow()
         XCTAssertTrue(try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web").isEmpty)
 
@@ -264,6 +287,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             origin: WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "login.koolearn.com")
         )
         XCTAssertFalse(rejected)
+        await controller.drainPracticeActivityQueueForTesting()
         _ = await recorder.flushNow()
         XCTAssertTrue(try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web").isEmpty)
 
@@ -293,6 +317,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
                 payload: ["href": "https://liuxue.koolearn.com/ielts/read/answer/?id=4220&ticket=SECRET_TICKET&tab=passage2"]
             ),
         ]))
+        await controller.drainPracticeActivityQueueForTesting()
         _ = await recorder.flushNow()
         let clickRows = try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 50)
         XCTAssertEqual(clickRows.count, 1)
@@ -318,6 +343,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             )
         }
         controller.receivePracticeActivityMessage(makeEnvelope(events: oversizedEvents))
+        await controller.drainPracticeActivityQueueForTesting()
         _ = await recorder.flushNow()
         let listeningClicks = try db.fetchObservabilityEvents(
             eventType: "web_click", source: "koolearn_web", surface: "koolearn.listening", limit: 100
@@ -565,6 +591,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             origin: WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "liuxue.koolearn.com")
         )
         XCTAssertTrue(handled)
+        await controller.drainPracticeActivityQueueForTesting()
         _ = await recorder.flushNow()
 
         // Verify web_click.
@@ -666,5 +693,151 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(spans[1].endSec, 120.0, accuracy: 0.001)
         XCTAssertEqual(spans[1].trigger, "web:ended")
         XCTAssertEqual(spans[1].endReason, "ended")
+    }
+
+    @MainActor
+    func testPracticeActivityProcessesOffMainThreadWithStringAndDictionaryParity() async throws {
+        let (stringController, stringDB, stringRecorder, _) = try makeControllerAndDB(name: "parity_string")
+        let (dictController, dictDB, dictRecorder, _) = try makeControllerAndDB(name: "parity_dict")
+
+        let stringMetrics = MetricsCollector()
+        let dictMetrics = MetricsCollector()
+        stringController.onPracticeActivityBatchProcessedForTesting = { stringMetrics.append($0) }
+        dictController.onPracticeActivityBatchProcessedForTesting = { dictMetrics.append($0) }
+
+        let events: [[String: Any]] = [
+            makeEvent(
+                tsMs: 1_796_700_400_001,
+                kind: "web_click",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220&token=SECRET_TOK",
+                skill: "reading",
+                entityId: "4220",
+                passageKey: "read:4220",
+                target: ["tag": "button", "id": "parity_btn", "q_num": 3, "label": "Next"]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_400_002,
+                kind: "web_input_commit",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+                skill: "reading",
+                entityId: "4220",
+                target: ["tag": "input", "id": "titleNum3", "q_num": 3],
+                payload: ["field_key": "q3", "value": "glacier", "prev_value": "", "trigger": "blur"]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_400_003,
+                kind: "web_audio",
+                routeURL: "https://liuxue.koolearn.com/ielts/listen/answer/?id=9901",
+                skill: "listening",
+                entityId: "9901",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "pause",
+                    "start_sec": 5.0,
+                    "end_sec": 15.0,
+                    "duration_sec": 90.0,
+                    "playback_rate": 1.0,
+                    "src_hash": "parity_audio_1",
+                ]
+            ),
+        ]
+
+        let jsonBody = try makeEnvelopeJSONString(events: events)
+        let dictBody = makeEnvelope(events: events)
+
+        let stringHandled = stringController.handleScriptMessage(
+            name: "ieltsWorkbenchPracticeActivity",
+            body: jsonBody,
+            origin: WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "liuxue.koolearn.com")
+        )
+        let dictHandled = dictController.handleScriptMessage(
+            name: "ieltsWorkbenchPracticeActivity",
+            body: dictBody,
+            origin: WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "liuxue.koolearn.com")
+        )
+        XCTAssertTrue(stringHandled)
+        XCTAssertTrue(dictHandled)
+
+        await stringController.drainPracticeActivityQueueForTesting()
+        await dictController.drainPracticeActivityQueueForTesting()
+        _ = await stringRecorder.flushNow()
+        _ = await dictRecorder.flushNow()
+
+        XCTAssertEqual(stringMetrics.snapshot(), [
+            KoolearnWebController.PracticeActivityWorkerThreadMetrics(
+                processedOffMainThread: true,
+                recordedEventCount: 3
+            ),
+        ])
+        XCTAssertEqual(dictMetrics.snapshot(), [
+            KoolearnWebController.PracticeActivityWorkerThreadMetrics(
+                processedOffMainThread: true,
+                recordedEventCount: 3
+            ),
+        ])
+
+        let stringClicks = try stringDB.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 20)
+        let dictClicks = try dictDB.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 20)
+        XCTAssertEqual(stringClicks.count, 1)
+        XCTAssertEqual(dictClicks.count, 1)
+        XCTAssertEqual(stringClicks[0].control_id, dictClicks[0].control_id)
+        XCTAssertEqual(stringClicks[0].surface, dictClicks[0].surface)
+        XCTAssertEqual(stringClicks[0].meta_json, dictClicks[0].meta_json)
+
+        let stringInputs = try stringDB.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_input_commit", limit: 20)
+        let dictInputs = try dictDB.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_input_commit", limit: 20)
+        XCTAssertEqual(stringInputs.count, 1)
+        XCTAssertEqual(dictInputs.count, 1)
+        XCTAssertEqual(stringInputs[0].content_text, dictInputs[0].content_text)
+        XCTAssertEqual(stringInputs[0].content_hash, dictInputs[0].content_hash)
+        XCTAssertEqual(stringInputs[0].meta_json, dictInputs[0].meta_json)
+
+        let stringAudio = try stringDB.fetchObservabilityAudioEvents(barSurface: "koolearn_web_audio", limit: 20)
+        let dictAudio = try dictDB.fetchObservabilityAudioEvents(barSurface: "koolearn_web_audio", limit: 20)
+        XCTAssertEqual(stringAudio.count, 1)
+        XCTAssertEqual(dictAudio.count, 1)
+        XCTAssertEqual(stringAudio[0].action, dictAudio[0].action)
+        XCTAssertEqual(stringAudio[0].from_sec, dictAudio[0].from_sec)
+        XCTAssertEqual(stringAudio[0].to_sec, dictAudio[0].to_sec)
+    }
+
+    @MainActor
+    func testPracticeActivitySerialQueuePreservesOrderAcrossConsecutiveBatches() async throws {
+        let (controller, db, recorder, _) = try makeControllerAndDB(name: "serial_ordering")
+        let metrics = MetricsCollector()
+        controller.onPracticeActivityBatchProcessedForTesting = { metrics.append($0) }
+
+        let batchCount = 4
+        let eventsPerBatch = 5
+        for batchIdx in 0..<batchCount {
+            let batchEvents: [[String: Any]] = (0..<eventsPerBatch).map { offset in
+                let seq = batchIdx * eventsPerBatch + offset + 1
+                return makeEvent(
+                    tsMs: 1_796_700_500_000 + seq,
+                    kind: "web_click",
+                    routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+                    skill: "reading",
+                    entityId: "4220",
+                    target: ["tag": "button", "id": "seq_\(seq)"]
+                )
+            }
+            if batchIdx % 2 == 0 {
+                controller.receivePracticeActivityMessage(try makeEnvelopeJSONString(events: batchEvents))
+            } else {
+                controller.receivePracticeActivityMessage(makeEnvelope(events: batchEvents))
+            }
+        }
+
+        await controller.drainPracticeActivityQueueForTesting()
+        _ = await recorder.flushNow()
+
+        let capturedMetrics = metrics.snapshot()
+        XCTAssertEqual(capturedMetrics.count, batchCount)
+        XCTAssertTrue(capturedMetrics.allSatisfy { $0.processedOffMainThread && $0.recordedEventCount == eventsPerBatch })
+
+        let clicks = try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 50)
+        let orderedControlIDs = clicks.sorted { $0.id < $1.id }.map(\.control_id)
+        let expectedControlIDs = (1...(batchCount * eventsPerBatch)).map { "seq_\($0)" }
+        XCTAssertEqual(orderedControlIDs, expectedControlIDs)
     }
 }
