@@ -467,6 +467,7 @@ def capture_regression_results() -> dict[str, list[str]]:
         assert _sha256(PROD_DB) == db_hash_before, "Capture regression tests must never mutate data/ielts.db"
     return results
 
+@pytest.mark.requires_macos
 class TestCaptureRegressions:
     @pytest.mark.parametrize("case_id", ALL_CASE_IDS)
     def test_capture_regression_case(self, case_id: str, capture_regression_results: dict[str, list[str]]) -> None:
@@ -474,6 +475,7 @@ class TestCaptureRegressions:
         assert not failures, f"Capture regression '{case_id}' failed:\n  - " + "\n  - ".join(failures)
 
 class TestCaptureRegressionGuards:
+    @pytest.mark.requires_macos
     def test_p3_host_kvo_fallback_regression_is_detected(self, tmp_path: Path) -> None:
         original_js = BRIDGE_JS.read_text(encoding="utf-8")
         assert "syncRouteFromHost," in original_js or "syncRouteFromHost:" in original_js
@@ -482,6 +484,7 @@ class TestCaptureRegressionGuards:
         failures = _execute_cases(case_ids=["c16_t2_r_p3_host_kvo_fallback"], bridge_js=sabotaged_path)["c16_t2_r_p3_host_kvo_fallback"]
         assert failures, "Expected c16_t2_r_p3_host_kvo_fallback to fail when syncRouteFromHost is removed"
 
+    @pytest.mark.requires_macos
     def test_p2_end_cached_reuse_regression_is_detected(self, tmp_path: Path) -> None:
         original_js = BRIDGE_JS.read_text(encoding="utf-8")
         marker = "function isExactResultIdMatchedEntry("

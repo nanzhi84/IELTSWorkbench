@@ -94,6 +94,14 @@ jobs:
           uv --version
           node --version
 
+      - name: Check for legacy Task.sleep(nanoseconds:) calls
+        run: |
+          set -euo pipefail
+          if grep -rnF --exclude-dir=__pycache__ "Task.sleep(nanoseconds:" app/Sources app/Tests tests; then
+            echo "Found legacy Task.sleep(nanoseconds:) call(s) under app/Sources, app/Tests, or tests. Use Task.sleep(for:clock:) with clock: .suspending instead." >&2
+            exit 1
+          fi
+
       - name: Run Linux-compatible fast checks
         run: uv run --frozen pytest -m linux_fast -v
 
@@ -143,14 +151,6 @@ jobs:
           key: pytest-swift-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}
           restore-keys: |
             pytest-swift-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-
-
-      - name: Check for legacy Task.sleep(nanoseconds:) calls
-        run: |
-          set -euo pipefail
-          if grep -rnF --exclude-dir=__pycache__ "Task.sleep(nanoseconds:" app/Sources app/Tests tests; then
-            echo "Found legacy Task.sleep(nanoseconds:) call(s) under app/Sources, app/Tests, or tests. Use Task.sleep(for:clock:) with clock: .suspending instead." >&2
-            exit 1
-          fi
 
       - name: Build Swift package (warnings as errors)
         run: swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors

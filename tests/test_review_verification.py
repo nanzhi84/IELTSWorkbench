@@ -283,6 +283,7 @@ def _valid_speaking_drill(
         d["speaking_turn_id"] = turn_id
     return d
 
+@pytest.mark.requires_macos
 class TestFourSkillStrictValidation:
     def test_listening_audio_clip_validation_and_buffered_window(self, tmp_path: Path) -> None:
         swift_code = r"""
@@ -780,6 +781,7 @@ struct SpokenRetellValidationProbe {
         assert any("4+ letters" in e for e in probe_res["word_leak"])
         assert any("Chinese character" in e for e in probe_res["no_cjk"])
 
+@pytest.mark.requires_macos
 class TestDeterministicLocalGradingEngine:
     def test_evaluate_cloze_multi_blank_uk_us_punctuation_diff_and_eval_ms(self, tmp_path: Path) -> None:
         swift_code = r"""
@@ -1240,6 +1242,7 @@ struct SpokenRetestProbe {{
         assert rt["retest_fail_status"] == "retry"
         assert rt["retest_fail_is_passed"] is False
 
+@pytest.mark.requires_macos
 class TestDrillSyncLifecycleAndAtomicBackfill:
     def test_review_drills_sync_strict_rollback_retest_preserve_and_reset_progress(self, tmp_path: Path) -> None:
         db_path = tmp_path / "sync_lifecycle.db"
@@ -1794,6 +1797,7 @@ struct AttemptProbe {{
         assert ctx["user_audio_exists"] is True and Path(ctx["user_audio_abs_path"]).is_file()
 
 class TestReviewVerificationObservabilitySpeechAndUI:
+    @pytest.mark.requires_macos
     def test_drill_telemetry_obs_summary_omission_aggregation_events_and_perf_metrics(self, tmp_path: Path) -> None:
         db_path = tmp_path / "drill_obs.db"
         init_db(db_path)
@@ -2022,6 +2026,7 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             fluidity = perf_res["by_category"]["fluidity"]
             assert len(fluidity) == 1 and fluidity[0]["metric_name"] == metric and fluidity[0]["count"] == exp_n
 
+    @pytest.mark.requires_macos
     def test_local_audio_recorder_m4a_encoding_and_packaging_contracts(self, tmp_path: Path) -> None:
         assert not (VIEWS_DIR / "Shared" / "LocalOfflineSpeechRecognizer.swift").exists(), (
             "Legacy LocalOfflineSpeechRecognizer.swift must be deleted"
@@ -2226,6 +2231,7 @@ struct LocalAudioRecorderProbe {{
         assert "REDACTED" in probe["err_meta_message"]
         assert probe["existed_before_discard"] is True and probe["exists_after_discard"] is False
 
+    @pytest.mark.requires_macos
     def test_session_model_teardown_while_recording_emits_cancelled_telemetry(self, tmp_path: Path) -> None:
         db_path = tmp_path / "teardown_recording_obs.db"
         init_db(db_path)
@@ -2354,6 +2360,7 @@ struct TeardownRecordingTelemetryProbe {{
         assert res["summary_recording_by_outcome"] == {"cancelled": 1}
         assert res["summary_session_abandoned"] == 1
 
+    @pytest.mark.requires_macos
     def test_review_verification_ui_no_hint_post_grade_reveal_and_design_system_contracts(self, tmp_path: Path) -> None:
         verification_dir = VIEWS_DIR / "Review" / "Verification"
         shared_dir = VIEWS_DIR / "Shared"
@@ -2767,6 +2774,7 @@ struct InlineClozeTokenizerProbe {{
         assert tok["skip_after_nan"] == pytest.approx(0.0, abs=0.05)
         assert tok["skip_paused_preserved"] is True
 
+    @pytest.mark.requires_macos
     def test_inline_cloze_editor_empty_caret_centering_regression(self, tmp_path: Path) -> None:
         inline_cloze_path = VIEWS_DIR / "Shared" / "InlineClozeEditor.swift"
         raw = inline_cloze_path.read_text(encoding="utf-8")

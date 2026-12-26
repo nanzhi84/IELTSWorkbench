@@ -30,6 +30,7 @@ def _upd(db_path: Path, sid: int, payload: dict[str, Any], *, strict: bool = Tru
     args = ["speaking-review-update", "--db", str(db_path), "--id", str(sid)] + (["--strict"] if strict else [])
     return _cli(args, db_path, payload)
 
+@pytest.mark.requires_macos
 class TestSpeakingCaptureAndSaveCLI:
     def test_parse_capture_and_save_capture_all_speaking_fixtures_and_fingerprint_merge(
         self, tmp_path: Path
@@ -78,6 +79,7 @@ class TestSpeakingCaptureAndSaveCLI:
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM practice_logs WHERE skill = 'speaking';").fetchone()[0] == 0
 
+@pytest.mark.requires_macos
 class TestIncrementalSpeakingMergeAndReviewCLI:
     def test_incremental_q1_to_q2_merge_rerecord_reset_and_key_collision_guard(
         self, tmp_path: Path
@@ -257,6 +259,7 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         })
         assert (ok_upd["turns_updated"], ok_upd["alignment_errors"]) == (1, [])
 
+@pytest.mark.requires_macos
 class TestDashboardIsolationSwitcherAndPruneProtection:
     def test_ungraded_speaking_does_not_corrupt_dashboard_and_attachments_survive_prune(
         self, tmp_path: Path
@@ -404,6 +407,7 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         assert diag_complete["recent_speaking"][-1]["practiced_date"] == "2026-12-08"
         assert diag_complete["recent_speaking"][-1]["band_overall"] == pytest.approx(6.5)
 
+@pytest.mark.requires_macos
 class TestSpeakingAuditAndAttachmentSaveFileCLI:
     def test_obs_audit_draft_speaking_and_attachment_index_save_file(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_speaking.db"
@@ -503,6 +507,7 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             assert cleared["alignment_errors"] == []
 
 class TestSpeakingUpgradeCleanContract:
+    @pytest.mark.requires_macos
     def test_upgrades_persist_without_reason_and_view_renders_pure_two_column_rows(
         self, tmp_path: Path
     ) -> None:

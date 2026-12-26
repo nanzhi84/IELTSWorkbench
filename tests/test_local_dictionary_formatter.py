@@ -4,6 +4,8 @@ import json
 import re
 from typing import Any
 
+import pytest
+
 from conftest import APP_SOURCES, REPO_ROOT, run_cli_json
 from test_design_system_lint import strip_css_and_swift_comments, strip_swift_comments_and_strings
 
@@ -18,6 +20,7 @@ def _parse_dict(
         body["menu_title"] = menu_title
     return run_cli_json("dictionary-parse", payload=body, timeout=15.0)
 
+@pytest.mark.requires_macos
 class TestOxfordBilingualParsing:
     def test_deliberate_lettered_sections_and_per_section_pronunciations(self) -> None:
         raw = (
@@ -113,6 +116,7 @@ class TestOxfordBilingualParsing:
         assert entry["sections"][1]["grammar_note"] == "[go on sth]"
         assert "出去" not in json.dumps(entry["sections"], ensure_ascii=False)
 
+@pytest.mark.requires_macos
 class TestOxfordEnglishParsing:
     def test_noad_glued_syllabified_headword_and_multi_pos(self) -> None:
         raw = (
@@ -176,6 +180,7 @@ class TestOxfordEnglishParsing:
         assert "with regard to the particular aspect specified" in combined
         assert "in the long term" not in combined
 
+@pytest.mark.requires_macos
 class TestFallbackAndQueryUtilities:
     def test_lossless_generic_fallback_and_empty_input(self) -> None:
         entry = _parse_dict("刻意 kèyì\n用尽心思；故意地。\n例：刻意追求完美。", "刻意")["entry"]

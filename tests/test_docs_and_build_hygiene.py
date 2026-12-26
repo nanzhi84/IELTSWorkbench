@@ -13,7 +13,7 @@ from pathlib import Path
 
 from conftest import (
     APP_DIR,
-    LINUX_FAST_TEST_FILES,
+    MACOS_ONLY_TEST_FILES,
     REPO_ROOT,
     SWIFT_TEST_CACHE_DIR,
     _SWIFT_CACHE_MAX_ENTRIES,
@@ -207,13 +207,19 @@ class TestSchemaAndDocsAlignment:
         assert any(str(m).startswith("linux_fast:") for m in markers), (
             "pyproject.toml must register the linux_fast pytest marker"
         )
-        for filename in LINUX_FAST_TEST_FILES:
+        assert any(str(m).startswith("requires_macos:") for m in markers), (
+            "pyproject.toml must register the requires_macos pytest marker"
+        )
+        for filename in MACOS_ONLY_TEST_FILES:
             assert (REPO_ROOT / "tests" / filename).is_file(), (
-                f"Missing linux_fast test target: tests/{filename}"
+                f"Missing requires_macos test target: tests/{filename}"
             )
 
+        legacy_task_sleep = "Task.sleep(" + "nanoseconds:"
         agents_text = AGENTS_DOC.read_text(encoding="utf-8")
         assert "uv run --frozen pytest -m linux_fast -v" in agents_text
+        assert legacy_task_sleep in agents_text
+        assert "requires_macos" in agents_text
 
         ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
         ci_text = ci_path.read_text(encoding="utf-8")
@@ -227,6 +233,18 @@ class TestSchemaAndDocsAlignment:
         assert "fetch-depth: 0" in ci_text
         assert 'CODESIGN_IDENTITY: "-"' in ci_text
         assert "uv run --frozen pytest -m linux_fast -v" in ci_text
+
+        linux_fast_job = ci_text[ci_text.index("\n  linux-fast-checks:"):ci_text.index("\n  build-and-test:")]
+        build_job = ci_text[ci_text.index("\n  build-and-test:"):]
+        assert (
+            f'grep -rnF --exclude-dir=__pycache__ "{legacy_task_sleep}" app/Sources app/Tests tests'
+            in linux_fast_job
+        ), (
+            f"linux-fast-checks must run the legacy {legacy_task_sleep}) grep check"
+        )
+        assert legacy_task_sleep not in build_job, (
+            f"build-and-test must not duplicate the legacy {legacy_task_sleep}) check"
+        )
 
         uses_refs = re.findall(r"^\s*uses:\s*([^\s#]+)", ci_text, flags=re.MULTILINE)
         assert uses_refs, "Expected pinned GitHub Actions uses: references in ci.yml"

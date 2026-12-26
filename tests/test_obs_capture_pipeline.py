@@ -148,6 +148,7 @@ class TestBridgeTelemetryMetadata:
         assert {"js_errors", "trimmed_excerpt", "evicted_result_api"}.issubset(fail["diagnostics"].keys())
 
 
+@pytest.mark.requires_macos
 class TestCapturePipelineObservabilitySwiftRuntime:
     def test_parser_diagnostics_and_sanitization_and_media_telemetry(self, tmp_path: Path) -> None:
         db_path = tmp_path / "parser_media.db"
@@ -869,6 +870,7 @@ class TestCaptureObservabilityStaticContracts:
         assert "@Published" not in src[idx:end]
 
 
+@pytest.mark.requires_macos
 class TestPracticeAutoCaptureCoordinatorRuntime:
     def test_coordinator_state_machine_passages_dismiss_reload_tab_switch_and_recovery(self, tmp_path: Path) -> None:
         db_path = tmp_path / "coordinator_state_machine.db"
@@ -1520,6 +1522,7 @@ process.stdout.write(JSON.stringify({
         assert out_conflict["checkpoints"]["after_conflict"]["lastMessage"]["reason"] == "dom_api_conflict"
         assert out_conflict["checkpoints"]["after_conflict"]["detect"]["reason"] == "dom_api_conflict"
 
+    @pytest.mark.requires_macos
     def test_parser_dom_fallback_snapshot_rejects_non_json_redaction_and_media_outcome(
         self, tmp_path: Path
     ) -> None:
@@ -1916,6 +1919,7 @@ process.stdout.write(JSON.stringify({ firstStats, secondStats, myTabClicks }));
         assert second["tabsAutoSwitched"] == first["tabsAutoSwitched"]
 
 
+@pytest.mark.requires_macos
 class TestCaptureStageTimingsAndDedupObservability:
     def test_capture_stage_timings_dedup_counters_and_p99_summary(self, tmp_path: Path) -> None:
         db_path = tmp_path / "capture_stage_dedup.db"

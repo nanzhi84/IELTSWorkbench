@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from conftest import APP_SOURCES, VIEWS_DIR, compile_and_run_swift, extract_method_body
 from test_design_system_lint import lint_swift_source, strip_swift_comments_and_strings
 
@@ -12,6 +14,7 @@ SETTINGS_DIR = VIEWS_DIR / "Settings"
 SHARED_DIR = VIEWS_DIR / "Shared"
 REVIEW_DIR = VIEWS_DIR / "Review"
 
+@pytest.mark.requires_macos
 class TestWorkbenchPreferencesRuntime:
     def test_shortcut_configuration_conflicts_swaps_persistence_and_appkit_matching(self, tmp_path: Path) -> None:
         swift_harness = r"""

@@ -7,6 +7,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import (
     FIXTURES_DIR,
     compile_and_run_swift,
@@ -269,6 +271,7 @@ class TestCaptureBridgeNetworkBuffer:
         assert captured["source_url"] == "https://ielts.koolearn.com/unrecognized/empty-shell"
         assert captured["network_cache"] == []
 
+@pytest.mark.requires_macos
 class TestCapturePayloadParser:
     def test_listening_capture_parses_structured_forty_questions_and_band(self) -> None:
         parsed = _parse_capture(_load_json("koolearn_listening_capture.json"))
@@ -471,6 +474,7 @@ class TestCapturePayloadParser:
         assert parsed["part_breakdown"] == {"p2": 10}
         assert all(item["part"] == 2 for item in parsed["items"])
 
+@pytest.mark.requires_macos
 class TestV5MaterialsGroupsListeningAndMerge:
     def _build_reading_p2_payload(self) -> dict[str, Any]:
         passage_html = (

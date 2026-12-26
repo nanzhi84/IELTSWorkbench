@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from conftest import (
     compile_and_run_swift,
     create_attachment,
@@ -27,6 +29,7 @@ def _run_swift_data_probe(tmp_path: Path, name: str, swift_code: str, extra_args
     )
     return json.loads(stdout)
 
+@pytest.mark.requires_macos
 class TestWritingRevisionAndRichnessResilience:
     def test_writing_shorter_ungraded_revision_overwrites_persisted_essay_and_preserves_graded(
         self, tmp_path: Path
@@ -305,6 +308,7 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert res["speedup_x"] >= 10.0, f"Expected >=10x ReadCache speedup, got {res['speedup_x']:.2f}x"
 
 class TestSchemaIndexPruningAndQueryPlans:
+    @pytest.mark.requires_macos
     def test_hot_queries_use_covering_or_exact_indexes_without_temp_btree(self, tmp_path: Path) -> None:
         db_path = tmp_path / "plans.db"
         init_db(db_path, timeout=15.0)
@@ -370,6 +374,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
 
+    @pytest.mark.requires_macos
     def test_v81_observability_and_raw_capture_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v81_obs_plans.db"
         init_db(db_path, timeout=15.0)
@@ -465,6 +470,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                 assert "idx_obs_audio_spans_skill_ts" in plan, f"Query did not use idx_obs_audio_spans_skill_ts:\n{sql}\nPlan: {plan}"
                 assert "USE TEMP B-TREE" not in plan, f"Unexpected TEMP B-TREE for:\n{sql}\nPlan: {plan}"
 
+    @pytest.mark.requires_macos
     def test_v90_review_drills_partial_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v90_review_drills_plans.db"
         init_db(db_path, timeout=15.0)
@@ -678,6 +684,7 @@ class TestSchemaIndexPruningAndQueryPlans:
             f"Expected covering index speedup for speaking progress query: before={before_speaking_ms:.3f}ms, after={after_speaking_ms:.3f}ms"
         )
 
+    @pytest.mark.requires_macos
     def test_v14_upgrade_replaces_legacy_review_drill_indexes_via_swift_database_manager(
         self, tmp_path: Path
     ) -> None:
@@ -741,6 +748,7 @@ print(String(data: data, encoding: .utf8)!)
                 assert f"COVERING INDEX {idx_name}" in plan, plan
                 assert "USE TEMP B-TREE" not in plan, plan
 
+@pytest.mark.requires_macos
 class TestStage3RuntimeSpeedupsAndParity:
     def test_dictionary_writing_clips_priority_sort_format_band_and_attachment_store(self, tmp_path: Path) -> None:
         db_path = tmp_path / "runtime_stage3.db"

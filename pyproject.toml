@@ -17,4 +17,5 @@ testpaths = ["tests"]
 pythonpath = ["tests"]
 markers = [
     "linux_fast: fast cross-platform tests that run on ubuntu-latest without macOS or SwiftPM",
+    "requires_macos: tests that require macOS, SwiftPM/swiftc, or the built ielts-cli binary",
 ]

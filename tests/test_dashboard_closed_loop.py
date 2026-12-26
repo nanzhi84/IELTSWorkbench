@@ -80,6 +80,7 @@ def _insert_speaking_drill(
         ).lastrowid
     )
 
+@pytest.mark.requires_macos
 class TestDashboardClosedLoopPracticeVolume:
     def test_four_skill_per_test_counting_with_writing_reconciliation_and_speaking_turns(
         self, tmp_path: Path
@@ -215,6 +216,7 @@ class TestDashboardClosedLoopPracticeVolume:
         assert vol["total_complete_tests"] == 7
         assert "recent_7d_complete_tests" not in vol
 
+@pytest.mark.requires_macos
 class TestDashboardClosedLoopPendingReviews:
     def test_option_b_grouping_status_priority_target_resolution_and_zero_truncation(self, tmp_path: Path) -> None:
         db_path = tmp_path / "closed_loop_pending.db"
@@ -399,6 +401,7 @@ class TestDashboardClosedLoopPendingReviews:
         assert r'return "\(item.passedDrillCount)/\(item.totalDrillCount)"' in status_body
 
 class TestDashboardClosedLoopStudyClips:
+    @pytest.mark.requires_macos
     def test_clip_loop_reuses_day_clock_cooldown_and_spot_check_rules(self, tmp_path: Path) -> None:
         db_path = tmp_path / "closed_loop_clips.db"
         init_db(db_path)
@@ -489,6 +492,7 @@ class TestDashboardClosedLoopStudyClips:
                 row = conn.execute(agg_sql, ("2026-11-19", "2026-12-08", "2026-12-03")).fetchone()
                 assert row is not None and row[4] == 1, f"Expected anomaly for {bad_ts!r}, got {row}"
 
+    @pytest.mark.requires_macos
     def test_clip_loop_fallback_matches_swift_engine_on_iso8601_and_malformed_timestamps(self, tmp_path: Path) -> None:
         if not (BUILD_DIR / "ielts-cli").exists():
             pytest.skip("ielts-cli not built yet")
@@ -524,6 +528,7 @@ class TestDashboardClosedLoopStudyClips:
         }
 
 class TestDashboardClosedLoopRealShapeAndContracts:
+    @pytest.mark.requires_macos
     def test_real_db_shaped_fixture_matches_expected_volume_and_pending_order(self, tmp_path: Path) -> None:
         db_path = tmp_path / "real_shaped.db"
         init_db(db_path)
@@ -612,6 +617,7 @@ class TestDashboardClosedLoopRealShapeAndContracts:
             ("reading", "剑16 Test 1", 0, 16, r1),
         ]
 
+    @pytest.mark.requires_macos
     def test_dashboard_cache_invalidates_on_drill_pass_and_clip_mutation(self, tmp_path: Path) -> None:
         if not has_swift_module("IELTSData"):
             pytest.skip("IELTSData.swiftmodule not built yet")
@@ -754,6 +760,7 @@ struct CacheProbe {{
         ):
             assert tok in open_body, f"openCambridgePractice missing {tok}"
 
+    @pytest.mark.requires_macos
     def test_cambridge_practice_skill_urls_and_cold_start_pending_navigation(self, tmp_path: Path) -> None:
         if not has_swift_module("IELTSWeb"):
             pytest.skip("IELTSWeb.swiftmodule not built yet")

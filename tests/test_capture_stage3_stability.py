@@ -7,6 +7,8 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from conftest import (
     APP_SOURCES,
     BRIDGE_JS,
@@ -106,6 +108,7 @@ class TestStage3WebKitAndAppPerfContracts:
         for flag in ("-Osize", "-cross-module-optimization", "-dead_strip"):
             assert flag in build_sh
 
+    @pytest.mark.requires_macos
     def test_parser_in_process_fast_path_parity_and_sub_millisecond_throughput(self, tmp_path: Path) -> None:
         listening_fixture = FIXTURES_DIR / "koolearn_listening_capture.json"
         assert listening_fixture.is_file()
@@ -383,6 +386,7 @@ console.log(JSON.stringify({
             "dom_observer:observer boom",
         ]
 
+    @pytest.mark.requires_macos
     def test_practice_auto_capture_richness_upgrade_decisions_end_to_end(self, tmp_path: Path) -> None:
         db_path = tmp_path / "wave2_richness_e2e.db"
         init_db(db_path, timeout=15.0)
@@ -717,6 +721,7 @@ class TestStage3CanonicalIdempotencyAndResilience:
         assert fp_hash_a == fp_hash_b
         assert fp_hash_retake != fp_hash_a
 
+    @pytest.mark.requires_macos
     def test_swift_canonical_identity_schema_drift_media_normalization_and_webview_dedup_gate(self, tmp_path: Path) -> None:
         swift_src = """
 import Foundation
@@ -1038,6 +1043,7 @@ class TestStage2WebObservabilityWiring:
                 stripped = line.strip()
                 assert not stripped.startswith("//"), f"Unexpected comment line: {stripped}"
 
+    @pytest.mark.requires_macos
     def test_stage2_web_capture_trace_dedup_media_and_recovery_runtime(self, tmp_path: Path) -> None:
         db_path = tmp_path / "stage2_web_obs.db"
         init_db(db_path, timeout=15.0)
