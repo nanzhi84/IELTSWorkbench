@@ -220,8 +220,8 @@ public struct PracticeStudioView: View {
         if let recorder = resolvedObservabilityRecorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
         let webController = controller
         Task.detached(priority: .utility) {
-            let b64 = GeistFontRegistry.variableFontBase64
-            await MainActor.run { webController.configureGeistWebFont(base64: b64) }
+            let fontData = GeistFontRegistry.variableFontData()
+            await MainActor.run { webController.configureGeistWebFont(data: fontData) }
         }
         controller.onPresentLocalDictionaryLookup = { LocalDictionaryPopoverPresenter.shared.present(term: $0, relativeTo: $1, of: $2) }
         if let existingToken = lifecycleToken {

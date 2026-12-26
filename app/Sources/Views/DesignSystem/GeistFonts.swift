@@ -63,8 +63,11 @@ public enum GeistFontRegistry {
     }()
 
     public static func registerIfNeeded() { _ = registerStaticFontsOnce }
-    public static let variableFontBase64: String? = fontResourceURL(fileName: "Geist[wght].ttf")
-        .flatMap { try? Data(contentsOf: $0).base64EncodedString() }
+    public static func variableFontData() -> Data? {
+        fontResourceURL(fileName: "Geist[wght].ttf")
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+    }
 
     public static func swiftUIFont(postScriptName: String, size: CGFloat, tabular: Bool = false) -> Font {
         registerIfNeeded()

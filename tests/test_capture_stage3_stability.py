@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from conftest import (
     APP_SOURCES,
@@ -22,6 +25,8 @@ from conftest import (
 )
 
 PARSER_SWIFT = APP_SOURCES / "Web" / "KoolearnCaptureParser.swift"
+SCHEME_HANDLER_SWIFT = APP_SOURCES / "Web" / "GeistFontURLSchemeHandler.swift"
+GEIST_FONT_TTF = APP_SOURCES / "Views" / "Resources" / "Fonts" / "Geist[wght].ttf"
 MEDIA_DOWNLOADER_SWIFT = APP_SOURCES / "Web" / "KoolearnMediaDownloader.swift"
 PRACTICE_VIEW_SWIFT = APP_SOURCES / "Views" / "Practice" / "PracticeStudioView.swift"
 CAPTURE_SHEET_SWIFT = APP_SOURCES / "Views" / "Practice" / "CaptureSheetView.swift"
@@ -68,10 +73,12 @@ class TestStage3WebKitAndAppPerfContracts:
 
         install_start = webview.index("private func installUserScripts(")
         install_end = webview.index("private func ensureCompiledRuleList(", install_start)
-        assert "geistWebFontUserScript" not in webview[install_start:install_end]
+        install_body = webview[install_start:install_end]
+        assert "cachedGeistFontUserScript" in install_body
+        assert "injectGeistWebFontIfNeeded" not in webview
         for token in (
-            "injectGeistWebFontIfNeeded(in: webView)",
-            "self.injectedGeistFontGeneration = 0",
+            "config.setURLSchemeHandler(geistFontSchemeHandler, forURLScheme: GeistFontURLSchemeHandler.scheme)",
+            "geistFontSchemeHandler.clearCachedFontData()",
             "config.allowsAirPlayForMediaPlayback = false",
             "@Published public private(set) var webProcessTerminatedNeedsManualReload: Bool = false",
             "public func recoverFromWebProcessTermination()",
@@ -85,11 +92,166 @@ class TestStage3WebKitAndAppPerfContracts:
             "PracticeWebProcessRecoveryBar",
             "recoverFromWebProcessTermination()",
             "Task.detached(priority: .utility)",
-            "GeistFontRegistry.variableFontBase64",
+            "GeistFontRegistry.variableFontData()",
         ):
             assert token in practice
+        assert "variableFontBase64" not in practice
 
         assert "KoolearnMediaDownloader.normalizedDownloadURL(" in CAPTURE_SHEET_SWIFT.read_text(encoding="utf-8")
+
+    @pytest.mark.linux_fast
+    def test_geist_font_scheme_userscript_and_csp_fallback_behavior_in_node(self) -> None:
+        scheme_src = SCHEME_HANDLER_SWIFT.read_text(encoding="utf-8")
+        webview = WEBVIEW_SWIFT.read_text(encoding="utf-8")
+
+        assert "injectGeistWebFontIfNeeded" not in webview
+        assert "config.setURLSchemeHandler(geistFontSchemeHandler, forURLScheme: GeistFontURLSchemeHandler.scheme)" in webview
+        assert "geistFontSchemeHandler.clearCachedFontData()" in webview
+
+        match = re.search(
+            r'fontFaceUserScriptSource:\s*String\s*=\s*"""\n(.*?)\n\s*"""',
+            scheme_src,
+            re.DOTALL,
+        )
+        assert match is not None, "Could not extract fontFaceUserScriptSource from GeistFontURLSchemeHandler.swift"
+        raw_js = match.group(1)
+        resolved_js = (
+            raw_js.replace(r"\(fontURLString)", "ielts-wb-asset://fonts/geist-wght.ttf")
+            .replace(r"\(fallbackMessageHandlerName)", "ieltsWorkbenchGeistFontFallback")
+            .replace(r"\(scheme)", "ielts-wb-asset")
+        )
+        assert len(resolved_js.encode("utf-8")) < 4096
+        assert "data:font/ttf;base64," not in resolved_js
+
+        font_bytes = GEIST_FONT_TTF.read_bytes()
+        assert len(font_bytes) == 169_056
+        font_b64 = base64.b64encode(font_bytes).decode("ascii")
+
+        harness = f"""
+const vm = require("vm");
+const scriptSrc = {json.dumps(resolved_js)};
+const realFontB64 = {json.dumps(font_b64)};
+
+function runScenario({{ hostname, fontsLoadMode, dispatchCSP }}) {{
+  const listeners = {{}};
+  const styles = [];
+  const postedMessages = [];
+  const addedFonts = [];
+  let atobCalls = 0;
+
+  const doc = {{
+    documentElement: {{ appendChild(el) {{ styles.push(el); }} }},
+    head: {{ appendChild(el) {{ styles.push(el); }} }},
+    getElementById(id) {{ return styles.find((s) => s.id === id) || null; }},
+    createElement(tag) {{ return {{ tagName: tag.toUpperCase(), id: "", type: "", textContent: "" }}; }},
+    addEventListener(type, fn) {{ (listeners[type] = listeners[type] || []).push(fn); }},
+    removeEventListener(type, fn) {{
+      if (!listeners[type]) return;
+      listeners[type] = listeners[type].filter((f) => f !== fn);
+    }},
+    fonts: {{
+      load() {{
+        if (fontsLoadMode === "ok") return Promise.resolve([{{ family: "Geist", status: "loaded" }}]);
+        if (fontsLoadMode === "empty") return Promise.resolve([]);
+        return Promise.reject(new Error("CSP blocked"));
+      }},
+      add(face) {{ addedFonts.push(face); }},
+    }},
+  }};
+
+  class MockFontFace {{
+    constructor(family, source, descriptors) {{
+      this.family = family;
+      this.byteLength = source ? source.byteLength : 0;
+      this.descriptors = descriptors;
+    }}
+    load() {{ return Promise.resolve(this); }}
+  }}
+
+  const sandbox = {{
+    document: doc,
+    FontFace: MockFontFace,
+    Uint8Array,
+    atob(str) {{
+      atobCalls += 1;
+      return Buffer.from(str, "base64").toString("binary");
+    }},
+    window: {{
+      location: {{ hostname }},
+      webkit: {{
+        messageHandlers: {{
+          ieltsWorkbenchGeistFontFallback: {{
+            postMessage(msg) {{ postedMessages.push(msg); }},
+          }},
+        }},
+      }},
+    }},
+  }};
+  sandbox.window.document = doc;
+  vm.createContext(sandbox);
+  vm.runInContext(scriptSrc, sandbox);
+
+  if (dispatchCSP && listeners.securitypolicyviolation) {{
+    for (const fn of [...listeners.securitypolicyviolation]) {{
+      fn({{ effectiveDirective: "font-src", blockedURI: "ielts-wb-asset://fonts/geist-wght.ttf" }});
+    }}
+  }}
+
+  return new Promise((resolve) => setImmediate(() => {{
+    if (postedMessages.length > 0 && typeof sandbox.window.__ieltsWbApplyGeistFontFallback === "function") {{
+      sandbox.window.__ieltsWbApplyGeistFontFallback(realFontB64);
+    }}
+    setImmediate(() => resolve({{
+      styleCount: styles.length,
+      styleText: styles[0] ? styles[0].textContent : "",
+      postedMessages,
+      atobCalls,
+      addedFonts,
+      remainingCSPListeners: (listeners.securitypolicyviolation || []).length,
+      fallbackHookDefined: typeof sandbox.window.__ieltsWbApplyGeistFontFallback === "function",
+    }}));
+  }}));
+}}
+
+(async () => {{
+  // 1. 20 normal Koolearn navigations: 0 fallback IPC, 0 atob calls, @font-face uses custom scheme
+  for (let i = 0; i < 20; i += 1) {{
+    const host = i % 2 === 0 ? "ielts.koolearn.com" : "liuxue.koolearn.com";
+    const r = await runScenario({{ hostname: host, fontsLoadMode: "ok", dispatchCSP: false }});
+    if (r.styleCount !== 1) throw new Error("Expected 1 style tag on " + host);
+    if (!r.styleText.includes('url("ielts-wb-asset://fonts/geist-wght.ttf")')) throw new Error("Missing scheme URL");
+    if (!r.styleText.includes("font-weight: 400 700") || !r.styleText.includes("font-display: swap")) throw new Error("Missing typography descriptors");
+    if (r.postedMessages.length !== 0 || r.atobCalls !== 0) throw new Error("Normal load must not trigger fallback or atob");
+    if (r.remainingCSPListeners !== 0 || r.fallbackHookDefined) throw new Error("Normal load must clean up listeners and hook");
+  }}
+
+  // 2. Unrelated host: no style injected
+  const foreign = await runScenario({{ hostname: "example.com", fontsLoadMode: "ok", dispatchCSP: false }});
+  if (foreign.styleCount !== 0 || foreign.postedMessages.length !== 0) throw new Error("Foreign host should not inject font");
+
+  // 3. CSP font-src block triggers on-demand FontFace fallback once with exact 169,056 bytes
+  const csp = await runScenario({{ hostname: "ielts.koolearn.com", fontsLoadMode: "reject", dispatchCSP: true }});
+  if (csp.postedMessages.length !== 1) throw new Error("Expected exactly 1 fallback IPC on CSP block, got " + csp.postedMessages.length);
+  if (csp.addedFonts.length !== 1 || csp.addedFonts[0].family !== "Geist" || csp.addedFonts[0].byteLength !== 169056) {{
+    throw new Error("Expected FontFace('Geist', 169056 bytes), got " + JSON.stringify(csp.addedFonts));
+  }}
+  if (csp.addedFonts[0].descriptors.weight !== "400 700" || csp.addedFonts[0].descriptors.display !== "swap") {{
+    throw new Error("Unexpected FontFace descriptors: " + JSON.stringify(csp.addedFonts[0].descriptors));
+  }}
+  if (csp.fallbackHookDefined) throw new Error("Fallback hook should be cleaned up after applying");
+
+  // 4. document.fonts.load empty result without CSP event also triggers fallback once
+  const empty = await runScenario({{ hostname: "liuxue.koolearn.com", fontsLoadMode: "empty", dispatchCSP: false }});
+  if (empty.postedMessages.length !== 1 || empty.addedFonts.length !== 1 || empty.addedFonts[0].byteLength !== 169056) {{
+    throw new Error("Expected fallback on empty document.fonts.load");
+  }}
+
+  console.log("OK");
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+        proc = subprocess.run(["node"], input=harness, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Node verification failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+        assert proc.stdout.strip() == "OK"
 
     def test_launch_path_defers_metrickit_and_raw_capture_prune_and_build_script_uses_cmo(self) -> None:
         app_src = APP_SWIFT.read_text(encoding="utf-8")

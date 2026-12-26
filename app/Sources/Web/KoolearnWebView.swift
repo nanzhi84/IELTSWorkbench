@@ -216,8 +216,10 @@ public final class KoolearnWebController: ObservableObject {
         static let mediaDiscovered = "ieltsWorkbenchMediaDiscovered"
         static let loginState = "ieltsWorkbenchLoginState"
         static let practiceActivity = "ieltsWorkbenchPracticeActivity"
+        static let geistFontFallback = GeistFontURLSchemeHandler.fallbackMessageHandlerName
         static let allNames = [
             autoCapture, selection, quickSaveSelection, quickHighlight, mediaDiscovered, loginState, practiceActivity,
+            geistFontFallback,
         ]
     }
 
@@ -240,14 +242,11 @@ public final class KoolearnWebController: ObservableObject {
     private static let cachedCaptureBridgeUserScript: WKUserScript? = cachedCaptureBridgeSource.map {
         WKUserScript(source: $0, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
-    private static var registeredGeistWebFontBase64: String?
-    private static var cachedDiskGeistWebFontBase64: String?
-    private static var cachedGeistWebFontScriptSource: String?
-    private static var didAttemptDiskGeistFontLoad = false
-    private static var geistDiskLoadTask: Task<String?, Never>?
+    private static let cachedGeistFontUserScript: WKUserScript = GeistFontURLSchemeHandler.makeFontFaceUserScript()
 
     public let loadProgress = KoolearnLoadProgressState()
     public let selectionState: KoolearnSelectionState
+    public let geistFontSchemeHandler = GeistFontURLSchemeHandler()
 
     @Published public var canGoBack: Bool = false
     @Published public var canGoForward: Bool = false
@@ -415,7 +414,7 @@ public final class KoolearnWebController: ObservableObject {
     private var compiledRuleList: WKContentRuleList?, ruleListLoadTask: Task<WKContentRuleList?, Never>?
     private var managedTasks: [ManagedTaskSlot: (id: UUID, task: Task<Void, Never>)] = [:]
     private var loginAuthConfirmedValue: Bool?, lastInstalledPureMode: Bool?
-    private var loginAuthConfirmedGeneration: UInt64 = 0, navigationGeneration: UInt64 = 0, injectedGeistFontGeneration: UInt64 = 0
+    private var loginAuthConfirmedGeneration: UInt64 = 0, navigationGeneration: UInt64 = 0
     private var lastBridgeLoginMessageGeneration: UInt64 = 0, explicitLoadGeneration: UInt64 = 0, autoCaptureParseGeneration: UInt64 = 0
     private var isAwaitingLoginCompletion = false, isWindowVisible = true, didCommitCurrentNavigation = false
     private var didLastNavigationFail = false, needsLoginStateCheckWhenVisible = false
@@ -603,7 +602,7 @@ public final class KoolearnWebController: ObservableObject {
 
     private func resetNavigationState(reason: String, resetLoginAuth: Bool = false, clearFailureState: Bool = true) {
         activeSelectionClip = nil; didCommitCurrentNavigation = false; navigationGeneration &+= 1
-        injectedGeistFontGeneration = 0; lastBridgeLoginMessageGeneration = 0
+        lastBridgeLoginMessageGeneration = 0
         if resetLoginAuth { clearLoginAuthConfirmation() }
         if clearFailureState { clearFailureCache() }
         cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: reason)
@@ -840,7 +839,7 @@ public final class KoolearnWebController: ObservableObject {
         cancelSurfaceLeaveMemoryTrim()
         lastAutoCapturePayloadForFailure = nil
         clearRecentAutoCaptureCache()
-        Self.cachedGeistWebFontScriptSource = nil
+        geistFontSchemeHandler.clearCachedFontData()
         KoolearnMediaDownloader.clearResolvedURLCache()
         if let webView {
             let activeURL = webView.url ?? currentURL
@@ -931,51 +930,16 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
-    public func configureGeistWebFont(base64: String?) {
-        let trimmed = base64?.webTrimmed
-        let previous = Self.resolvedGeistBase64WithoutDiskLoad
-        if let trimmed, !trimmed.isEmpty, Self.registeredGeistWebFontBase64 != trimmed {
-            let matchesDisk = Self.didAttemptDiskGeistFontLoad && (Self.cachedDiskGeistWebFontBase64 == trimmed)
-            Self.registeredGeistWebFontBase64 = trimmed
-            if !matchesDisk { Self.cachedGeistWebFontScriptSource = nil }
-        }
-        guard let webView else { return }
-        let didChange = (trimmed?.isEmpty == false && previous != trimmed)
-        if didChange || injectedGeistFontGeneration != navigationGeneration { injectGeistWebFontIfNeeded(in: webView, force: didChange) }
+    public func configureGeistWebFont(data: Data?) {
+        geistFontSchemeHandler.configureFontData(data)
     }
 
-    private func injectGeistWebFontIfNeeded(in webView: WKWebView, force: Bool = false) {
-        guard let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
-        let targetGen = navigationGeneration
-        if !force && injectedGeistFontGeneration == targetGen { return }
-        if let source = Self.geistWebFontInjectionSourceIfReady() {
-            injectedGeistFontGeneration = targetGen
-            return evalJS(source, in: webView) { this, _, _, error in
-                if error != nil, this.injectedGeistFontGeneration == targetGen { this.injectedGeistFontGeneration = 0 }
-            }
-        }
-        guard !Self.didAttemptDiskGeistFontLoad else { return }
-        let loadTask = Self.geistDiskLoadTask ?? {
-            let t = Task.detached(priority: .utility) { Self.loadGeistVariableFontBase64FromDisk() }
-            Self.geistDiskLoadTask = t
-            return t
-        }()
-        Task { @MainActor [weak self, weak webView] in
-            let loaded = await loadTask.value
-            Self.geistDiskLoadTask = nil
-            if !Self.didAttemptDiskGeistFontLoad {
-                Self.didAttemptDiskGeistFontLoad = true
-                Self.cachedDiskGeistWebFontBase64 = loaded
-            }
-            guard let self, let webView, self.navigationGeneration == targetGen,
-                  let activeURL = webView.url, Self.isAllowedPracticeURL(activeURL),
-                  let source = Self.geistWebFontInjectionSourceIfReady(),
-                  force || self.injectedGeistFontGeneration != targetGen else { return }
-            self.injectedGeistFontGeneration = targetGen
-            do { _ = try await webView.evaluateJavaScript(source) } catch {
-                if self.injectedGeistFontGeneration == targetGen { self.injectedGeistFontGeneration = 0 }
-            }
-        }
+    private func handleGeistFontFallbackMessage(_ body: Any) {
+        guard let webView, let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
+        guard let fontData = geistFontSchemeHandler.resolveFontData(), !fontData.isEmpty else { return }
+        let base64 = fontData.base64EncodedString()
+        let script = GeistFontURLSchemeHandler.makeFallbackDeliveryScript(base64: base64)
+        evalJS(script, in: webView) { _, _, _, _ in }
     }
 
     public func configureAttachmentStore(_ store: AttachmentStore) { attachmentStore = store }
@@ -1538,6 +1502,7 @@ public final class KoolearnWebController: ObservableObject {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.userContentController = contentController
+        config.setURLSchemeHandler(geistFontSchemeHandler, forURLScheme: GeistFontURLSchemeHandler.scheme)
         config.allowsAirPlayForMediaPlayback = false
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -1632,7 +1597,6 @@ public final class KoolearnWebController: ObservableObject {
             syncActiveTab(for: url)
         }
         syncPureModeStateIfNeeded(in: webView)
-        injectGeistWebFontIfNeeded(in: webView)
     }
 
     internal func handleNavigationFinished(in webView: WKWebView) {
@@ -1654,7 +1618,6 @@ public final class KoolearnWebController: ObservableObject {
             needsLoginStateCheckWhenVisible = false
             if !isBridgeLoginSettledForCurrentNav { scheduleLoginStateChecks(in: webView) }
         } else { needsLoginStateCheckWhenVisible = true }
-        injectGeistWebFontIfNeeded(in: webView)
         syncHighlightsIfNeeded(in: webView, for: webView.url)
         ensureCaptureBridgeInstalledIfNeeded(in: webView)
     }
@@ -1899,7 +1862,8 @@ public final class KoolearnWebController: ObservableObject {
             return isAllowedAuthSignalHost(host)
         case ScriptMessageName.autoCapture, ScriptMessageName.selection,
              ScriptMessageName.quickSaveSelection, ScriptMessageName.quickHighlight,
-             ScriptMessageName.mediaDiscovered, ScriptMessageName.practiceActivity:
+             ScriptMessageName.mediaDiscovered, ScriptMessageName.practiceActivity,
+             ScriptMessageName.geistFontFallback:
             return isAllowedPracticeHost(host)
         default:
             return false
@@ -1943,6 +1907,7 @@ public final class KoolearnWebController: ObservableObject {
         case ScriptMessageName.mediaDiscovered: handleMediaDiscoveredMessage(body)
         case ScriptMessageName.loginState: handleLoginStateMessage(body)
         case ScriptMessageName.practiceActivity: handlePracticeActivityMessage(body)
+        case ScriptMessageName.geistFontFallback: handleGeistFontFallbackMessage(body)
         default: return false
         }
         return true
@@ -3579,6 +3544,7 @@ public final class KoolearnWebController: ObservableObject {
                 meta: ["event": "capture_bridge_load_failed"]
             )
         }
+        ucc.addUserScript(Self.cachedGeistFontUserScript)
         ucc.addUserScript(KoolearnPurifier.makeStyleUserScript(initiallyEnabled: pureModeEnabled))
         ucc.addUserScript(KoolearnPurifier.makeObserverUserScript(initiallyEnabled: pureModeEnabled))
     }
@@ -3843,51 +3809,6 @@ public final class KoolearnWebController: ObservableObject {
             || path == "ielts/mock/success/writepay"
     }
 
-    private static var resolvedGeistBase64WithoutDiskLoad: String? {
-        if let reg = registeredGeistWebFontBase64, !reg.isEmpty { return reg }
-        return didAttemptDiskGeistFontLoad ? cachedDiskGeistWebFontBase64 : nil
-    }
-
-    private static func geistWebFontInjectionSourceIfReady() -> String? {
-        if let cached = cachedGeistWebFontScriptSource { return cached }
-        guard let base64 = resolvedGeistBase64WithoutDiskLoad, !base64.isEmpty else { return nil }
-        let source = """
-        (() => { "use strict";
-          const h = String((window.location && window.location.hostname) || "").toLowerCase();
-          if ((h !== "ielts.koolearn.com" && h !== "liuxue.koolearn.com") || window.__ieltsWbGeistFontInstalled) return;
-          window.__ieltsWbGeistFontInstalled = true;
-          let b64 = \(WebSharedJSON.jsStringLiteral(base64)), started = false;
-          const release = () => { b64 = null; document.removeEventListener("securitypolicyviolation", onCSP); };
-          const fallback = () => {
-            if (started || !b64) return;
-            if (typeof FontFace !== "function" || !document.fonts || typeof document.fonts.add !== "function") { release(); return; }
-            started = true;
-            try {
-              const bin = atob(b64); release();
-              const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-              new FontFace("Geist", bytes.buffer, { weight: "400 700", style: "normal", display: "swap" }).load().then((f) => document.fonts.add(f)).catch(() => {});
-            } catch (_) { release(); }
-          };
-          function onCSP(ev) { if (String((ev && (ev.effectiveDirective || ev.violatedDirective)) || "").toLowerCase().indexOf("font-src") !== -1) fallback(); }
-          document.addEventListener("securitypolicyviolation", onCSP);
-          const inject = () => {
-            const root = document.documentElement; if (!root) return false;
-            if (!document.getElementById("ielts-wb-geist-font") && b64) {
-              const s = document.createElement("style"); s.id = "ielts-wb-geist-font"; s.type = "text/css";
-              s.textContent = '@font-face { font-family: "Geist"; src: url("data:font/ttf;base64,' + b64 + '") format("truetype"); font-weight: 400 700; font-style: normal; font-display: swap; }';
-              (document.head || root).appendChild(s);
-            }
-            if (!document.fonts || typeof document.fonts.load !== "function") release();
-            else document.fonts.load('400 14px "Geist"').then((fs) => (!Array.isArray(fs) || !fs.length) ? fallback() : release()).catch(fallback);
-            return true;
-          };
-          if (!inject()) document.addEventListener("DOMContentLoaded", inject, { once: true });
-        })();
-        """
-        cachedGeistWebFontScriptSource = source
-        return source
-    }
-
     private nonisolated static func loadResourceData(bundles: [Bundle], name: String, ext: String, subdirs: [String?] = [nil]) -> Data? {
         for bundle in bundles {
             for subdir in subdirs {
@@ -3896,16 +3817,6 @@ public final class KoolearnWebController: ObservableObject {
             }
         }
         return nil
-    }
-
-    private nonisolated static func loadGeistVariableFontBase64FromDisk() -> String? {
-        let vb = "IELTSWorkbench_IELTSViews.bundle"
-        let bundles = [
-            Bundle.main.resourceURL.flatMap { Bundle(url: $0.appendingPathComponent(vb)) },
-            Bundle(url: Bundle.module.bundleURL.deletingLastPathComponent().appendingPathComponent(vb)), Bundle.main,
-        ].compactMap { $0 } + Bundle.allBundles
-        return loadResourceData(bundles: bundles, name: "Geist[wght]", ext: "ttf", subdirs: ["Fonts", "Resources/Fonts", nil])?
-            .base64EncodedString()
     }
 
     private static func loadCaptureBridgeSourceFromDisk() -> String? {
