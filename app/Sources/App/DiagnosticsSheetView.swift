@@ -568,7 +568,10 @@ struct DiagnosticsSheetView: View {
                 kvRow("输入 / 音频 / 录音", "输入记录 \(summary.input_events_count) · 音频交互 \(summary.audio_events_count) · 口语历史版本 \(summary.speaking_audio_takes_count)", tabular: true)
                 let cap = summary.capture_runs
                 if cap.total_runs > 0 {
-                    kvRow("抓取与去重", "总计 \(cap.total_runs) 次 · 有效成功率 \(Self.formatPct(cap.effective_success_rate)) · 去重率 \(Self.formatPct(cap.dedup_hit_rate)) · 原地升级 \(cap.upgrade_count) 次", tabular: true)
+                    let effectiveRateText = (cap.success_count + cap.failure_count) > 0
+                        ? Self.formatPct(cap.effective_success_rate)
+                        : "—"
+                    kvRow("抓取与去重", "总计 \(cap.total_runs) 次 · 有效成功率 \(effectiveRateText) · 去重率 \(Self.formatPct(cap.dedup_hit_rate)) · 原地升级 \(cap.upgrade_count) 次", tabular: true)
                 }
                 if let ux = summary.ux_telemetry {
                     if ux.optimistic_total > 0 {

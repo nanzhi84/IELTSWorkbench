@@ -2139,11 +2139,63 @@ struct BackpressureProbe {{
         by_id = {c["id"]: c["status"] for c in d_slo["checks"]}
         assert by_id["cold_launch_tti"] == "critical"
         assert by_id["main_thread_fluidity"] == "critical"
+        assert by_id["capture_effective_success"] == "critical"
         assert by_id["capture_regressions"] == "critical"
         assert by_id["optimistic_reliability"] == "critical"
         assert by_id["recorder_self_health"] == "critical"
         assert d_slo["dropped_overflow_total"] == 5
         assert d_slo["error_rate"] == pytest.approx(0.5, abs=1e-4)
+
+        for label, outcome in (
+            ("dedup_only", "skipped_duplicate"),
+            ("dismissed_only", "user_dismissed"),
+            ("superseded_only", "cancelled_superseded"),
+        ):
+            non_effective_db = tmp_path / f"slo_{label}.db"
+            init_db(non_effective_db, timeout=15.0)
+            _obs("obs-record-batch", non_effective_db, {
+                "session_id": f"sess-slo-{label}",
+                "capture_runs": [
+                    {
+                        "run_id": f"r-{label}-1",
+                        "source_url": "https://ielts.koolearn.com/r/1",
+                        "page_kind": "reading",
+                        "outcome": outcome,
+                        "anomalies_json": "[]",
+                        "attempt_group_id": f"ag-{label}-1",
+                    },
+                ],
+            })
+            ne_slo = _obs("obs-slo", non_effective_db)
+            assert ne_slo["overall_status"] == "healthy"
+            assert ne_slo["critical_count"] == 0 and ne_slo["warning_count"] == 0
+            ne_checks = {c["id"]: c for c in ne_slo["checks"]}
+            assert ne_checks["capture_effective_success"]["status"] == "no_data"
+            assert ne_checks["capture_effective_success"]["metric_value"] is None
+            assert ne_checks["capture_regressions"]["status"] == "healthy"
+
+        dismissed_reg_db = tmp_path / "slo_dismissed_regression.db"
+        init_db(dismissed_reg_db, timeout=15.0)
+        _obs("obs-record-batch", dismissed_reg_db, {
+            "session_id": "sess-slo-dismissed-reg",
+            "capture_runs": [
+                {
+                    "run_id": "r-dismissed-reg-1",
+                    "source_url": "https://ielts.koolearn.com/r/1",
+                    "page_kind": "writing",
+                    "outcome": "user_dismissed",
+                    "richness_before": 250,
+                    "richness_after": 90,
+                    "attempt_group_id": "ag-dismissed-reg-1",
+                },
+            ],
+        })
+        dr_slo = _obs("obs-slo", dismissed_reg_db)
+        dr_checks = {c["id"]: c for c in dr_slo["checks"]}
+        assert dr_checks["capture_effective_success"]["status"] == "no_data"
+        assert dr_checks["capture_effective_success"]["metric_value"] is None
+        assert dr_checks["capture_regressions"]["status"] == "critical"
+        assert dr_slo["overall_status"] == "critical"
 
     def test_v14_inputs_audio_events_speaking_takes_trace_index_skill_isolation_and_no_ttl_slo(
         self, tmp_path: Path
