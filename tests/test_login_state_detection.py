@@ -619,7 +619,7 @@ class TestSwiftLoginStateContracts:
             '"autoCaptureFailed"',
             "private var activeAutoCaptureParseTasks: [String: Task<Void, Never>] = [:]",
             "Boolean(window.__ieltsWorkbenchBridge && window.__ieltsWorkbenchBridge.__installed)",
-            "ensureCaptureBridgeInstalledIfNeeded(in: webView)",
+            "coalesceNavigationSync(",
         ):
             assert token in webview_src
         assert "private var activeAutoCaptureParseTask:" not in webview_src
