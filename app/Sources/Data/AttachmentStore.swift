@@ -159,6 +159,7 @@ public struct AttachmentStore: Sendable {
 
     private static var pathVersionCache: [String: String] = [:]
     private static var relativeVersionCache: [String: String] = [:]
+    private static var relativeKeysByCanonicalPath: [String: Set<String>] = [:]
     #endif
 
     public let databasePath: String
@@ -1239,16 +1240,62 @@ public struct AttachmentStore: Sendable {
         return deletedCount
     }
 
-    private func invalidateCachedImageKeys(forAbsolutePath absPath: String, relativePath: String?) {
+    #if canImport(AppKit)
+    private static func invalidateCachedImageKeysLocked(
+        absPath: String,
+        canonical: String,
+        directRelativeKey: String?
+    ) {
+        pathVersionCache.removeValue(forKey: absPath)
+        pathVersionCache.removeValue(forKey: canonical)
+        if let directRelativeKey,
+           let previousPrefix = relativeVersionCache.removeValue(forKey: directRelativeKey)
+        {
+            let previousCanonical = canonicalPath(fromVersionPrefix: previousPrefix)
+            if previousCanonical != canonical {
+                removeRelativeKey(directRelativeKey, forCanonicalPath: previousCanonical)
+            }
+        }
+        if let indexedRelativeKeys = relativeKeysByCanonicalPath.removeValue(forKey: canonical) {
+            for key in indexedRelativeKeys {
+                relativeVersionCache.removeValue(forKey: key)
+            }
+        }
+    }
+
+    public func invalidateCachedImageKeysMeasuringLockHoldNs(
+        forAbsolutePath absPath: String,
+        relativePath: String?
+    ) -> UInt64 {
+        let canonical = Self.canonicalResolvedPath(URL(fileURLWithPath: absPath))
+        let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
+        let start = DispatchTime.now().uptimeNanoseconds
+        Self.imageKeyLock.withLock {
+            Self.mutationEpochValue &+= 1
+            Self.invalidateCachedImageKeysLocked(
+                absPath: absPath,
+                canonical: canonical,
+                directRelativeKey: directRelativeKey
+            )
+        }
+        let end = DispatchTime.now().uptimeNanoseconds
+        return end >= start ? (end - start) : 0
+    }
+    #endif
+
+    public func invalidateCachedImageKeys(forAbsolutePath absPath: String, relativePath: String?) {
+        #if canImport(AppKit)
+        let canonical = Self.canonicalResolvedPath(URL(fileURLWithPath: absPath))
+        let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
+        #endif
         Self.imageKeyLock.withLock {
             Self.mutationEpochValue &+= 1
             #if canImport(AppKit)
-            let canonical = Self.canonicalResolvedPath(URL(fileURLWithPath: absPath))
-            Self.pathVersionCache.removeValue(forKey: absPath)
-            Self.pathVersionCache.removeValue(forKey: canonical)
-            if let relativePath { Self.relativeVersionCache.removeValue(forKey: "\(baseDirectoryURL.path)|\(relativePath)") }
-            let prefix = canonical + "|"
-            Self.relativeVersionCache = Self.relativeVersionCache.filter { !$0.value.hasPrefix(prefix) }
+            Self.invalidateCachedImageKeysLocked(
+                absPath: absPath,
+                canonical: canonical,
+                directRelativeKey: directRelativeKey
+            )
             #endif
         }
     }
@@ -1262,6 +1309,7 @@ public struct AttachmentStore: Sendable {
             imageCache.removeAllObjects()
             pathVersionCache.removeAll(keepingCapacity: false)
             relativeVersionCache.removeAll(keepingCapacity: false)
+            relativeKeysByCanonicalPath.removeAll(keepingCapacity: false)
             #endif
         }
         mediaIndexCacheLock.withLock {
@@ -1271,6 +1319,24 @@ public struct AttachmentStore: Sendable {
     }
 
     #if canImport(AppKit)
+    public struct ImageVersionCacheMetrics: Equatable, Sendable {
+        public let pathVersionCount: Int
+        public let relativeVersionCount: Int
+        public let reverseIndexBucketCount: Int
+        public let reverseIndexTotalKeyCount: Int
+    }
+
+    public static func imageVersionCacheMetrics() -> ImageVersionCacheMetrics {
+        imageKeyLock.withLock {
+            ImageVersionCacheMetrics(
+                pathVersionCount: pathVersionCache.count,
+                relativeVersionCount: relativeVersionCache.count,
+                reverseIndexBucketCount: relativeKeysByCanonicalPath.count,
+                reverseIndexTotalKeyCount: relativeKeysByCanonicalPath.values.reduce(0) { $0 + $1.count }
+            )
+        }
+    }
+
     @inline(__always) private static func positive(_ value: CGFloat?) -> CGFloat? {
         value.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
     }
@@ -1279,9 +1345,33 @@ public struct AttachmentStore: Sendable {
         positive(maxPixelSize).map { "px\(Int($0.rounded()))" } ?? "full"
     }
 
-    private static func setBoundedVersion(_ value: String, forKey key: String, into dict: inout [String: String]) {
-        if dict.count >= 512 && dict[key] == nil { dict.removeAll(keepingCapacity: true) }
+    @discardableResult
+    private static func setBoundedVersion(_ value: String, forKey key: String, into dict: inout [String: String]) -> Bool {
+        let didReset = dict.count >= 512 && dict[key] == nil
+        if didReset { dict.removeAll(keepingCapacity: true) }
         dict[key] = value
+        return didReset
+    }
+
+    private static func canonicalPath(fromVersionPrefix prefix: String) -> String {
+        guard let lastBar = prefix.lastIndex(of: "|"),
+              let secondLastBar = prefix[..<lastBar].lastIndex(of: "|"),
+              Int64(prefix[prefix.index(after: lastBar)...]) != nil,
+              Int64(prefix[prefix.index(after: secondLastBar)..<lastBar]) != nil
+        else {
+            return prefix
+        }
+        return String(prefix[..<secondLastBar])
+    }
+
+    private static func removeRelativeKey(_ relativeLookupKey: String, forCanonicalPath canonical: String) {
+        guard var keys = relativeKeysByCanonicalPath[canonical] else { return }
+        keys.remove(relativeLookupKey)
+        if keys.isEmpty {
+            relativeKeysByCanonicalPath.removeValue(forKey: canonical)
+        } else {
+            relativeKeysByCanonicalPath[canonical] = keys
+        }
     }
 
     private static func computeAndRecordVersionPrefix(for fileURL: URL, relativeLookupKey: String? = nil) -> String {
@@ -1291,9 +1381,27 @@ public struct AttachmentStore: Sendable {
             "\(canonical)|\(Int64($0.mtimeSec) * 1000 + Int64($0.mtimeNsec / 1_000_000))|\($0.size)"
         } ?? canonical
         imageKeyLock.withLock {
-            setBoundedVersion(prefix, forKey: rawPath, into: &pathVersionCache)
-            if canonical != rawPath { pathVersionCache[canonical] = prefix }
-            if let relativeLookupKey { setBoundedVersion(prefix, forKey: relativeLookupKey, into: &relativeVersionCache) }
+            let newPathKeys = (pathVersionCache[rawPath] == nil ? 1 : 0)
+                + ((canonical != rawPath && pathVersionCache[canonical] == nil) ? 1 : 0)
+            if pathVersionCache.count + newPathKeys > 512 {
+                pathVersionCache.removeAll(keepingCapacity: true)
+            }
+            pathVersionCache[rawPath] = prefix
+            if canonical != rawPath {
+                pathVersionCache[canonical] = prefix
+            }
+            if let relativeLookupKey {
+                let previousPrefix = relativeVersionCache[relativeLookupKey]
+                if setBoundedVersion(prefix, forKey: relativeLookupKey, into: &relativeVersionCache) {
+                    relativeKeysByCanonicalPath.removeAll(keepingCapacity: true)
+                } else if let previousPrefix {
+                    let previousCanonical = canonicalPath(fromVersionPrefix: previousPrefix)
+                    if previousCanonical != canonical {
+                        removeRelativeKey(relativeLookupKey, forCanonicalPath: previousCanonical)
+                    }
+                }
+                relativeKeysByCanonicalPath[canonical, default: []].insert(relativeLookupKey)
+            }
         }
         return prefix
     }
