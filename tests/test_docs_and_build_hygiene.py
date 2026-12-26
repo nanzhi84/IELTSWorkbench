@@ -845,6 +845,87 @@ def _find_root_allowlist_violations(repo_root: Path, harness_cfg: dict[str, obje
     ]
 
 
+DOCS_ALLOWLIST_SLOTS: tuple[str, ...] = ("standards", "runbooks")
+DOCS_ALLOWLIST_PLACEHOLDERS = frozenset({".gitkeep", ".DS_Store"})
+
+
+def _git_tracked_rel_paths(repo_root: Path, rel_dir: str) -> set[str]:
+    res = subprocess.run(
+        ["git", "ls-files", "-z", "--", rel_dir],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode == 0, f"git ls-files failed:\n{res.stderr}"
+    return {entry for entry in res.stdout.split("\0") if entry}
+
+
+def _git_ignored_rel_paths(repo_root: Path, rel_paths: list[str]) -> set[str]:
+    if not rel_paths:
+        return set()
+    res = subprocess.run(
+        ["git", "check-ignore", "--stdin", "-z"],
+        cwd=str(repo_root),
+        input="\0".join(rel_paths) + "\0",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode in (0, 1), f"git check-ignore failed:\n{res.stderr}"
+    return {entry for entry in res.stdout.split("\0") if entry}
+
+
+def _find_docs_allowlist_violations(repo_root: Path, harness_cfg: dict[str, object]) -> list[str]:
+    docs_cfg = harness_cfg.get("docs")
+    assert isinstance(docs_cfg, dict), "Missing docs section in .agents/harness.json"
+    allowlist = docs_cfg.get("allowlist")
+    assert isinstance(allowlist, dict), "Missing docs.allowlist in .agents/harness.json"
+
+    violations: list[str] = []
+    has_git = (repo_root / ".git").exists()
+    for slot in DOCS_ALLOWLIST_SLOTS:
+        raw_allowed = allowlist.get(slot)
+        assert isinstance(raw_allowed, list), f"Missing or invalid docs.allowlist.{slot} in .agents/harness.json"
+        allowed_files = {str(item).strip("/") for item in raw_allowed}
+
+        slot_dir = repo_root / "docs" / slot
+        if slot_dir.is_dir():
+            disk_files = [
+                p
+                for p in _iter_scannable_files(slot_dir)
+                if p.name not in DOCS_ALLOWLIST_PLACEHOLDERS
+            ]
+            if has_git and disk_files:
+                tracked = _git_tracked_rel_paths(repo_root, f"docs/{slot}")
+                untracked_rel = [
+                    p.relative_to(repo_root).as_posix()
+                    for p in disk_files
+                    if p.relative_to(repo_root).as_posix() not in tracked
+                ]
+                ignored_rel = _git_ignored_rel_paths(repo_root, untracked_rel)
+                disk_files = [
+                    p
+                    for p in disk_files
+                    if p.relative_to(repo_root).as_posix() not in ignored_rel
+                ]
+            actual_files = {p.relative_to(slot_dir).as_posix() for p in disk_files}
+        else:
+            actual_files = set()
+            if not allowed_files:
+                violations.append(f"docs/{slot}: missing docs directory")
+
+        for name in sorted(actual_files - allowed_files):
+            violations.append(
+                f"docs/{slot}/{name}: unauthorized doc on disk (not in .agents/harness.json docs.allowlist.{slot})"
+            )
+        for name in sorted(allowed_files - actual_files):
+            violations.append(
+                f"docs/{slot}/{name}: allowlisted doc missing from disk (declared in .agents/harness.json docs.allowlist.{slot})"
+            )
+    return violations
+
+
 def _is_binary_bytes(raw: bytes) -> bool:
     return b"\x00" in raw[:8192]
 
@@ -915,6 +996,298 @@ def _find_core_cleanliness_violations(
     return violations
 
 
+def _strip_swift_comments(source: str) -> str:
+    """Strip Swift // line comments and nested /* ... */ block comments while preserving string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith("//", i):
+            nl = source.find("\n", i)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if source.startswith("/*", i):
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if source.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif source.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            out.append(" ")
+            continue
+        if ch == "#":
+            hash_end = i
+            while hash_end < n and source[hash_end] == "#":
+                hash_end += 1
+            if hash_end < n and source[hash_end] == '"':
+                hashes = hash_end - i
+                is_multi = source.startswith('"""', hash_end)
+                delim = ('"""' if is_multi else '"') + ("#" * hashes)
+                esc_prefix = "\\" + ("#" * hashes)
+                start = i
+                j = hash_end + (3 if is_multi else 1)
+                while j < n:
+                    if source.startswith(esc_prefix, j):
+                        j += len(esc_prefix) + 1
+                        continue
+                    if source.startswith(delim, j):
+                        j += len(delim)
+                        break
+                    j += 1
+                out.append(source[start:j])
+                i = j
+                continue
+            out.append(source[i:hash_end])
+            i = hash_end
+            continue
+        if ch == '"':
+            is_multi = source.startswith('"""', i)
+            delim = '"""' if is_multi else '"'
+            start = i
+            j = i + len(delim)
+            while j < n:
+                if source[j] == "\\":
+                    j = min(n, j + 2)
+                    continue
+                if source.startswith(delim, j):
+                    j += len(delim)
+                    break
+                j += 1
+            out.append(source[start:j])
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _find_matching_delimiter(text: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    depth = 0
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            is_multi = text.startswith('"""', i)
+            delim = '"""' if is_multi else '"'
+            i += len(delim)
+            while i < n:
+                if text[i] == "\\":
+                    i = min(n, i + 2)
+                    continue
+                if text.startswith(delim, i):
+                    i += len(delim)
+                    break
+                i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _split_swift_top_level_csv(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    paren = 0
+    bracket = 0
+    brace = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            is_multi = text.startswith('"""', i)
+            delim = '"""' if is_multi else '"'
+            i += len(delim)
+            while i < n:
+                if text[i] == "\\":
+                    i = min(n, i + 2)
+                    continue
+                if text.startswith(delim, i):
+                    i += len(delim)
+                    break
+                i += 1
+            continue
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace -= 1
+        elif ch == "," and paren == 0 and bracket == 0 and brace == 0:
+            segment = text[start:i].strip()
+            if segment:
+                parts.append(segment)
+            start = i + 1
+        i += 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _extract_swift_string_literal(expr: str) -> str | None:
+    match = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', expr.strip())
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _parse_swift_dependency_names(deps_expr: str) -> list[str]:
+    expr = deps_expr.strip()
+    open_idx = expr.find("[")
+    if open_idx == -1:
+        return []
+    close_idx = _find_matching_delimiter(expr, open_idx, "[", "]")
+    if close_idx == -1:
+        return []
+
+    deps: list[str] = []
+    for item in _split_swift_top_level_csv(expr[open_idx + 1 : close_idx]):
+        direct = _extract_swift_string_literal(item)
+        if direct is not None:
+            deps.append(direct)
+            continue
+        named_match = re.search(r'\bname\s*:\s*"((?:[^"\\]|\\.)*)"', item)
+        if named_match is not None:
+            deps.append(named_match.group(1))
+    return deps
+
+
+_SWIFT_TARGET_DECL_RE = re.compile(r"(?<![A-Za-z0-9_])\.(target|executableTarget)\s*\(")
+
+
+def _parse_swift_package_targets(package_swift_path: Path) -> list[dict[str, object]]:
+    stripped = _strip_swift_comments(package_swift_path.read_text(encoding="utf-8"))
+    targets: list[dict[str, object]] = []
+    pos = 0
+    while True:
+        match = _SWIFT_TARGET_DECL_RE.search(stripped, pos)
+        if match is None:
+            break
+        kind = match.group(1)
+        open_paren = match.end() - 1
+        close_paren = _find_matching_delimiter(stripped, open_paren, "(", ")")
+        if close_paren == -1:
+            break
+        body = stripped[open_paren + 1 : close_paren]
+        pos = close_paren + 1
+
+        name: str | None = None
+        path: str | None = None
+        dependencies: list[str] = []
+        for arg in _split_swift_top_level_csv(body):
+            colon = arg.find(":")
+            if colon == -1:
+                continue
+            label = arg[:colon].strip()
+            value = arg[colon + 1 :].strip()
+            if label == "name":
+                name = _extract_swift_string_literal(value)
+            elif label == "path":
+                path = _extract_swift_string_literal(value)
+            elif label == "dependencies":
+                dependencies = _parse_swift_dependency_names(value)
+
+        if name is not None:
+            targets.append(
+                {
+                    "kind": kind,
+                    "name": name,
+                    "path": path if path is not None else f"Sources/{name}",
+                    "dependencies": dependencies,
+                }
+            )
+    return targets
+
+
+def _find_layer_dependency_violations(
+    repo_root: Path,
+    harness_cfg: dict[str, object],
+    *,
+    require_all_layers: bool = False,
+) -> list[str]:
+    arch = harness_cfg.get("architecture")
+    assert isinstance(arch, dict), "Missing architecture section in .agents/harness.json"
+    layers = arch.get("layers")
+    assert isinstance(layers, list), "Missing architecture.layers in .agents/harness.json"
+
+    layer_by_path: dict[str, dict[str, object]] = {}
+    for layer in layers:
+        assert isinstance(layer, dict), f"Invalid architecture.layers entry: {layer!r}"
+        layer_path = str(layer.get("path") or "").strip("/")
+        assert layer_path, f"Missing path in architecture.layers entry: {layer!r}"
+        layer_by_path[layer_path] = layer
+
+    package_swift_path = repo_root / "app" / "Package.swift"
+    if not package_swift_path.is_file():
+        return ["app/Package.swift: missing SwiftPM manifest"]
+
+    parsed_targets = _parse_swift_package_targets(package_swift_path)
+    target_to_layer: dict[str, str] = {}
+    matched_layer_paths: set[str] = set()
+    layer_targets: list[tuple[dict[str, object], dict[str, object], str]] = []
+
+    for target in parsed_targets:
+        rel_path = f"app/{str(target['path']).strip('/')}"
+        layer = layer_by_path.get(rel_path)
+        if layer is None:
+            continue
+        layer_name = str(layer["name"])
+        target_to_layer[str(target["name"])] = layer_name
+        matched_layer_paths.add(rel_path)
+        layer_targets.append((target, layer, rel_path))
+
+    violations: list[str] = []
+    if require_all_layers:
+        for layer_path, layer in layer_by_path.items():
+            if layer_path not in matched_layer_paths:
+                violations.append(
+                    f"architecture.layers[{layer['name']}] ({layer_path}): no matching SwiftPM target in app/Package.swift"
+                )
+
+    for target, layer, rel_path in layer_targets:
+        target_name = str(target["name"])
+        src_layer_name = str(layer["name"])
+        allowed_layers = {str(dep) for dep in (layer.get("allowImportsFrom") or [])}
+        for dep_name in target["dependencies"]:
+            dep_str = str(dep_name)
+            dep_layer_name = target_to_layer.get(dep_str)
+            if dep_layer_name is None:
+                violations.append(
+                    f"{target_name} ({src_layer_name}, {rel_path}) depends on {dep_str} (unmapped target), "
+                    f"not in allowImportsFrom={sorted(allowed_layers)}"
+                )
+            elif dep_layer_name not in allowed_layers:
+                violations.append(
+                    f"{target_name} ({src_layer_name}, {rel_path}) depends on {dep_str} ({dep_layer_name}), "
+                    f"not in allowImportsFrom={sorted(allowed_layers)}"
+                )
+    return violations
+
+
 class TestHarnessArchitectureRules:
     def test_repo_root_entries_comply_with_harness_root_allowlist(self) -> None:
         cfg = _load_harness_config(REPO_ROOT)
@@ -923,6 +1296,26 @@ class TestHarnessArchitectureRules:
         violations = _find_root_allowlist_violations(REPO_ROOT, cfg)
         assert not violations, (
             "Repository root violates .agents/harness.json rootAllowlist:\n" + "\n".join(violations)
+        )
+
+    def test_docs_standards_and_runbooks_comply_with_harness_allowlist(self) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+        violations = _find_docs_allowlist_violations(REPO_ROOT, cfg)
+        assert not violations, (
+            "docs/standards/ or docs/runbooks/ violates .agents/harness.json docs.allowlist:\n"
+            + "\n".join(violations)
+        )
+
+    def test_swift_package_targets_comply_with_harness_architecture_layers(self) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+        layers = (cfg.get("architecture") or {}).get("layers") or []
+        layer_names = {str(entry.get("name")) for entry in layers}
+        assert {"data", "web", "views", "app", "corecli"}.issubset(layer_names)
+
+        violations = _find_layer_dependency_violations(REPO_ROOT, cfg, require_all_layers=True)
+        assert not violations, (
+            "app/Package.swift target dependencies violate .agents/harness.json architecture.layers:\n"
+            + "\n".join(violations)
         )
 
     def test_production_sources_comply_with_harness_core_cleanliness_rules(self) -> None:
@@ -1055,4 +1448,162 @@ class TestHarnessArchitectureRules:
         assert len(custom_violations) == 1
         assert "scripts/custom.py:1:" in custom_violations[0]
         assert "FORBIDDEN_CUSTOM_TOKEN" in custom_violations[0]
+
+    def test_docs_allowlist_detector_catches_unauthorized_and_missing_docs_while_ignoring_gitkeep(
+        self, tmp_path: Path
+    ) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+
+        standards_dir = tmp_path / "docs" / "standards"
+        runbooks_dir = tmp_path / "docs" / "runbooks"
+        standards_dir.mkdir(parents=True)
+        runbooks_dir.mkdir(parents=True)
+
+        (standards_dir / "ui-design-system.md").write_text("# UI Design System\n", encoding="utf-8")
+        (standards_dir / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        (runbooks_dir / ".gitkeep").write_text("", encoding="utf-8")
+        (runbooks_dir / "agy-workflow.md").write_text("# AGY Workflow\n", encoding="utf-8")
+        (runbooks_dir / "build-and-verify.md").write_text("# Build and Verify\n", encoding="utf-8")
+
+        subprocess.run(["git", "init"], cwd=str(tmp_path), check=True, capture_output=True, text=True, timeout=15)
+        (tmp_path / ".gitignore").write_text("*.scratch.md\n.DS_Store\n", encoding="utf-8")
+        (standards_dir / "local.scratch.md").write_text("# Ignored scratch\n", encoding="utf-8")
+
+        assert _find_docs_allowlist_violations(tmp_path, cfg) == []
+
+        # Unauthorized top-level and nested docs + missing allowlisted doc must all be detected
+        (standards_dir / "rogue-standard.md").write_text("# Rogue\n", encoding="utf-8")
+        (standards_dir / "tracked.scratch.md").write_text("# Force-tracked ignored\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "-f", "docs/standards/tracked.scratch.md"],
+            cwd=str(tmp_path),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        nested_dir = runbooks_dir / "nested"
+        nested_dir.mkdir()
+        (nested_dir / "rogue-runbook.md").write_text("# Rogue Runbook\n", encoding="utf-8")
+        (runbooks_dir / "agy-workflow.md").unlink()
+
+        violations = _find_docs_allowlist_violations(tmp_path, cfg)
+        assert any("docs/standards/rogue-standard.md" in v and "unauthorized" in v for v in violations), violations
+        assert any("docs/standards/tracked.scratch.md" in v and "unauthorized" in v for v in violations), violations
+        assert any("docs/runbooks/nested/rogue-runbook.md" in v and "unauthorized" in v for v in violations), violations
+        assert any("docs/runbooks/agy-workflow.md" in v and "missing from disk" in v for v in violations), violations
+        assert not any(".gitkeep" in v or ".DS_Store" in v or "local.scratch.md" in v for v in violations), violations
+
+    def test_layer_dependency_detector_catches_forbidden_swiftpm_dependencies_and_strips_comments(
+        self, tmp_path: Path
+    ) -> None:
+        cfg = _load_harness_config(REPO_ROOT)
+        pkg_path = tmp_path / "app" / "Package.swift"
+        pkg_path.parent.mkdir(parents=True)
+
+        # Valid manifest with comments (containing decoy dependencies/targets) and non-layer targets
+        pkg_path.write_text(
+            """// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "IELTSWorkbench",
+    targets: [
+        /* .target(name: "CommentedOut", dependencies: ["IELTSAppCore"], path: "Sources/Data"), */
+        .target(
+            name: "IELTSData",
+            // dependencies: ["IELTSWeb"],
+            path: "Sources/Data"
+        ),
+        .target(
+            name: "IELTSWeb",
+            dependencies: ["IELTSData"],
+            path: "Sources/Web"
+        ),
+        .target(
+            name: "IELTSViews",
+            dependencies: ["IELTSData", .target(name: "IELTSWeb")],
+            path: "Sources/Views"
+        ),
+        .target(
+            name: "IELTSAppCore",
+            dependencies: ["IELTSData", "IELTSViews", "IELTSWeb"],
+            path: "Sources/App"
+        ),
+        .executableTarget(
+            name: "IELTSWorkbench",
+            dependencies: ["IELTSAppCore"],
+            path: "Sources/AppMain"
+        ),
+        .executableTarget(
+            name: "ielts-cli",
+            dependencies: ["IELTSData", "IELTSWeb"],
+            path: "Sources/CoreCLI"
+        ),
+        .testTarget(
+            name: "IELTSAppCoreTests",
+            dependencies: ["IELTSAppCore", "IELTSData", "IELTSViews", "IELTSWeb"],
+            path: "Tests/IELTSAppCoreTests"
+        ),
+    ]
+)
+""",
+            encoding="utf-8",
+        )
+        assert _find_layer_dependency_violations(tmp_path, cfg, require_all_layers=True) == []
+
+        # Introduce forbidden layer edges in both .target and .executableTarget blocks
+        pkg_path.write_text(
+            """// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "IELTSWorkbench",
+    targets: [
+        .target(
+            name: "IELTSData",
+            dependencies: ["IELTSWeb"],
+            path: "Sources/Data"
+        ),
+        .target(
+            name: "IELTSWeb",
+            dependencies: ["IELTSData"],
+            path: "Sources/Web"
+        ),
+        .target(
+            name: "IELTSViews",
+            dependencies: ["IELTSData", "IELTSWeb", .target(name: "IELTSAppCore")],
+            path: "Sources/Views"
+        ),
+        .target(
+            name: "IELTSAppCore",
+            dependencies: ["IELTSData", "IELTSViews", "IELTSWeb"],
+            path: "Sources/App"
+        ),
+        .executableTarget(
+            name: "IELTSWorkbench",
+            dependencies: ["IELTSAppCore"],
+            path: "Sources/AppMain"
+        ),
+        .executableTarget(
+            name: "ielts-cli",
+            dependencies: ["IELTSData", "IELTSWeb", "IELTSViews"],
+            path: "Sources/CoreCLI"
+        ),
+        .testTarget(
+            name: "IELTSAppCoreTests",
+            dependencies: ["IELTSAppCore", "IELTSData", "IELTSViews", "IELTSWeb"],
+            path: "Tests/IELTSAppCoreTests"
+        ),
+    ]
+)
+""",
+            encoding="utf-8",
+        )
+        violations = _find_layer_dependency_violations(tmp_path, cfg, require_all_layers=True)
+        assert any("IELTSData" in v and "IELTSWeb" in v for v in violations), violations
+        assert any("IELTSViews" in v and "IELTSAppCore" in v for v in violations), violations
+        assert any("ielts-cli" in v and "IELTSViews" in v for v in violations), violations
+        assert not any("IELTSWorkbench" in v or "IELTSAppCoreTests" in v for v in violations), violations
+
 
