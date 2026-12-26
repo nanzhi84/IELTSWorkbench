@@ -126,6 +126,61 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(writingIssues.contains { $0.field == "band_overall" }, "Expected band_overall bounds issue")
     }
 
+    func testAgyLintSchemaVersionMismatch() throws {
+        let dbURL = tempDir.appendingPathComponent("agy_lint_schema_mismatch.db")
+        let currentUserVersion: Int64
+        do {
+            let db = try DatabaseManager(path: dbURL.path)
+            currentUserVersion = try db.fetchDatabaseHealth().user_version
+        }
+
+        let outdatedVersion = currentUserVersion - 100
+        try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = \(outdatedVersion);")
+        let outdatedDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let outdatedReport = try outdatedDB.runAgyLint()
+        XCTAssertFalse(outdatedReport.ok)
+        XCTAssertEqual(outdatedReport.database_path, dbURL.path)
+        XCTAssertEqual(outdatedReport.error_count, 1)
+        XCTAssertEqual(outdatedReport.warning_count, 0)
+        XCTAssertEqual(outdatedReport.rows_scanned.values.reduce(0, +), 0)
+        XCTAssertTrue(outdatedReport.rows_scanned.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(outdatedReport.issues.count, 1)
+        let outdatedIssue = try XCTUnwrap(outdatedReport.issues.first)
+        XCTAssertEqual(outdatedIssue.severity, "error")
+        XCTAssertEqual(outdatedIssue.table, "schema")
+        XCTAssertEqual(outdatedIssue.row_id, 0)
+        XCTAssertEqual(outdatedIssue.field, "user_version")
+        XCTAssertEqual(outdatedIssue.code, "schema_version_outdated")
+        XCTAssertEqual(
+            outdatedIssue.message,
+            "Database schema is outdated (user_version=\(outdatedVersion) < \(currentUserVersion)); run migration first (e.g. `python3 scripts/init_db.py --db <path>` or open in IELTSWorkbench)."
+        )
+        outdatedDB.close()
+
+        let futureVersion = currentUserVersion + 100
+        try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = \(futureVersion);")
+        let futureDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let futureReport = try futureDB.runAgyLint()
+        XCTAssertFalse(futureReport.ok)
+        XCTAssertEqual(futureReport.database_path, dbURL.path)
+        XCTAssertEqual(futureReport.error_count, 1)
+        XCTAssertEqual(futureReport.warning_count, 0)
+        XCTAssertEqual(futureReport.rows_scanned.values.reduce(0, +), 0)
+        XCTAssertTrue(futureReport.rows_scanned.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(futureReport.issues.count, 1)
+        let futureIssue = try XCTUnwrap(futureReport.issues.first)
+        XCTAssertEqual(futureIssue.severity, "error")
+        XCTAssertEqual(futureIssue.table, "schema")
+        XCTAssertEqual(futureIssue.row_id, 0)
+        XCTAssertEqual(futureIssue.field, "user_version")
+        XCTAssertEqual(futureIssue.code, "schema_version_unsupported")
+        XCTAssertEqual(
+            futureIssue.message,
+            "Database schema is newer than supported (user_version=\(futureVersion) > \(currentUserVersion)); update IELTSWorkbench before running agy-lint."
+        )
+        futureDB.close()
+    }
+
     func testObservabilityRecorderSingleEntryRingBufferAndCap() throws {
         let dbURL = tempDir.appendingPathComponent("obs_ring_test.db")
         let db = try DatabaseManager(path: dbURL.path)

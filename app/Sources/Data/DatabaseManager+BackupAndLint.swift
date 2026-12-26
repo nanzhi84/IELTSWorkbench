@@ -1131,32 +1131,13 @@ extension DatabaseManager {
             guard let userVersion = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
                 throw DatabaseError.invalidData("PRAGMA user_version returned no rows during agy-lint.")
             }
-            if userVersion < Self.currentUserVersion {
-                addError(
-                    "schema",
-                    0,
-                    "user_version",
-                    "schema_version_outdated",
-                    "Database schema is outdated (user_version=\(userVersion) < \(Self.currentUserVersion)); run migration first (e.g. `python3 scripts/init_db.py --db <path>` or open in IELTSWorkbench)."
-                )
-                return AgyLintReport(
-                    database_path: databasePath,
-                    ok: false,
-                    error_count: 1,
-                    warning_count: 0,
-                    checked_tables: checkedTables,
-                    rows_scanned: rowsScanned,
-                    issues: issues
-                )
-            }
-            if userVersion > Self.currentUserVersion {
-                addError(
-                    "schema",
-                    0,
-                    "user_version",
-                    "schema_version_unsupported",
-                    "Database schema is newer than supported (user_version=\(userVersion) > \(Self.currentUserVersion)); update IELTSWorkbench before running agy-lint."
-                )
+            if userVersion != Self.currentUserVersion {
+                let isOutdated = userVersion < Self.currentUserVersion
+                let code = isOutdated ? "schema_version_outdated" : "schema_version_unsupported"
+                let message = isOutdated
+                    ? "Database schema is outdated (user_version=\(userVersion) < \(Self.currentUserVersion)); run migration first (e.g. `python3 scripts/init_db.py --db <path>` or open in IELTSWorkbench)."
+                    : "Database schema is newer than supported (user_version=\(userVersion) > \(Self.currentUserVersion)); update IELTSWorkbench before running agy-lint."
+                addError("schema", 0, "user_version", code, message)
                 return AgyLintReport(
                     database_path: databasePath,
                     ok: false,
