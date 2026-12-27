@@ -1830,6 +1830,33 @@ class TestClipsStage2ObservabilityWiringContracts:
             assert "ClipsTelemetry.recordNoteSaveFailed(" in src
             assert 'skill: "clips_tts"' not in src
 
+    def test_clips_browse_dwell_uses_foreground_observer_active_uptime_clock_and_lifecycle_hooks(self) -> None:
+        vocab_src = (VIEWS_DIR / "Clips" / "VocabClipsView.swift").read_text(encoding="utf-8")
+        obs_box_start = vocab_src.index("private final class ClipsBrowseObsBox")
+        obs_box_body = vocab_src[obs_box_start : vocab_src.index("final class ClipsDetailCommandBox", obs_box_start)]
+
+        for tok in (
+            "private weak var recorder: ObservabilityRecorder?",
+            "ActiveUptimeClock()",
+            "ForegroundDwellObserver()",
+            "func attach(recorder: ObservabilityRecorder?)",
+            "func detach(recorder: ObservabilityRecorder?, reason: String)",
+            "onForegroundChanged:",
+            "onTerminate:",
+            'leaveBrowse(reason: "app_terminate")',
+            "clock.sync(",
+            "clock.reset(",
+            "clock.finishDurationMs()",
+            "foregroundObserver.detach()",
+        ):
+            assert tok in obs_box_body
+        assert "browseEnteredUptime" not in vocab_src
+
+        attach_idx = vocab_src.index("obsBox.attach(recorder: observabilityRecorder)")
+        on_appear_enter_idx = vocab_src.index("obsBox.enterBrowse(recorder: observabilityRecorder,", attach_idx)
+        assert attach_idx < on_appear_enter_idx
+        assert 'obsBox.detach(recorder: observabilityRecorder, reason: "disappear")' in vocab_src
+
 
 @pytest.mark.requires_macos
 class TestClipsNoteEditorFocusRuntime:
