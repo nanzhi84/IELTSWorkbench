@@ -388,28 +388,6 @@ public enum ReviewRecordHierarchy {
         writingDisplayTitle(for: submission)
     }
 
-    public static func reconcileWritingTestName(
-        submissionTestName: String, linkedLogTestName: String?, taskType: WritingTaskType
-    ) -> String {
-        let subTrim = DataDomainUtil.collapseWhitespace(submissionTestName)
-        guard let rawLog = linkedLogTestName, rawLog != submissionTestName else { return subTrim }
-        let logTrim = DataDomainUtil.collapseWhitespace(rawLog)
-        guard !logTrim.isEmpty, logTrim != subTrim else { return subTrim }
-
-        let subId = parseTestIdentity(from: subTrim, allowWritingTaskStrip: true)
-        let logId = parseTestIdentity(from: logTrim, allowWritingTaskStrip: true)
-        if subId.hasTestLevel { return subTrim }
-        if let logTask = logId.inlineTaskType, logTask != taskType { return subTrim }
-        if let subBook = subId.bookNumber, let logBook = logId.bookNumber, subBook != logBook { return subTrim }
-        if logId.hasTestLevel { return logTrim }
-
-        let isGeneric: (String) -> Bool = { trim in
-            trim.isEmpty || genericWritingTitles.contains(trim.lowercased())
-                || genericWritingTitles.contains(CanonicalTestIdentity.stripWritingTaskAndLabels(trim).lowercased())
-        }
-        return (isGeneric(subTrim) && !isGeneric(logTrim)) ? logTrim : subTrim
-    }
-
     public struct WritingSubmissionClipMatcher: Sendable {
         public let taskType: WritingTaskType
         private let subCanonical: String

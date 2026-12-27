@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from conftest import FIXTURES_DIR, compile_and_run_swift, init_db, open_conn, run_cli_json
+from conftest import FIXTURES_DIR, init_db, open_conn, run_cli_json
 
 
 def _inspect(db_path: Path, segment: str, selected_id: int) -> dict[str, Any]:
@@ -283,39 +283,6 @@ class TestWritingSwitcherReconciliationAndClips:
         assert set(inspected_bare["writing_clipped_texts"]) == {"bare book clip", "bare task1 header clip"}
 
     def test_writing_reconciliation_safety_guards_and_custom_fallback(self, tmp_path: Path) -> None:
-        swift_probe = r"""
-import Foundation
-import IELTSData
-
-@main
-struct WritingReconcileGuardProbe {
-    static func main() {
-        precondition(
-            ReviewRecordHierarchy.reconcileWritingTestName(
-                submissionTestName: "剑16", linkedLogTestName: "剑16 Test 1 Task 2", taskType: .task2
-            ) == "剑16 Test 1 Task 2"
-        )
-        precondition(
-            ReviewRecordHierarchy.reconcileWritingTestName(
-                submissionTestName: "剑16", linkedLogTestName: "剑17 Test 1 Task 1", taskType: .task1
-            ) == "剑16"
-        )
-        precondition(
-            ReviewRecordHierarchy.reconcileWritingTestName(
-                submissionTestName: "剑18", linkedLogTestName: "剑18 Test 2 Task 2", taskType: .task1
-            ) == "剑18"
-        )
-        precondition(
-            ReviewRecordHierarchy.reconcileWritingTestName(
-                submissionTestName: "剑17 Test 2 Task 1", linkedLogTestName: "剑17 Test 1 Task 1", taskType: .task1
-            ) == "剑17 Test 2 Task 1"
-        )
-        print("OK")
-    }
-}
-"""
-        assert compile_and_run_swift(tmp_path, "writing_reconcile_guard_probe", swift_probe, parse_as_library=True).strip() == "OK"
-
         db_path = tmp_path / "writing_reconcile_guards.db"
         init_db(db_path)
 
