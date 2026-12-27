@@ -61,14 +61,131 @@ jobs:
             echo "No app or CI workflow changes detected: app_changed=false"
           fi
 
-          non_empty_files="$(grep -v '^[[:space:]]*$' <<< "$changed_files" || true)"
-          if [ -n "$non_empty_files" ] && grep -Eqv '^(docs/|README\.md$|AGENTS\.md$|LICENSE$|CHANGELOG\.md$)' <<< "$non_empty_files"; then
-            echo "macos_required=true" >> "$GITHUB_OUTPUT"
-            echo "Detected non-documentation changes: macos_required=true"
-          else
-            echo "macos_required=false" >> "$GITHUB_OUTPUT"
-            echo "Only documentation changes detected: macos_required=false"
-          fi
+          CHANGED_FILES="$changed_files" BASE_SHA="$BASE_SHA" GITHUB_OUTPUT="$GITHUB_OUTPUT" python3 - <<'PY'
+          import ast
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path, PurePosixPath
+
+          DOC_FILES = {"README.md", "AGENTS.md", "LICENSE", "CHANGELOG.md"}
+
+
+          def write_output(required: bool, reason: str) -> None:
+              val = "true" if required else "false"
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"macos_required={val}\n")
+              print(f"{reason}: macos_required={val}")
+
+
+          def parse_macos_only_files(source: str) -> set[str]:
+              tree = ast.parse(source)
+              for node in tree.body:
+                  value = None
+                  if isinstance(node, ast.Assign):
+                      if any(isinstance(t, ast.Name) and t.id == "MACOS_ONLY_TEST_FILES" for t in node.targets):
+                          value = node.value
+                  elif isinstance(node, ast.AnnAssign):
+                      if isinstance(node.target, ast.Name) and node.target.id == "MACOS_ONLY_TEST_FILES":
+                          value = node.value
+                  if value is not None:
+                      evaluated = ast.literal_eval(value)
+                      if isinstance(evaluated, (tuple, list, set, frozenset)) and all(
+                          isinstance(item, str) for item in evaluated
+                      ):
+                          return set(evaluated)
+                      raise ValueError("MACOS_ONLY_TEST_FILES must be a collection of strings")
+              raise ValueError("MACOS_ONLY_TEST_FILES not found in tests/conftest.py")
+
+
+          def git_show_optional(rev: str, rel_path: str) -> tuple[bool, str]:
+              exists = subprocess.run(
+                  ["git", "cat-file", "-e", f"{rev}:{rel_path}"],
+                  capture_output=True,
+              )
+              if exists.returncode != 0:
+                  return False, ""
+              shown = subprocess.run(
+                  ["git", "show", f"{rev}:{rel_path}"],
+                  capture_output=True,
+              )
+              if shown.returncode != 0:
+                  raise RuntimeError(f"git show failed for {rev}:{rel_path}")
+              return True, shown.stdout.decode("utf-8", errors="replace")
+
+
+          def resolve_base_rev(base_sha: str) -> str:
+              mb = subprocess.run(
+                  ["git", "merge-base", base_sha, "HEAD"],
+                  capture_output=True,
+                  text=True,
+              )
+              if mb.returncode == 0 and mb.stdout.strip():
+                  return mb.stdout.strip()
+              return base_sha
+
+
+          def main() -> int:
+              changed = [line.strip() for line in os.environ.get("CHANGED_FILES", "").splitlines() if line.strip()]
+              if not changed:
+                  write_output(False, "No changed files detected")
+                  return 0
+
+              base_rev = resolve_base_rev(os.environ["BASE_SHA"])
+              macos_only_files = parse_macos_only_files(Path("tests/conftest.py").read_text(encoding="utf-8"))
+              base_has_conftest, base_conftest_src = git_show_optional(base_rev, "tests/conftest.py")
+              if base_has_conftest:
+                  macos_only_files |= parse_macos_only_files(base_conftest_src)
+
+              reasons: list[str] = []
+              for rel in changed:
+                  if rel.startswith("docs/") or rel in DOC_FILES:
+                      continue
+                  if rel == ".gitignore" or rel.startswith(".agents/"):
+                      continue
+
+                  parts = PurePosixPath(rel).parts
+                  is_top_level_test_py = (
+                      len(parts) == 2
+                      and parts[0] == "tests"
+                      and parts[1].endswith(".py")
+                      and parts[1] != "conftest.py"
+                  )
+                  if not is_top_level_test_py:
+                      reasons.append(f"{rel} (non-exempt path)")
+                      continue
+                  if parts[1] in macos_only_files:
+                      reasons.append(f"{rel} (listed in MACOS_ONLY_TEST_FILES)")
+                      continue
+
+                  head_path = Path(rel)
+                  if not head_path.is_file() or head_path.is_symlink():
+                      reasons.append(f"{rel} (deleted, renamed, or non-regular test file)")
+                      continue
+                  head_text = head_path.read_text(encoding="utf-8", errors="replace")
+                  if "requires_macos" in head_text:
+                      reasons.append(f"{rel} (contains requires_macos in HEAD)")
+                      continue
+
+                  existed_in_base, base_text = git_show_optional(base_rev, rel)
+                  if existed_in_base and "requires_macos" in base_text:
+                      reasons.append(f"{rel} (contained requires_macos in base)")
+                      continue
+
+              if reasons:
+                  write_output(True, "Detected macOS-requiring changes: " + ", ".join(reasons))
+              else:
+                  write_output(False, "Only documentation, non-macOS config, or pure linux_fast test changes detected")
+              return 0
+
+
+          if __name__ == "__main__":
+              try:
+                  sys.exit(main())
+              except Exception as exc:
+                  write_output(True, f"Fail-safe fallback due to path classification error ({exc})")
+                  sys.exit(0)
+          PY
 
   linux-fast-checks:
     name: Fast Checks (Ubuntu Python + Node)
@@ -162,7 +279,7 @@ jobs:
         run: |
           set -euo pipefail
           touch "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker"
-          uv run --frozen pytest tests/ -v
+          uv run --frozen pytest -m "not linux_fast" -v
 
       - name: Verify clean working tree before packaging
         if: >-

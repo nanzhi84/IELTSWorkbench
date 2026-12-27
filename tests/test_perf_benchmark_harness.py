@@ -18,6 +18,7 @@ PROD_DB = REPO_ROOT / "data" / "ielts.db"
 
 
 class TestPerfBenchmarkHarness:
+    @pytest.mark.requires_macos
     def test_cli_help_and_stale_bundle_freshness_gate(self, tmp_path: Path) -> None:
         help_res = subprocess.run(
             [sys.executable, str(BENCH_SCRIPT), "--help"],
@@ -178,6 +179,7 @@ class TestPerfBenchmarkHarness:
             if disp is not None:
                 assert rows[k]["speedup_display"] == disp
 
+    @pytest.mark.requires_macos
     def test_cli_only_benchmark_end_to_end_with_obs_seeding_and_darwin_telemetry(self, tmp_path: Path) -> None:
         if not any((APP_DIR / ".build" / cfg / "ielts-cli").is_file() for cfg in ("release", "debug")):
             pytest.skip("No built ielts-cli binary available")

@@ -10,10 +10,11 @@ harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-
 harness watch --timeout 3m -- swift test --package-path app -Xswiftc -warnings-as-errors
 harness watch --timeout 30s -- sh -c '! grep -rnF --exclude-dir=__pycache__ "Task.sleep(nanoseconds:" app/Sources app/Tests tests'
 harness watch --timeout 1m -- uv run --frozen pytest -m linux_fast -v
+harness watch --timeout 2m -- uv run --frozen pytest -m "not linux_fast" -v
 harness run verify-tests --timeout 2m -- uv run --frozen pytest tests/ -v
 ```
 
-> `tests/` 默认归入 `linux_fast` 并在 Ubuntu CI 上运行；依赖 macOS、SwiftPM/`swiftc` 或已构建 `ielts-cli` 的新测试必须显式标注 `@pytest.mark.requires_macos`（整文件均为 macOS 专属时登记到 `tests/conftest.py` 的 `MACOS_ONLY_TEST_FILES`）。
+> `tests/` 默认归入 `linux_fast` 并在 Ubuntu CI 上运行；macOS CI 仅运行 `-m "not linux_fast"` 分区以避免重复执行，本地可按需运行全量 `pytest tests/ -v`。依赖 macOS、SwiftPM/`swiftc` 或已构建 `ielts-cli` 的新测试必须显式标注 `@pytest.mark.requires_macos`（整文件均为 macOS 专属时登记到 `tests/conftest.py` 的 `MACOS_ONLY_TEST_FILES`）。
 
 ## 领域红线
 

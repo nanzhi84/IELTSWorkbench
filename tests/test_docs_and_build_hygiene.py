@@ -8,6 +8,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import textwrap
 import tomllib
 from pathlib import Path
 
@@ -200,7 +201,7 @@ class TestSchemaAndDocsAlignment:
             f"Missing {harness_swift_test_cmd!r} in docs/runbooks/build-and-verify.md"
         )
 
-    def test_ci_workflow_consolidates_macos_job_and_runs_linux_fast_checks(self) -> None:
+    def test_ci_workflow_consolidates_macos_job_and_runs_linux_fast_checks(self, tmp_path: Path) -> None:
         pyproject = tomllib.loads(PYPROJECT_TOML.read_text(encoding="utf-8"))
         pytest_cfg = ((pyproject.get("tool") or {}).get("pytest") or {}).get("ini_options") or {}
         markers = pytest_cfg.get("markers") or []
@@ -218,6 +219,7 @@ class TestSchemaAndDocsAlignment:
         legacy_task_sleep = "Task.sleep(" + "nanoseconds:"
         agents_text = AGENTS_DOC.read_text(encoding="utf-8")
         assert "uv run --frozen pytest -m linux_fast -v" in agents_text
+        assert 'uv run --frozen pytest -m "not linux_fast" -v' in agents_text
         assert legacy_task_sleep in agents_text
         assert "requires_macos" in agents_text
 
@@ -234,8 +236,15 @@ class TestSchemaAndDocsAlignment:
         assert 'CODESIGN_IDENTITY: "-"' in ci_text
         assert "uv run --frozen pytest -m linux_fast -v" in ci_text
 
+        changes_job = ci_text[ci_text.index("\n  changes:"):ci_text.index("\n  linux-fast-checks:")]
         linux_fast_job = ci_text[ci_text.index("\n  linux-fast-checks:"):ci_text.index("\n  build-and-test:")]
         build_job = ci_text[ci_text.index("\n  build-and-test:"):]
+        assert 'uv run --frozen pytest -m "not linux_fast" -v' in build_job, (
+            'build-and-test must run only the non-linux_fast partition via -m "not linux_fast"'
+        )
+        assert "uv run --frozen pytest tests/ -v" not in build_job, (
+            "build-and-test must not duplicate linux_fast tests via unfiltered pytest tests/ -v"
+        )
         assert (
             f'grep -rnF --exclude-dir=__pycache__ "{legacy_task_sleep}" app/Sources app/Tests tests'
             in linux_fast_job
@@ -252,6 +261,152 @@ class TestSchemaAndDocsAlignment:
             assert re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", ref), (
                 f"GitHub Action must be pinned to a 40-char commit SHA: {ref!r}"
             )
+
+        # Verify the actual `changes` job filter script across safe and macOS-requiring PR diffs
+        run_marker = "        run: |\n"
+        assert run_marker in changes_job
+        filter_script = textwrap.dedent(changes_job.split(run_marker, 1)[1])
+
+        repo_dir = tmp_path / "filter_repo"
+        repo_dir.mkdir()
+
+        def _git(*args: str) -> str:
+            res = subprocess.run(
+                ["git", *args],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert res.returncode == 0, f"git {args} failed:\nstdout={res.stdout}\nstderr={res.stderr}"
+            return res.stdout.strip()
+
+        _git("init", "-b", "main")
+        _git("config", "user.name", "CI Filter Test")
+        _git("config", "user.email", "ci-filter-test@example.com")
+
+        base_files = {
+            "README.md": "# base\n",
+            ".gitignore": ".venv/\n",
+            ".agents/harness.json": "{}\n",
+            "docs/note.md": "base doc\n",
+            "pyproject.toml": "[project]\nname='x'\n",
+            ".github/workflows/ci.yml": "name: CI\n",
+            "app/Sources/Foo.swift": "struct Foo {}\n",
+            "scripts/init_db.py": "print('ok')\n",
+            "tests/conftest.py": (
+                "MACOS_ONLY_TEST_FILES = (\n"
+                '    "test_band_calculator.py",\n'
+                ")\n"
+            ),
+            "tests/test_auto_capture.py": "def test_ok():\n    assert True\n",
+            "tests/test_band_calculator.py": "def test_band():\n    assert True\n",
+            "tests/test_perf_benchmark_harness.py": (
+                "import pytest\n"
+                "@pytest.mark.requires_macos\n"
+                "def test_cli():\n"
+                "    assert True\n"
+            ),
+        }
+        for rel, content in base_files.items():
+            p = repo_dir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        _git("add", "-A")
+        _git("commit", "-m", "base")
+        base_sha = _git("rev-parse", "HEAD")
+
+        def _run_filter(
+            *,
+            event_name: str = "pull_request",
+            updates: dict[str, str | None] | None = None,
+        ) -> dict[str, str]:
+            _git("checkout", "-f", base_sha)
+            _git("clean", "-fd")
+            if updates:
+                for rel, content in updates.items():
+                    target = repo_dir / rel
+                    if content is None:
+                        target.unlink()
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text(content, encoding="utf-8")
+                _git("add", "-A")
+                _git("commit", "-m", "pr change")
+            out_file = tmp_path / "github_output.txt"
+            out_file.write_text("", encoding="utf-8")
+            env = dict(os.environ)
+            env.update(
+                {
+                    "EVENT_NAME": event_name,
+                    "BASE_SHA": base_sha,
+                    "GITHUB_OUTPUT": str(out_file),
+                }
+            )
+            res = subprocess.run(
+                ["bash", "-c", filter_script],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert res.returncode == 0, f"CI filter script failed:\nstdout={res.stdout}\nstderr={res.stderr}"
+            parsed: dict[str, str] = {}
+            for line in out_file.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    parsed[k.strip()] = v.strip()
+            return parsed
+
+        # Safe PR categories -> macos_required=false
+        for label, updates in (
+            ("docs only", {"docs/note.md": "updated doc\n", "README.md": "# updated\n"}),
+            ("gitignore only", {".gitignore": ".venv/\n.pytest_cache/\n"}),
+            ("agents config only", {".agents/harness.json": '{"ok": true}\n'}),
+            ("pure linux_fast test only", {"tests/test_auto_capture.py": "def test_ok():\n    assert 1 == 1\n"}),
+            (
+                "combined safe categories",
+                {
+                    "docs/note.md": "doc2\n",
+                    ".gitignore": ".venv/\n*.pyc\n",
+                    ".agents/harness.json": '{"v": 2}\n',
+                    "tests/test_auto_capture.py": "def test_ok():\n    assert 2 == 2\n",
+                },
+            ),
+        ):
+            outputs = _run_filter(updates=updates)
+            assert outputs["macos_required"] == "false", f"{label} unexpectedly required macOS: {outputs}"
+            assert outputs["app_changed"] == "false", f"{label} unexpectedly set app_changed=true: {outputs}"
+
+        # Non-exempt, macOS-tagged, deleted, or marker-stripped paths -> macos_required=true
+        for label, updates, expected_app_changed in (
+            ("app swift change", {"app/Sources/Foo.swift": "struct Foo { let x = 1 }\n"}, "true"),
+            ("ci workflow change", {".github/workflows/ci.yml": "name: CI v2\n"}, "true"),
+            ("tests/conftest.py change", {"tests/conftest.py": base_files["tests/conftest.py"] + "# edit\n"}, "false"),
+            (
+                "requires_macos test file edit",
+                {"tests/test_perf_benchmark_harness.py": base_files["tests/test_perf_benchmark_harness.py"] + "# edit\n"},
+                "false",
+            ),
+            (
+                "removing requires_macos marker from base test",
+                {"tests/test_perf_benchmark_harness.py": "def test_cli():\n    assert True\n"},
+                "false",
+            ),
+            ("MACOS_ONLY_TEST_FILES edit", {"tests/test_band_calculator.py": "def test_band():\n    assert 1 == 1\n"}, "false"),
+            ("pyproject.toml edit", {"pyproject.toml": "[project]\nname='y'\n"}, "false"),
+            ("scripts edit", {"scripts/init_db.py": "print('v2')\n"}, "false"),
+            ("deleted test file", {"tests/test_auto_capture.py": None}, "false"),
+        ):
+            outputs = _run_filter(updates=updates)
+            assert outputs["macos_required"] == "true", f"{label} must require macOS: {outputs}"
+            assert outputs["app_changed"] == expected_app_changed, f"{label} app_changed mismatch: {outputs}"
+
+        # Non-PR events always default to app_changed=true and macos_required=true
+        for event_name in ("push", "workflow_dispatch"):
+            outputs = _run_filter(event_name=event_name)
+            assert outputs == {"app_changed": "true", "macos_required": "true"}
 
 
 class TestBuildAndCodesignHygiene:
@@ -338,11 +493,11 @@ class TestBuildAndCodesignHygiene:
         assert "swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
         assert "swift test --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
         assert "pytest-swift-cache.marker" in build_job
-        assert build_job.index("pytest-swift-cache.marker") < build_job.index("uv run --frozen pytest tests/ -v")
+        assert build_job.index("pytest-swift-cache.marker") < build_job.index('uv run --frozen pytest -m "not linux_fast" -v')
         assert "find app/.build/pytest-swift-cache" in build_job
         assert "! -newer" in build_job
         assert (
-            build_job.index("uv run --frozen pytest tests/ -v")
+            build_job.index('uv run --frozen pytest -m "not linux_fast" -v')
             < build_job.index("find app/.build/pytest-swift-cache")
             < build_job.index(f"actions/cache/save@{pinned_sha}")
         ), "build-and-test must prune stale pytest Swift probe binaries after pytest and before saving cache"
