@@ -30,10 +30,9 @@ class TestPerfBenchmarkHarness:
         for flag in ("--mode", "--seed-obs", "--allow-stale", "--compare", "--fail-on-regression", "--compare-live-obs"):
             assert flag in help_res.stdout
 
-        cli_candidates = [APP_DIR / ".build" / cfg / "ielts-cli" for cfg in ("release", "debug")]
-        cli_bin = next((p for p in cli_candidates if p.is_file()), None)
-        if cli_bin is None:
-            pytest.skip("No built ielts-cli binary available")
+        cli_bin = tmp_path / "ielts-cli"
+        cli_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(cli_bin, 0o755)
 
         stale_bundle = tmp_path / "StaleBench.app"
         exe = stale_bundle / "Contents" / "MacOS" / "IELTSWorkbench"
@@ -178,6 +177,7 @@ class TestPerfBenchmarkHarness:
             if disp is not None:
                 assert rows[k]["speedup_display"] == disp
 
+    @pytest.mark.requires_macos
     def test_cli_only_benchmark_end_to_end_with_obs_seeding_and_darwin_telemetry(self, tmp_path: Path) -> None:
         if not any((APP_DIR / ".build" / cfg / "ielts-cli").is_file() for cfg in ("release", "debug")):
             pytest.skip("No built ielts-cli binary available")
