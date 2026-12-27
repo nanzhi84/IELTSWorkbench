@@ -619,12 +619,7 @@ public actor ObservabilityRecorder {
         let clampedHits = max(0, hits), clampedMisses = max(0, misses), total = clampedHits + clampedMisses
         guard total > 0 else { return }
         let rate = ((Double(clampedHits) / Double(total)) * 10_000.0).rounded() / 10_000.0
-        let metric: String = switch cacheName {
-        case "prepared_statement": ObsPerfMetricName.preparedStmtHitRate
-        case "read_cache": ObsPerfMetricName.readCacheHitRate
-        case "media_cache": ObsPerfMetricName.mediaCacheHitRate
-        default: "\(cacheName)_hit_rate"
-        }
+        let metric = ObsPerfMetricName.cacheHitRateMetricName(for: cacheName)
         var meta = ["hits": "\(clampedHits)", "misses": "\(clampedMisses)"]
         if evictions > 0 { meta["evictions"] = "\(evictions)" }
         recordPerfSample(kind: .cache, metricName: metric, value: rate, unit: "ratio", meta: meta)

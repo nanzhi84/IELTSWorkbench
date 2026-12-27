@@ -196,16 +196,43 @@ public struct ObsSummaryReport: Codable, Hashable, Sendable {
 public struct ObsPerfMetricAggregate: Codable, Hashable, Sendable {
     public let sample_kind, metric_name, unit, latest_ts: String
     public let count: Int
-    public let min, max, avg, p50, p95, p99, latest: Double
+    public let min, max, avg, p50, p95, p99, latest, sum: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case sample_kind, metric_name, unit, latest_ts, count, min, max, avg, p50, p95, p99, latest, sum
+    }
 
     public init(
         sample_kind: String, metric_name: String, unit: String, latest_ts: String, count: Int,
-        min: Double, max: Double, avg: Double, p50: Double, p95: Double, p99: Double? = nil, latest: Double
+        min: Double, max: Double, avg: Double, p50: Double, p95: Double, p99: Double? = nil, latest: Double,
+        sum: Double? = nil
     ) {
         (self.sample_kind, self.metric_name, self.unit, self.latest_ts, self.count) =
             (sample_kind, metric_name, unit, latest_ts, count)
         (self.min, self.max, self.avg, self.p50, self.p95, self.p99, self.latest) =
             (min, max, avg, p50, p95, p99 ?? p95, latest)
+        self.sum = sum ?? (avg * Double(count))
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let sampleKind = try c.decode(String.self, forKey: .sample_kind)
+        let metricName = try c.decode(String.self, forKey: .metric_name)
+        let unit = try c.decode(String.self, forKey: .unit)
+        let latestTs = try c.decode(String.self, forKey: .latest_ts)
+        let count = try c.decode(Int.self, forKey: .count)
+        let min = try c.decode(Double.self, forKey: .min)
+        let max = try c.decode(Double.self, forKey: .max)
+        let avg = try c.decode(Double.self, forKey: .avg)
+        let p50 = try c.decode(Double.self, forKey: .p50)
+        let p95 = try c.decode(Double.self, forKey: .p95)
+        let p99 = try c.decodeIfPresent(Double.self, forKey: .p99)
+        let latest = try c.decode(Double.self, forKey: .latest)
+        let sum = try c.decodeIfPresent(Double.self, forKey: .sum)
+        self.init(
+            sample_kind: sampleKind, metric_name: metricName, unit: unit, latest_ts: latestTs, count: count,
+            min: min, max: max, avg: avg, p50: p50, p95: p95, p99: p99, latest: latest, sum: sum
+        )
     }
 }
 
@@ -1217,8 +1244,23 @@ extension DatabaseManager {
         }
         let speakingTakesCount: Int
         do {
+            var takeClauses: [String] = []
+            var takeValues: [String] = []
+            if let v = DataDomainUtil.nonEmpty(sinceTS) {
+                takeClauses.append("created_at >= ?")
+                takeValues.append(ObsTimestamp.sqliteLocalTimeString(fromISO8601: v))
+            }
+            if let v = DataDomainUtil.nonEmpty(untilTS) {
+                takeClauses.append("created_at <= ?")
+                takeValues.append(ObsTimestamp.sqliteLocalTimeString(fromISO8601: v))
+            }
+            if let v = DataDomainUtil.nonEmpty(sessionID) {
+                takeClauses.append("obs_session_id = ?")
+                takeValues.append(v)
+            }
+            let takeWhere = takeClauses.isEmpty ? "" : "WHERE " + takeClauses.joined(separator: " AND ")
             speakingTakesCount = Int(try conn.queryInt64(
-                "SELECT COUNT(*) FROM speaking_audio_takes;", cacheable: false
+                "SELECT COUNT(*) FROM speaking_audio_takes \(takeWhere);", takeValues, cacheable: false
             ) ?? 0)
         } catch {
             speakingTakesCount = 0
@@ -1555,12 +1597,14 @@ extension DatabaseManager {
         var byCategory: [String: [ObsPerfMetricAggregate]] = [:]
         for (key, b) in buckets {
             let s = b.values.sorted(), n = s.count
+            let exactSum = s.reduce(0.0, +)
             byCategory[key.a, default: []].append(ObsPerfMetricAggregate(
                 sample_kind: key.a, metric_name: key.b, unit: b.unit, latest_ts: b.latestTs, count: n,
                 min: Self.roundScale(s.first ?? 0), max: Self.roundScale(s.last ?? 0),
-                avg: Self.roundScale(n > 0 ? s.reduce(0.0, +) / Double(n) : 0),
+                avg: Self.roundScale(n > 0 ? exactSum / Double(n) : 0),
                 p50: Self.roundScale(Self.percentile(s, p: 0.50)), p95: Self.roundScale(Self.percentile(s, p: 0.95)),
-                p99: Self.roundScale(Self.percentile(s, p: 0.99)), latest: Self.roundScale(b.latest)
+                p99: Self.roundScale(Self.percentile(s, p: 0.99)), latest: Self.roundScale(b.latest),
+                sum: exactSum
             ))
         }
         for kind in byCategory.keys { byCategory[kind]?.sort { $0.metric_name < $1.metric_name } }
@@ -1786,7 +1830,11 @@ extension DatabaseManager {
             let audit = try fetchCaptureAuditReportUnlocked(
                 limit: auditLimit, sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID, on: conn
             )
-            let slo = Self.evaluateSLOReport(perf: perf, summary: summary, audit: audit, health: health)
+            let includeLiveOverlays = shouldIncludeLiveOverlays(untilTS: untilTS, sessionID: sessionID)
+            let slo = Self.evaluateSLOReport(
+                perf: perf, summary: summary, audit: audit, health: health,
+                includeLiveOverlays: includeLiveOverlays
+            )
             return ObsDiagnosticsBundle(health: health, summary: summary, perf: perf, audit: audit, slo: slo)
         }
     }
@@ -1806,8 +1854,21 @@ extension DatabaseManager {
             let summary = try fetchSLOSummaryInputsUnlocked(
                 sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID, on: conn
             )
-            return Self.evaluateSLOReport(perf: perf, summary: summary, audit: audit, health: health)
+            let includeLiveOverlays = shouldIncludeLiveOverlays(untilTS: untilTS, sessionID: sessionID)
+            return Self.evaluateSLOReport(
+                perf: perf, summary: summary, audit: audit, health: health,
+                includeLiveOverlays: includeLiveOverlays
+            )
         }
+    }
+
+    private func shouldIncludeLiveOverlays(untilTS: String?, sessionID: String?) -> Bool {
+        guard !isReadOnly else { return false }
+        guard DataDomainUtil.nonEmpty(untilTS) == nil else { return false }
+        if let requestedSessionID = DataDomainUtil.nonEmpty(sessionID) {
+            return attachedObservabilitySessionID == requestedSessionID
+        }
+        return true
     }
 
     private func fetchSLOSummaryInputsUnlocked(
@@ -1928,7 +1989,8 @@ extension DatabaseManager {
     }
 
     private static func evaluateSLOReport(
-        perf: ObsPerfReport, summary: ObsSummaryReport, audit: ObsCaptureAuditReport, health: DatabaseHealthReport
+        perf: ObsPerfReport, summary: ObsSummaryReport, audit: ObsCaptureAuditReport, health: DatabaseHealthReport,
+        includeLiveOverlays: Bool
     ) -> ObsSLOReport {
 
         var metricLookup: [String: ObsPerfMetricAggregate] = [:]
@@ -1937,6 +1999,9 @@ extension DatabaseManager {
                 metricLookup["\(item.sample_kind)/\(item.metric_name)"] = item
                 if metricLookup[item.metric_name] == nil { metricLookup[item.metric_name] = item }
             }
+        }
+        func sumMetric(kind: String, name: String) -> Int {
+            Int((metricLookup["\(kind)/\(name)"]?.sum ?? 0).rounded())
         }
         func fmtMs(_ v: Double) -> String { String(format: "%.1fms", v) }
         func fmtPct(_ ratio: Double) -> String { String(format: "%.1f%%", ratio * 100.0) }
@@ -1987,13 +2052,19 @@ extension DatabaseManager {
         let perfBytes = dbstatAvail ? perfTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
         let obsBytesRatio: Double? = (dbstatAvail && totalTableBytes > 0) ? Self.roundScale(Double(obsTableBytes) / Double(totalTableBytes), scale: 10_000) : nil
         let deepChecksSkipped = health.quick_check_messages == ["skipped"]
+        let persistedBusyRetries = sumMetric(kind: ObsPerfSampleKind.database.rawValue, name: ObsPerfMetricName.dbBusyRetries)
+        let persistedSlowQueries = metricLookup["\(ObsPerfSampleKind.cpu.rawValue)/\(ObsPerfMetricName.slowQueryMs)"]?.count ?? 0
+        let liveBusyRetries = includeLiveOverlays ? Int(health.db_busy_retries) : 0
+        let liveSlowQueries = includeLiveOverlays ? Int(health.slow_query_count) : 0
+        let effectiveBusyRetries = max(persistedBusyRetries, liveBusyRetries)
+        let effectiveSlowQueries = max(persistedSlowQueries, liveSlowQueries)
+        let hasSQLiteWarning = health.wal_file_bytes > 2_097_152 || effectiveBusyRetries > 0 || effectiveSlowQueries > 0
         let walStatus: ObsSLOStatus
         if deepChecksSkipped {
-            walStatus = health.wal_file_bytes > 4_194_304 ? .critical
-                : ((health.wal_file_bytes > 2_097_152 || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .noData)
+            walStatus = health.wal_file_bytes > 4_194_304 ? .critical : (hasSQLiteWarning ? .warning : .noData)
         } else {
             walStatus = (!health.quick_check_ok || health.foreign_key_violations > 0 || health.wal_file_bytes > 4_194_304) ? .critical
-                : ((health.wal_file_bytes > 2_097_152 || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .healthy)
+                : (hasSQLiteWarning ? .warning : .healthy)
         }
         let obsFootprintText = dbstatAvail
             ? "轨迹 \(fmtBytes(trajectoryBytes)) · 性能 \(fmtBytes(perfBytes))"
@@ -2001,8 +2072,11 @@ extension DatabaseManager {
         let integritySummary = deepChecksSkipped
             ? "完整性 未执行（跳过深度校验）"
             : "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations)"
+        var walObsParts = [integritySummary, "WAL \(fmtBytes(health.wal_file_bytes))", obsFootprintText]
+        if effectiveBusyRetries > 0 { walObsParts.append("busy 重试 \(effectiveBusyRetries) 次") }
+        if effectiveSlowQueries > 0 { walObsParts.append("慢查询 \(effectiveSlowQueries) 次") }
         addCheck("sqlite_wal_health", "SQLite 与 WAL 健康", walStatus,
-                 "\(integritySummary) · WAL \(fmtBytes(health.wal_file_bytes)) · \(obsFootprintText)",
+                 walObsParts.joined(separator: " · "),
                  "quick_check OK · FK 0 · WAL ≤ 2 MB（异常 > 4 MB）· 无 TTL 全量留存", samples: health.tables.count, value: Double(health.wal_file_bytes))
 
         let cap = summary.capture_runs
@@ -2053,15 +2127,15 @@ extension DatabaseManager {
             addCheck("optimistic_reliability", "乐观更新可靠性", .noData, "暂无乐观更新样本", "回滚率 ≤ 2.0%")
         }
 
-        func sumMetric(_ name: String) -> Int { Int((metricLookup["stability/\(name)"].map { $0.avg * Double($0.count) } ?? 0).rounded()) }
-        let droppedTotal = sumMetric(ObsPerfMetricName.obsDroppedOverflow)
-        let failedTotal = sumMetric(ObsPerfMetricName.obsFailedFlush)
-        let backpressureTotal = sumMetric(ObsPerfMetricName.obsBackpressureCount)
+        let droppedTotal = sumMetric(kind: ObsPerfSampleKind.stability.rawValue, name: ObsPerfMetricName.obsDroppedOverflow)
+        let failedTotal = sumMetric(kind: ObsPerfSampleKind.stability.rawValue, name: ObsPerfMetricName.obsFailedFlush)
+        let backpressureTotal = sumMetric(kind: ObsPerfSampleKind.stability.rawValue, name: ObsPerfMetricName.obsBackpressureCount)
         addCheck("recorder_self_health", "观测队列自健康",
                  (droppedTotal > 0 || failedTotal > 0) ? .critical : (backpressureTotal > 0 ? .warning : .healthy),
                  "溢出丢弃 \(droppedTotal) · 刷盘失败 \(failedTotal) · 背压 \(backpressureTotal)", "溢出 0 · 刷盘失败 0",
                  samples: (metricLookup["stability/\(ObsPerfMetricName.obsDroppedOverflow)"]?.count ?? 0)
-                    + (metricLookup["stability/\(ObsPerfMetricName.obsFailedFlush)"]?.count ?? 0),
+                    + (metricLookup["stability/\(ObsPerfMetricName.obsFailedFlush)"]?.count ?? 0)
+                    + (metricLookup["stability/\(ObsPerfMetricName.obsBackpressureCount)"]?.count ?? 0),
                  value: Double(droppedTotal + failedTotal))
 
         let priorityMetrics = [
@@ -2075,11 +2149,14 @@ extension DatabaseManager {
         ]
         var cacheHitRates: [String: Double] = [:]
         for agg in perf.by_category[ObsPerfSampleKind.cache.rawValue] ?? [] {
-            cacheHitRates[agg.metric_name] = Self.roundScale(agg.latest, scale: 10_000)
+            let key = ObsPerfMetricName.cacheHitRateMetricName(for: agg.metric_name)
+            cacheHitRates[key] = Self.roundScale(agg.latest, scale: 10_000)
         }
-        for liveCache in ObsQueryRuntimeTracker.shared.snapshot().caches where (liveCache.hits + liveCache.misses) > 0 {
-            let key = liveCache.cache_name.hasSuffix("_hit_rate") ? liveCache.cache_name : "\(liveCache.cache_name)_hit_rate"
-            if cacheHitRates[key] == nil { cacheHitRates[key] = liveCache.hit_rate }
+        if includeLiveOverlays {
+            for liveCache in ObsQueryRuntimeTracker.shared.snapshot().caches where (liveCache.hits + liveCache.misses) > 0 {
+                let key = ObsPerfMetricName.cacheHitRateMetricName(for: liveCache.cache_name)
+                if cacheHitRates[key] == nil { cacheHitRates[key] = liveCache.hit_rate }
+            }
         }
         let uiErrCount = summary.ui_events.by_event_type[ObsUIEventType.uiError.rawValue, default: 0]
         let errorRate = summary.ui_events.total_events > 0 ? Self.roundScale(Double(uiErrCount) / Double(summary.ui_events.total_events), scale: 10_000) : 0

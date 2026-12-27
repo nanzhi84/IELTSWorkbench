@@ -423,6 +423,42 @@ public enum ObsTimestamp {
         return formatEpoch(seconds: time_t(wholeSec), milliseconds: ms)
     }
 
+    public static func parseISO8601(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withFractional = ISO8601DateFormatter()
+        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFractional.date(from: trimmed) {
+            return date
+        }
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return basic.date(from: trimmed)
+    }
+
+    public static func formatSQLiteLocalTime(_ date: Date) -> String {
+        var sec = time_t(floor(date.timeIntervalSince1970))
+        var t = tm()
+        localtime_r(&sec, &t)
+        let y = Int(t.tm_year) + 1900
+        let mo = Int(t.tm_mon) + 1
+        let d = Int(t.tm_mday)
+        @inline(__always) func dig(_ v: Int) -> UInt8 { UInt8(48 + max(0, v) % 10) }
+        return String(decoding: [
+            dig(y / 1000), dig(y / 100), dig(y / 10), dig(y), 45,
+            dig(mo / 10), dig(mo), 45, dig(d / 10), dig(d), 32,
+            dig(Int(t.tm_hour) / 10), dig(Int(t.tm_hour)), 58,
+            dig(Int(t.tm_min) / 10), dig(Int(t.tm_min)), 58,
+            dig(Int(t.tm_sec) / 10), dig(Int(t.tm_sec)),
+        ], as: UTF8.self)
+    }
+
+    public static func sqliteLocalTimeString(fromISO8601 raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let date = parseISO8601(trimmed) else { return trimmed }
+        return formatSQLiteLocalTime(date)
+    }
+
     private static func formatEpoch(seconds: time_t, milliseconds: Int) -> String {
         var sec = seconds
         var t = tm()
@@ -594,6 +630,19 @@ public enum ObsPerfMetricName {
     public static let spanDurationMs = "span_duration_ms", renderMs = "render_ms"
     public static let audioLoadMs = "audio_load_ms", imageLoadMs = "image_load_ms", purgeReclaimedBytes = "purge_reclaimed_bytes"
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
+
+    public static func cacheHitRateMetricName(for cacheName: String) -> String {
+        switch cacheName {
+        case "prepared_statement", preparedStmtHitRate, "prepared_statement_hit_rate":
+            return preparedStmtHitRate
+        case "read_cache", readCacheHitRate:
+            return readCacheHitRate
+        case "media_cache", mediaCacheHitRate:
+            return mediaCacheHitRate
+        default:
+            return cacheName.hasSuffix("_hit_rate") ? cacheName : "\(cacheName)_hit_rate"
+        }
+    }
 }
 
 public enum ObsTraceID {
