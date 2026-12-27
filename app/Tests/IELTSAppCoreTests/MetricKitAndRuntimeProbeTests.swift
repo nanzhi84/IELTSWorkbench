@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import SQLite3
 import XCTest
 import IELTSAppCore
 import IELTSData
@@ -17,39 +16,15 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
         at dbPath: String,
         sessionId: String
     ) throws -> [(kind: String, metric: String, value: Double, unit: String, metaJSON: String?)] {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath)")
-            return []
-        }
-        defer { sqlite3_close_v2(db) }
-
         let sql = """
         SELECT sample_kind, metric_name, value, unit, meta_json
         FROM obs_perf_samples
         WHERE session_id = ?
         ORDER BY id ASC;
         """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            XCTFail("Failed to prepare SQLite query")
-            return []
+        return IELTSTestSupport.querySQL(at: dbPath, sql: sql, parameters: [sessionId]) { row in
+            (kind: row.string(0), metric: row.string(1), value: row.double(2), unit: row.string(3), metaJSON: row.optionalString(4))
         }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, sessionId, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-
-        var rows: [(String, String, Double, String, String?)] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let kind = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
-            let metric = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
-            let value = sqlite3_column_double(stmt, 2)
-            let unit = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
-            let meta = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
-            rows.append((kind, metric, value, unit, meta))
-        }
-        return rows
     }
 
     func testStartupCrashErrorsBufferedAndReplayedOnAttachWithBound() throws {

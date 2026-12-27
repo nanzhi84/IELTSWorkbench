@@ -8,33 +8,7 @@ final class ClipsTelemetryTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-clips-telemetry-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDir = dir
-    }
-
-    override func tearDownWithError() throws {
-        if let tempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-        tempDir = nil
-        try super.tearDownWithError()
-    }
-
-    private func makeTestDBAndRecorder(
-        name: String,
-        sessionId: String
-    ) throws -> (db: DatabaseManager, recorder: ObservabilityRecorder) {
-        let dbURL = tempDir.appendingPathComponent("\(name).db")
-        let db = try DatabaseManager(path: dbURL.path)
-        let recorder = ObservabilityRecorder(
-            database: db,
-            sessionId: sessionId,
-            flushBatchSize: 200,
-            flushIntervalSeconds: 60.0
-        )
-        return (db, recorder)
+        tempDir = try makeTempDirectory(prefix: "ielts-clips-telemetry-tests")
     }
 
     private func decodeMeta(_ metaJSON: String?) throws -> [String: String] {
@@ -46,7 +20,7 @@ final class ClipsTelemetryTests: XCTestCase {
 
     func testRecordTTSAudioEmitsExpectedPayloadsAndSkipsNonSpeakableText() async throws {
         let sessionId = "sess-clips-tts-telemetry"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "clips_tts", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "clips_tts", sessionId: sessionId)
 
         // Non-speakable inputs must be ignored without recording events.
         ClipsTelemetry.recordTTSAudio(
@@ -140,7 +114,7 @@ final class ClipsTelemetryTests: XCTestCase {
 
     func testRecordNoteSaveCommittedPreservesPayloadAndOrder() async throws {
         let sessionId = "sess-clips-note-committed"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "clips_note_committed", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "clips_note_committed", sessionId: sessionId)
 
         var hookInvoked = false
         ClipsTelemetry.recordNoteSaveCommitted(
@@ -213,7 +187,7 @@ final class ClipsTelemetryTests: XCTestCase {
 
     func testRecordNoteSaveFailedEmitsThreeStepRollbackSequence() async throws {
         let sessionId = "sess-clips-note-failed"
-        let (db, recorder) = try makeTestDBAndRecorder(name: "clips_note_failed", sessionId: sessionId)
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "clips_note_failed", sessionId: sessionId)
 
         ClipsTelemetry.recordNoteSaveFailed(
             recorder: recorder,

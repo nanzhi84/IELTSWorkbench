@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import XCTest
 import IELTSData
 import IELTSViews
@@ -20,39 +19,15 @@ final class SelectionClipHostControllerTests: XCTestCase {
     }
 
     private func fetchUIEvents(at dbPath: String) throws -> [UIEventRow] {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open readonly SQLite db at \(dbPath)")
-            return []
-        }
-        defer { sqlite3_close_v2(db) }
-
         let sql = "SELECT event_type, entity_type, entity_id, meta_json FROM obs_ui_events ORDER BY id ASC;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
-            XCTFail("Failed to prepare query: \(String(cString: sqlite3_errmsg(db)))")
-            return []
-        }
-        defer { sqlite3_finalize(prepared) }
-
-        var rows: [UIEventRow] = []
-        while sqlite3_step(prepared) == SQLITE_ROW {
-            let eventType = sqlite3_column_text(prepared, 0).map { String(cString: $0) } ?? ""
-            let entityType = sqlite3_column_text(prepared, 1).map { String(cString: $0) } ?? ""
-            let entityId = sqlite3_column_text(prepared, 2).map { String(cString: $0) } ?? ""
-            let metaJSON = sqlite3_column_text(prepared, 3).map { String(cString: $0) } ?? ""
+        return IELTSTestSupport.querySQL(at: dbPath, sql: sql) { row in
             var meta: [String: String] = [:]
-            if let data = metaJSON.data(using: .utf8),
+            if let data = row.string(3).data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                for (k, v) in obj {
-                    meta[k] = "\(v)"
-                }
+                for (k, v) in obj { meta[k] = "\(v)" }
             }
-            rows.append(UIEventRow(eventType: eventType, entityType: entityType, entityId: entityId, meta: meta))
+            return UIEventRow(eventType: row.string(0), entityType: row.string(1), entityId: row.string(2), meta: meta)
         }
-        return rows
     }
 
     private func makeDraft(

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import XCTest
 import IELTSData
 import IELTSWeb
@@ -32,15 +31,6 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     }
 
     private func fetchAudioSpanRows(at dbPath: String) -> [RawAudioSpanRow] {
-        var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
-        guard rc == SQLITE_OK, let db = handle else {
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db read-only at \(dbPath)")
-            return []
-        }
-        defer { sqlite3_close_v2(db) }
-
         let sql = """
         SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger,
                skill, entity_type, entity_id, bar_surface, track_kind,
@@ -48,38 +38,24 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         FROM obs_audio_play_spans
         ORDER BY id ASC;
         """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            XCTFail("Failed to prepare obs_audio_play_spans query")
-            return []
+        return IELTSTestSupport.querySQL(at: dbPath, sql: sql) { row in
+            RawAudioSpanRow(
+                logId: row.int64(0),
+                partIndex: row.int(1),
+                startSec: row.double(2),
+                endSec: row.double(3),
+                playbackRate: row.double(4),
+                trigger: row.string(5),
+                skill: row.string(6),
+                entityType: row.string(7),
+                entityId: row.int64(8),
+                barSurface: row.string(9),
+                trackKind: row.string(10),
+                playSessionId: row.string(11),
+                trackDurationSec: row.optionalDouble(12),
+                endReason: row.string(13)
+            )
         }
-        defer { sqlite3_finalize(stmt) }
-
-        func colStr(_ idx: Int32) -> String {
-            sqlite3_column_text(stmt, idx).map { String(cString: $0) } ?? ""
-        }
-
-        var rows: [RawAudioSpanRow] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let dur: Double? = sqlite3_column_type(stmt, 12) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 12)
-            rows.append(RawAudioSpanRow(
-                logId: sqlite3_column_int64(stmt, 0),
-                partIndex: Int(sqlite3_column_int64(stmt, 1)),
-                startSec: sqlite3_column_double(stmt, 2),
-                endSec: sqlite3_column_double(stmt, 3),
-                playbackRate: sqlite3_column_double(stmt, 4),
-                trigger: colStr(5),
-                skill: colStr(6),
-                entityType: colStr(7),
-                entityId: sqlite3_column_int64(stmt, 8),
-                barSurface: colStr(9),
-                trackKind: colStr(10),
-                playSessionId: colStr(11),
-                trackDurationSec: dur,
-                endReason: colStr(13)
-            ))
-        }
-        return rows
     }
 
     private func makeEvent(
