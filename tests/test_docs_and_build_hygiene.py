@@ -775,7 +775,6 @@ class TestBlackBoxImportBoundaries:
         assert not violations, "Black-box import boundary violations in tests/:\n" + "\n".join(violations)
 
 
-HARNESS_JSON = REPO_ROOT / ".agents" / "harness.json"
 BASELINE_ROOT_ENTRIES = frozenset(
     {
         ".agents",
