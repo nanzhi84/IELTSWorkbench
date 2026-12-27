@@ -121,7 +121,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.0, durationSec: nil), .play)
         XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 5.0, durationSec: nil), .resume)
 
-        let attachmentURL = URL(fileURLWithPath: "/Users/example/data/attachments/audio/abc123def4567890.m4a")
+        let attachmentURL = URL(filePath: "/Users/example/data/attachments/audio/abc123def4567890.m4a", directoryHint: .notDirectory)
         XCTAssertEqual(
             AudioTrackContext.normalizedAudioPath(from: attachmentURL),
             "attachments/audio/abc123def4567890.m4a"
@@ -130,7 +130,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
             AudioTrackContext.normalizedAudioPath(from: attachmentURL, explicitRelativePath: "attachments/audio/explicit.m4a"),
             "attachments/audio/explicit.m4a"
         )
-        let tempURL = URL(fileURLWithPath: "/var/folders/xx/T/ielts-spoken-run1.m4a")
+        let tempURL = URL(filePath: "/var/folders/xx/T/ielts-spoken-run1.m4a", directoryHint: .notDirectory)
         XCTAssertEqual(
             AudioTrackContext.normalizedAudioPath(from: tempURL),
             "ielts-spoken-run1.m4a"

@@ -593,7 +593,7 @@ final class WorkbenchCaptureCoordinator {
     }
 
     private func runBatchCapture(window: NSWindow, controller: WorkbenchController, outputDir: String, scenes: [String]) async {
-        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        let outURL = URL(filePath: outputDir, directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
         applyExactWindowSize(controller.captureWindowSize, to: window)
         window.orderFrontRegardless()

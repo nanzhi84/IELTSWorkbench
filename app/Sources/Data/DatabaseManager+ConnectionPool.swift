@@ -53,7 +53,7 @@ extension DatabaseManager {
     }
 
     private func immutableReadOnlyURI() -> String {
-        URL(fileURLWithPath: databasePath).standardizedFileURL.absoluteString + "?mode=ro&immutable=1"
+        URL(filePath: databasePath, directoryHint: .notDirectory).standardizedFileURL.absoluteString + "?mode=ro&immutable=1"
     }
 
     internal func openReadOnlyConnection(pragmasSQL: String) throws -> SQLiteConnection {

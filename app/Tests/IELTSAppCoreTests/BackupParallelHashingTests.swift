@@ -308,7 +308,7 @@ final class BackupParallelHashingTests: XCTestCase {
 
         let manifest = try JSONDecoder().decode(
             AttachmentBackupManifest.self,
-            from: Data(contentsOf: URL(fileURLWithPath: manifestPath))
+            from: Data(contentsOf: URL(filePath: manifestPath, directoryHint: .notDirectory))
         )
         XCTAssertEqual(manifest.file_count, expectedDigests.count)
         for entry in manifest.entries {

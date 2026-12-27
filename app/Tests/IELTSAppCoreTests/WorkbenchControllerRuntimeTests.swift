@@ -391,7 +391,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         // Close database handles so checkpointWALPassive() fails deterministically, and grow -wal past the 2 MiB threshold.
         db.close()
-        let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
+        let walURL = URL(filePath: dbURL.path + "-wal", directoryHint: .notDirectory)
         try Data(repeating: 0, count: 2_200_000).write(to: walURL)
 
         controller.handleAppWillResignActive()

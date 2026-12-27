@@ -352,7 +352,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         var baselineCache: [String: String] = [:]
         baselineCache.reserveCapacity(entryCount)
         for entry in targetFiles {
-            let canonical = URL(fileURLWithPath: entry.absPath).standardizedFileURL.resolvingSymlinksInPath().path
+            let canonical = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL.resolvingSymlinksInPath().path
             baselineCache["\(tempDir.path)|\(entry.relPath)"] = "\(canonical)|1700000000000|64"
         }
         let baselineLock = NSLock()
@@ -361,7 +361,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
             let entry = targetFiles[idx]
             let start = DispatchTime.now().uptimeNanoseconds
             baselineLock.withLock {
-                let url = URL(fileURLWithPath: entry.absPath).standardizedFileURL
+                let url = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL
                 _ = fm.fileExists(atPath: url.path)
                 let canonical = url.resolvingSymlinksInPath().path
                 let prefix = canonical + "|"

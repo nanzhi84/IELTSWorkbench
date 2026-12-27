@@ -469,7 +469,7 @@ public final class WorkbenchController: ObservableObject {
         self.forcedDashboardSkill = parsedDashboardSkill
 
         let previewDraft: CaptureDraft? = env.text("IELTS_PREVIEW_CAPTURE_FIXTURE", lowercased: false).flatMap { path in
-            (try? Data(contentsOf: URL(fileURLWithPath: (path as NSString).expandingTildeInPath)))
+            (try? Data(contentsOf: URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .notDirectory)))
                 .flatMap { try? KoolearnCaptureParser.parse(payloadData: $0) }
         }
         let resolvedInitialTab: SidebarTab = if previewDraft != nil || env.flag("IELTS_PREVIEW_CLIP_POPOVER") { .practice }
@@ -1116,7 +1116,7 @@ public final class WorkbenchController: ObservableObject {
                 category: .database, source: "database_init", code: "db_open_failed", message: err, recovery: .manualInspect
             )
         }
-        let dbURL = URL(fileURLWithPath: databasePath)
+        let dbURL = URL(filePath: databasePath, directoryHint: .notDirectory)
         let dataDir = dbURL.deletingLastPathComponent()
         if FileManager.default.fileExists(atPath: dbURL.path) { NSWorkspace.shared.activateFileViewerSelecting([dbURL]) }
         else { NSWorkspace.shared.open(FileManager.default.fileExists(atPath: dataDir.path) ? dataDir : dataDir.deletingLastPathComponent()) }
