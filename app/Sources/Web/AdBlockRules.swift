@@ -114,17 +114,15 @@ public enum AdBlockRules {
             return nil
         }
         let task = Task<WKContentRuleList?, Never> { @MainActor in
-            let lookup: (list: WKContentRuleList?, error: Error?) = await withCheckedContinuation { cont in
-                store.lookUpContentRuleList(forIdentifier: identifier) { cont.resume(returning: ($0, $1)) }
-            }
-            if let stored = lookup.list {
-                cachedRuleList = stored
-                return stored
-            }
             var lookupErrMeta: [String: String] = [:]
-            if let err = lookup.error {
-                let ns = err as NSError
-                let desc = ObsSanitizer.sanitizeText(err.localizedDescription, maxLength: 200)
+            do {
+                if let stored = try await store.lookUpContentRuleList(forIdentifier: identifier) {
+                    cachedRuleList = stored
+                    return stored
+                }
+            } catch {
+                let ns = error as NSError
+                let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
                 lookupErrMeta["lookup_error_domain"] = ns.domain
                 lookupErrMeta["lookup_error_code"] = "\(ns.code)"
                 if ns.domain == WKErrorDomain && ns.code == WKError.contentRuleListStoreLookUpFailed.rawValue {
@@ -134,24 +132,25 @@ public enum AdBlockRules {
                     recordHealth("adblock_lookup_failed", "adblock_lookup_failed", extra: ["error_domain": ns.domain, "error_code": "\(ns.code)", "error_detail": desc])
                 }
             }
-            let compiled: (list: WKContentRuleList?, error: Error?) = await withCheckedContinuation { cont in
-                store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rulesJSON) { cont.resume(returning: ($0, $1)) }
-            }
-            if let err = compiled.error {
-                let ns = err as NSError
-                let desc = ObsSanitizer.sanitizeText(err.localizedDescription, maxLength: 200)
+            do {
+                if let resolved = try await store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rulesJSON) {
+                    cachedRuleList = resolved
+                    return resolved
+                }
+                logger.error("AdBlock rule list compile returned nil without error (rule_id=\(identifier, privacy: .public))")
+                recordHealth("adblock_compile_nil", "adblock_compile_nil", extra: lookupErrMeta)
+                return nil
+            } catch {
+                let ns = error as NSError
+                let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
                 logger.error("AdBlock rule list compile failed (rule_id=\(identifier, privacy: .public), domain=\(ns.domain, privacy: .public), code=\(ns.code)): \(desc, privacy: .public)")
                 lookupErrMeta["error_domain"] = ns.domain
                 lookupErrMeta["error_code"] = "\(ns.code)"
                 lookupErrMeta["error_detail"] = desc
                 recordHealth("adblock_compile_failed", "adblock_compile_failed", extra: lookupErrMeta)
                 recorder?.recordRecentError(source: "adblock", code: "\(ns.domain):\(ns.code)", message: "Failed to compile AdBlock rule list \(identifier): \(desc)")
-            } else if compiled.list == nil {
-                logger.error("AdBlock rule list compile returned nil without error (rule_id=\(identifier, privacy: .public))")
-                recordHealth("adblock_compile_nil", "adblock_compile_nil", extra: lookupErrMeta)
+                return nil
             }
-            if let resolved = compiled.list { cachedRuleList = resolved }
-            return compiled.list
         }
         inFlightTask = task
         defer { inFlightTask = nil }
