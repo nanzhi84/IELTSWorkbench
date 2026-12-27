@@ -889,7 +889,7 @@ public struct VocabClipsView: View {
         let prefs = WorkbenchPreferencesStore.shared
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-        if (!isTextInputFocused || prefs.binding(for: .searchClips).isSafeWhileTyping), prefs.matches(.searchClips, event: event) {
+        if prefs.matches(.searchClips, event: event) {
             return ClipsHelpers.consume {
                 WindowKeyDownMonitor.recordHandledShortcut(
                     actionId: "search_clips", surface: "clips.browse", event: event,
