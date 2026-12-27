@@ -23,7 +23,15 @@ from conftest import (
     init_db,
     normalize_swift_source_for_cache,
     open_conn,
+    skip_swift_block_comment,
+    skip_swift_raw_string,
+    skip_swift_regular_string,
+    strip_css_and_swift_comments,
+    strip_js_comments_and_strings,
+    strip_swift_comments,
 )
+import conftest
+import test_design_system_lint
 from test_design_system_lint import strip_swift_comments_and_strings
 
 BUILD_APP_SH = APP_DIR / "scripts" / "build_app.sh"
@@ -1018,82 +1026,6 @@ def _find_core_cleanliness_violations(
     return violations
 
 
-def _strip_swift_comments(source: str) -> str:
-    """Strip Swift // line comments and nested /* ... */ block comments while preserving string literals."""
-    out: list[str] = []
-    i = 0
-    n = len(source)
-    while i < n:
-        ch = source[i]
-        if source.startswith("//", i):
-            nl = source.find("\n", i)
-            if nl == -1:
-                break
-            out.append("\n")
-            i = nl + 1
-            continue
-        if source.startswith("/*", i):
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if source.startswith("/*", i):
-                    depth += 1
-                    i += 2
-                elif source.startswith("*/", i):
-                    depth -= 1
-                    i += 2
-                else:
-                    if source[i] == "\n":
-                        out.append("\n")
-                    i += 1
-            out.append(" ")
-            continue
-        if ch == "#":
-            hash_end = i
-            while hash_end < n and source[hash_end] == "#":
-                hash_end += 1
-            if hash_end < n and source[hash_end] == '"':
-                hashes = hash_end - i
-                is_multi = source.startswith('"""', hash_end)
-                delim = ('"""' if is_multi else '"') + ("#" * hashes)
-                esc_prefix = "\\" + ("#" * hashes)
-                start = i
-                j = hash_end + (3 if is_multi else 1)
-                while j < n:
-                    if source.startswith(esc_prefix, j):
-                        j += len(esc_prefix) + 1
-                        continue
-                    if source.startswith(delim, j):
-                        j += len(delim)
-                        break
-                    j += 1
-                out.append(source[start:j])
-                i = j
-                continue
-            out.append(source[i:hash_end])
-            i = hash_end
-            continue
-        if ch == '"':
-            is_multi = source.startswith('"""', i)
-            delim = '"""' if is_multi else '"'
-            start = i
-            j = i + len(delim)
-            while j < n:
-                if source[j] == "\\":
-                    j = min(n, j + 2)
-                    continue
-                if source.startswith(delim, j):
-                    j += len(delim)
-                    break
-                j += 1
-            out.append(source[start:j])
-            i = j
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def _find_matching_delimiter(text: str, open_idx: int, open_ch: str, close_ch: str) -> int:
     depth = 0
     i = open_idx
@@ -1101,17 +1033,7 @@ def _find_matching_delimiter(text: str, open_idx: int, open_ch: str, close_ch: s
     while i < n:
         ch = text[i]
         if ch == '"':
-            is_multi = text.startswith('"""', i)
-            delim = '"""' if is_multi else '"'
-            i += len(delim)
-            while i < n:
-                if text[i] == "\\":
-                    i = min(n, i + 2)
-                    continue
-                if text.startswith(delim, i):
-                    i += len(delim)
-                    break
-                i += 1
+            i = skip_swift_regular_string(text, i)
             continue
         if ch == open_ch:
             depth += 1
@@ -1134,17 +1056,7 @@ def _split_swift_top_level_csv(text: str) -> list[str]:
     while i < n:
         ch = text[i]
         if ch == '"':
-            is_multi = text.startswith('"""', i)
-            delim = '"""' if is_multi else '"'
-            i += len(delim)
-            while i < n:
-                if text[i] == "\\":
-                    i = min(n, i + 2)
-                    continue
-                if text.startswith(delim, i):
-                    i += len(delim)
-                    break
-                i += 1
+            i = skip_swift_regular_string(text, i)
             continue
         if ch == "(":
             paren += 1
@@ -1202,7 +1114,7 @@ _SWIFT_TARGET_DECL_RE = re.compile(r"(?<![A-Za-z0-9_])\.(target|executableTarget
 
 
 def _parse_swift_package_targets(package_swift_path: Path) -> list[dict[str, object]]:
-    stripped = _strip_swift_comments(package_swift_path.read_text(encoding="utf-8"))
+    stripped = strip_swift_comments(package_swift_path.read_text(encoding="utf-8"))
     targets: list[dict[str, object]] = []
     pos = 0
     while True:
@@ -1627,5 +1539,100 @@ let package = Package(
         assert any("IELTSViews" in v and "IELTSAppCore" in v for v in violations), violations
         assert any("ielts-cli" in v and "IELTSViews" in v for v in violations), violations
         assert not any("IELTSWorkbench" in v or "IELTSAppCoreTests" in v for v in violations), violations
+
+
+class TestSharedLexicalScanners:
+    def test_reexports_from_design_system_lint_match_conftest(self) -> None:
+        assert test_design_system_lint.strip_swift_comments_and_strings is conftest.strip_swift_comments_and_strings
+        assert test_design_system_lint.strip_css_and_swift_comments is conftest.strip_css_and_swift_comments
+
+    def test_nested_swift_block_comments(self) -> None:
+        src = "let a = 1 /* outer /* inner\nstill inner */ outer end */ + 2\nlet b = 3"
+        comment_start = src.index("/*")
+        comment_end = skip_swift_block_comment(src, comment_start)
+        assert src[comment_end:] == " + 2\nlet b = 3"
+
+        stripped_comments = strip_swift_comments(src)
+        assert stripped_comments == "let a = 1 \n  + 2\nlet b = 3"
+
+        masked = strip_swift_comments_and_strings(src)
+        assert len(masked) == len(src)
+        assert [i for i, ch in enumerate(masked) if ch == "\n"] == [i for i, ch in enumerate(src) if ch == "\n"]
+        assert "outer" not in masked
+        assert "inner" not in masked
+        assert masked.startswith("let a = 1 ")
+        assert masked.endswith(" + 2\nlet b = 3")
+
+    def test_swift_raw_strings_with_hash_escapes(self) -> None:
+        src = 'let s = #"hello \\#" /* not comment */ let fake = 1"# + x\nlet multi = ##"""a\\##"b\nc"""## + y'
+        raw_start = src.index('#"')
+        raw_end = skip_swift_raw_string(src, raw_start)
+        assert src[raw_start:raw_end] == '#"hello \\#" /* not comment */ let fake = 1"#'
+
+        stripped_comments = strip_swift_comments(src)
+        assert stripped_comments == src
+
+        masked = strip_swift_comments_and_strings(src)
+        assert len(masked) == len(src)
+        assert [i for i, ch in enumerate(masked) if ch == "\n"] == [i for i, ch in enumerate(src) if ch == "\n"]
+        assert "not comment" not in masked
+        assert "let fake" not in masked
+        assert masked[raw_start] == '"'
+        assert masked[raw_end - 1] == '"'
+        assert " + x\nlet multi = " in masked
+        assert masked.endswith(" + y")
+
+        # Unclosed raw string ending with \#"# must not treat the escaped quote as a closer.
+        unclosed_raw = 'let u = #"abc\\#"#'
+        masked_unclosed = strip_swift_comments_and_strings(unclosed_raw)
+        assert len(masked_unclosed) == len(unclosed_raw)
+        assert masked_unclosed == 'let u = "        '
+
+    def test_strip_css_and_swift_comments_preserves_urls_and_non_nested_blocks(self) -> None:
+        src = (
+            'let url = "https://example.com/a//b" // trailing comment\n'
+            "/* outer /* inner */ let visible = 1\n"
+            "// full line comment"
+        )
+        masked = strip_css_and_swift_comments(src)
+        assert len(masked) == len(src)
+        assert [i for i, ch in enumerate(masked) if ch == "\n"] == [i for i, ch in enumerate(src) if ch == "\n"]
+        assert '"https://example.com/a' in masked
+        assert "trailing comment" not in masked
+        assert "outer" not in masked
+        assert "let visible = 1" in masked
+        assert "full line comment" not in masked
+
+    def test_unclosed_single_line_swift_strings(self) -> None:
+        src = 'let broken = "unclosed\nlet recovered = 42\nlet eof = "end\\"'
+        assert skip_swift_regular_string(src, src.index('"'), stop_at_newline=True) == src.index("\n") + 1
+        assert skip_swift_regular_string(src, src.index('"'), stop_at_newline=False) == src.index('"end') + 1
+
+        masked = strip_swift_comments_and_strings(src)
+        assert len(masked) == len(src)
+        assert [i for i, ch in enumerate(masked) if ch == "\n"] == [i for i, ch in enumerate(src) if ch == "\n"]
+        lines = masked.splitlines()
+        assert lines[0] == 'let broken = "        '
+        assert lines[1] == "let recovered = 42"
+        assert lines[2] == 'let eof = "     '
+
+    def test_strip_js_comments_and_strings_templates_and_comments(self) -> None:
+        src = (
+            "const tpl = `line1 // keep\n"
+            "\\`escaped\\` /* still template */`; // real comment\n"
+            "/* block\n"
+            "   comment */ const s = 'a\\'b'; const d = \"x\\\"y\";\n"
+        )
+        masked = strip_js_comments_and_strings(src)
+        assert len(masked) == len(src)
+        assert [i for i, ch in enumerate(masked) if ch == "\n"] == [i for i, ch in enumerate(src) if ch == "\n"]
+        assert "line1" not in masked
+        assert "escaped" not in masked
+        assert "real comment" not in masked
+        assert "block" not in masked
+        assert "const tpl = `" in masked
+        assert "`; " in masked
+        assert "const s = '    '; const d = \"    \";" in masked
+
 
 
