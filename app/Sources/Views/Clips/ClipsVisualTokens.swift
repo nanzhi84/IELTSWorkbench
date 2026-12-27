@@ -156,7 +156,6 @@ enum ClipsShortcutText {
         switch action {
         case .replayAudio: return (whileTyping || requireCommandForBareKey) ? b.commandCompanionBinding.displayText : b.displayText
         case .revealAnswer: return whileTyping ? b.optionCompanionBinding.displayText : b.displayText
-        case .showHint: return (whileTyping && !b.isSafeWhileTyping) ? b.optionCompanionBinding.displayText : b.displayText
         default: return b.displayText
         }
     }
