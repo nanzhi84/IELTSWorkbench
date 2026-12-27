@@ -21,6 +21,7 @@ from conftest import (
     line_number_at,
     open_conn,
     run_cli_raw,
+    strip_js_comments_and_strings,
 )
 from test_design_system_lint import strip_swift_comments_and_strings
 
@@ -81,40 +82,6 @@ def find_sync_main_thread_db_mutations(source: str, rel_path: str) -> list[str]:
             snippet = raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else ""
             violations.append(f"{rel_path}:{line_no} synchronous MainActor DB mutation `.{match.group(1)}(...)` -> {snippet}")
     return violations
-
-def strip_js_comments_and_strings(source: str) -> str:
-    n, out, i = len(source), [], 0
-
-    def emit(text: str, step: int) -> int:
-        out.append(text)
-        return i + step
-
-    while i < n:
-        ch = source[i]
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            while i < n and source[i] != "\n":
-                i = emit(" ", 1)
-        elif ch == "/" and i + 1 < n and source[i + 1] == "*":
-            i = emit("  ", 2)
-            while i < n:
-                if source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    i = emit("  ", 2)
-                    break
-                i = emit("\n" if source[i] == "\n" else " ", 1)
-        elif ch in {"'", '"', "`"}:
-            q = ch
-            i = emit(q, 1)
-            while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i = emit(" " + ("\n" if source[i + 1] == "\n" else " "), 2)
-                elif source[i] == q:
-                    i = emit(q, 1)
-                    break
-                else:
-                    i = emit("\n" if source[i] == "\n" else " ", 1)
-        else:
-            i = emit(ch, 1)
-    return "".join(out)
 
 def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
     init_db(db_path, timeout=15.0)

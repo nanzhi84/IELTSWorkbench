@@ -15,7 +15,15 @@ try:
 except ImportError:
     pytest = None
 
-from conftest import APP_SOURCES, PURIFIER_SWIFT, REPO_ROOT, VIEWS_DIR, line_number_at
+from conftest import (
+    APP_SOURCES,
+    PURIFIER_SWIFT,
+    REPO_ROOT,
+    VIEWS_DIR,
+    line_number_at,
+    strip_css_and_swift_comments,
+    strip_swift_comments_and_strings,
+)
 
 APP_DIR = APP_SOURCES / "App"
 DESIGN_SYSTEM_DIR = VIEWS_DIR / "DesignSystem"
@@ -32,97 +40,6 @@ class LintViolation:
 
     def format(self) -> str:
         return f"{self.path}:{self.line} [{self.rule}] {self.message} -> {self.snippet}"
-
-def strip_swift_comments_and_strings(source: str) -> str:
-    n, out, i = len(source), [], 0
-
-    def emit(text: str, step: int) -> int:
-        out.append(text)
-        return i + step
-
-    while i < n:
-        ch = source[i]
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            while i < n and source[i] != "\n":
-                i = emit(" ", 1)
-        elif ch == "/" and i + 1 < n and source[i + 1] == "*":
-            depth = 1
-            i = emit("  ", 2)
-            while i < n and depth > 0:
-                if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
-                    depth += 1
-                    i = emit("  ", 2)
-                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    depth -= 1
-                    i = emit("  ", 2)
-                else:
-                    i = emit("\n" if source[i] == "\n" else " ", 1)
-        elif ch == "#":
-            j = i
-            while j < n and source[j] == "#":
-                j += 1
-            hc = j - i
-            if j < n and source[j] == '"':
-                is_ml = source[j : j + 3] == '"""'
-                delim = ('"""' if is_ml else '"') + ("#" * hc)
-                opener_len = hc + (3 if is_ml else 1)
-                i = emit('"' + " " * (opener_len - 1), opener_len)
-                while i < n:
-                    if source.startswith(delim, i):
-                        i = emit(" " * (len(delim) - 1) + '"', len(delim))
-                        break
-                    i = emit("\n" if source[i] == "\n" else " ", 1)
-            else:
-                i = emit(ch, 1)
-        elif source[i : i + 3] == '"""':
-            i = emit('"  ', 3)
-            while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i = emit(" " + ("\n" if source[i + 1] == "\n" else " "), 2)
-                elif source[i : i + 3] == '"""':
-                    i = emit('  "', 3)
-                    break
-                else:
-                    i = emit("\n" if source[i] == "\n" else " ", 1)
-        elif ch == '"':
-            i = emit('"', 1)
-            while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i = emit(" " + ("\n" if source[i + 1] == "\n" else " "), 2)
-                elif source[i] == '"':
-                    i = emit('"', 1)
-                    break
-                elif source[i] == "\n":
-                    i = emit("\n", 1)
-                    break
-                else:
-                    i = emit(" ", 1)
-        else:
-            i = emit(ch, 1)
-    return "".join(out)
-
-def strip_css_and_swift_comments(source: str) -> str:
-    n, out, i = len(source), [], 0
-    while i < n:
-        ch = source[i]
-        if ch == "/" and i + 1 < n and source[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-        elif ch == "/" and i + 1 < n and source[i + 1] == "/" and (i == 0 or source[i - 1] != ":"):
-            while i < n and source[i] != "\n":
-                out.append(" ")
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 _NUMERIC_LITERAL_RE = re.compile(r"(?<![A-Za-z0-9_.])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
 _COMPARISON_RHS_RE = re.compile(r"(?:==|!=|<=|>=|<|>)\s*-?\d+(?:\.\d+)?")
