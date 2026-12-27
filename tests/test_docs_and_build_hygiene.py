@@ -210,6 +210,11 @@ class TestSchemaAndDocsAlignment:
         assert any(str(m).startswith("requires_macos:") for m in markers), (
             "pyproject.toml must register the requires_macos pytest marker"
         )
+        addopts = pytest_cfg.get("addopts") or []
+        addopts_tokens = addopts.split() if isinstance(addopts, str) else [str(opt) for opt in addopts]
+        assert "--strict-markers" in addopts_tokens, (
+            "pyproject.toml must enable --strict-markers in [tool.pytest.ini_options].addopts"
+        )
         for filename in MACOS_ONLY_TEST_FILES:
             assert (REPO_ROOT / "tests" / filename).is_file(), (
                 f"Missing requires_macos test target: tests/{filename}"
