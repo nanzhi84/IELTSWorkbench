@@ -15,6 +15,7 @@ public struct AudioTrackContext: Equatable, Hashable, Sendable {
     public var audioLocalPath: String
     public var trackDurationSec: Double?
     public var spanTriggerPrefix: String?
+    public var spanTimeOffsetSec: Double
 
     public init(
         skill: String,
@@ -29,7 +30,8 @@ public struct AudioTrackContext: Equatable, Hashable, Sendable {
         audioTakeId: Int64? = nil,
         audioLocalPath: String = "",
         trackDurationSec: Double? = nil,
-        spanTriggerPrefix: String? = nil
+        spanTriggerPrefix: String? = nil,
+        spanTimeOffsetSec: Double = 0
     ) {
         self.skill = skill
         self.entityType = entityType
@@ -44,6 +46,7 @@ public struct AudioTrackContext: Equatable, Hashable, Sendable {
         self.audioLocalPath = audioLocalPath
         self.trackDurationSec = trackDurationSec.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
         self.spanTriggerPrefix = spanTriggerPrefix?.dsNonEmpty
+        self.spanTimeOffsetSec = (spanTimeOffsetSec.isFinite && spanTimeOffsetSec > 0) ? spanTimeOffsetSec : 0
     }
 
     public func isSameTrackIdentity(as other: AudioTrackContext) -> Bool {
@@ -125,11 +128,15 @@ public final class AudioPlaybackTelemetryTracker {
             default: return true
             }
         }()
+        let changedOffset: Bool = {
+            guard let lhs = prev, let rhs = next else { return false }
+            return abs(lhs.spanTimeOffsetSec - rhs.spanTimeOffsetSec) > 0.0001
+        }()
 
-        if changedTrack {
+        if changedTrack || changedOffset {
             if let prev {
                 flushSpan(endSec: currentPositionSec, endReason: endReason)
-                if emitTrackSwitch, let next {
+                if changedTrack, emitTrackSwitch, let next {
                     var meta: [String: String] = [
                         "from_track_kind": prev.trackKind,
                         "to_track_kind": next.trackKind,
@@ -166,6 +173,10 @@ public final class AudioPlaybackTelemetryTracker {
     public func updateDuration(_ durationSec: Double?) {
         guard let clean = durationSec.flatMap({ ($0.isFinite && $0 > 0) ? $0 : nil }) else { return }
         context?.trackDurationSec = clean
+    }
+
+    public func updateSpanTimeOffset(_ offsetSec: Double) {
+        context?.spanTimeOffsetSec = (offsetSec.isFinite && offsetSec > 0) ? offsetSec : 0
     }
 
     public func updatePartIndex(_ partIndex: Int) {
@@ -657,12 +668,16 @@ public final class AudioPlaybackTelemetryTracker {
             : (context?.audioLocalPath ?? "")
         let resolvedTakeId = context?.audioTakeId ?? span.context.audioTakeId
         let fullTrigger = span.context.spanTriggerPrefix.map { "\($0)\(span.trigger)" } ?? span.trigger
+        let rawOffset = span.context.spanTimeOffsetSec
+        let spanOffset = (rawOffset.isFinite && rawOffset > 0) ? rawOffset : 0
+        let persistedStartSec = span.startSec + spanOffset
+        let persistedEndSec = safeEnd + spanOffset
 
         let draft = ObsAudioPlaySpanDraft(
             logId: span.context.legacyLogId,
             partIndex: span.context.partIndex,
-            startSec: span.startSec,
-            endSec: safeEnd,
+            startSec: persistedStartSec,
+            endSec: persistedEndSec,
             playbackRate: span.playbackRate,
             trigger: fullTrigger,
             skill: span.context.skill,
@@ -678,7 +693,8 @@ public final class AudioPlaybackTelemetryTracker {
             trackDurationSec: dur,
             wallListenedMs: wallMs,
             endReason: endReason,
-            coverageRatio: coverage
+            coverageRatio: coverage,
+            coordSpace: ObsAudioPlaySpanDraft.coordSpaceAbsolute
         )
 
         if let onPlaySpanCompleted {

@@ -294,14 +294,14 @@ final class BackupParallelHashingTests: XCTestCase {
         defer { migrated.close() }
 
         let health = try migrated.fetchDatabaseHealth()
-        XCTAssertEqual(health.user_version, 1400)
+        XCTAssertEqual(health.user_version, 1500)
 
         let backupsDir = tempDir.appendingPathComponent("backups", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
-        let preV14 = files.filter { $0.lastPathComponent.hasPrefix("pre-v1400-") && $0.pathExtension == "db" }
-        XCTAssertEqual(preV14.count, 1)
+        let preV15 = files.filter { $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db" }
+        XCTAssertEqual(preV15.count, 1)
 
-        let backupPath = preV14[0].path
+        let backupPath = preV15[0].path
         let manifestPath = DatabaseManager.attachmentsManifestPath(forBackup: backupPath)
         XCTAssertTrue(FileManager.default.fileExists(atPath: manifestPath))
 

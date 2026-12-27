@@ -89,6 +89,7 @@ class TestSchemaAndDocsAlignment:
         assert "user_version = 1200" not in text
         assert "37 条显式索引" not in text
         assert "user_version = 1300" not in text
+        assert "user_version = 1400" not in text
         assert "44 条显式索引" not in text
 
         # New Wave 1/Wave 2 verification & ops commands documented
@@ -110,6 +111,7 @@ class TestSchemaAndDocsAlignment:
         assert f"user_version = {user_ver}" in text
         assert "Schema v12.0" not in text
         assert "user_version = 1300" not in text
+        assert "user_version = 1400" not in text
         assert "ielts-cli agy-lint" in text
         assert "ielts-cli db-backup" in text
         assert "ielts-cli db-verify-backup" in text

@@ -1163,6 +1163,8 @@ public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
 
 public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
     public static let minimumPersistedDurationSec: Double = 0.05
+    public static let coordSpaceAbsolute = "absolute"
+    public static let coordSpaceSliceRelative = "slice_relative"
     public var sessionId, ts: String
     public let logId: Int64
     public let partIndex: Int
@@ -1178,6 +1180,7 @@ public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let wallListenedMs: Int?
     public let endReason: String
     public let coverageRatio: Double?
+    public let coordSpace: String
 
     public init(
         sessionId: String = "", ts: String = "", logId: Int64, partIndex: Int,
@@ -1187,7 +1190,8 @@ public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
         barSurface: String = "", trackKind: String = "", audioTakeId: Int64? = nil,
         audioLocalPath: String = "", playSessionId: String = "",
         trackDurationSec: Double? = nil, wallListenedMs: Int? = nil,
-        endReason: String = "", coverageRatio: Double? = nil
+        endReason: String = "", coverageRatio: Double? = nil,
+        coordSpace: String = ObsAudioPlaySpanDraft.coordSpaceAbsolute
     ) {
         (self.sessionId, self.ts, self.logId, self.partIndex, self.startSec, self.endSec, self.playbackRate, self.trigger) =
             (sessionId, ts, logId, partIndex, startSec, endSec, playbackRate, trigger)
@@ -1213,6 +1217,7 @@ public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
         } else {
             self.coverageRatio = nil
         }
+        self.coordSpace = DataDomainUtil.nonEmpty(coordSpace) ?? Self.coordSpaceAbsolute
     }
 
     public var isPersistable: Bool {

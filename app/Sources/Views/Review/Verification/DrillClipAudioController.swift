@@ -22,7 +22,7 @@ public final class DrillClipAudioController: ObservableObject {
 
     private let engine = LocalAudioPlaybackEngine()
     private let boundaryBox = DrillBoundaryObserverBox()
-    let telemetryTracker = AudioPlaybackTelemetryTracker()
+    public let telemetryTracker = AudioPlaybackTelemetryTracker()
     private weak var observabilityRecorder: ObservabilityRecorder?
     private var currentSkill: ReviewDrillSkill = .listening
     private var currentDrillId: Int64 = 0
@@ -46,7 +46,7 @@ public final class DrillClipAudioController: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var loadErrorMessage: String?
     @Published private(set) var assetDuration: Double = 0
-    @Published private(set) var windowStartSec: Double = 0
+    @Published public private(set) var windowStartSec: Double = 0
     @Published private(set) var windowEndSec: Double?
     @Published private(set) var playbackRate: Float = 1.0
 
@@ -106,8 +106,14 @@ public final class DrillClipAudioController: ObservableObject {
         audioLocalPath: String = "",
         trigger: String = "autoplay"
     ) {
-        let initialWindow = stimulus.bufferedAudioWindow(totalDurationSec: nil)
-        let start = initialWindow?.startSec ?? 0
+        let isReconfiguringLoadedTrack = activeTrackKey == trackKey
+            && loadedURL == url
+            && ((isReady && engine.player != nil) || isLoading)
+            && loadErrorMessage == nil
+        let initialWindow = stimulus.bufferedAudioWindow(
+            totalDurationSec: (isReconfiguringLoadedTrack && assetDuration > 0) ? assetDuration : nil
+        )
+        let start = max(0, initialWindow?.startSec ?? 0)
         let end = initialWindow?.endSec
         let initialSliceDur = end.flatMap { ($0.isFinite && $0 > start) ? ($0 - start) : nil }
         let resolvedPart = partIndex ?? stimulus.part ?? 1
@@ -123,24 +129,52 @@ public final class DrillClipAudioController: ObservableObject {
             trackKind: "listening_slice",
             audioTakeId: nil,
             audioLocalPath: AudioTrackContext.normalizedAudioPath(from: url, explicitRelativePath: audioLocalPath),
-            trackDurationSec: initialSliceDur
+            trackDurationSec: initialSliceDur,
+            spanTimeOffsetSec: start
         )
-        currentDrillId = drillId
-        currentStimulus = stimulus
-        if activeTrackKey == trackKey, loadedURL == url, ((isReady && engine.player != nil) || isLoading), loadErrorMessage == nil {
-            applyWindowBounds(start: start, end: end)
+        if isReconfiguringLoadedTrack {
+            let previousRelPos = currentRelativePlaybackPosition()
+            let wasPlaying = isPlaying
+            let prevContext = telemetryTracker.context
+            let didChangeSliceOrTrack = (prevContext.map { !$0.isSameTrackIdentity(as: ctx) } ?? false)
+                || abs(windowStartSec - start) > 0.0001
+
+            // Flush any active span from the previous slice BEFORE updating windowStartSec or context offset.
             telemetryTracker.setContext(
                 ctx,
-                currentPositionSec: currentRelativePlaybackPosition(),
-                wasPlaying: isPlaying,
+                currentPositionSec: previousRelPos,
+                wasPlaying: wasPlaying,
                 endReason: "reconfigure",
                 emitTrackSwitch: false,
                 trigger: trigger
             )
-            if clipDurationSec > 0 { telemetryTracker.updateDuration(clipDurationSec) }
-            if autoPlay { replayFromStart(trigger: trigger) }
+            currentDrillId = drillId
+            currentStimulus = stimulus
+            applyWindowBounds(start: start, end: end)
+            if autoPlay {
+                if didChangeSliceOrTrack {
+                    replayFromStart(trigger: trigger, actionOverride: .play, fromRelSec: 0)
+                } else {
+                    replayFromStart(trigger: trigger)
+                }
+            } else if didChangeSliceOrTrack {
+                if isLoading && !isReady {
+                    pendingAutoPlayAfterReady = false
+                    pendingSeekAfterReady = windowStartSec > 0
+                        ? (seconds: windowStartSec, autoPlay: false, trigger: trigger, playActionOverride: nil, fromRelSec: 0)
+                        : nil
+                } else if isReady {
+                    if wasPlaying {
+                        engine.player?.pause()
+                        isPlaying = false
+                    }
+                    seekAbsolute(to: windowStartSec, autoPlay: false, trigger: trigger, reopenSpanOnly: false)
+                }
+            }
             return
         }
+        currentDrillId = drillId
+        currentStimulus = stimulus
         currentTrackKind = "listening_slice"
         applyTrackTelemetryContext(ctx, for: trackKey, trigger: trigger)
         loadTrack(trackKey: trackKey, url: url, startSec: start, endSec: end, autoPlay: autoPlay, playTrigger: trigger)
@@ -557,6 +591,7 @@ public final class DrillClipAudioController: ObservableObject {
         if clipDurationSec > 0 {
             telemetryTracker.updateDuration(clipDurationSec)
         }
+        telemetryTracker.updateSpanTimeOffset(windowStartSec)
         installBoundaryObserverIfNeeded()
     }
 

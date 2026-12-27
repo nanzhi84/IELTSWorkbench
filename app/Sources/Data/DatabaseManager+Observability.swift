@@ -393,8 +393,8 @@ extension DatabaseManager {
                         session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
                         skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
                         bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
-                        track_duration_sec, wall_listened_ms, end_reason, coverage_ratio
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        track_duration_sec, wall_listened_ms, end_reason, coverage_ratio, coord_space
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
                     bindParams(
@@ -402,7 +402,8 @@ extension DatabaseManager {
                         $1.startSec, $1.endSec, $1.playbackRate, $1.trigger,
                         $1.skill, $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
                         $1.barSurface, $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.playSessionId,
-                        $1.trackDurationSec, $1.wallListenedMs.map(Int64.init), $1.endReason, $1.coverageRatio
+                        $1.trackDurationSec, $1.wallListenedMs.map(Int64.init), $1.endReason, $1.coverageRatio,
+                        $1.coordSpace
                     )
                 }
 
@@ -1083,33 +1084,58 @@ extension DatabaseManager {
         let topClips = Self.finalizeTopEntities(clipAgg, defaultType: "clip", preferOpenCount: false, limit: clampedTop)
 
         var totalSpans = 0, totalPlayed = 0.0
+        let audioSpanCols = try tableColumnNamesUnlocked(table: "obs_audio_play_spans", on: conn)
+        let hasCoordSpace = audioSpanCols.contains("coord_space")
+        let hasV14AudioCols = audioSpanCols.contains("skill")
+            && audioSpanCols.contains("track_kind")
+            && audioSpanCols.contains("entity_type")
+        let hasBarSurface = audioSpanCols.contains("bar_surface")
         let listeningAudioFilter = ObsSQLFilters(
             since: sinceTS, until: untilTS, sessionID: sessionID,
-            extra: [("skill = ?", "listening")]
+            extra: hasV14AudioCols
+                ? [("skill = ?", "listening"), ("track_kind != ?", "web_audio")]
+                : []
         )
+        let coordSpaceExpr: String
+        let audioScopeFilter: String
+        if hasV14AudioCols {
+            audioScopeFilter = "entity_type IN ('practice_log', 'review_drill') AND log_id > 0 AND part_index > 0"
+            if hasCoordSpace {
+                coordSpaceExpr = "coord_space"
+            } else {
+                let barClause = hasBarSurface ? " OR bar_surface = 'listening_cloze_bar'" : ""
+                coordSpaceExpr = "CASE WHEN track_kind = 'listening_slice' OR entity_type = 'review_drill'\(barClause) THEN '\(ObsAudioPlaySpanDraft.coordSpaceSliceRelative)' ELSE '\(ObsAudioPlaySpanDraft.coordSpaceAbsolute)' END"
+            }
+        } else {
+            audioScopeFilter = "log_id > 0 AND part_index > 0 AND trigger NOT LIKE 'speaking:%'"
+            coordSpaceExpr = "'\(ObsAudioPlaySpanDraft.coordSpaceAbsolute)'"
+        }
         var audioAgg: [PairKey<Int64, Int>: AudioLogPartAgg] = [:]
-        var logIds = Set<Int64>()
+        var heatLogIds = Set<Int64>()
         try conn.forEachRow(
             """
-            SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger
-            FROM obs_audio_play_spans \(listeningAudioFilter.whereClause);
+            SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger, \(coordSpaceExpr)
+            FROM obs_audio_play_spans \(listeningAudioFilter.andPrefix)\(audioScopeFilter);
             """,
             listeningAudioFilter.values, cacheable: false
         ) { r in
             let logId = r.i64(0), part = r.i(1)
             let startSec = r.dbl(2), endSec = r.dbl(3)
             let rate = r.dbl(4), trigger = r.str(5)
+            let coordSpace = r.str(6)
             let played = endSec > startSec ? (endSec - startSec) : 0.0
             let key = PairKey(a: logId, b: part)
             totalSpans += 1
             totalPlayed += played
-            logIds.insert(logId)
             var entry = audioAgg[key] ?? AudioLogPartAgg()
             entry.count += 1
             entry.playedSec += played
             entry.rateSum += rate
             entry.triggers[trigger, default: 0] += 1
-            entry.ranges.append((startSec, endSec))
+            if coordSpace == ObsAudioPlaySpanDraft.coordSpaceAbsolute {
+                entry.ranges.append((startSec, endSec))
+                heatLogIds.insert(logId)
+            }
             audioAgg[key] = entry
         }
 
@@ -1128,9 +1154,9 @@ extension DatabaseManager {
         }
 
         var blockHeats: [ObsTranscriptBlockHeat] = []
-        if !logIds.isEmpty {
+        if !heatLogIds.isEmpty {
             var blocksByLogPart: [PairKey<Int64, Int>: [ContentBlock]] = [:]
-            let sortedIds = logIds.sorted()
+            let sortedIds = heatLogIds.sorted()
             for offset in stride(from: 0, to: sortedIds.count, by: 500) {
                 let chunk = Array(sortedIds[offset..<min(offset + 500, sortedIds.count)])
                 let ph = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
@@ -1145,7 +1171,7 @@ extension DatabaseManager {
             }
             if !blocksByLogPart.isEmpty {
                 for (key, blocks) in blocksByLogPart {
-                    guard let ranges = audioAgg[key]?.ranges else { continue }
+                    guard let ranges = audioAgg[key]?.ranges, !ranges.isEmpty else { continue }
                     for block in blocks {
                         guard let bStart = block.startSec, let bEnd = block.endSec, bEnd > bStart else { continue }
                         var hitCount = 0, overlapSum = 0.0

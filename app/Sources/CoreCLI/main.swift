@@ -1390,7 +1390,8 @@ private func handleObsRecordBatch(args: [String]) throws {
             audioTakeId: try parseOptionalJSONInt64(sp, key: "audio_take_id"),
             audioLocalPath: sp.str("audio_local_path") ?? "", playSessionId: sp.str("play_session_id") ?? "",
             trackDurationSec: sp.dbl("track_duration_sec"), wallListenedMs: sp.int("wall_listened_ms"),
-            endReason: sp.str("end_reason") ?? "", coverageRatio: sp.dbl("coverage_ratio")
+            endReason: sp.str("end_reason") ?? "", coverageRatio: sp.dbl("coverage_ratio"),
+            coordSpace: sp.str("coord_space") ?? ObsAudioPlaySpanDraft.coordSpaceAbsolute
         ))
         if ok { acceptedAudio += 1 } else { droppedAudio += 1 }
     }

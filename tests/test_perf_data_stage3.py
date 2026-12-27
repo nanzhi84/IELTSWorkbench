@@ -651,8 +651,8 @@ class TestSchemaIndexPruningAndQueryPlans:
         init_db(db_path, timeout=15.0)
 
         with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
             after_indexes = {
                 r[0]
                 for r in conn.execute(
@@ -720,7 +720,7 @@ print(String(data: data, encoding: .utf8)!)
         }
 
         with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             indexes = {
                 r[0]
                 for r in conn.execute(

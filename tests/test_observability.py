@@ -88,7 +88,7 @@ class TestObservabilitySchema:
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             conn.execute(
                 """
                 INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome)
@@ -1280,7 +1280,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 1400 and health["schema_version"] == "14.0"
+        assert health["user_version"] == 1500 and health["schema_version"] == "15.0"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 7
         assert health["obs_storage"]["no_ttl_enabled"] is True
         assert health["obs_within_budget"] is True
@@ -2607,6 +2607,11 @@ class TestObservabilityScanConsolidationAndHealthCaching:
         summary_body = obs_swift[summary_start:summary_end]
         assert summary_body.count("FROM obs_ui_events") == 1, "fetchObservabilitySummaryUnlocked must scan obs_ui_events once"
         assert summary_body.count("FROM obs_audio_play_spans") == 1, "fetchObservabilitySummaryUnlocked must scan obs_audio_play_spans once"
+        assert 'tableColumnNamesUnlocked(table: "obs_audio_play_spans"' in summary_body
+        assert "entity_type IN ('practice_log', 'review_drill')" in summary_body
+        assert '("track_kind != ?", "web_audio")' in summary_body
+        assert "log_id > 0 AND part_index > 0" in summary_body
+        assert "ObsAudioPlaySpanDraft.coordSpaceAbsolute" in summary_body
 
         slo_start = obs_swift.index("public func fetchSLOReport(")
         slo_end = obs_swift.index("private func fetchSLOSummaryInputsUnlocked(", slo_start)
@@ -2749,6 +2754,20 @@ class TestObservabilityScanConsolidationAndHealthCaching:
             assert [tuple(r) for r in legacy_top_tests] == sp_tests_sorted
             assert [tuple(r) for r in legacy_audio] == sp_audio_sorted
 
+            # Verify filtered v1500 audio summary query still hits idx_obs_audio_spans_skill_ts
+            filtered_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger, coord_space "
+                    "FROM obs_audio_play_spans "
+                    "WHERE ts >= ? AND skill = ? AND track_kind != ? "
+                    "AND entity_type IN ('practice_log', 'review_drill') AND log_id > 0 AND part_index > 0;",
+                    ("2026-12-01T00:00:00.000Z", "listening", "web_audio"),
+                ).fetchall()
+            )
+            assert "idx_obs_audio_spans_skill_ts" in filtered_plan, f"Unexpected audio summary plan: {filtered_plan}"
+
     @pytest.mark.requires_macos
     def test_swift_summary_bundle_slo_parity_and_deep_health_caching(self, tmp_path: Path) -> None:
         db_path = tmp_path / "swift_obs_consolidation.db"
@@ -2859,3 +2878,64 @@ struct Probe {{
         assert wal_corrupt["status"] == "critical", f"Expected critical SLO status on FK violation: {wal_corrupt}"
         assert "FK 1" in wal_corrupt["observed_summary"], wal_corrupt
         assert corrupt_slo["overall_status"] == "critical"
+
+    @pytest.mark.requires_macos
+    def test_obs_summary_cli_read_only_succeeds_on_unmigrated_v1400_db(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "unmigrated_v1400_ro.db"
+        init_db(db_path)
+        with open_conn(db_path) as conn:
+            log_id = int(
+                conn.execute(
+                    """
+                    INSERT INTO practice_logs (skill, practiced_date, test_name, raw_score, band_score)
+                    VALUES ('listening', '2026-12-24', 'Cambridge 18 Test 4', 33, 7.5);
+                    """
+                ).lastrowid
+            )
+            conn.execute(
+                """
+                INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
+                VALUES (?, 2, 'Part 2', ?);
+                """,
+                (
+                    log_id,
+                    json.dumps([
+                        {"id": "p2-open", "label": "S1", "text": "Opening line.", "start_sec": 0.0, "end_sec": 15.0},
+                        {"id": "p2-mid", "label": "S2", "text": "Target segment.", "start_sec": 100.0, "end_sec": 120.0},
+                    ]),
+                ),
+            )
+            conn.execute("ALTER TABLE obs_audio_play_spans DROP COLUMN coord_space;")
+            conn.executemany(
+                """
+                INSERT INTO obs_audio_play_spans (
+                    session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                    skill, entity_type, entity_id, bar_surface, track_kind
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("sess-ro-cli", "2026-12-24T10:00:00.000Z", log_id, 2, 1.0, 9.0, 1.0, "play_button", "listening", "review_drill", 601, "listening_cloze_bar", "listening_slice"),
+                    ("sess-ro-cli", "2026-12-24T10:01:00.000Z", log_id, 2, 105.0, 115.0, 1.0, "play_button", "listening", "practice_log", log_id, "listening_main_bar", "listening_part"),
+                    ("sess-ro-cli", "2026-12-24T10:02:00.000Z", 0, 0, 2.0, 20.0, 1.0, "web:pause", "listening", "koolearn_web", 9901, "koolearn_web_audio", "web_audio"),
+                ],
+            )
+            conn.execute("UPDATE settings SET value = '14.0' WHERE key = 'schema_version';")
+            conn.execute("PRAGMA user_version = 1400;")
+            conn.commit()
+
+        summary = _obs("obs-summary", db_path, None, "--since", "all", "--session-id", "sess-ro-cli")
+        spans = summary["audio_play_spans"]
+        assert spans["total_spans"] == 2
+        assert spans["total_played_sec"] == pytest.approx(18.0, abs=1e-3)
+        assert len(spans["per_log_part"]) == 1
+        assert spans["per_log_part"][0]["log_id"] == log_id
+        assert spans["per_log_part"][0]["part_index"] == 2
+        assert len(spans["transcript_block_heat"]) == 1
+        assert spans["transcript_block_heat"][0]["block_id"] == "p2-mid"
+        assert spans["transcript_block_heat"][0]["hit_count"] == 1
+
+        # Strictly read-only CLI must leave v1400 DB untouched without adding coord_space.
+        with open_conn(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            cols = {r[1].lower() for r in conn.execute("PRAGMA table_info(obs_audio_play_spans);").fetchall()}
+            assert "coord_space" not in cols

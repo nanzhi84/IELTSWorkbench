@@ -33,6 +33,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         let wallListenedMs: Int?
         let endReason: String
         let coverageRatio: Double?
+        let coordSpace: String
     }
 
     private func fetchAudioSpanRows(at dbURL: URL, sessionId: String) throws -> [PersistedAudioSpanRow] {
@@ -40,7 +41,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         SELECT session_id, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
                skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
                bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
-               track_duration_sec, wall_listened_ms, end_reason, coverage_ratio
+               track_duration_sec, wall_listened_ms, end_reason, coverage_ratio, coord_space
         FROM obs_audio_play_spans
         WHERE session_id = ?
         ORDER BY id ASC;
@@ -67,7 +68,8 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
                 trackDurationSec: row.optionalDouble(17),
                 wallListenedMs: row.optionalInt(18),
                 endReason: row.string(19),
-                coverageRatio: row.optionalDouble(20)
+                coverageRatio: row.optionalDouble(20),
+                coordSpace: row.string(21)
             )
         }
     }
@@ -726,5 +728,125 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(spans[1].startSec, 15.0, accuracy: 0.001)
         XCTAssertEqual(spans[1].endSec, 30.0, accuracy: 0.001)
         XCTAssertEqual(spans[1].endReason, "scrub")
+    }
+
+    @MainActor
+    func testListeningSliceOffsetTranslatesPersistedSpanWhilePreservingRelativeEventsAndCoverage() throws {
+        let sessionId = "sess-audio-slice-offset"
+        let (db, dbURL, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(in: tempDir, name: "audio_slice_offset", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let sliceContext = AudioTrackContext(
+            skill: "listening",
+            entityType: "review_drill",
+            entityId: 901,
+            legacyLogId: 42,
+            partIndex: 2,
+            reviewDrillId: 901,
+            barSurface: "listening_cloze_bar",
+            trackKind: "listening_slice",
+            audioLocalPath: "attachments/audio/c18_t1_p2.mp3",
+            trackDurationSec: 30.0,
+            spanTimeOffsetSec: 120.0
+        )
+        tracker.setContext(sliceContext)
+
+        tracker.recordPlayStarted(fromSec: 2.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordPause(at: 17.0, wasPlaying: true, trigger: "play_button", endReason: "pause")
+
+        tracker.updateSpanTimeOffset(125.0)
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.25, trigger: "replay")
+        tracker.recordComplete(at: 15.0, trigger: "playback_end")
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        XCTAssertEqual(spans.count, 2)
+
+        XCTAssertEqual(spans[0].logId, 42)
+        XCTAssertEqual(spans[0].partIndex, 2)
+        XCTAssertEqual(spans[0].startSec, 122.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endSec, 137.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].trackKind, "listening_slice")
+        XCTAssertEqual(spans[0].coordSpace, ObsAudioPlaySpanDraft.coordSpaceAbsolute)
+        XCTAssertEqual(spans[0].coverageRatio ?? -1, 0.5, accuracy: 0.0005)
+
+        XCTAssertEqual(spans[1].startSec, 125.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].endSec, 140.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].coordSpace, ObsAudioPlaySpanDraft.coordSpaceAbsolute)
+        let secondCoverage = try XCTUnwrap(spans[1].coverageRatio)
+        XCTAssertGreaterThanOrEqual(secondCoverage, 0.0)
+        XCTAssertLessThanOrEqual(secondCoverage, 1.0)
+        XCTAssertEqual(secondCoverage, 17.0 / 30.0, accuracy: 0.0005)
+
+        // Discrete obs_audio_events must stay in slice-relative coordinates.
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, reviewDrillID: 901, limit: 20).reversed())
+        XCTAssertEqual(events.map(\.action), ["resume", "pause", "play", "complete"])
+        XCTAssertEqual(events[0].from_sec ?? -1, 2.0, accuracy: 0.001)
+        XCTAssertEqual(events[1].from_sec ?? -1, 17.0, accuracy: 0.001)
+        XCTAssertEqual(events[2].from_sec ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(events[3].from_sec ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(events[3].to_sec ?? -1, 15.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testSetContextWithDifferentSliceOffsetFlushesActiveSpanUsingPreviousOffset() throws {
+        var captured: [ObsAudioPlaySpanDraft] = []
+        let tracker = AudioPlaybackTelemetryTracker()
+        tracker.onPlaySpanCompleted = { captured.append($0) }
+
+        let sliceA = AudioTrackContext(
+            skill: "listening",
+            entityType: "review_drill",
+            entityId: 901,
+            legacyLogId: 42,
+            partIndex: 2,
+            reviewDrillId: 901,
+            barSurface: "listening_cloze_bar",
+            trackKind: "listening_slice",
+            audioLocalPath: "attachments/audio/c18_t1_p2.mp3",
+            trackDurationSec: 20.0,
+            spanTimeOffsetSec: 100.0
+        )
+        let sliceB = AudioTrackContext(
+            skill: "listening",
+            entityType: "review_drill",
+            entityId: 901,
+            legacyLogId: 42,
+            partIndex: 2,
+            reviewDrillId: 901,
+            barSurface: "listening_cloze_bar",
+            trackKind: "listening_slice",
+            audioLocalPath: "attachments/audio/c18_t1_p2.mp3",
+            trackDurationSec: 25.0,
+            spanTimeOffsetSec: 200.0
+        )
+
+        tracker.setContext(sliceA)
+        tracker.recordPlayStarted(fromSec: 1.0, playbackRate: 1.0, trigger: "autoplay")
+
+        // Mid-span reconfigure to slice B on the same track identity must flush slice A with offset 100.0!
+        tracker.setContext(
+            sliceB,
+            currentPositionSec: 9.0,
+            wasPlaying: true,
+            endReason: "reconfigure",
+            emitTrackSwitch: false,
+            trigger: "reconfigure"
+        )
+        XCTAssertEqual(captured.count, 1)
+        XCTAssertEqual(captured[0].startSec, 101.0, accuracy: 0.001)
+        XCTAssertEqual(captured[0].endSec, 109.0, accuracy: 0.001)
+        XCTAssertEqual(captured[0].endReason, "reconfigure")
+        XCTAssertEqual(captured[0].coordSpace, ObsAudioPlaySpanDraft.coordSpaceAbsolute)
+
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "reconfigure")
+        tracker.recordPause(at: 6.0, wasPlaying: true, trigger: "play_button", endReason: "pause")
+
+        XCTAssertEqual(captured.count, 2)
+        XCTAssertEqual(captured[1].startSec, 200.0, accuracy: 0.001)
+        XCTAssertEqual(captured[1].endSec, 206.0, accuracy: 0.001)
+        XCTAssertEqual(captured[1].endReason, "pause")
+        XCTAssertEqual(captured[1].coordSpace, ObsAudioPlaySpanDraft.coordSpaceAbsolute)
     }
 }

@@ -13,8 +13,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "14.0"
-USER_VERSION = 1400
+SCHEMA_VERSION = "15.0"
+USER_VERSION = 1500
 MINIMUM_SUPPORTED_USER_VERSION = 1200
 
 TABLE_SCHEMAS: dict[str, str] = {
@@ -248,7 +248,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         track_duration_sec REAL,
         wall_listened_ms INTEGER,
         end_reason       TEXT NOT NULL DEFAULT '',
-        coverage_ratio   REAL
+        coverage_ratio   REAL,
+        coord_space      TEXT NOT NULL DEFAULT 'absolute'
     )""",
     "obs_audio_events": """(
         id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -632,7 +633,7 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
                 added_any = True
 
-    if tx_uv >= USER_VERSION and not added_any:
+    if tx_uv >= 1400 and not added_any:
         return
 
     conn.execute(
@@ -647,7 +648,7 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
         """
         UPDATE obs_audio_play_spans
         SET skill = 'listening', entity_type = 'practice_log', entity_id = log_id
-        WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0;
+        WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0 AND entity_type IN ('', 'practice_log');
         """
     )
 
@@ -720,6 +721,29 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
     )
 
 
+def _apply_v15_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> None:
+    existing_cols = {row[1].lower() for row in conn.execute("PRAGMA table_info(obs_audio_play_spans);").fetchall()}
+    if not existing_cols:
+        return
+    added_coord_space = False
+    if "coord_space" not in existing_cols:
+        conn.execute("ALTER TABLE obs_audio_play_spans ADD COLUMN coord_space TEXT NOT NULL DEFAULT 'absolute';")
+        added_coord_space = True
+
+    if tx_uv >= 1500 and not added_coord_space:
+        return
+
+    if added_coord_space:
+        conn.execute(
+            """
+            UPDATE obs_audio_play_spans
+            SET coord_space = 'slice_relative'
+            WHERE track_kind = 'listening_slice'
+               OR (skill = 'listening' AND (entity_type = 'review_drill' OR bar_surface = 'listening_cloze_bar'));
+            """
+        )
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -774,6 +798,7 @@ def init_db(db_path: Path | None = None) -> Path:
                 _merge_duplicate_speaking_turns(conn)
                 conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
             _apply_v14_upgrades_and_backfills(conn, tx_uv)
+            _apply_v15_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             conn.execute("DROP INDEX IF EXISTS idx_review_drills_writing;")
             conn.execute("DROP INDEX IF EXISTS idx_review_drills_speaking;")

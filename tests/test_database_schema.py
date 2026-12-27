@@ -89,7 +89,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger",
         "skill", "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
         "bar_surface", "track_kind", "audio_take_id", "audio_local_path", "play_session_id",
-        "track_duration_sec", "wall_listened_ms", "end_reason", "coverage_ratio",
+        "track_duration_sec", "wall_listened_ms", "end_reason", "coverage_ratio", "coord_space",
     },
     "obs_audio_events": {
         "id", "session_id", "ts", "play_session_id", "source", "skill", "bar_surface",
@@ -198,8 +198,8 @@ class TestDatabaseInitialization:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             plan = " | ".join(
                 r[3]
                 for r in conn.execute(
@@ -364,10 +364,10 @@ class TestDatabaseInitialization:
             conn.commit()
             assert "idx_sturns_closed_loop_cover" not in db_indexes(conn)
 
-        # Re-initializing an existing v14 DB must create idx_sturns_closed_loop_cover without bumping user_version.
+        # Re-initializing an existing v15 DB must create idx_sturns_closed_loop_cover without bumping user_version.
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             assert "idx_sturns_closed_loop_cover" in db_indexes(conn)
             sql = (
                 "SELECT session_id, part, "
@@ -405,12 +405,87 @@ class TestDatabaseInitialization:
         # Re-initializing must auto-create both non-unique expression indexes without failing on duplicates or bumping user_version.
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
             indexes = db_indexes(conn)
             assert "idx_clips_norm_text_ctx" in indexes
             assert "idx_clips_writing_norm_text" in indexes
 
             assert_study_clips_query_plans(conn)
+
+    def test_v14_to_v15_coord_space_migration_creates_backup_and_tags_legacy_slices_idempotently(self, tmp_path: Path) -> None:
+        db_dir = tmp_path / "v14_to_v15_py"
+        db_dir.mkdir()
+        db_path = db_dir / "ielts.db"
+        init_db(db_path)
+
+        with _open(db_path) as conn:
+            # Simulate an existing v1400 DB before coord_space existed.
+            conn.execute("ALTER TABLE obs_audio_play_spans DROP COLUMN coord_space;")
+            conn.executemany(
+                """
+                INSERT INTO obs_audio_play_spans (
+                    session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                    skill, entity_type, entity_id, bar_surface, track_kind
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("sess-legacy", "2026-12-20T10:00:00.000Z", 10, 2, 1.0, 9.0, 1.0, "play_button", "listening", "review_drill", 501, "listening_cloze_bar", "listening_slice"),
+                    ("sess-legacy", "2026-12-20T10:01:00.000Z", 10, 2, 120.0, 132.0, 1.0, "play_button", "listening", "practice_log", 10, "listening_main_bar", "listening_part"),
+                    ("sess-legacy", "2026-12-20T10:02:00.000Z", 0, 0, 5.0, 15.0, 1.0, "web:pause", "listening", "koolearn_web", 0, "koolearn_web_audio", "web_audio"),
+                ],
+            )
+            conn.execute("UPDATE settings SET value = '14.0' WHERE key = 'schema_version';")
+            conn.execute("PRAGMA user_version = 1400;")
+            conn.commit()
+            assert "coord_space" not in table_columns(conn, "obs_audio_play_spans")
+
+        # First upgrade creates a pre-v1500 backup, bumps user_version to 1500, adds coord_space,
+        # and tags pre-existing listening_slice rows as slice_relative.
+        init_db(db_path)
+        pre_snaps = sorted((db_dir / "backups").glob("pre-v1500-*.db"))
+        assert len(pre_snaps) == 1, f"Expected 1 pre-v1500 backup snapshot, found {pre_snaps}"
+        with _open(pre_snaps[0]) as snap_conn:
+            assert snap_conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert "coord_space" not in table_columns(snap_conn, "obs_audio_play_spans")
+
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
+            assert "coord_space" in table_columns(conn, "obs_audio_play_spans")
+            rows = conn.execute(
+                "SELECT track_kind, entity_type, coord_space FROM obs_audio_play_spans ORDER BY id ASC;"
+            ).fetchall()
+            assert rows == [
+                ("listening_slice", "review_drill", "slice_relative"),
+                ("listening_part", "practice_log", "absolute"),
+                ("web_audio", "koolearn_web", "absolute"),
+            ]
+
+            # Insert a newly normalized listening_slice row with absolute coordinates.
+            conn.execute(
+                """
+                INSERT INTO obs_audio_play_spans (
+                    session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                    skill, entity_type, entity_id, bar_surface, track_kind, coord_space
+                ) VALUES ('sess-new', '2026-12-21T10:00:00.000Z', 10, 2, 122.0, 136.0, 1.0, 'play_button',
+                          'listening', 'review_drill', 502, 'listening_cloze_bar', 'listening_slice', 'absolute');
+                """
+            )
+            conn.commit()
+
+        # Re-running init_db must be idempotent, create no second backup, and preserve the normalized 'absolute' row.
+        init_db(db_path)
+        assert len(sorted((db_dir / "backups").glob("pre-v1500-*.db"))) == 1
+        with _open(db_path) as conn:
+            rows_after = conn.execute(
+                "SELECT session_id, track_kind, coord_space FROM obs_audio_play_spans ORDER BY id ASC;"
+            ).fetchall()
+            assert rows_after == [
+                ("sess-legacy", "listening_slice", "slice_relative"),
+                ("sess-legacy", "listening_part", "absolute"),
+                ("sess-legacy", "web_audio", "absolute"),
+                ("sess-new", "listening_slice", "absolute"),
+            ]
 
     @pytest.mark.requires_macos
     def test_fresh_init_python_and_swift_produce_identical_v12_schema_parity(self, tmp_path: Path) -> None:
@@ -438,7 +513,7 @@ class TestDatabaseInitialization:
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
         assert len(snap_py[2]) == 8
-        assert snap_py[3] == 1400 and snap_py[4] == "14.0"
+        assert snap_py[3] == 1500 and snap_py[4] == "15.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -476,7 +551,7 @@ class TestDatabaseInitialization:
         assert nested_db.exists()
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "14.0"
+            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "15.0"
 
     def test_init_db_cli_help_db_flag_and_unknown_flag_safety(self, tmp_path: Path) -> None:
         sentinel_env_db = tmp_path / "env_sentinel" / "should_not_exist.db"
@@ -520,8 +595,8 @@ class TestDatabaseInitialization:
         assert cli_target_db.is_file()
         assert not sentinel_env_db.exists()
         with _open(cli_target_db) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("15.0",)
 
 
 class TestDatabaseIntegrityConstraints:

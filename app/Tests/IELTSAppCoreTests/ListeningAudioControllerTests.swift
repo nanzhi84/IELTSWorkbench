@@ -381,4 +381,83 @@ final class ListeningAudioControllerTests: XCTestCase {
         XCTAssertTrue(readyAndPlaying, "DrillClipAudioController should finish async setup and start queued autoPlay")
         XCTAssertGreaterThan(drillAudio.clipDurationSec, 0)
     }
+
+    @MainActor
+    func testDrillClipAudioControllerReconfigureSliceFlushesSliceAWithOffsetAAndRecordsSliceBWithOffsetB() async throws {
+        let wavURL = try makeListeningAudioFile(named: "drill_reconfigure_offsets.wav", durationSeconds: 12.0)
+
+        let drillAudio = DrillClipAudioController()
+        defer { drillAudio.cleanup() }
+
+        var capturedSpans: [ObsAudioPlaySpanDraft] = []
+        drillAudio.telemetryTracker.onPlaySpanCompleted = { draft in
+            capturedSpans.append(draft)
+        }
+
+        // ClozeStimulus defaultAudioLeadInSec = 3.5, defaultAudioTailOutSec = 2.0:
+        // Slice A: audioStartSec=4.5, audioEndSec=6.5 -> buffered window [1.0, 8.5] (offset A = 1.0)
+        // Slice B: audioStartSec=9.5, audioEndSec=10.5 -> buffered window [6.0, 12.0] (offset B = 6.0)
+        let stimA = ClozeStimulus(kind: .audioClip, part: 2, audioStartSec: 4.5, audioEndSec: 6.5)
+        let stimB = ClozeStimulus(kind: .audioClip, part: 2, audioStartSec: 9.5, audioEndSec: 10.5)
+
+        drillAudio.configureSlice(
+            trackKey: "drill:reconfig",
+            url: wavURL,
+            stimulus: stimA,
+            drillId: 701,
+            autoPlay: true,
+            logId: 42,
+            partIndex: 2,
+            trigger: "autoplay"
+        )
+
+        let playedSliceA = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isReady && drillAudio.isPlaying && drillAudio.currentRelativeTime >= 0.15
+        }
+        XCTAssertTrue(playedSliceA, "Slice A should become ready and play past minimum span threshold")
+        XCTAssertEqual(drillAudio.windowStartSec, 1.0, accuracy: 0.001)
+
+        // Mid-playback reconfigure on the SAME trackKey & URL to Slice B (offset B = 6.0).
+        drillAudio.configureSlice(
+            trackKey: "drill:reconfig",
+            url: wavURL,
+            stimulus: stimB,
+            drillId: 701,
+            autoPlay: true,
+            logId: 42,
+            partIndex: 2,
+            trigger: "reconfigure"
+        )
+
+        XCTAssertEqual(drillAudio.windowStartSec, 6.0, accuracy: 0.001)
+        XCTAssertEqual(capturedSpans.count, 1, "Reconfiguring mid-playback must immediately flush Slice A")
+        let spanA = try XCTUnwrap(capturedSpans.first)
+        XCTAssertEqual(spanA.endReason, "reconfigure")
+        XCTAssertEqual(spanA.logId, 42)
+        XCTAssertEqual(spanA.partIndex, 2)
+        XCTAssertEqual(spanA.trackKind, "listening_slice")
+        XCTAssertEqual(spanA.coordSpace, ObsAudioPlaySpanDraft.coordSpaceAbsolute)
+        XCTAssertGreaterThanOrEqual(spanA.startSec, 1.0 - 0.01)
+        XCTAssertLessThan(spanA.startSec, 2.0)
+        XCTAssertGreaterThan(spanA.endSec, spanA.startSec + 0.05)
+        XCTAssertLessThan(spanA.endSec, 5.5, "Slice A span must use offset A (1.0), never offset B (6.0)")
+
+        let playedSliceB = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isReady && drillAudio.isPlaying && drillAudio.currentRelativeTime >= 0.15
+        }
+        XCTAssertTrue(playedSliceB, "Slice B should start playing from offset B after reconfigure")
+
+        drillAudio.cleanup(endReason: "test_complete")
+
+        XCTAssertEqual(capturedSpans.count, 2, "Stopping Slice B should flush its own span with offset B")
+        let spanB = capturedSpans[1]
+        XCTAssertEqual(spanB.logId, 42)
+        XCTAssertEqual(spanB.partIndex, 2)
+        XCTAssertEqual(spanB.trackKind, "listening_slice")
+        XCTAssertEqual(spanB.coordSpace, ObsAudioPlaySpanDraft.coordSpaceAbsolute)
+        XCTAssertGreaterThanOrEqual(spanB.startSec, 6.0 - 0.01)
+        XCTAssertLessThan(spanB.startSec, 7.0)
+        XCTAssertGreaterThan(spanB.endSec, spanB.startSec + 0.05)
+        XCTAssertLessThanOrEqual(spanB.endSec, 12.0 + 0.01)
+    }
 }

@@ -154,6 +154,7 @@ extension DatabaseManager {
         ) THEN 1 ELSE 0 END) = 18
         AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(expectedSchemaIndexNames))) THEN 1 ELSE 0 END) = \(expectedSchemaIndexNames.count)
         AND SUM(CASE WHEN type = 'trigger' AND name IN (\(sqlQuotedList(expectedSchemaTriggerNames))) THEN 1 ELSE 0 END) = \(expectedSchemaTriggerNames.count)
+        AND EXISTS (SELECT 1 FROM pragma_table_info('obs_audio_play_spans') WHERE name = 'coord_space')
     THEN 1 ELSE 0 END FROM sqlite_master;
     """
 
@@ -228,6 +229,7 @@ extension DatabaseManager {
             try executeRaw(Self.schemaSQL, on: conn)
             try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+            try ensureV15SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_review_drills_writing;", on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_review_drills_speaking;", on: conn)
@@ -241,7 +243,7 @@ extension DatabaseManager {
         conn.clearStatementCache()
     }
 
-    private func tableColumnNamesUnlocked(table: String, on conn: SQLiteConnection) throws -> Set<String> {
+    internal func tableColumnNamesUnlocked(table: String, on conn: SQLiteConnection) throws -> Set<String> {
         var cols = Set<String>()
         try conn.forEachRow("PRAGMA table_info(\(table));", cacheable: false) { r in
             cols.insert(r.str(1).lowercased())
@@ -597,7 +599,7 @@ extension DatabaseManager {
             """
             UPDATE obs_audio_play_spans
             SET skill = 'listening', entity_type = 'practice_log', entity_id = log_id
-            WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0;
+            WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0 AND entity_type IN ('', 'practice_log');
             """,
             on: conn
         )
@@ -675,6 +677,34 @@ extension DatabaseManager {
             """,
             on: conn
         )
+    }
+
+    private func ensureV15SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+        let existingAudioSpanCols = try tableColumnNamesUnlocked(table: "obs_audio_play_spans", on: conn)
+        var addedCoordSpaceColumn = false
+        if !existingAudioSpanCols.contains("coord_space") {
+            try executeRaw(
+                "ALTER TABLE obs_audio_play_spans ADD COLUMN coord_space TEXT NOT NULL DEFAULT 'absolute';",
+                on: conn
+            )
+            addedCoordSpaceColumn = true
+        }
+
+        guard uv < 1500 || addedCoordSpaceColumn else { return }
+
+        // Only tag pre-existing listening cloze drill rows when coord_space is newly introduced so
+        // repeated migrations remain idempotent and never clobber newly normalized 'absolute' rows.
+        if addedCoordSpaceColumn {
+            try executeRaw(
+                """
+                UPDATE obs_audio_play_spans
+                SET coord_space = 'slice_relative'
+                WHERE track_kind = 'listening_slice'
+                   OR (skill = 'listening' AND (entity_type = 'review_drill' OR bar_surface = 'listening_cloze_bar'));
+                """,
+                on: conn
+            )
+        }
     }
 
     private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {
