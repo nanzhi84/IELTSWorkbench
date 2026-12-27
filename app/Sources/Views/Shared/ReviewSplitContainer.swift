@@ -133,7 +133,7 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
     private var hasUserDragged = false
     private var isApplyingRatio = false
     private var applyGeneration = 0
-    private var pendingPersistWorkItem: DispatchWorkItem?
+    private var pendingPersistTask: Task<Void, Never>?
     private var pendingPersistRatio: Double?
 
     init(
@@ -160,7 +160,7 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
     }
 
     deinit {
-        pendingPersistWorkItem?.cancel()
+        pendingPersistTask?.cancel()
         if let ratio = pendingPersistRatio { Self.writeRatio(ratio, config: config) }
     }
 
@@ -297,20 +297,23 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
         let ratio = Double(SplitLayoutConfig.clampRatio(leftWidth / total, fallback: config.defaultRatio))
         guard ratio.isFinite else { return }
         pendingPersistRatio = ratio
-        pendingPersistWorkItem?.cancel()
+        pendingPersistTask?.cancel()
         let snapshot = config
-        let work = DispatchWorkItem { [weak self] in
+        pendingPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250), clock: .suspending)
+            guard !Task.isCancelled, let self else { return }
             Self.writeRatio(ratio, config: snapshot)
-            if self?.pendingPersistRatio == ratio { self?.pendingPersistRatio = nil }
+            if self.pendingPersistRatio == ratio {
+                self.pendingPersistRatio = nil
+                self.pendingPersistTask = nil
+            }
         }
-        pendingPersistWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     func cancelPendingPersist(flush: Bool = false) {
-        pendingPersistWorkItem?.cancel()
+        pendingPersistTask?.cancel()
         if flush, let ratio = pendingPersistRatio { Self.writeRatio(ratio, config: config) }
-        pendingPersistWorkItem = nil
+        pendingPersistTask = nil
         pendingPersistRatio = nil
     }
 
