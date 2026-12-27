@@ -1055,7 +1055,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private static func repoLocalDataDirectory(currentDirectoryPath: String, bundleURL: URL) -> URL? {
         func dataDir(in parent: URL) -> URL? { existingDirectoryURL(at: parent.appendingPathComponent("data", isDirectory: true)) }
         if !currentDirectoryPath.isEmpty {
-            let cwd = URL(fileURLWithPath: currentDirectoryPath, isDirectory: true).standardizedFileURL
+            let cwd = URL(filePath: currentDirectoryPath, directoryHint: .isDirectory).standardizedFileURL
             if let hit = dataDir(in: cwd) { return hit }
             if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("Package.swift").path),
                let hit = dataDir(in: cwd.deletingLastPathComponent()) { return hit }
@@ -1075,7 +1075,7 @@ public final class DatabaseManager: @unchecked Sendable {
         environment: [String: String], applicationSupportDirectory: URL?
     ) -> URL {
         func appSupport(home: String) -> URL {
-            URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL
+            URL(filePath: home, directoryHint: .isDirectory).standardizedFileURL
                 .appendingPathComponent("Library", isDirectory: true)
                 .appendingPathComponent("Application Support", isDirectory: true)
         }

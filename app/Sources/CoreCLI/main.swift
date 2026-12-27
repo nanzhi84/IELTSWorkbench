@@ -259,7 +259,7 @@ private func readStdinData() throws -> Data {
     return data
 }
 private func readInputData(file: String?) throws -> Data {
-    if let file { return try Data(contentsOf: URL(fileURLWithPath: (file as NSString).expandingTildeInPath)) }
+    if let file { return try Data(contentsOf: URL(filePath: (file as NSString).expandingTildeInPath, directoryHint: .notDirectory)) }
     return try readStdinData()
 }
 private func writeJSON<T: Encodable>(_ value: T) throws {
@@ -417,7 +417,7 @@ private func resolveExistingFileURL(
     let t = trim(rawPath), fm = FileManager.default
     guard !t.isEmpty else { throw CLIError.invalidArgument("\(notFoundPrefix) path must not be empty.") }
     let expanded = (t as NSString).expandingTildeInPath
-    let url = URL(fileURLWithPath: expanded).standardizedFileURL
+    let url = URL(filePath: expanded, directoryHint: .notDirectory).standardizedFileURL
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
         throw CLIError.invalidArgument("\(notFoundPrefix) not found: '\(expanded)'")
@@ -1744,13 +1744,13 @@ private func shellQuoteIfNeeded(_ value: String) -> String {
 
 private func resolveDsymDwarfPath(binaryName: String, customDsym: String?) -> (path: String, exists: Bool) {
     if let customDsym {
-        let std = URL(fileURLWithPath: customDsym).standardizedFileURL
+        let std = URL(filePath: customDsym, directoryHint: .inferFromPath).standardizedFileURL
         let candidate = (customDsym.contains("/Contents/Resources/DWARF/") || isRegularFile(std.path))
             ? std.path
             : std.appendingPathComponent("Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
         return (candidate, isRegularFile(candidate))
     }
-    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).standardizedFileURL
+    let cwd = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory).standardizedFileURL
     for base in [cwd, cwd.deletingLastPathComponent()] {
         for suffix in ["dist/\(binaryName).app.dSYM", "dist/\(binaryName).dSYM"] {
             let dwarf = base.appendingPathComponent("\(suffix)/Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
@@ -1865,7 +1865,7 @@ private func handleObsCrashReports(args: [String]) throws {
         return
     }
     let items = try fm.contentsOfDirectory(
-        at: URL(fileURLWithPath: targetDir, isDirectory: true),
+        at: URL(filePath: targetDir, directoryHint: .isDirectory),
         includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles]
     )
     let matched: [(url: URL, modDate: Date, size: Int64)] = items.compactMap { url in

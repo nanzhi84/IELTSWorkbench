@@ -175,14 +175,14 @@ public struct AttachmentStore: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
         if let databasePath {
-            let base = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
+            let base = URL(filePath: databasePath, directoryHint: .notDirectory).standardizedFileURL.deletingLastPathComponent()
             return base.appendingPathComponent("attachments", isDirectory: true)
         }
         if let override = DataDomainUtil.nonEmpty(environment["IELTS_ATTACHMENTS_DIR"]) {
-            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+            return URL(filePath: (override as NSString).expandingTildeInPath, directoryHint: .isDirectory).standardizedFileURL
         }
         let resolvedDB = DatabaseManager.resolveDatabasePath(environment: environment)
-        let base = URL(fileURLWithPath: resolvedDB).standardizedFileURL.deletingLastPathComponent()
+        let base = URL(filePath: resolvedDB, directoryHint: .notDirectory).standardizedFileURL.deletingLastPathComponent()
         return base.appendingPathComponent("attachments", isDirectory: true)
     }
 
@@ -1008,7 +1008,7 @@ public struct AttachmentStore: Sendable {
         if normalized.contains("..") && normalized.split(separator: "/").contains("..") { return nil }
         let candidate: URL
         if normalized.hasPrefix("/") {
-            candidate = URL(fileURLWithPath: normalized).standardizedFileURL
+            candidate = URL(filePath: normalized, directoryHint: .inferFromPath).standardizedFileURL
         } else {
             let stripped = Self.stripDataPrefix(normalized)
             if stripped == "attachments" {
@@ -1031,7 +1031,7 @@ public struct AttachmentStore: Sendable {
     }
 
     public func resolveAbsoluteURL(forRelativePath relativePath: String) -> URL? {
-        resolveCanonical(for: relativePath).map { URL(fileURLWithPath: $0.absPath) }
+        resolveCanonical(for: relativePath).map { URL(filePath: $0.absPath, directoryHint: .notDirectory) }
     }
 
     public func fileSizeBytes(forRelativePath relativePath: String) -> Int64? {
@@ -1043,7 +1043,7 @@ public struct AttachmentStore: Sendable {
         guard let r = resolveCanonical(for: relativePath),
               let stamp = Self.statStamp(forPath: r.absPath), stamp.size > 0
         else { return nil }
-        return URL(fileURLWithPath: r.absPath)
+        return URL(filePath: r.absPath, directoryHint: .notDirectory)
     }
 
     @discardableResult
@@ -1267,7 +1267,7 @@ public struct AttachmentStore: Sendable {
         forAbsolutePath absPath: String,
         relativePath: String?
     ) -> UInt64 {
-        let canonical = Self.canonicalResolvedPath(URL(fileURLWithPath: absPath))
+        let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
         let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
         let start = DispatchTime.now().uptimeNanoseconds
         Self.imageKeyLock.withLock {
@@ -1285,7 +1285,7 @@ public struct AttachmentStore: Sendable {
 
     public func invalidateCachedImageKeys(forAbsolutePath absPath: String, relativePath: String?) {
         #if canImport(AppKit)
-        let canonical = Self.canonicalResolvedPath(URL(fileURLWithPath: absPath))
+        let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
         let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
         #endif
         Self.imageKeyLock.withLock {
@@ -1440,7 +1440,7 @@ public struct AttachmentStore: Sendable {
     }
 
     public static func loadImage(atPath path: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        loadImageInternal(at: URL(fileURLWithPath: path), maxPixelSize: maxPixelSize, relativeLookupKey: nil)
+        loadImageInternal(at: URL(filePath: path, directoryHint: .notDirectory), maxPixelSize: maxPixelSize, relativeLookupKey: nil)
     }
 
     private static func loadImageInternal(at fileURL: URL, maxPixelSize: CGFloat?, relativeLookupKey: String?) -> NSImage? {
@@ -1454,7 +1454,7 @@ public struct AttachmentStore: Sendable {
     }
 
     public static func decodeBitmap(atPath path: String, maxPixelSize: CGFloat? = nil) -> DecodedAttachmentBitmap? {
-        let fileURL = URL(fileURLWithPath: path)
+        let fileURL = URL(filePath: path, directoryHint: .notDirectory)
         let cap = positive(maxPixelSize)
         func make(_ cg: CGImage, size: CGSize? = nil) -> DecodedAttachmentBitmap {
             DecodedAttachmentBitmap(

@@ -2624,7 +2624,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(okResult.ok, "Healthy backup must verify ok: \(okResult.errors)")
         XCTAssertTrue(okResult.manifest_present)
         XCTAssertTrue(okResult.manifest_valid)
-        let manifestData = try Data(contentsOf: URL(fileURLWithPath: snap.manifest_path))
+        let manifestData = try Data(contentsOf: URL(filePath: snap.manifest_path, directoryHint: .notDirectory))
         let decoded = try JSONDecoder().decode(AttachmentBackupManifest.self, from: manifestData)
         XCTAssertEqual(decoded.file_count, 1)
         XCTAssertNil(decoded.skipped_file_count)
@@ -2656,7 +2656,7 @@ final class SystemHardeningTests: XCTestCase {
                     )
                 ]
             )
-            try encoder.encode(tampered).write(to: URL(fileURLWithPath: snap.manifest_path), options: [.atomic])
+            try encoder.encode(tampered).write(to: URL(filePath: snap.manifest_path, directoryHint: .notDirectory), options: [.atomic])
             let badResult = try db.verifyBackupSnapshot(at: snap.backup_path)
             XCTAssertFalse(badResult.ok, "Malformed digest '\(badDigest)' must fail verification")
             XCTAssertFalse(badResult.manifest_valid)
@@ -2685,7 +2685,7 @@ final class SystemHardeningTests: XCTestCase {
             let partialSnap = try db.createBackupSnapshot(prefix: "hardening-unreadable", keepCount: 5)
             let partialManifest = try JSONDecoder().decode(
                 AttachmentBackupManifest.self,
-                from: Data(contentsOf: URL(fileURLWithPath: partialSnap.manifest_path))
+                from: Data(contentsOf: URL(filePath: partialSnap.manifest_path, directoryHint: .notDirectory))
             )
             XCTAssertEqual(partialManifest.file_count, 1)
             XCTAssertEqual(partialManifest.skipped_file_count, 1)
