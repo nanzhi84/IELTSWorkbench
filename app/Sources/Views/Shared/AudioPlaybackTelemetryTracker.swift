@@ -521,28 +521,6 @@ public final class AudioPlaybackTelemetryTracker {
         )
     }
 
-    public func recordMarkerClick(
-        fromSec: Double,
-        toSec: Double,
-        wasPlaying: Bool,
-        qNum: Int? = nil,
-        part: Int? = nil,
-        contextOverride: AudioTrackContext? = nil
-    ) {
-        var meta: [String: String] = [:]
-        if let qNum { meta["q_num"] = "\(qNum)" }
-        if let part { meta["part"] = "\(part)" }
-        recordSeek(
-            fromSec: fromSec,
-            toSec: toSec,
-            wasPlaying: wasPlaying,
-            trigger: "marker_tick",
-            action: .markerClick,
-            contextOverride: contextOverride,
-            meta: meta.isEmpty ? nil : meta
-        )
-    }
-
     public func recordRateChange(
         fromRate: Float,
         toRate: Float,

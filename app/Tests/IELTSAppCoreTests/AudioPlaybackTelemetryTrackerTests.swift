@@ -321,7 +321,14 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         tracker.recordScrubCommit(fromSec: 0.0, toSec: 18.5, wasPlaying: false)
 
         // Marker click, retry, load error while paused
-        tracker.recordMarkerClick(fromSec: 18.5, toSec: 32.0, wasPlaying: false, qNum: 14, part: 2)
+        tracker.recordSeek(
+            fromSec: 18.5,
+            toSec: 32.0,
+            wasPlaying: false,
+            trigger: "marker_tick",
+            action: .markerClick,
+            meta: ["q_num": "14", "part": "2"]
+        )
         tracker.recordRetry(at: 0.0, previousError: "decode failed")
         tracker.recordLoadError(code: "audio_unplayable", message: "corrupt stream", at: 0.0, wasPlaying: false)
 

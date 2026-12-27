@@ -10,6 +10,27 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
         tempDir = try makeTempDirectory(prefix: "ielts-audio-engine-tests")
     }
 
+    @MainActor
+    private func prepareSession(
+        using engine: LocalAudioPlaybackEngine,
+        for url: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> LocalAudioPlaybackSession {
+        let prepExp = expectation(description: "Async player preparation completes for \(url.lastPathComponent)")
+        var preparedSession: LocalAudioPlaybackSession?
+        engine.startPreparePlayer(for: url) { result in
+            if case .ready(let session) = result {
+                preparedSession = session
+            } else {
+                XCTFail("Expected \(url.lastPathComponent) to prepare cleanly", file: file, line: line)
+            }
+            prepExp.fulfill()
+        }
+        await fulfillment(of: [prepExp], timeout: 5.0)
+        return try XCTUnwrap(preparedSession, file: file, line: line)
+    }
+
     func testValidateLocalFileHandlesMissingDirectoryEmptyAndValidWAV() throws {
         XCTAssertEqual(LocalAudioPlaybackEngine.validateLocalFile(nil), .missing)
 
@@ -48,7 +69,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
             engine.clearPlayerReference()
         }
 
-        let session = engine.preparePlayer(for: corruptURL)
+        let session = try await prepareSession(using: engine, for: corruptURL)
         let exp = expectation(description: "Corrupt audio triggers unplayable or decode error")
         var didFulfill = false
         var receivedError: String?
@@ -103,7 +124,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
         // Real silent WAV load + duration validation + exact seek
         let wavURL = tempDir.appendingPathComponent("silent_half_sec.wav")
         try IELTSTestSupport.writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
-        let session = engine.preparePlayer(for: wavURL)
+        let session = try await prepareSession(using: engine, for: wavURL)
 
         let durExp = expectation(description: "Valid silent WAV loads duration")
         var loadedDuration: Double = 0
@@ -164,12 +185,12 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
     }
 
     @MainActor
-    func testPauseStopAndTeardownAreIdempotent() throws {
+    func testPauseStopAndTeardownAreIdempotent() async throws {
         let wavURL = tempDir.appendingPathComponent("teardown_test.wav")
         try IELTSTestSupport.writeSilentWAV(to: wavURL, durationSeconds: 0.3)
 
         let engine = LocalAudioPlaybackEngine()
-        let session = engine.preparePlayer(for: wavURL)
+        let session = try await prepareSession(using: engine, for: wavURL)
         let gen0 = session.generation
         XCTAssertNotNil(engine.player)
 
