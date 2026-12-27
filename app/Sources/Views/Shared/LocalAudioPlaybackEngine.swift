@@ -143,16 +143,6 @@ public final class LocalAudioPlaybackEngine {
         return clampTime(raw, duration: duration)
     }
 
-    public func preparePlayer(for url: URL) -> LocalAudioPlaybackSession {
-        let asset = AVURLAsset(url: url)
-        let item = AVPlayerItem(asset: asset)
-        let newPlayer = AVPlayer(playerItem: item)
-        newPlayer.automaticallyWaitsToMinimizeStalling = false
-        player = newPlayer
-        cleanupBox.player = newPlayer
-        return LocalAudioPlaybackSession(player: newPlayer, item: item, asset: asset, generation: playerGeneration)
-    }
-
     public func startPreparePlayer(
         for url: URL?,
         isStillCurrent: @escaping @MainActor @Sendable () -> Bool = { true },

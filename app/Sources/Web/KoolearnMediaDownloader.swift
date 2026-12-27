@@ -2,7 +2,6 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import IELTSData
-import OSLog
 import WebKit
 
 public enum KoolearnMediaDownloader {

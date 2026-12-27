@@ -188,40 +188,6 @@ def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
     out: list[str] = []
     n = len(source)
 
-    def _skip_block_comment(pos: int) -> int:
-        start = pos
-        depth = 1
-        pos += 2
-        while pos < n and depth > 0:
-            if source.startswith("/*", pos):
-                depth += 1
-                pos += 2
-            elif source.startswith("*/", pos):
-                depth -= 1
-                pos += 2
-            else:
-                pos += 1
-        out.append(source[start:pos])
-        return pos
-
-    def _skip_raw_string(pos: int, hashes: int) -> int:
-        start = pos
-        is_multi = source.startswith('"""', pos + hashes)
-        delim = ('"""' if is_multi else '"') + ("#" * hashes)
-        esc_prefix = "\\" + ("#" * hashes)
-        j = pos + hashes + (3 if is_multi else 1)
-        while j < n:
-            if source.startswith(esc_prefix, j):
-                j += len(esc_prefix) + 1
-                continue
-            if source.startswith(delim, j):
-                j += len(delim)
-                out.append(source[start:j])
-                return j
-            j += 1
-        out.append(source[start:n])
-        return n
-
     def _scan_interpolation(pos: int) -> int:
         depth = 1
         seg_start = pos
@@ -235,7 +201,9 @@ def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
                 seg_start = pos
             elif source.startswith("/*", pos):
                 out.append(source[seg_start:pos])
-                pos = _skip_block_comment(pos)
+                end = skip_swift_block_comment(source, pos)
+                out.append(source[pos:end])
+                pos = end
                 seg_start = pos
             elif source[pos] == "#":
                 hash_end = pos
@@ -243,7 +211,9 @@ def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
                     hash_end += 1
                 if hash_end < n and source[hash_end] == '"':
                     out.append(source[seg_start:pos])
-                    pos = _skip_raw_string(pos, hash_end - pos)
+                    end = skip_swift_raw_string(source, pos, hash_end - pos)
+                    out.append(source[pos:end])
+                    pos = end
                     seg_start = pos
                 else:
                     pos = hash_end
@@ -302,7 +272,9 @@ def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
             seg_start = i
         elif source.startswith("/*", i):
             out.append(source[seg_start:i])
-            i = _skip_block_comment(i)
+            end = skip_swift_block_comment(source, i)
+            out.append(source[i:end])
+            i = end
             seg_start = i
         elif source[i] == "#":
             hash_end = i
@@ -310,7 +282,9 @@ def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
                 hash_end += 1
             if hash_end < n and source[hash_end] == '"':
                 out.append(source[seg_start:i])
-                i = _skip_raw_string(i, hash_end - i)
+                end = skip_swift_raw_string(source, i, hash_end - i)
+                out.append(source[i:end])
+                i = end
                 seg_start = i
             else:
                 i = hash_end
@@ -788,3 +762,222 @@ def extract_class_body(code: str, class_name: str) -> str:
 
 def strip_css_comments(css: str) -> str:
     return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+
+
+def skip_swift_block_comment(source: str, pos: int) -> int:
+    """Return index immediately after a nested Swift /* ... */ block comment starting at `pos`."""
+    n = len(source)
+    depth = 1
+    pos += 2
+    while pos < n and depth > 0:
+        if source.startswith("/*", pos):
+            depth += 1
+            pos += 2
+        elif source.startswith("*/", pos):
+            depth -= 1
+            pos += 2
+        else:
+            pos += 1
+    return pos
+
+
+def _scan_swift_raw_string(source: str, pos: int, hashes: int | None = None) -> tuple[int, bool]:
+    n = len(source)
+    if hashes is None:
+        hash_end = pos
+        while hash_end < n and source[hash_end] == "#":
+            hash_end += 1
+        hashes = hash_end - pos
+    is_multi = source.startswith('"""', pos + hashes)
+    delim = ('"""' if is_multi else '"') + ("#" * hashes)
+    esc_prefix = "\\" + ("#" * hashes)
+    j = pos + hashes + (3 if is_multi else 1)
+    while j < n:
+        if source.startswith(esc_prefix, j):
+            j = min(n, j + len(esc_prefix) + 1)
+            continue
+        if source.startswith(delim, j):
+            return j + len(delim), True
+        j += 1
+    return n, False
+
+
+def skip_swift_raw_string(source: str, pos: int, hashes: int | None = None) -> int:
+    """Return index immediately after a Swift raw string (#"..."# / #\"\"\"...\"\"\"#) starting at `pos`."""
+    return _scan_swift_raw_string(source, pos, hashes)[0]
+
+
+def _scan_swift_regular_string(source: str, pos: int, *, stop_at_newline: bool = False) -> tuple[int, bool]:
+    n = len(source)
+    is_multi = source.startswith('"""', pos)
+    delim = '"""' if is_multi else '"'
+    j = pos + len(delim)
+    while j < n:
+        if source[j] == "\\":
+            j = min(n, j + 2)
+            continue
+        if source.startswith(delim, j):
+            return j + len(delim), True
+        if stop_at_newline and not is_multi and source[j] == "\n":
+            return j + 1, False
+        j += 1
+    return n, False
+
+
+def skip_swift_regular_string(source: str, pos: int, *, stop_at_newline: bool = False) -> int:
+    """Return index immediately after a Swift regular string ("..." / \"\"\"...\"\"\") starting at `pos`."""
+    return _scan_swift_regular_string(source, pos, stop_at_newline=stop_at_newline)[0]
+
+
+def _mask_preserving_newlines(text: str) -> str:
+    if "\n" not in text:
+        return " " * len(text)
+    return "\n".join(" " * len(part) for part in text.split("\n"))
+
+
+def _mask_quoted_span(source: str, start: int, end: int, *, quote: str = '"', closed: bool) -> str:
+    masked = _mask_preserving_newlines(source[start:end])
+    if not masked:
+        return ""
+    if closed and len(masked) >= 2:
+        return quote + masked[1:-1] + quote
+    return quote + masked[1:]
+
+
+def strip_swift_comments(source: str) -> str:
+    """Strip Swift // line comments and nested /* ... */ block comments while preserving string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith("//", i):
+            nl = source.find("\n", i)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if source.startswith("/*", i):
+            end = skip_swift_block_comment(source, i)
+            out.append("\n" * source.count("\n", i, end) + " ")
+            i = end
+            continue
+        if ch == "#":
+            hash_end = i
+            while hash_end < n and source[hash_end] == "#":
+                hash_end += 1
+            if hash_end < n and source[hash_end] == '"':
+                end = skip_swift_raw_string(source, i, hash_end - i)
+                out.append(source[i:end])
+                i = end
+                continue
+            out.append(source[i:hash_end])
+            i = hash_end
+            continue
+        if ch == '"':
+            end = skip_swift_regular_string(source, i)
+            out.append(source[i:end])
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def strip_swift_comments_and_strings(source: str) -> str:
+    """Mask Swift comments and string literals with spaces while preserving length, newlines, and quote boundaries."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith("//", i):
+            nl = source.find("\n", i)
+            end = n if nl == -1 else nl
+            out.append(" " * (end - i))
+            i = end
+        elif source.startswith("/*", i):
+            end = skip_swift_block_comment(source, i)
+            out.append(_mask_preserving_newlines(source[i:end]))
+            i = end
+        elif ch == "#":
+            hash_end = i
+            while hash_end < n and source[hash_end] == "#":
+                hash_end += 1
+            if hash_end < n and source[hash_end] == '"':
+                end, closed = _scan_swift_raw_string(source, i, hash_end - i)
+                out.append(_mask_quoted_span(source, i, end, closed=closed))
+                i = end
+            else:
+                out.append(source[i:hash_end])
+                i = hash_end
+        elif ch == '"':
+            end, closed = _scan_swift_regular_string(source, i, stop_at_newline=True)
+            out.append(_mask_quoted_span(source, i, end, closed=closed))
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def strip_css_and_swift_comments(source: str) -> str:
+    """Mask non-nested /* ... */ comments and non-URL // comments with spaces while preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith("/*", i):
+            close = source.find("*/", i + 2)
+            end = n if close == -1 else close + 2
+            out.append(_mask_preserving_newlines(source[i:end]))
+            i = end
+        elif source.startswith("//", i) and (i == 0 or source[i - 1] != ":"):
+            nl = source.find("\n", i)
+            end = n if nl == -1 else nl
+            out.append(" " * (end - i))
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def strip_js_comments_and_strings(source: str) -> str:
+    """Mask JS // and non-nested /* ... */ comments and quoted/template literals while preserving offsets."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith("//", i):
+            nl = source.find("\n", i)
+            end = n if nl == -1 else nl
+            out.append(" " * (end - i))
+            i = end
+        elif source.startswith("/*", i):
+            close = source.find("*/", i + 2)
+            end = n if close == -1 else close + 2
+            out.append(_mask_preserving_newlines(source[i:end]))
+            i = end
+        elif ch in {"'", '"', "`"}:
+            q = ch
+            j = i + 1
+            closed = False
+            while j < n:
+                if source[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif source[j] == q:
+                    j += 1
+                    closed = True
+                    break
+                else:
+                    j += 1
+            out.append(_mask_quoted_span(source, i, j, quote=q, closed=closed))
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)

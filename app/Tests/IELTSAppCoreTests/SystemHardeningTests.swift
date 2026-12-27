@@ -2,7 +2,6 @@ import CoreFoundation
 import CryptoKit
 import Foundation
 import os
-import SQLite3
 import XCTest
 import IELTSData
 import IELTSWeb
@@ -902,21 +901,11 @@ final class SystemHardeningTests: XCTestCase {
         assertRedactedMetaJSON(captureRows[0].meta_json, label: "obs_capture_runs")
 
         // Query obs_perf_samples meta_json directly via SQLite3.
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-        defer { if let handle { sqlite3_close_v2(handle) } }
-        var stmt: OpaquePointer?
-        let perfSQL = "SELECT meta_json FROM obs_perf_samples WHERE session_id = ?;"
-        XCTAssertEqual(sqlite3_prepare_v2(handle, perfSQL, -1, &stmt, nil), SQLITE_OK)
-        defer { if let stmt { sqlite3_finalize(stmt) } }
-        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
-        var perfMetas: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let ptr = sqlite3_column_text(stmt, 0) {
-                perfMetas.append(String(cString: ptr))
-            }
-        }
+        let perfMetas = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: "SELECT meta_json FROM obs_perf_samples WHERE session_id = ?;",
+            parameters: [sessionId]
+        ) { $0.optionalString(0) }.compactMap { $0 }
         XCTAssertEqual(perfMetas.count, 1)
         assertRedactedMetaJSON(perfMetas.first, label: "obs_perf_samples")
     }
@@ -1002,19 +991,13 @@ final class SystemHardeningTests: XCTestCase {
         ))
         XCTAssertEqual(directWritten, 1)
 
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-        defer { if let handle { sqlite3_close_v2(handle) } }
-        var stmt: OpaquePointer?
-        let sql = "SELECT session_id, meta_json FROM obs_perf_samples ORDER BY session_id ASC;"
-        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
-        defer { if let stmt { sqlite3_finalize(stmt) } }
-        var rows: [(String, String)] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let sPtr = sqlite3_column_text(stmt, 0), let mPtr = sqlite3_column_text(stmt, 1) {
-                rows.append((String(cString: sPtr), String(cString: mPtr)))
-            }
-        }
+        let rows: [(String, String)] = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: "SELECT session_id, meta_json FROM obs_perf_samples ORDER BY session_id ASC;"
+        ) { row -> (String, String)? in
+            guard let sid = row.optionalString(0), let meta = row.optionalString(1) else { return nil }
+            return (sid, meta)
+        }.compactMap { $0 }
         XCTAssertEqual(rows.count, 2)
         for (sid, meta) in rows {
             XCTAssertGreaterThan(meta.count, 5000, "Persisted call_stack_tree for \(sid) must not be truncated to 512 chars")
@@ -1291,22 +1274,14 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertEqual(stats.backpressure_events_count, 1, "Round \(round): expected 1 backpressure event")
             XCTAssertLessThanOrEqual(stats.peak_buffered_count, 50, "Round \(round): peak_buffered_count must remain <= maxBufferedItems")
 
-            var handle: OpaquePointer?
-            XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-            defer { if let handle { sqlite3_close_v2(handle) } }
-            var stmt: OpaquePointer?
-            let sql = "SELECT sample_kind, metric_name, COUNT(*), SUM(value) FROM obs_perf_samples WHERE session_id = ? GROUP BY sample_kind, metric_name;"
-            XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
-            defer { if let stmt { sqlite3_finalize(stmt) } }
-            let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+            let perfRows = IELTSTestSupport.querySQL(
+                at: dbURL.path,
+                sql: "SELECT sample_kind, metric_name, COUNT(*), SUM(value) FROM obs_perf_samples WHERE session_id = ? GROUP BY sample_kind, metric_name;",
+                parameters: [sessionId]
+            ) { ($0.string(0), $0.string(1), $0.int(2), $0.double(3)) }
             var stabilityMetrics: [String: Double] = [:]
             var overflowProbeCount = 0
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let kind = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
-                let name = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
-                let rowCount = Int(sqlite3_column_int64(stmt, 2))
-                let val = sqlite3_column_double(stmt, 3)
+            for (kind, name, rowCount, val) in perfRows {
                 if kind == ObsPerfSampleKind.stability.rawValue {
                     stabilityMetrics[name] = val
                 } else if kind == ObsPerfSampleKind.memory.rawValue && name == "overflow_probe" {
@@ -2537,19 +2512,11 @@ final class SystemHardeningTests: XCTestCase {
         )
 
         // Verify .capture perf sample recorded for transient retry backoff latency.
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-        defer { if let handle { sqlite3_close_v2(handle) } }
-        var stmt: OpaquePointer?
-        let sql = "SELECT metric_name, value FROM obs_perf_samples WHERE session_id = ? AND sample_kind = 'capture' AND metric_name = 'media_retry_backoff_ms';"
-        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
-        defer { if let stmt { sqlite3_finalize(stmt) } }
-        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
-        var backoffValues: [Double] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            backoffValues.append(sqlite3_column_double(stmt, 1))
-        }
+        let backoffValues = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: "SELECT metric_name, value FROM obs_perf_samples WHERE session_id = ? AND sample_kind = 'capture' AND metric_name = 'media_retry_backoff_ms';",
+            parameters: [sessionId]
+        ) { $0.double(1) }
         XCTAssertEqual(backoffValues.count, 1, "Expected 1 media_retry_backoff_ms perf sample for transient retry")
         XCTAssertGreaterThan(backoffValues[0], 0.0)
     }
@@ -2624,7 +2591,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(okResult.ok, "Healthy backup must verify ok: \(okResult.errors)")
         XCTAssertTrue(okResult.manifest_present)
         XCTAssertTrue(okResult.manifest_valid)
-        let manifestData = try Data(contentsOf: URL(fileURLWithPath: snap.manifest_path))
+        let manifestData = try Data(contentsOf: URL(filePath: snap.manifest_path, directoryHint: .notDirectory))
         let decoded = try JSONDecoder().decode(AttachmentBackupManifest.self, from: manifestData)
         XCTAssertEqual(decoded.file_count, 1)
         XCTAssertNil(decoded.skipped_file_count)
@@ -2656,7 +2623,7 @@ final class SystemHardeningTests: XCTestCase {
                     )
                 ]
             )
-            try encoder.encode(tampered).write(to: URL(fileURLWithPath: snap.manifest_path), options: [.atomic])
+            try encoder.encode(tampered).write(to: URL(filePath: snap.manifest_path, directoryHint: .notDirectory), options: [.atomic])
             let badResult = try db.verifyBackupSnapshot(at: snap.backup_path)
             XCTAssertFalse(badResult.ok, "Malformed digest '\(badDigest)' must fail verification")
             XCTAssertFalse(badResult.manifest_valid)
@@ -2685,7 +2652,7 @@ final class SystemHardeningTests: XCTestCase {
             let partialSnap = try db.createBackupSnapshot(prefix: "hardening-unreadable", keepCount: 5)
             let partialManifest = try JSONDecoder().decode(
                 AttachmentBackupManifest.self,
-                from: Data(contentsOf: URL(fileURLWithPath: partialSnap.manifest_path))
+                from: Data(contentsOf: URL(filePath: partialSnap.manifest_path, directoryHint: .notDirectory))
             )
             XCTAssertEqual(partialManifest.file_count, 1)
             XCTAssertEqual(partialManifest.skipped_file_count, 1)

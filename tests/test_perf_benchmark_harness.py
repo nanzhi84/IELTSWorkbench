@@ -27,13 +27,12 @@ class TestPerfBenchmarkHarness:
             timeout=15,
         )
         assert help_res.returncode == 0, help_res.stderr
-        for flag in ("--mode", "--seed-obs", "--allow-stale", "--compare", "--fail-on-regression", "--compare-live-obs"):
+        for flag in ("--mode", "--seed-obs", "--allow-stale", "--compare", "--fail-on-regression", "--compare-live-obs", "--seed-only", "--output-db"):
             assert flag in help_res.stdout
 
-        cli_candidates = [APP_DIR / ".build" / cfg / "ielts-cli" for cfg in ("release", "debug")]
-        cli_bin = next((p for p in cli_candidates if p.is_file()), None)
-        if cli_bin is None:
-            pytest.skip("No built ielts-cli binary available")
+        cli_bin = tmp_path / "ielts-cli"
+        cli_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(cli_bin, 0o755)
 
         stale_bundle = tmp_path / "StaleBench.app"
         exe = stale_bundle / "Contents" / "MacOS" / "IELTSWorkbench"
@@ -58,6 +57,52 @@ class TestPerfBenchmarkHarness:
         )
         assert res_stale.returncode == 2, f"Expected exit 2 on stale app bundle, got {res_stale.returncode}\n{res_stale.stderr}"
         assert "--allow-stale" in res_stale.stderr
+
+    def test_seed_only_mode_validates_args_and_seeds_temp_db(self, tmp_path: Path) -> None:
+        missing_out = subprocess.run(
+            [sys.executable, str(BENCH_SCRIPT), "--seed-only"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert missing_out.returncode != 0
+        assert "--output-db" in missing_out.stderr
+
+        prod_sha_before = hashlib.sha256(PROD_DB.read_bytes()).hexdigest() if PROD_DB.is_file() else None
+        prod_reject = subprocess.run(
+            [sys.executable, str(BENCH_SCRIPT), "--seed-only", "--output-db", str(PROD_DB)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert prod_reject.returncode != 0
+        assert "production database" in prod_reject.stderr
+        if prod_sha_before is not None:
+            assert hashlib.sha256(PROD_DB.read_bytes()).hexdigest() == prod_sha_before
+
+        nested_db = tmp_path / "nested" / "dir" / "seeded.db"
+        seeded = subprocess.run(
+            [sys.executable, str(BENCH_SCRIPT), "--seed-only", "--output-db", str(nested_db), "--scale", "1"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert seeded.returncode == 0, f"stdout={seeded.stdout}\nstderr={seeded.stderr}"
+        counts = json.loads(seeded.stdout)
+        assert counts == {
+            "practice_logs": 40,
+            "question_items": 2000,
+            "practice_materials": 20,
+            "writing_submissions": 10,
+            "speaking_sessions": 10,
+            "speaking_turns": 30,
+            "study_clips": 500,
+        }
+        with open_conn(nested_db) as conn:
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
     def test_compare_speedup_ratios_and_markdown_export(self, tmp_path: Path) -> None:
         base = {
@@ -178,6 +223,7 @@ class TestPerfBenchmarkHarness:
             if disp is not None:
                 assert rows[k]["speedup_display"] == disp
 
+    @pytest.mark.requires_macos
     def test_cli_only_benchmark_end_to_end_with_obs_seeding_and_darwin_telemetry(self, tmp_path: Path) -> None:
         if not any((APP_DIR / ".build" / cfg / "ielts-cli").is_file() for cfg in ("release", "debug")):
             pytest.skip("No built ielts-cli binary available")

@@ -290,10 +290,10 @@ extension DatabaseManager {
     ) throws -> PendingBackupSnapshot {
         let fm = FileManager.default
         let cleanPrefix = Self.sanitizeBackupPrefix(prefix)
-        let dbParentURL = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
+        let dbParentURL = URL(filePath: databasePath, directoryHint: .notDirectory).standardizedFileURL.deletingLastPathComponent()
         let backupDirURL: URL = {
             if let custom = DataDomainUtil.nonEmpty(toDirectory) {
-                return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+                return URL(filePath: (custom as NSString).expandingTildeInPath, directoryHint: .isDirectory).standardizedFileURL
             }
             return dbParentURL.appendingPathComponent("backups", isDirectory: true)
         }()
@@ -357,7 +357,7 @@ extension DatabaseManager {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let manifestData = try encoder.encode(manifest)
-        try manifestData.write(to: URL(fileURLWithPath: manifestTmpPath), options: [.atomic])
+        try manifestData.write(to: URL(filePath: manifestTmpPath, directoryHint: .notDirectory), options: [.atomic])
         if rename(manifestTmpPath, manifestPath) != 0 {
             let err = errno
             throw DatabaseError.backupFailed(
@@ -390,7 +390,7 @@ extension DatabaseManager {
 
     public static func verifyBackupSnapshot(at backupPath: String) throws -> DatabaseBackupVerificationResult {
         let expanded = (backupPath.trimmed as NSString).expandingTildeInPath
-        let stdPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
+        let stdPath = URL(filePath: expanded, directoryHint: .notDirectory).standardizedFileURL.path
         var st = Darwin.stat()
         guard stat(stdPath, &st) == 0 else {
             throw DatabaseError.backupFailed(path: stdPath, message: "Backup file does not exist or is unreadable.")
@@ -404,7 +404,7 @@ extension DatabaseManager {
         var rc = sqlite3_open_v2(stdPath, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
         if rc != SQLITE_OK || handle == nil {
             if let h = handle { sqlite3_close_v2(h); handle = nil }
-            let uri = URL(fileURLWithPath: stdPath).standardizedFileURL.absoluteString + "?mode=ro&immutable=1"
+            let uri = URL(filePath: stdPath, directoryHint: .notDirectory).standardizedFileURL.absoluteString + "?mode=ro&immutable=1"
             rc = sqlite3_open_v2(uri, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_FULLMUTEX, nil)
         }
         guard rc == SQLITE_OK, let opened = handle else {
@@ -496,7 +496,7 @@ extension DatabaseManager {
         var manifestValid = false
         if manifestPresent {
             do {
-                let data = try Data(contentsOf: URL(fileURLWithPath: manifestPath))
+                let data = try Data(contentsOf: URL(filePath: manifestPath, directoryHint: .notDirectory))
                 let decoded = try JSONDecoder().decode(AttachmentBackupManifest.self, from: data)
                 var manifestErrorCount = 0
                 if decoded.file_count != decoded.entries.count {

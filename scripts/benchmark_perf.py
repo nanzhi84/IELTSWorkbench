@@ -2062,11 +2062,31 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-practice", action="store_true", help="Skip live Practice WKWebView multi-process memory snapshot.")
     parser.add_argument("--skip-leaks", action="store_true", help="Skip `/usr/bin/leaks` inspection on live app process.")
     parser.add_argument("--keep-temp", action="store_true", help="Keep temporary benchmark directory on exit for debugging.")
+    parser.add_argument(
+        "--seed-only", action="store_true",
+        help="Seed a synthetic SQLite DB at --output-db, print table counts as JSON, and exit without running benchmarks.",
+    )
+    parser.add_argument(
+        "--output-db", type=Path, default=None, metavar="DB_PATH",
+        help="Destination SQLite DB path for --seed-only mode (must not target data/ielts.db).",
+    )
     return parser
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.seed_only:
+        if args.output_db is None:
+            parser.error("--seed-only requires --output-db <path>")
+        output_db = args.output_db.expanduser().resolve()
+        prod_db = PROD_DB_PATH.expanduser().resolve()
+        if output_db == prod_db:
+            parser.error(f"--output-db must not target the production database: {prod_db}")
+        output_db.parent.mkdir(parents=True, exist_ok=True)
+        counts = build_scaled_benchmark_db(output_db, scale=args.scale, seed_obs=bool(args.seed_obs))
+        print(json.dumps(counts, ensure_ascii=False))
+        return 0
 
     if args.against is not None:
         if args.compare is None:

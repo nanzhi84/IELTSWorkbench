@@ -6,7 +6,7 @@ extension DatabaseManager {
     internal func openAndInitialize() throws {
         try writeQueue.sync {
             if !isInMemoryDatabase {
-                let parentDir = URL(fileURLWithPath: databasePath).deletingLastPathComponent()
+                let parentDir = URL(filePath: databasePath, directoryHint: .notDirectory).deletingLastPathComponent()
                 var st = Darwin.stat()
                 if stat(parentDir.path, &st) != 0 {
                     try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)

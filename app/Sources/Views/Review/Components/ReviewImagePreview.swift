@@ -149,7 +149,7 @@ struct ReviewImageTile: View {
                     ZStack(alignment: .bottomTrailing) {
                         Button(action: {
                             let recorder = observabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
-                            let fileName = URL(fileURLWithPath: resolvedPath).lastPathComponent
+                            let fileName = URL(filePath: resolvedPath, directoryHint: .notDirectory).lastPathComponent
                             var meta = obsEntityContext
                             meta["title"] = title
                             meta["file"] = fileName
@@ -183,7 +183,7 @@ struct ReviewImageTile: View {
                 DSMediaPlaceholder(message: "题图暂不可用") {
                     observabilityRecorder?.recordErrorAndRecovery(
                         category: .media, source: "review_image", code: "image_decode_failed",
-                        message: URL(fileURLWithPath: resolvedPath).lastPathComponent, recovery: .retry
+                        message: URL(filePath: resolvedPath, directoryHint: .notDirectory).lastPathComponent, recovery: .retry
                     )
                     didAttemptLoad = false
                     reloadNonce &+= 1
@@ -218,7 +218,7 @@ struct ReviewImageTile: View {
             }
             let fresh = resolution.image
             let loadMs = resolution.loadMs
-            let fileName = URL(fileURLWithPath: targetPath).lastPathComponent
+            let fileName = URL(filePath: targetPath, directoryHint: .notDirectory).lastPathComponent
             if fresh == nil {
                 ObsLog.ui.warning("Review image decode failed (\(fileName, privacy: .public), elapsed=\(String(format: "%.1f", loadMs), privacy: .public)ms)")
                 observabilityRecorder?.recordUIEvent(

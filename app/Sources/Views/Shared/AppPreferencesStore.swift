@@ -53,14 +53,8 @@ public final class WorkbenchPreferencesStore: ObservableObject {
         return binding(for: action).matches(keyCode: code, modifiers: mods)
     }
 
-    public func matchesCancel(_ event: NSEvent, isTextInputFocused: Bool = false) -> Bool {
-        let code = Self.normalizedKeyCode(from: event)
-        let mods = Self.modifiers(from: event.modifierFlags)
-        let cancelBinding = binding(for: .cancelOrBack)
-        if isTextInputFocused && !cancelBinding.isSafeWhileTyping {
-            return false
-        }
-        return cancelBinding.matches(keyCode: code, modifiers: mods)
+    public func matchesCancel(_ event: NSEvent, isTextInputFocused _: Bool = false) -> Bool {
+        matches(.cancelOrBack, event: event)
     }
 
     public func matchesReplayAudio(
@@ -95,13 +89,10 @@ public final class WorkbenchPreferencesStore: ObservableObject {
         )
     }
 
-    public func matchesBlankSwitch(_ event: NSEvent, isTextInputFocused: Bool = false) -> (matched: Bool, backward: Bool) {
+    public func matchesBlankSwitch(_ event: NSEvent, isTextInputFocused _: Bool = false) -> (matched: Bool, backward: Bool) {
         let code = Self.normalizedKeyCode(from: event)
         let mods = Self.modifiers(from: event.modifierFlags)
         let forward = binding(for: .switchBlank)
-        if isTextInputFocused && !forward.isSafeWhileTyping {
-            return (false, false)
-        }
         if forward.matches(keyCode: code, modifiers: mods) {
             return (true, false)
         }
@@ -111,24 +102,12 @@ public final class WorkbenchPreferencesStore: ObservableObject {
         return (false, false)
     }
 
-    public func matchesShowHint(_ event: NSEvent, isTextInputFocused: Bool) -> Bool {
-        let code = Self.normalizedKeyCode(from: event)
-        let mods = Self.modifiers(from: event.modifierFlags)
-        let hint = binding(for: .showHint)
-        if isTextInputFocused && !hint.isSafeWhileTyping {
-            return hint.optionCompanionBinding.matches(keyCode: code, modifiers: mods)
-        }
-        return hint.matches(keyCode: code, modifiers: mods)
+    public func matchesShowHint(_ event: NSEvent, isTextInputFocused _: Bool) -> Bool {
+        matches(.showHint, event: event)
     }
 
-    public func matchesConfirmOrAdvance(_ event: NSEvent, isTextInputFocused: Bool) -> Bool {
-        let code = Self.normalizedKeyCode(from: event)
-        let mods = Self.modifiers(from: event.modifierFlags)
-        let confirm = binding(for: .confirmOrAdvance)
-        if isTextInputFocused && !confirm.isSafeWhileTyping {
-            return false
-        }
-        return confirm.matches(keyCode: code, modifiers: mods)
+    public func matchesConfirmOrAdvance(_ event: NSEvent, isTextInputFocused _: Bool) -> Bool {
+        matches(.confirmOrAdvance, event: event)
     }
 
     public func matchesSecondarySpaceAdvance(_ event: NSEvent) -> Bool {

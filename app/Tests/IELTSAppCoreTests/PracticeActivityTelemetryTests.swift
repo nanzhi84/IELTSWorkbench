@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import XCTest
 import IELTSData
 import IELTSWeb
@@ -32,15 +31,6 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     }
 
     private func fetchAudioSpanRows(at dbPath: String) -> [RawAudioSpanRow] {
-        var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
-        guard rc == SQLITE_OK, let db = handle else {
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db read-only at \(dbPath)")
-            return []
-        }
-        defer { sqlite3_close_v2(db) }
-
         let sql = """
         SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger,
                skill, entity_type, entity_id, bar_surface, track_kind,
@@ -48,38 +38,24 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         FROM obs_audio_play_spans
         ORDER BY id ASC;
         """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            XCTFail("Failed to prepare obs_audio_play_spans query")
-            return []
+        return IELTSTestSupport.querySQL(at: dbPath, sql: sql) { row in
+            RawAudioSpanRow(
+                logId: row.int64(0),
+                partIndex: row.int(1),
+                startSec: row.double(2),
+                endSec: row.double(3),
+                playbackRate: row.double(4),
+                trigger: row.string(5),
+                skill: row.string(6),
+                entityType: row.string(7),
+                entityId: row.int64(8),
+                barSurface: row.string(9),
+                trackKind: row.string(10),
+                playSessionId: row.string(11),
+                trackDurationSec: row.optionalDouble(12),
+                endReason: row.string(13)
+            )
         }
-        defer { sqlite3_finalize(stmt) }
-
-        func colStr(_ idx: Int32) -> String {
-            sqlite3_column_text(stmt, idx).map { String(cString: $0) } ?? ""
-        }
-
-        var rows: [RawAudioSpanRow] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let dur: Double? = sqlite3_column_type(stmt, 12) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 12)
-            rows.append(RawAudioSpanRow(
-                logId: sqlite3_column_int64(stmt, 0),
-                partIndex: Int(sqlite3_column_int64(stmt, 1)),
-                startSec: sqlite3_column_double(stmt, 2),
-                endSec: sqlite3_column_double(stmt, 3),
-                playbackRate: sqlite3_column_double(stmt, 4),
-                trigger: colStr(5),
-                skill: colStr(6),
-                entityType: colStr(7),
-                entityId: sqlite3_column_int64(stmt, 8),
-                barSurface: colStr(9),
-                trackKind: colStr(10),
-                playSessionId: colStr(11),
-                trackDurationSec: dur,
-                endReason: colStr(13)
-            ))
-        }
-        return rows
     }
 
     private func makeEvent(
@@ -831,25 +807,6 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(orderedControlIDs, (1...12).map { "teardown_\($0)" })
     }
 
-    private func executeSQL(_ sql: String, at dbPath: String) throws {
-        var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
-        guard rc == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return
-        }
-        defer { sqlite3_close_v2(db) }
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if execRC != SQLITE_OK {
-            let msg = errMsg.map { String(cString: $0) } ?? "exec failed"
-            if let errMsg { sqlite3_free(errMsg) }
-            XCTFail("sqlite3_exec failed: \(msg)")
-        }
-    }
-
     func testFetchObservabilitySummaryNormalizesDrillSpansAndExcludesWebAndLegacySliceHeat() throws {
         let sessionId = "sess-obs-summary-listening-filter"
         let (db, dbURL, _) = try IELTSTestSupport.makeTestDBAndRecorder(
@@ -864,14 +821,14 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             {"id":"p2-b4","label":"Target","text":"The marine research station opens at nine thirty.","start_sec":120.0,"end_sec":140.0}
         ]
         """
-        try executeSQL(
-            """
+        IELTSTestSupport.executeRawSQL(
+            at: dbURL.path,
+            sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
             VALUES (101, '2026-12-26', 'listening', 'Cambridge 18 Test 1', 35, 8.0);
             INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
             VALUES (101, 2, 'Part 2', '\(blocksJSON.replacingOccurrences(of: "'", with: "''"))');
-            """,
-            at: dbURL.path
+            """
         )
 
         let ts = "2026-12-26T12:00:00.000Z"
@@ -954,8 +911,9 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             {"id":"p1-b3","label":"Drilled","text":"Drilled transcript block.","start_sec":90.0,"end_sec":110.0}
         ]
         """
-        try executeSQL(
-            """
+        IELTSTestSupport.executeRawSQL(
+            at: dbURL.path,
+            sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
             VALUES (201, '2026-12-25', 'listening', 'Cambridge 17 Test 2', 32, 7.5);
             INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
@@ -968,8 +926,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
                 ('sess-upgrade', '2026-12-25T10:00:00.000Z', 201, 1, 0.0, 12.0, 1.0, 'play_button', 'listening', 'review_drill', 701, 'listening_slice'),
                 ('sess-upgrade', '2026-12-25T10:01:00.000Z', 201, 1, 95.0, 105.0, 1.0, 'play_button', 'listening', 'practice_log', 201, 'listening_part'),
                 ('sess-upgrade', '2026-12-25T10:02:00.000Z', 0, 0, 2.0, 14.0, 1.0, 'web:pause', 'listening', 'koolearn_web', 9901, 'web_audio');
-            """,
-            at: dbURL.path
+            """
         )
 
         // Re-opening upgrades the pre-migration v1400 DB, adding coord_space and tagging the legacy slice row.

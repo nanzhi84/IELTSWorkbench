@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import XCTest
 import IELTSAppCore
 import IELTSData
@@ -20,38 +19,9 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     }
 
     private func queryRows(at dbPath: String, sql: String) throws -> [[String?]] {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open readonly SQLite db at \(dbPath)")
-            return []
+        IELTSTestSupport.querySQL(at: dbPath, sql: sql) { row in
+            (0..<row.columnCount).map { row.optionalString($0) }
         }
-        defer { sqlite3_close_v2(db) }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
-            let msg = String(cString: sqlite3_errmsg(db))
-            XCTFail("Failed to prepare query \(sql): \(msg)")
-            return []
-        }
-        defer { sqlite3_finalize(prepared) }
-        let colCount = sqlite3_column_count(prepared)
-        var rows: [[String?]] = []
-        while sqlite3_step(prepared) == SQLITE_ROW {
-            var row: [String?] = []
-            row.reserveCapacity(Int(colCount))
-            for col in 0..<colCount {
-                if sqlite3_column_type(prepared, col) == SQLITE_NULL {
-                    row.append(nil)
-                } else if let cStr = sqlite3_column_text(prepared, col) {
-                    row.append(String(cString: cStr))
-                } else {
-                    row.append(nil)
-                }
-            }
-            rows.append(row)
-        }
-        return rows
     }
 
     @MainActor
@@ -391,7 +361,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         // Close database handles so checkpointWALPassive() fails deterministically, and grow -wal past the 2 MiB threshold.
         db.close()
-        let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
+        let walURL = URL(filePath: dbURL.path + "-wal", directoryHint: .notDirectory)
         try Data(repeating: 0, count: 2_200_000).write(to: walURL)
 
         controller.handleAppWillResignActive()

@@ -282,6 +282,7 @@ public struct VocabClipsView: View {
                 )
                 onShowNotice?(message, .info)
             }
+            obsBox.attach(recorder: observabilityRecorder)
             if isActive && !isConsolidating {
                 obsBox.enterBrowse(recorder: observabilityRecorder, scope: ClipsHelpers.scopeLabel(for: navigationFilter))
             }
@@ -289,7 +290,7 @@ public struct VocabClipsView: View {
         }
         .onDisappear {
             obsBox.cancelSearchLogTask()
-            obsBox.leaveBrowse(recorder: observabilityRecorder, reason: "disappear")
+            obsBox.detach(recorder: observabilityRecorder, reason: "disappear")
             loadTask?.cancel(); loadTask = nil
             cancelSearchCoalesce()
             enqueuePendingNoteFlushIfNeeded(isDetached: true, trigger: .clipSwitch)
@@ -889,7 +890,7 @@ public struct VocabClipsView: View {
         let prefs = WorkbenchPreferencesStore.shared
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-        if (!isTextInputFocused || prefs.binding(for: .searchClips).isSafeWhileTyping), prefs.matches(.searchClips, event: event) {
+        if prefs.matches(.searchClips, event: event) {
             return ClipsHelpers.consume {
                 WindowKeyDownMonitor.recordHandledShortcut(
                     actionId: "search_clips", surface: "clips.browse", event: event,
@@ -1659,10 +1660,35 @@ public struct VocabClipsView: View {
 
 @MainActor
 private final class ClipsBrowseObsBox {
-    private var browseEnteredUptime: TimeInterval?
+    private weak var recorder: ObservabilityRecorder?
+    private var isBrowsing = false
+    private var clock = ActiveUptimeClock()
+    private let foregroundObserver = ForegroundDwellObserver()
     var lastEdgeKey: String?
     var lastLoggedSearchQuery = ""
     var searchInputLogTask: Task<Void, Never>?
+
+    private var isCounting: Bool { isBrowsing && foregroundObserver.isForegroundActive }
+
+    func attach(recorder: ObservabilityRecorder?) {
+        self.recorder = recorder
+        foregroundObserver.attach(
+            onForegroundChanged: { [weak self] in
+                guard let self else { return }
+                self.clock.sync(isCounting: self.isCounting)
+            },
+            onTerminate: { [weak self] in
+                self?.leaveBrowse(reason: "app_terminate")
+            }
+        )
+    }
+
+    func detach(recorder: ObservabilityRecorder?, reason: String) {
+        let resolvedRecorder = recorder ?? self.recorder
+        self.recorder = resolvedRecorder
+        leaveBrowse(recorder: resolvedRecorder, reason: reason)
+        foregroundObserver.detach()
+    }
 
     func cancelSearchLogTask() {
         searchInputLogTask?.cancel()
@@ -1670,16 +1696,22 @@ private final class ClipsBrowseObsBox {
     }
 
     func enterBrowse(recorder: ObservabilityRecorder?, scope: String) {
-        guard browseEnteredUptime == nil else { return }
-        browseEnteredUptime = ProcessInfo.processInfo.systemUptime
+        self.recorder = recorder
+        guard !isBrowsing else {
+            clock.sync(isCounting: isCounting)
+            return
+        }
+        isBrowsing = true
+        clock.reset(isCounting: isCounting)
         recorder?.recordScreenImpression(screen: "clips_browse", tab: "clips", segment: "browse", extra: ["scope": scope])
     }
 
-    func leaveBrowse(recorder: ObservabilityRecorder?, reason: String) {
-        guard let started = browseEnteredUptime else { return }
-        browseEnteredUptime = nil
-        let dwellMs = Int(max(0, (ProcessInfo.processInfo.systemUptime - started) * 1000.0).rounded())
-        recorder?.recordScreenImpression(
+    func leaveBrowse(recorder: ObservabilityRecorder? = nil, reason: String) {
+        guard isBrowsing else { return }
+        let activeRecorder = recorder ?? self.recorder
+        isBrowsing = false
+        let dwellMs = clock.finishDurationMs()
+        activeRecorder?.recordScreenImpression(
             screen: "clips_browse", tab: "clips", segment: "browse", dwellMs: dwellMs, extra: ["reason": reason]
         )
     }
