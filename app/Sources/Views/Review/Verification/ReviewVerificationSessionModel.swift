@@ -289,7 +289,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
     @Published private(set) var stepEvaluation: ReviewDrillStepEvaluation?
     @Published private(set) var pendingSpokenDraft: SpokenRecordingDraft?
     @Published private(set) var isSavingSpokenDraft = false
-    @Published private(set) var spokenTooShortMessage: String?
+    @Published public private(set) var spokenTooShortMessage: String?
     @Published private(set) var persistenceErrorMessage: String?
 
     var clozeInputs: [Int: String] {
@@ -328,7 +328,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         self.observabilityRecorder = observabilityRecorder
         self.onProgressChanged = onProgressChanged
         self.onShowNotice = onShowNotice
-        self.audioRecorder = request.skill == .speaking ? LocalAudioRecorder() : nil
+        self.audioRecorder = request.skill == .speaking ? LocalAudioRecorder(autoCancelOnLifecycleLoss: false) : nil
 
         audioController.configureObservability(recorder: observabilityRecorder, skill: request.skill)
         wireAudioRecorderIfNeeded()
@@ -1571,6 +1571,15 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             let recordingTrace = activeRecordingSpan?.context ?? sessionTraceSpan?.context
             activeRecordingSpan?.end(status: .cancelled, attributes: ["reason": event.reason ?? "cancelled"])
             activeRecordingSpan = nil
+            let cancelTrigger: String
+            switch event.reason {
+            case "lifecycle_background", "app_resign_active", "window_hidden", "app_terminate", "tab_inactive":
+                cancelTrigger = "lifecycle"
+            case "audio_configuration_changed":
+                cancelTrigger = "system"
+            default:
+                cancelTrigger = activeRecordingStopTrigger
+            }
             recordAudioEvent()
             recordSpokenAudioEvent(
                 rawAction: "record_cancel",
@@ -1578,7 +1587,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                 playSessionId: event.runId,
                 toSec: durationSec,
                 trackDurationSec: durationSec,
-                trigger: activeRecordingStopTrigger,
+                trigger: cancelTrigger,
                 endReason: event.reason ?? "user_cancelled",
                 meta: enrichedMeta
             )
@@ -1590,7 +1599,10 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                         detail: "recording_interrupted_audio_configuration_changed",
                         trace: recordingTrace, extra: ["drill_id": "\(drillId)"]
                     )
-                } else if event.reason == "lifecycle_background" {
+                } else if event.reason == "lifecycle_background"
+                    || event.reason == "app_resign_active"
+                    || event.reason == "window_hidden"
+                {
                     spokenTooShortMessage = "应用切换至后台，本次录音已中断，请重新录制。"
                     observabilityRecorder?.recordEdgeState(
                         kind: .mediaFallback, screen: "review.verification.spoken",

@@ -549,9 +549,7 @@ public final class LocalAudioRecorder: ObservableObject {
             : Self.defaultMinValidDurationSec
         self.minValidDurationSec = clampedMin
         self.autoCancelOnLifecycleLoss = autoCancelOnLifecycleLoss
-        if autoCancelOnLifecycleLoss {
-            registerLifecycleObservers()
-        }
+        registerLifecycleObservers()
         _ = refreshAvailability()
     }
 
@@ -747,26 +745,31 @@ public final class LocalAudioRecorder: ObservableObject {
         )
         state = .recording
     }
+
+    public func setStateForTesting(_ newState: LocalAudioRecorderState) {
+        state = newState
+    }
 #endif
 
     private func registerLifecycleObservers() {
         guard cleanupBox.lifecycleToken == nil else { return }
+        let shouldAutoCancel = autoCancelOnLifecycleLoss
         cleanupBox.lifecycleToken = ObservabilityLifecycleBridge.shared.register(
-            onResignActive: { [weak self] in
+            onResignActive: shouldAutoCancel ? { [weak self] in
                 guard let self, self.state.isActive else { return }
                 self.cancelRecording(reason: "app_resign_active")
-            },
+            } : nil,
             onBecomeActive: { [weak self] in
                 guard let self, !self.state.isActive, self.state != .requestingPermission else { return }
                 _ = self.refreshAvailability()
             },
-            onVisibilityChanged: { [weak self] isVisible in
+            onVisibilityChanged: shouldAutoCancel ? { [weak self] isVisible in
                 guard let self, !isVisible, self.state.isActive else { return }
                 self.cancelRecording(reason: "window_hidden")
-            },
-            onTerminate: { [weak self] in
+            } : nil,
+            onTerminate: shouldAutoCancel ? { [weak self] in
                 self?.cancelRecording(reason: "app_terminate")
-            }
+            } : nil
         )
     }
 

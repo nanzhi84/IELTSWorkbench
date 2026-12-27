@@ -23,7 +23,11 @@ public final class ObservabilityLifecycleBridge {
     private typealias Handlers = (
         resign: (() -> Void)?, active: (() -> Void)?, visible: ((Bool) -> Void)?, terminate: (() -> Void)?
     )
-    private var entries: [UInt64: Handlers] = [:]
+    private struct Entry {
+        let token: UInt64
+        let handlers: Handlers
+    }
+    private var entries: [Entry] = []
     private init() {}
 
     @discardableResult
@@ -32,18 +36,33 @@ public final class ObservabilityLifecycleBridge {
         onVisibilityChanged: ((Bool) -> Void)? = nil, onTerminate: (() -> Void)? = nil
     ) -> UInt64 {
         nextToken &+= 1
-        entries[nextToken] = (onResignActive, onBecomeActive, onVisibilityChanged, onTerminate)
-        return nextToken
+        let token = nextToken
+        entries.append(Entry(
+            token: token,
+            handlers: (onResignActive, onBecomeActive, onVisibilityChanged, onTerminate)
+        ))
+        return token
     }
 
-    public func unregister(_ token: UInt64) { entries.removeValue(forKey: token) }
-    public func notifyWillResignActive() { entries.values.forEach { $0.resign?() } }
-    public func notifyDidBecomeActive() { entries.values.forEach { $0.active?() } }
+    public func unregister(_ token: UInt64) {
+        entries.removeAll { $0.token == token }
+    }
+
+    private func dispatch(_ invoke: (Handlers) -> Void) {
+        let snapshot = entries
+        for entry in snapshot {
+            guard entries.contains(where: { $0.token == entry.token }) else { continue }
+            invoke(entry.handlers)
+        }
+    }
+
+    public func notifyWillResignActive() { dispatch { $0.resign?() } }
+    public func notifyDidBecomeActive() { dispatch { $0.active?() } }
     public func notifyWindowVisibilityChanged(isVisible: Bool) {
         isWindowVisible = isVisible
-        entries.values.forEach { $0.visible?(isVisible) }
+        dispatch { $0.visible?(isVisible) }
     }
-    public func notifyWillTerminate() { entries.values.forEach { $0.terminate?() } }
+    public func notifyWillTerminate() { dispatch { $0.terminate?() } }
 }
 
 internal enum ObsContextHelper {
