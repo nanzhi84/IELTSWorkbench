@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,6 @@ from conftest import (
     REPO_ROOT,
     VIEWS_DIR,
     extract_brace_block,
-    init_db,
     line_number_at,
     open_conn,
     run_cli_raw,
@@ -116,173 +116,33 @@ def strip_js_comments_and_strings(source: str) -> str:
             i = emit(ch, 1)
     return "".join(out)
 
+BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
+
+
 def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
-    init_db(db_path, timeout=15.0)
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(BENCH_SCRIPT),
+            "--seed-only",
+            "--output-db",
+            str(db_path),
+            "--scale",
+            "1",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30.0,
+    )
+    assert res.returncode == 0, (
+        f"benchmark_perf.py --seed-only failed (rc={res.returncode}):\n"
+        f"stdout={res.stdout}\nstderr={res.stderr}"
+    )
+    counts: dict[str, int] = json.loads(res.stdout)
     with open_conn(db_path) as conn:
-        error_types = ("lost_track", "distractor", "spelling_form", "single_miss", "locator_miss", "paraphrase_miss")
-        writing_essay = (
-            "The charts compare household appliance ownership and weekly housework hours from 1920 to 2019. "
-            "Overall, adoption of refrigerators and vacuum cleaners rose rapidly while domestic chores declined sharply. "
-            "In 1920, washing machines stood at 40 percent before climbing steadily to 75 percent by 2019."
-        )
-        writing_review_json = json.dumps({
-            "overall_verdict": "Clear overview with accurate trend comparisons.",
-            "criteria": [
-                {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
-                {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
-                {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
-                {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
-            ],
-            "paragraphs": [{
-                "index": 1,
-                "role": "overview",
-                "original": writing_essay,
-                "diagnosis": "Replace informal phrasing with precise academic collocations.",
-                "inline_fixes": [],
-                "revised": writing_essay,
-                "upgraded": "The two line graphs illustrate the proportion of households owning three appliances.",
-                "upgrade_highlights": ["proportion of households"],
-            }],
-            "model_essay": ["The two line graphs compare the proportion of households owning three electrical appliances."],
-            "clippable_phrases": [],
-            "next_rules": [{"title": "Agreement", "detail": "Check subject-verb agreement in complex clauses."}],
-        }, ensure_ascii=False)
-        speaking_review_json = json.dumps({
-            "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
-            "criteria": [
-                {"code": "FC", "score": 7, "summary": "Fluent delivery."},
-                {"code": "LR", "score": 7, "summary": "Appropriate vocabulary."},
-                {"code": "GRA", "score": 6, "summary": "Minor tense slips."},
-                {"code": "P", "score": 6, "summary": "Clear pronunciation."},
-            ],
-            "next_rules": [{"title": "Collocations", "detail": "Upgrade study phrases."}],
-        }, ensure_ascii=False)
-        speaking_turn_json = json.dumps({
-            "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
-            "inline_fixes": [],
-            "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
-            "upgrade_highlights": ["consolidated revision notes"],
-            "clippable_phrases": [],
-        }, ensure_ascii=False)
-
-        for idx in range(1, 11):
-            t_num = 1 if idx % 2 == 1 else 2
-            t_name = f"剑16 Test {(idx - 1) % 4 + 1} Task {t_num}"
-            conn.execute(
-                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, "
-                "duration_sec, status, tr_score, cc_score, lr_score, gra_score, "
-                "review_json, capture_fingerprint) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1200, 'graded', 6, 7, 6, 6, ?, ?);",
-                (
-                    f"2026-10-{idx:02d}", f"task{t_num}", t_name,
-                    "Summarize the information by selecting and reporting the main features.",
-                    writing_essay, 186 + idx, writing_review_json, f"stress-writing-{idx}"
-                ),
-            )
-
-        for idx in range(1, 11):
-            day, crit, title = f"2026-10-{10 + idx:02d}", 6 + (idx % 3), f"话题演练 #{idx} / Technology & Work"
-            sess_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, status, fc_score, "
-                "lr_score, gra_score, p_score, review_json) "
-                "VALUES (?, ?, 'graded', ?, ?, 6, 6, ?);",
-                (day, title, crit, crit, speaking_review_json),
-            ).lastrowid)
-            conn.executemany(
-                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "
-                "analysis_json) VALUES (?, ?, 1, ?, ?, ?);",
-                [(
-                    sess_id,
-                    p,
-                    f"Part {p} prompt for session {idx}",
-                    f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
-                    speaking_turn_json,
-                ) for p in (1, 2, 3)],
-            )
-
-        sample_blocks = json.dumps(
-            [{
-                "id": f"p{b}",
-                "label": chr(64 + b),
-                "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks and commuter habits.",
-            } for b in range(1, 5)],
-            ensure_ascii=False,
-        )
-        sample_groups = json.dumps(
-            [{
-                "index": 0,
-                "title": "Questions 1–10",
-                "instructions": "Complete the notes below. Write ONE WORD ONLY.",
-                "question_numbers": list(range(1, 11)),
-            }],
-            ensure_ascii=False,
-        )
-        q_rows: list[tuple[Any, ...]] = []
-        m_rows: list[tuple[Any, ...]] = []
-        for idx in range(1, 41):
-            skill = "listening" if idx <= 20 else "reading"
-            s_idx = idx if idx <= 20 else idx - 20
-            part_no = (s_idx % 4) + 1 if skill == "listening" else (s_idx % 3) + 1
-            test_name = f"剑{15 + (s_idx % 5)} Test {(s_idx % 4) + 1} {'Part' if skill == 'listening' else 'Passage'} {part_no}"
-            practiced_date = f"2026-{11 if idx <= 30 else 12:02d}-{idx if idx <= 30 else idx - 30:02d}"
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
-                "band_score, capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
-                (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
-            ).lastrowid)
-            if idx <= 20:
-                m_rows.append((log_id, part_no, f"Material Title for {test_name}", sample_blocks, sample_groups))
-            for q in range(1, 51):
-                is_ok = 1 if (q % 4 != 0) else 0
-                err = "" if is_ok else error_types[(idx + q) % len(error_types)]
-                q_part = ((q - 1) % (4 if skill == "listening" else 3)) + 1
-                q_rows.append((
-                    log_id, q, q_part, "gap_fill" if q % 2 == 0 else "mcq",
-                    f"Question {q} stem regarding urban transit policy.",
-                    f"ans{q}" if is_ok else f"wrong{q}", f"ans{q}", is_ok, 1 if (is_ok and q % 11 == 0) else 0,
-                    err, err, "" if is_ok else f"Missed key paraphrase near item {q}.", 0,
-                    '{"block_id":"p1","quote":"sustainable urban transit networks"}',
-                ))
-
-        conn.executemany(
-            "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, "
-            "correct_answer, is_correct, is_guessed, auto_error_type, agy_error_type, agy_diagnosis, group_index, "
-            "evidence_anchor_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            q_rows,
-        )
-        conn.executemany(
-            "INSERT INTO practice_materials (log_id, part, title, content_blocks_json, question_groups_json) VALUES (?, ?, ?, ?, ?);",
-            m_rows,
-        )
-
-        skills = ("listening", "reading", "writing", "speaking")
-        clip_rows = []
-        for idx in range(1, 501):
-            term = f"collocation_{idx:03d}"
-            sentence = f"Researchers emphasize that {term} significantly improves empirical accuracy in study {idx}."
-            hs = sentence.index(term)
-            clip_rows.append((
-                term, sentence, hs, hs + len(term), f"Usage note for {term}" if idx % 3 == 0 else "",
-                f"学术搭配 #{idx}（用于高频替换与精准表达）", skills[idx % 4],
-                f"剑{15 + (idx % 5)} Test {(idx % 4) + 1} Passage {(idx % 3) + 1}",
-                f"https://ielts.koolearn.com/practice/{idx}", 1 if idx % 5 == 0 else 0, idx % 3,
-            ))
-        conn.executemany(
-            "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, "
-            "meaning, skill, source_test, source_url, is_mastered, recall_streak) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            clip_rows,
-        )
-
-        conn.commit()
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-        return {
-            t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0])
-            for t in (
-                "practice_logs", "question_items", "practice_materials", "writing_submissions",
-                "speaking_sessions", "speaking_turns", "study_clips",
-            )
-        }
+    return counts
 
 class TestPerformanceStressFixtureBuilder:
     def test_sync_main_thread_mutation_analyzer_catches_sync_and_allows_offload(self) -> None:
