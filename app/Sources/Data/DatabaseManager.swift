@@ -874,12 +874,17 @@ public final class DatabaseManager: @unchecked Sendable {
         var busyRetryCountValue: Int64 = 0
         var slowQueryCountValue: Int64 = 0
         var maxQueryMsValue: Double = 0
+        var attachedObservabilitySessionID: String?
         var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
         var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
         var databaseErrorCallback: (@Sendable (_ code: String, _ message: String) -> Void)?
     }
 
     private let runtimeMetricsLock = OSAllocatedUnfairLock<RuntimeMetricsState>(initialState: RuntimeMetricsState())
+
+    internal var attachedObservabilitySessionID: String? {
+        runtimeMetricsLock.withLock { $0.attachedObservabilitySessionID }
+    }
 
     public var onSlowQuery: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)? {
         get { runtimeMetricsLock.withLock { $0.slowQueryCallback } }
@@ -931,11 +936,13 @@ public final class DatabaseManager: @unchecked Sendable {
 
     public func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
         guard let recorder else {
+            runtimeMetricsLock.withLock { $0.attachedObservabilitySessionID = nil }
             onSlowQuery = nil
             onBusyRetry = nil
             onDatabaseError = nil
             return
         }
+        runtimeMetricsLock.withLock { $0.attachedObservabilitySessionID = recorder.sessionId }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
             recorder?.recordSlowQuerySample(operation: Self.abbreviatedSQL(sql), durationMs: elapsedMs)
         }
