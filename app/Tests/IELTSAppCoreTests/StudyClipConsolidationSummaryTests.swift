@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import XCTest
 import IELTSData
 
@@ -376,39 +375,9 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
     }
 
     private func explainQueryPlan(at dbPath: String, sql: String, params: [String]) -> [String] {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
-            return []
-        }
-        defer { sqlite3_close_v2(db) }
-
-        var stmt: OpaquePointer?
-        let prepRC = sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN \(sql)", -1, &stmt, nil)
-        guard prepRC == SQLITE_OK, let prepared = stmt else {
-            XCTFail("Failed to prepare EXPLAIN QUERY PLAN: \(String(cString: sqlite3_errmsg(db)))")
-            return []
-        }
-        defer { sqlite3_finalize(prepared) }
-
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (idx, value) in params.enumerated() {
-            let bindRC = value.withCString { cstr in
-                sqlite3_bind_text(prepared, Int32(idx + 1), cstr, -1, transient)
-            }
-            XCTAssertEqual(bindRC, SQLITE_OK, "Failed to bind EXPLAIN parameter \(idx + 1)")
-        }
-
-        var details: [String] = []
-        while sqlite3_step(prepared) == SQLITE_ROW {
-            if let ptr = sqlite3_column_text(prepared, 3) {
-                details.append(String(cString: ptr))
-            }
-        }
-        return details
+        IELTSTestSupport.querySQL(at: dbPath, sql: "EXPLAIN QUERY PLAN \(sql)", parameters: params) {
+            $0.optionalString(3)
+        }.compactMap { $0 }
     }
 
     func testFetchClippedTextsSourcesOrderDedupCacheAndIndexPlan() throws {

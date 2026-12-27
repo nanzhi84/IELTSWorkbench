@@ -1,6 +1,5 @@
 import Foundation
 import IELTSData
-import SQLite3
 import XCTest
 import IELTSViews
 
@@ -37,16 +36,6 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     }
 
     private func fetchAudioSpanRows(at dbURL: URL, sessionId: String) throws -> [PersistedAudioSpanRow] {
-        var handle: OpaquePointer?
-        let openRC = sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil)
-        guard openRC == SQLITE_OK, let db = handle else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-            if let handle { sqlite3_close_v2(handle) }
-            XCTFail("Failed to open SQLite db at \(dbURL.path): \(msg)")
-            return []
-        }
-        defer { sqlite3_close_v2(db) }
-
         let sql = """
         SELECT session_id, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
                skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
@@ -56,57 +45,31 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         WHERE session_id = ?
         ORDER BY id ASC;
         """
-        var stmt: OpaquePointer?
-        let prepRC = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
-        guard prepRC == SQLITE_OK, let statement = stmt else {
-            XCTFail("sqlite3_prepare_v2 failed: \(String(cString: sqlite3_errmsg(db)))")
-            return []
+        return IELTSTestSupport.querySQL(at: dbURL.path, sql: sql, parameters: [sessionId]) { row in
+            PersistedAudioSpanRow(
+                sessionId: row.string(0),
+                logId: row.int64(1),
+                partIndex: row.int(2),
+                startSec: row.double(3),
+                endSec: row.double(4),
+                playbackRate: row.double(5),
+                trigger: row.string(6),
+                skill: row.string(7),
+                entityType: row.string(8),
+                entityId: row.int64(9),
+                speakingTurnId: row.optionalInt64(10),
+                reviewDrillId: row.optionalInt64(11),
+                barSurface: row.string(12),
+                trackKind: row.string(13),
+                audioTakeId: row.optionalInt64(14),
+                audioLocalPath: row.string(15),
+                playSessionId: row.string(16),
+                trackDurationSec: row.optionalDouble(17),
+                wallListenedMs: row.optionalInt(18),
+                endReason: row.string(19),
+                coverageRatio: row.optionalDouble(20)
+            )
         }
-        defer { sqlite3_finalize(statement) }
-
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sessionId.withCString { cStr in
-            _ = sqlite3_bind_text(statement, 1, cStr, -1, transient)
-        }
-
-        func strCol(_ idx: Int32) -> String {
-            guard let c = sqlite3_column_text(statement, idx) else { return "" }
-            return String(cString: c)
-        }
-        func optI64Col(_ idx: Int32) -> Int64? {
-            sqlite3_column_type(statement, idx) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, idx)
-        }
-        func optDblCol(_ idx: Int32) -> Double? {
-            sqlite3_column_type(statement, idx) == SQLITE_NULL ? nil : sqlite3_column_double(statement, idx)
-        }
-
-        var rows: [PersistedAudioSpanRow] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            rows.append(PersistedAudioSpanRow(
-                sessionId: strCol(0),
-                logId: sqlite3_column_int64(statement, 1),
-                partIndex: Int(sqlite3_column_int64(statement, 2)),
-                startSec: sqlite3_column_double(statement, 3),
-                endSec: sqlite3_column_double(statement, 4),
-                playbackRate: sqlite3_column_double(statement, 5),
-                trigger: strCol(6),
-                skill: strCol(7),
-                entityType: strCol(8),
-                entityId: sqlite3_column_int64(statement, 9),
-                speakingTurnId: optI64Col(10),
-                reviewDrillId: optI64Col(11),
-                barSurface: strCol(12),
-                trackKind: strCol(13),
-                audioTakeId: optI64Col(14),
-                audioLocalPath: strCol(15),
-                playSessionId: strCol(16),
-                trackDurationSec: optDblCol(17),
-                wallListenedMs: optI64Col(18).map(Int.init),
-                endReason: strCol(19),
-                coverageRatio: optDblCol(20)
-            ))
-        }
-        return rows
     }
 
     func testClassifyPlayActionAndNormalizedAudioPath() {

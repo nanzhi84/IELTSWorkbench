@@ -23,26 +23,17 @@ private final class MockNavigationWebView: WKWebView {
 }
 
 final class NavigationIPCGatingTests: XCTestCase {
-    private var defaultsSuiteName: String!
+    private var testDefaults: UserDefaults!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        defaultsSuiteName = "io.github.nanzhi84.IELTSWorkbench.navIPCTests.\(UUID().uuidString)"
-    }
-
-    override func tearDownWithError() throws {
-        if let suite = defaultsSuiteName {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
-        defaultsSuiteName = nil
-        try super.tearDownWithError()
+        testDefaults = makeIsolatedUserDefaults(prefix: "io.github.nanzhi84.IELTSWorkbench.navIPCTests")
     }
 
     @MainActor
     private func makeController(pureMode: Bool = true) -> KoolearnWebController {
-        let defaults = UserDefaults(suiteName: defaultsSuiteName) ?? .standard
-        defaults.set(pureMode, forKey: "ielts.workbench.web.isPureModeEnabled")
-        let controller = KoolearnWebController(userDefaults: defaults)
+        testDefaults.set(pureMode, forKey: "ielts.workbench.web.isPureModeEnabled")
+        let controller = KoolearnWebController(userDefaults: testDefaults)
         controller.isPracticeSurfaceVisible = true
         return controller
     }

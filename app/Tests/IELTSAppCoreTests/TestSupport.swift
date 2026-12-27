@@ -4,6 +4,28 @@ import IELTSWeb
 import SQLite3
 import XCTest
 
+struct SQLiteRowReader {
+    private let statement: OpaquePointer
+
+    fileprivate init(statement: OpaquePointer) {
+        self.statement = statement
+    }
+
+    var columnCount: Int32 { sqlite3_column_count(statement) }
+    func isNull(_ index: Int32) -> Bool { sqlite3_column_type(statement, index) == SQLITE_NULL }
+    func string(_ index: Int32) -> String { sqlite3_column_text(statement, index).map { String(cString: $0) } ?? "" }
+    func optionalString(_ index: Int32) -> String? {
+        guard !isNull(index), let cStr = sqlite3_column_text(statement, index) else { return nil }
+        return String(cString: cStr)
+    }
+    func int64(_ index: Int32) -> Int64 { sqlite3_column_int64(statement, index) }
+    func optionalInt64(_ index: Int32) -> Int64? { isNull(index) ? nil : sqlite3_column_int64(statement, index) }
+    func int(_ index: Int32) -> Int { Int(sqlite3_column_int64(statement, index)) }
+    func optionalInt(_ index: Int32) -> Int? { optionalInt64(index).map(Int.init) }
+    func double(_ index: Int32) -> Double { sqlite3_column_double(statement, index) }
+    func optionalDouble(_ index: Int32) -> Double? { isNull(index) ? nil : sqlite3_column_double(statement, index) }
+}
+
 enum IELTSTestSupport {
     static func makeTempDirectory(prefix: String = "ielts-tests") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -44,6 +66,58 @@ enum IELTSTestSupport {
             sqlite3_free(errMsg)
             XCTFail("SQLite exec failed (\(sql)): \(desc)", file: file, line: line)
         }
+    }
+
+    static func querySQL<T>(
+        at dbPath: String,
+        sql: String,
+        parameters: [String] = [],
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        mapRow: (SQLiteRowReader) -> T
+    ) -> [T] {
+        var handle: OpaquePointer?
+        let openRC = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil)
+        guard openRC == SQLITE_OK, let db = handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let handle { sqlite3_close_v2(handle) }
+            XCTFail("Failed to open SQLite db read-only at \(dbPath): \(msg)", file: file, line: line)
+            return []
+        }
+        defer { sqlite3_close_v2(db) }
+
+        var stmt: OpaquePointer?
+        let prepRC = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepRC == SQLITE_OK, let prepared = stmt else {
+            if let stmt { sqlite3_finalize(stmt) }
+            XCTFail("SQLite prepare failed (\(sql)): \(String(cString: sqlite3_errmsg(db)))", file: file, line: line)
+            return []
+        }
+        defer { sqlite3_finalize(prepared) }
+
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (idx, value) in parameters.enumerated() {
+            let bindRC = value.withCString { sqlite3_bind_text(prepared, Int32(idx + 1), $0, -1, transient) }
+            guard bindRC == SQLITE_OK else {
+                XCTFail("SQLite bind failed at parameter \(idx + 1) (\(sql)): \(String(cString: sqlite3_errmsg(db)))", file: file, line: line)
+                return []
+            }
+        }
+
+        let reader = SQLiteRowReader(statement: prepared)
+        var rows: [T] = []
+        while true {
+            let stepRC = sqlite3_step(prepared)
+            if stepRC == SQLITE_ROW {
+                rows.append(mapRow(reader))
+            } else if stepRC == SQLITE_DONE {
+                break
+            } else {
+                XCTFail("SQLite step failed (\(sql)): \(String(cString: sqlite3_errmsg(db)))", file: file, line: line)
+                return []
+            }
+        }
+        return rows
     }
 
     /// Generates a valid 16-bit mono PCM silent WAV file at `url` (zero repo binary assets).
