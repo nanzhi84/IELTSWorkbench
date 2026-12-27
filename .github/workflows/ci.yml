@@ -148,21 +148,38 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app/.build/pytest-swift-cache
-          key: pytest-swift-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-${{ hashFiles('app/Package.swift', 'app/Sources/**') }}
+          key: pytest-swift-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-${{ hashFiles('app/Package.swift', 'app/Sources/**', 'tests/**') }}
           restore-keys: |
-            pytest-swift-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-
+            pytest-swift-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.swift_version_hash }}-
 
       - name: Build Swift package (warnings as errors)
+        id: swift-build
         run: swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors
 
       - name: Run SwiftPM unit tests
         run: swift test --package-path app --disable-index-store -Xswiftc -warnings-as-errors
 
       - name: Run pytest suite
+        id: pytest
         run: |
           set -euo pipefail
           touch "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker"
           uv run --frozen pytest tests/ -v
+
+      - name: Prune stale pytest Swift probe binaries
+        if: steps.pytest.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-pytest-swift.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [ -d app/.build/pytest-swift-cache ] && [ -f "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker" ]; then
+            find app/.build/pytest-swift-cache -type f ! -newer "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker" -delete
+          fi
+
+      - name: Save pytest Swift probe cache
+        if: (success() || failure()) && steps.swift-build.outcome == 'success' && steps.pytest.outcome != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-pytest-swift.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/.build/pytest-swift-cache
+          key: ${{ steps.cache-pytest-swift.outputs.cache-primary-key }}
 
       - name: Verify clean working tree before packaging
         if: >-
@@ -210,18 +227,3 @@ jobs:
               exit 1
               ;;
           esac
-
-      - name: Prune stale pytest Swift probe binaries
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-pytest-swift.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          if [ -d app/.build/pytest-swift-cache ] && [ -f "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker" ]; then
-            find app/.build/pytest-swift-cache -type f ! -newer "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker" -delete
-          fi
-
-      - name: Save pytest Swift probe cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-pytest-swift.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/.build/pytest-swift-cache
-          key: ${{ steps.cache-pytest-swift.outputs.cache-primary-key }}

@@ -50,7 +50,7 @@ IELTS Workbench 包含三类生产代码：Python 数据库初始化脚本（`sc
 
 1. **保留并加速跨语言黑盒验收主干（`ielts-cli` + `pytest` + Node.js）**：
    - 继续以 `ielts-cli`、`scripts/init_db.py` 与 Node.js 采集桥测试覆盖 Python Schema、Swift 核心数据/解析引擎与浏览器端 `KoolearnCaptureBridge.js` 的跨语言端到端黑盒契约。
-   - 在 `tests/conftest.py` 的 `compile_and_run_swift()` 中引入确定性内容哈希二进制缓存（缓存目录位于 `.gitignore` 忽略的 `app/.build/pytest-swift-cache/`，按 Swift 工具链版本、构建产物哈希、编译参数与源码哈希键控并原子重命名），消除重复冷编译开销。
+   - 在 `tests/conftest.py` 的 `compile_and_run_swift()` 中引入确定性内容哈希二进制缓存（缓存目录位于 `.gitignore` 忽略的 `app/.build/pytest-swift-cache/`，按 Swift 工具链版本、模块级源码与包清单哈希、编译/链接参数与探针源码哈希键控并原子重命名），消除重复冷编译开销。
 2. **拆分 `IELTSAppCore` 库目标并引入原生 SwiftPM `.testTarget`（`app/Tests/`）**：
    - 在 `app/Package.swift` 中将应用层核心控制器与本地运行时引擎（包括 `WorkbenchController`、`LocalAudioPlaybackEngine` 及生命周期/媒体状态协调逻辑）从可执行入口 `IELTSWorkbench` 抽离为可导入库目标 `IELTSAppCore`；可执行入口保持极薄包装。
    - 引入原生 SwiftPM `.testTarget`（存放于 `app/Tests/`），通过 `swift test --package-path app` 直接执行针对 `IELTSAppCore` / `IELTSData` / `IELTSWeb` 的 Swift 原生单元测试与异步状态机测试，不再用临时内联字符串绕道测试 Swift 原生类型。

@@ -17,6 +17,9 @@ from conftest import (
     REPO_ROOT,
     SWIFT_TEST_CACHE_DIR,
     _SWIFT_CACHE_MAX_ENTRIES,
+    _SWIFT_CACHE_SCHEMA,
+    _SWIFT_MODULE_SOURCE_DIRS,
+    _format_swift_cache_summary,
     compute_swift_cache_key,
     db_indexes,
     db_tables,
@@ -302,7 +305,7 @@ class TestBuildAndCodesignHygiene:
         )
 
         expected_prefix = (
-            "pytest-swift-cache-v1-${{ runner.os }}-${{ runner.arch }}-"
+            "pytest-swift-cache-v2-${{ runner.os }}-${{ runner.arch }}-"
             "${{ steps.swift-version.outputs.swift_version_hash }}-"
         )
         assert build_job.count("path: app/.build/pytest-swift-cache") == 2, (
@@ -326,14 +329,40 @@ class TestBuildAndCodesignHygiene:
             "build-and-test does not need index/store pruning when only pytest-swift-cache is saved"
         )
 
-        # build-and-test must hash only app/Package.swift and app/Sources/**, disable index store, and prune before save
-        build_key_match = re.search(r"key:\s*(pytest-swift-cache-v1-.+)", build_job)
+        # build-and-test must hash app/Package.swift, app/Sources/**, and tests/**, disable index store,
+        # and prune/save immediately after pytest and before packaging
+        build_key_match = re.search(r"key:\s*(pytest-swift-cache-v2-.+)", build_job)
         assert build_key_match is not None
         assert "'app/Package.swift'" in build_key_match.group(1)
         assert "'app/Sources/**'" in build_key_match.group(1)
-        assert "tests/**" not in build_key_match.group(1)
+        assert "'tests/**'" in build_key_match.group(1)
         assert "'app/Tests/**'" not in build_key_match.group(1)
         assert "'app/scripts/build_app.sh'" not in build_key_match.group(1)
+
+        assert "id: swift-build" in build_job, "Build Swift package step must declare id: swift-build"
+        assert "id: pytest" in build_job, "Run pytest suite step must declare id: pytest"
+
+        prune_match = re.search(
+            r"- name: Prune stale pytest Swift probe binaries\n\s+if:\s*(.+)",
+            build_job,
+        )
+        assert prune_match is not None
+        prune_if = prune_match.group(1)
+        assert "steps.pytest.outcome == 'success'" in prune_if
+        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in prune_if
+        assert "steps.cache-pytest-swift.outputs.cache-hit != 'true'" in prune_if
+
+        save_match = re.search(
+            r"- name: Save pytest Swift probe cache\n\s+if:\s*(.+)",
+            build_job,
+        )
+        assert save_match is not None
+        save_if = save_match.group(1)
+        assert "(success() || failure())" in save_if
+        assert "steps.swift-build.outcome == 'success'" in save_if
+        assert "steps.pytest.outcome != 'skipped'" in save_if
+        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in save_if
+        assert "steps.cache-pytest-swift.outputs.cache-hit != 'true'" in save_if
 
         assert "swift build --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
         assert "swift test --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
@@ -345,7 +374,12 @@ class TestBuildAndCodesignHygiene:
             build_job.index("uv run --frozen pytest tests/ -v")
             < build_job.index("find app/.build/pytest-swift-cache")
             < build_job.index(f"actions/cache/save@{pinned_sha}")
-        ), "build-and-test must prune stale pytest Swift probe binaries after pytest and before saving cache"
+            < build_job.index("Verify clean working tree before packaging")
+            < build_job.index("Build and ad-hoc sign macOS app bundle")
+        ), (
+            "build-and-test must prune and save pytest Swift probe cache immediately after pytest "
+            "and before verifying clean working tree and packaging"
+        )
 
     def test_entitlements_and_setup_local_codesign_script_valid(self) -> None:
         assert ENTITLEMENTS_PLIST.is_file()
@@ -593,36 +627,109 @@ class TestSharedPlumbingAndWorkspacePruner:
 
 
 class TestPytestSwiftCompilerCache:
-    def test_swift_cache_key_is_deterministic_and_invalidates_on_any_input_change(self, tmp_path: Path) -> None:
-        assert SWIFT_TEST_CACHE_DIR.is_relative_to(APP_DIR / ".build")
+    @staticmethod
+    def _make_fake_app_dir(root: Path) -> Path:
+        app_dir = root / "app"
+        for rel, content in (
+            ("Package.swift", "// swift-tools-version: 5.9\n"),
+            ("Sources/Data/Data.swift", "public let dataVersion = 1\n"),
+            ("Sources/Web/Web.swift", "public let webVersion = 1\n"),
+            ("Sources/Views/Views.swift", "public let viewsVersion = 1\n"),
+            ("Sources/App/App.swift", "public let appVersion = 1\n"),
+        ):
+            target = app_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return app_dir
 
-        bdir = tmp_path / "debug_build"
-        mod_dir = bdir / "IELTSData.swiftmodule"
-        mod_dir.mkdir(parents=True)
-        mod_file = mod_dir / "arm64-apple-macosx.swiftmodule"
-        mod_file.write_bytes(b"swiftmodule-v1")
-        lib_file = bdir / "libIELTSData.a"
-        lib_file.write_bytes(b"archive-v1")
+    def test_swift_cache_key_is_deterministic_portable_and_module_isolated(self, tmp_path: Path) -> None:
+        assert SWIFT_TEST_CACHE_DIR.is_relative_to(APP_DIR / ".build")
+        assert _SWIFT_CACHE_SCHEMA == "pytest-swift-cache-v3"
+
+        fake_app = self._make_fake_app_dir(tmp_path)
+
+        # Two clean builds with different build_dir paths and different debug artifacts must yield identical keys
+        bdir_a = tmp_path / "runner_a" / "debug_build"
+        bdir_b = tmp_path / "runner_b" / "debug_build"
+        for bdir, payload in ((bdir_a, b"clean-build-1"), (bdir_b, b"clean-build-2-different-timestamps")):
+            mod_dir = bdir / "IELTSData.swiftmodule"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "arm64-apple-macosx.swiftmodule").write_bytes(payload)
+            (bdir / "libIELTSData.a").write_bytes(payload)
 
         src = 'import IELTSData\nprint("ok")\n'
-        k1 = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
-        k2 = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
+        k1 = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir_a, app_dir=fake_app, swift_version="Swift 6.0")
+        k2 = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir_b, app_dir=fake_app, swift_version="Swift 6.0")
         assert k1 == k2
 
-        # Source change invalidates
-        k_src = compute_swift_cache_key(src + "// edit\n", modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
-        assert k_src != k1
+        # Source, compiler flag, linker flag, and toolchain version changes all invalidate
+        k_src = compute_swift_cache_key(src + "// edit\n", modules=("IELTSData",), build_dir=bdir_a, app_dir=fake_app, swift_version="Swift 6.0")
+        k_lib = compute_swift_cache_key(src, modules=("IELTSData",), parse_as_library=True, build_dir=bdir_a, app_dir=fake_app, swift_version="Swift 6.0")
+        k_fw = compute_swift_cache_key(src, modules=("IELTSData",), frameworks=("AppKit",), build_dir=bdir_a, app_dir=fake_app, swift_version="Swift 6.0")
+        k_ver = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir_a, app_dir=fake_app, swift_version="Swift 6.1")
+        k_lnk = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir_a, app_dir=fake_app, swift_version="Swift 6.0", linker_flags=())
+        assert len({k1, k_src, k_lib, k_fw, k_ver, k_lnk}) == 6
 
-        # Compiler flag change invalidates
-        k_lib = compute_swift_cache_key(src, modules=("IELTSData",), parse_as_library=True, build_dir=bdir, swift_version="Swift 6.0")
-        k_fw = compute_swift_cache_key(src, modules=("IELTSData",), frameworks=("AppKit",), build_dir=bdir, swift_version="Swift 6.0")
-        k_ver = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.1")
-        assert len({k1, k_lib, k_fw, k_ver}) == 4
+        # Cross-module isolation: editing Sources/Views invalidates IELTSViews and IELTSAppCore,
+        # while keeping IELTSData and IELTSWeb unchanged.
+        before = {
+            mod: compute_swift_cache_key(f"import {mod}\n", modules=(mod,), app_dir=fake_app, swift_version="Swift 6.0")
+            for mod in ("IELTSData", "IELTSWeb", "IELTSViews", "IELTSAppCore")
+        }
+        (fake_app / "Sources" / "Views" / "Views.swift").write_text("public let viewsVersion = 200\n", encoding="utf-8")
+        after_views = {
+            mod: compute_swift_cache_key(f"import {mod}\n", modules=(mod,), app_dir=fake_app, swift_version="Swift 6.0")
+            for mod in ("IELTSData", "IELTSWeb", "IELTSViews", "IELTSAppCore")
+        }
+        assert after_views["IELTSData"] == before["IELTSData"]
+        assert after_views["IELTSWeb"] == before["IELTSWeb"]
+        assert after_views["IELTSViews"] != before["IELTSViews"]
+        assert after_views["IELTSAppCore"] != before["IELTSAppCore"]
 
-        # Built artifact content change invalidates (including directory-based .swiftmodule!)
-        mod_file.write_bytes(b"swiftmodule-v2-changed")
-        k_mod = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
-        assert k_mod != k1
+        # Editing Sources/Data invalidates all transitive dependents
+        (fake_app / "Sources" / "Data" / "Data.swift").write_text("public let dataVersion = 200\n", encoding="utf-8")
+        after_data = {
+            mod: compute_swift_cache_key(f"import {mod}\n", modules=(mod,), app_dir=fake_app, swift_version="Swift 6.0")
+            for mod in ("IELTSData", "IELTSWeb", "IELTSViews", "IELTSAppCore")
+        }
+        for mod in ("IELTSData", "IELTSWeb", "IELTSViews", "IELTSAppCore"):
+            assert after_data[mod] != after_views[mod], f"Editing Sources/Data must invalidate {mod}"
+
+        # Adding Package.resolved or editing Package.swift invalidates
+        (fake_app / "Package.resolved").write_text('{"pins":[]}\n', encoding="utf-8")
+        k_resolved = compute_swift_cache_key("import IELTSData\n", modules=("IELTSData",), app_dir=fake_app, swift_version="Swift 6.0")
+        assert k_resolved != after_data["IELTSData"]
+
+        (fake_app / "Package.swift").write_text("// swift-tools-version: 6.0\n", encoding="utf-8")
+        k_pkg = compute_swift_cache_key("import IELTSData\n", modules=("IELTSData",), app_dir=fake_app, swift_version="Swift 6.0")
+        assert k_pkg != k_resolved
+
+        assert _format_swift_cache_summary(9, 1) == "pytest-swift-cache: 9/10 hits (90.0%), 1 misses"
+
+    def test_swift_module_source_dirs_match_package_swift_library_targets(self) -> None:
+        raw_pkg = (APP_DIR / "Package.swift").read_text(encoding="utf-8")
+
+        lib_targets = re.findall(r'\.library\s*\(\s*name:\s*"([^"]+)"', raw_pkg)
+        assert lib_targets, "Expected .library products in app/Package.swift"
+
+        target_paths = dict(
+            re.findall(
+                r'\.target\s*\(\s*name:\s*"([^"]+)"[^)]*?path:\s*"([^"]+)"',
+                raw_pkg,
+                re.DOTALL,
+            )
+        )
+        assert set(lib_targets) == set(_SWIFT_MODULE_SOURCE_DIRS.keys()), (
+            f"_SWIFT_MODULE_SOURCE_DIRS keys {sorted(_SWIFT_MODULE_SOURCE_DIRS)} "
+            f"must match app/Package.swift library targets {sorted(lib_targets)}"
+        )
+        for mod in lib_targets:
+            expected_rel = target_paths.get(mod)
+            assert expected_rel is not None, f"Could not find .target path for library {mod} in app/Package.swift"
+            assert _SWIFT_MODULE_SOURCE_DIRS[mod] == expected_rel, (
+                f"Module {mod} mapped to {_SWIFT_MODULE_SOURCE_DIRS[mod]!r}, expected {expected_rel!r}"
+            )
+            assert (APP_DIR / expected_rel).is_dir(), f"Source directory missing for {mod}: {APP_DIR / expected_rel}"
 
     def test_swift_cache_normalizes_ephemeral_pytest_basetemp_across_runs(self, tmp_path: Path) -> None:
         assert _SWIFT_CACHE_MAX_ENTRIES >= 128

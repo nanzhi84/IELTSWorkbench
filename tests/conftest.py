@@ -171,9 +171,11 @@ def run_cli_json(
     assert res.returncode == 0, f"ielts-cli {args} failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
     return json.loads(res.stdout)
 
-_SWIFT_CACHE_SCHEMA = "pytest-swift-cache-v2"
+_SWIFT_CACHE_SCHEMA = "pytest-swift-cache-v3"
 _SWIFT_CACHE_MAX_ENTRIES = 128
 _SWIFT_LINKER_FLAGS = ("-Xlinker", "-dead_strip", "-Xlinker", "-S")
+_SWIFT_CACHE_STATS_LOCK = threading.Lock()
+_SWIFT_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
 _FILE_SHA_CACHE: dict[tuple[str, int, int], str] = {}
 _FILE_SHA_LOCK = threading.Lock()
 _FOUNDATION_IMPORT_RE = re.compile(r"^\s*import\s+Foundation\b", re.MULTILINE)
@@ -436,6 +438,13 @@ _SWIFT_MODULE_TRANSITIVE_DEPS: dict[str, tuple[str, ...]] = {
     "IELTSData": (),
 }
 
+_SWIFT_MODULE_SOURCE_DIRS: dict[str, str] = {
+    "IELTSData": "Sources/Data",
+    "IELTSWeb": "Sources/Web",
+    "IELTSViews": "Sources/Views",
+    "IELTSAppCore": "Sources/App",
+}
+
 def find_swift_module_path(mod: str, build_dir: Path = BUILD_DIR) -> Path | None:
     """Locate a compiled SwiftPM module across SwiftBuild and native (llbuild) layouts."""
     for candidate in (
@@ -536,31 +545,30 @@ def resolve_swift_link_inputs(
 
     return include_flags, link_flags, fingerprint_paths
 
-def _iter_build_fingerprint_files(build_dir: Path, modules: tuple[str, ...]) -> list[tuple[str, Path]]:
+def _iter_build_fingerprint_files(
+    modules: tuple[str, ...],
+    *,
+    app_dir: Path = APP_DIR,
+) -> list[tuple[str, Path]]:
+    resolved_app = app_dir.resolve()
     found: dict[str, Path] = {}
 
-    def _add_path(p: Path) -> None:
-        if p.is_file():
-            found[str(p.relative_to(build_dir))] = p
-        elif p.is_dir():
-            for child in sorted(p.rglob("*")):
-                if child.is_file():
-                    found[str(child.relative_to(build_dir))] = child
+    def _add_file(path: Path) -> None:
+        if path.is_file() and path.name != ".DS_Store":
+            found[path.relative_to(resolved_app).as_posix()] = path
 
-    expanded = _expand_swift_modules(modules)
-    for mod in expanded:
-        for rel in (f"{mod}.swiftmodule", f"Modules/{mod}.swiftmodule", f"lib{mod}.a", f"lib{mod}.dylib"):
-            _add_path(build_dir / rel)
-        if not ((build_dir / f"lib{mod}.a").is_file() or (build_dir / f"lib{mod}.dylib").is_file()):
-            obj_dir = build_dir / f"{mod}.build"
-            if obj_dir.is_dir():
-                for obj in sorted(obj_dir.rglob("*.o")):
-                    _add_path(obj)
-    # Include all compiled SwiftPM module/library artifacts in build_dir so transitive
-    # module rebuilds also invalidate cached test executables deterministically.
-    for pattern in ("*.swiftmodule", "Modules/*.swiftmodule", "lib*.a", "lib*.dylib"):
-        for p in build_dir.glob(pattern):
-            _add_path(p)
+    for manifest_name in ("Package.swift", "Package.resolved"):
+        _add_file(resolved_app / manifest_name)
+
+    for mod in _expand_swift_modules(modules):
+        rel_src_dir = _SWIFT_MODULE_SOURCE_DIRS.get(mod)
+        if rel_src_dir is None:
+            raise KeyError(f"Unknown Swift module for source fingerprinting: {mod}")
+        src_dir = resolved_app / rel_src_dir
+        if src_dir.is_dir():
+            for child in sorted(src_dir.rglob("*")):
+                _add_file(child)
+
     return [(k, found[k]) for k in sorted(found)]
 
 def get_swift_test_cache_dir() -> Path:
@@ -575,29 +583,46 @@ def compute_swift_cache_key(
     parse_as_library: bool = False,
     build_dir: Path = BUILD_DIR,
     swift_version: str | None = None,
+    app_dir: Path = APP_DIR,
+    linker_flags: tuple[str, ...] = _SWIFT_LINKER_FLAGS,
 ) -> str:
-    resolved_build = build_dir.resolve()
+    del build_dir  # Kept for signature compatibility; keys are portable across clean build dirs.
     h = hashlib.sha256()
     h.update(_SWIFT_CACHE_SCHEMA.encode("utf-8"))
     h.update(b"\0")
     h.update((swift_version if swift_version is not None else _swiftc_version()).encode("utf-8"))
     h.update(b"\0")
-    h.update(str(resolved_build).encode("utf-8"))
-    h.update(b"\0")
     h.update(json.dumps({
         "modules": list(modules),
         "frameworks": list(frameworks),
         "parse_as_library": bool(parse_as_library),
+        "linker_flags": list(linker_flags),
     }, sort_keys=True).encode("utf-8"))
     h.update(b"\0")
-    for rel_name, artifact in _iter_build_fingerprint_files(resolved_build, modules):
+    for rel_name, src_file in _iter_build_fingerprint_files(modules, app_dir=app_dir):
         h.update(rel_name.encode("utf-8"))
         h.update(b"=")
-        h.update(_cached_file_sha256(artifact).encode("ascii"))
+        h.update(_cached_file_sha256(src_file).encode("ascii"))
         h.update(b"\0")
     h.update(b"--SOURCE--\0")
     h.update(source.encode("utf-8"))
     return h.hexdigest()[:24]
+
+def _record_swift_cache_outcome(hit: bool) -> None:
+    with _SWIFT_CACHE_STATS_LOCK:
+        _SWIFT_CACHE_STATS["hits" if hit else "misses"] += 1
+
+def _format_swift_cache_summary(hits: int, misses: int) -> str:
+    total = hits + misses
+    hit_rate = (hits / total) * 100.0 if total > 0 else 0.0
+    return f"pytest-swift-cache: {hits}/{total} hits ({hit_rate:.1f}%), {misses} misses"
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    with _SWIFT_CACHE_STATS_LOCK:
+        hits = _SWIFT_CACHE_STATS["hits"]
+        misses = _SWIFT_CACHE_STATS["misses"]
+    if hits + misses > 0:
+        terminalreporter.write_line(_format_swift_cache_summary(hits, misses))
 
 def compile_and_run_swift(
     tmp_path: Path,
@@ -654,7 +679,9 @@ def compile_and_run_swift(
                 assert comp.returncode == 0, f"swiftc failed for {name}:\nstdout={comp.stdout}\nstderr={comp.stderr}"
             os.replace(tmp_exe, cached_exe)
             _prune_swift_cache(cache_dir)
+            _record_swift_cache_outcome(hit=False)
         else:
+            _record_swift_cache_outcome(hit=True)
             try:
                 os.utime(cached_exe, None)
             except OSError:
