@@ -1301,7 +1301,8 @@ public final class DatabaseManager: @unchecked Sendable {
         bar_surface TEXT NOT NULL DEFAULT '', track_kind TEXT NOT NULL DEFAULT '',
         audio_take_id INTEGER, audio_local_path TEXT NOT NULL DEFAULT '',
         play_session_id TEXT NOT NULL DEFAULT '', track_duration_sec REAL,
-        wall_listened_ms INTEGER, end_reason TEXT NOT NULL DEFAULT '', coverage_ratio REAL
+        wall_listened_ms INTEGER, end_reason TEXT NOT NULL DEFAULT '', coverage_ratio REAL,
+        coord_space TEXT NOT NULL DEFAULT 'absolute'
     );
     CREATE TABLE IF NOT EXISTS obs_audio_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,

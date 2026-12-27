@@ -154,6 +154,7 @@ extension DatabaseManager {
         ) THEN 1 ELSE 0 END) = 18
         AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(expectedSchemaIndexNames))) THEN 1 ELSE 0 END) = \(expectedSchemaIndexNames.count)
         AND SUM(CASE WHEN type = 'trigger' AND name IN (\(sqlQuotedList(expectedSchemaTriggerNames))) THEN 1 ELSE 0 END) = \(expectedSchemaTriggerNames.count)
+        AND EXISTS (SELECT 1 FROM pragma_table_info('obs_audio_play_spans') WHERE name = 'coord_space')
     THEN 1 ELSE 0 END FROM sqlite_master;
     """
 
@@ -547,6 +548,7 @@ extension DatabaseManager {
 
     private func ensureV14SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
         var addedAnyColumn = false
+        var addedCoordSpaceColumn = false
         let uiV14Columns: [(name: String, def: String)] = [
             ("source", "TEXT NOT NULL DEFAULT 'native'"),
             ("surface", "TEXT NOT NULL DEFAULT ''"),
@@ -574,11 +576,26 @@ extension DatabaseManager {
             ("wall_listened_ms", "INTEGER"),
             ("end_reason", "TEXT NOT NULL DEFAULT ''"),
             ("coverage_ratio", "REAL"),
+            ("coord_space", "TEXT NOT NULL DEFAULT 'absolute'"),
         ]
         let existingAudioSpanCols = try tableColumnNamesUnlocked(table: "obs_audio_play_spans", on: conn)
         for col in audioSpanV14Columns where !existingAudioSpanCols.contains(col.name) {
             try executeRaw("ALTER TABLE obs_audio_play_spans ADD COLUMN \(col.name) \(col.def);", on: conn)
             addedAnyColumn = true
+            if col.name == "coord_space" {
+                addedCoordSpaceColumn = true
+            }
+        }
+
+        if addedCoordSpaceColumn {
+            try executeRaw(
+                """
+                UPDATE obs_audio_play_spans
+                SET coord_space = 'slice_relative'
+                WHERE track_kind = 'listening_slice';
+                """,
+                on: conn
+            )
         }
 
         guard uv < 1400 || addedAnyColumn else { return }
@@ -597,7 +614,7 @@ extension DatabaseManager {
             """
             UPDATE obs_audio_play_spans
             SET skill = 'listening', entity_type = 'practice_log', entity_id = log_id
-            WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0;
+            WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0 AND entity_type IN ('', 'practice_log');
             """,
             on: conn
         )

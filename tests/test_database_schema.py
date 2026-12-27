@@ -89,7 +89,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger",
         "skill", "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
         "bar_surface", "track_kind", "audio_take_id", "audio_local_path", "play_session_id",
-        "track_duration_sec", "wall_listened_ms", "end_reason", "coverage_ratio",
+        "track_duration_sec", "wall_listened_ms", "end_reason", "coverage_ratio", "coord_space",
     },
     "obs_audio_events": {
         "id", "session_id", "ts", "play_session_id", "source", "skill", "bar_surface",
@@ -411,6 +411,68 @@ class TestDatabaseInitialization:
             assert "idx_clips_writing_norm_text" in indexes
 
             assert_study_clips_query_plans(conn)
+
+    def test_v14_coord_space_migration_tags_legacy_listening_slice_rows_idempotently(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v14_coord_space_upgrade.db"
+        init_db(db_path)
+
+        with _open(db_path) as conn:
+            # Simulate an existing v1400 DB before coord_space existed.
+            conn.execute("ALTER TABLE obs_audio_play_spans DROP COLUMN coord_space;")
+            conn.executemany(
+                """
+                INSERT INTO obs_audio_play_spans (
+                    session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                    skill, entity_type, entity_id, track_kind
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [
+                    ("sess-legacy", "2026-12-20T10:00:00.000Z", 10, 2, 1.0, 9.0, 1.0, "play_button", "listening", "review_drill", 501, "listening_slice"),
+                    ("sess-legacy", "2026-12-20T10:01:00.000Z", 10, 2, 120.0, 132.0, 1.0, "play_button", "listening", "practice_log", 10, "listening_part"),
+                    ("sess-legacy", "2026-12-20T10:02:00.000Z", 0, 0, 5.0, 15.0, 1.0, "web:pause", "listening", "koolearn_web", 0, "web_audio"),
+                ],
+            )
+            conn.commit()
+            assert "coord_space" not in table_columns(conn, "obs_audio_play_spans")
+
+        # First upgrade adds coord_space and tags pre-existing listening_slice rows as slice_relative.
+        init_db(db_path)
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert "coord_space" in table_columns(conn, "obs_audio_play_spans")
+            rows = conn.execute(
+                "SELECT track_kind, entity_type, coord_space FROM obs_audio_play_spans ORDER BY id ASC;"
+            ).fetchall()
+            assert rows == [
+                ("listening_slice", "review_drill", "slice_relative"),
+                ("listening_part", "practice_log", "absolute"),
+                ("web_audio", "koolearn_web", "absolute"),
+            ]
+
+            # Insert a newly normalized listening_slice row with absolute coordinates.
+            conn.execute(
+                """
+                INSERT INTO obs_audio_play_spans (
+                    session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                    skill, entity_type, entity_id, track_kind, coord_space
+                ) VALUES ('sess-new', '2026-12-21T10:00:00.000Z', 10, 2, 122.0, 136.0, 1.0, 'play_button',
+                          'listening', 'review_drill', 502, 'listening_slice', 'absolute');
+                """
+            )
+            conn.commit()
+
+        # Re-running init_db must be idempotent and keep the new normalized listening_slice row as 'absolute'.
+        init_db(db_path)
+        with _open(db_path) as conn:
+            rows_after = conn.execute(
+                "SELECT session_id, track_kind, coord_space FROM obs_audio_play_spans ORDER BY id ASC;"
+            ).fetchall()
+            assert rows_after == [
+                ("sess-legacy", "listening_slice", "slice_relative"),
+                ("sess-legacy", "listening_part", "absolute"),
+                ("sess-legacy", "web_audio", "absolute"),
+                ("sess-new", "listening_slice", "absolute"),
+            ]
 
     @pytest.mark.requires_macos
     def test_fresh_init_python_and_swift_produce_identical_v12_schema_parity(self, tmp_path: Path) -> None:

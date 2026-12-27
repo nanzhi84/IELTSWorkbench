@@ -248,7 +248,8 @@ TABLE_SCHEMAS: dict[str, str] = {
         track_duration_sec REAL,
         wall_listened_ms INTEGER,
         end_reason       TEXT NOT NULL DEFAULT '',
-        coverage_ratio   REAL
+        coverage_ratio   REAL,
+        coord_space      TEXT NOT NULL DEFAULT 'absolute'
     )""",
     "obs_audio_events": """(
         id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -512,6 +513,7 @@ V14_AUDIO_SPAN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("wall_listened_ms", "INTEGER"),
     ("end_reason", "TEXT NOT NULL DEFAULT ''"),
     ("coverage_ratio", "REAL"),
+    ("coord_space", "TEXT NOT NULL DEFAULT 'absolute'"),
 )
 
 
@@ -620,6 +622,7 @@ def _apply_v12_to_v13_column_upgrades(conn: sqlite3.Connection) -> bool:
 
 def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> None:
     added_any = False
+    added_coord_space = False
     for table, cols in (
         ("obs_ui_events", V14_UI_EVENT_COLUMNS),
         ("obs_audio_play_spans", V14_AUDIO_SPAN_COLUMNS),
@@ -631,6 +634,17 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
                 added_any = True
+                if table == "obs_audio_play_spans" and col_name == "coord_space":
+                    added_coord_space = True
+
+    if added_coord_space:
+        conn.execute(
+            """
+            UPDATE obs_audio_play_spans
+            SET coord_space = 'slice_relative'
+            WHERE track_kind = 'listening_slice';
+            """
+        )
 
     if tx_uv >= USER_VERSION and not added_any:
         return
@@ -647,7 +661,7 @@ def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> N
         """
         UPDATE obs_audio_play_spans
         SET skill = 'listening', entity_type = 'practice_log', entity_id = log_id
-        WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0;
+        WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0 AND entity_type IN ('', 'practice_log');
         """
     )
 

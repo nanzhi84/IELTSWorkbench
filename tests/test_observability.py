@@ -2607,6 +2607,10 @@ class TestObservabilityScanConsolidationAndHealthCaching:
         summary_body = obs_swift[summary_start:summary_end]
         assert summary_body.count("FROM obs_ui_events") == 1, "fetchObservabilitySummaryUnlocked must scan obs_ui_events once"
         assert summary_body.count("FROM obs_audio_play_spans") == 1, "fetchObservabilitySummaryUnlocked must scan obs_audio_play_spans once"
+        assert "entity_type IN ('practice_log', 'review_drill')" in summary_body
+        assert '("track_kind != ?", "web_audio")' in summary_body
+        assert "log_id > 0 AND part_index > 0" in summary_body
+        assert "ObsAudioPlaySpanDraft.coordSpaceAbsolute" in summary_body
 
         slo_start = obs_swift.index("public func fetchSLOReport(")
         slo_end = obs_swift.index("private func fetchSLOSummaryInputsUnlocked(", slo_start)

@@ -830,4 +830,173 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         let orderedControlIDs = clicks.sorted { $0.id < $1.id }.map(\.control_id)
         XCTAssertEqual(orderedControlIDs, (1...12).map { "teardown_\($0)" })
     }
+
+    private func executeSQL(_ sql: String, at dbPath: String) throws {
+        var handle: OpaquePointer?
+        let rc = sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE, nil)
+        guard rc == SQLITE_OK, let db = handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let handle { sqlite3_close_v2(handle) }
+            XCTFail("Failed to open SQLite db at \(dbPath): \(msg)")
+            return
+        }
+        defer { sqlite3_close_v2(db) }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let execRC = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if execRC != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? "exec failed"
+            if let errMsg { sqlite3_free(errMsg) }
+            XCTFail("sqlite3_exec failed: \(msg)")
+        }
+    }
+
+    func testFetchObservabilitySummaryNormalizesDrillSpansAndExcludesWebAndLegacySliceHeat() throws {
+        let sessionId = "sess-obs-summary-listening-filter"
+        let (db, dbURL, _) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "obs_summary_listening_filter",
+            sessionId: sessionId
+        )
+
+        let blocksJSON = """
+        [
+            {"id":"p2-b1","label":"Opening","text":"Good morning everyone, welcome to the orientation.","start_sec":0.0,"end_sec":15.0},
+            {"id":"p2-b4","label":"Target","text":"The marine research station opens at nine thirty.","start_sec":120.0,"end_sec":140.0}
+        ]
+        """
+        try executeSQL(
+            """
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
+            VALUES (101, '2026-12-26', 'listening', 'Cambridge 18 Test 1', 35, 8.0);
+            INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
+            VALUES (101, 2, 'Part 2', '\(blocksJSON.replacingOccurrences(of: "'", with: "''"))');
+            """,
+            at: dbURL.path
+        )
+
+        let ts = "2026-12-26T12:00:00.000Z"
+        _ = try db.insertObservabilityBatch(ObsBatch(audioSpans: [
+            ObsAudioPlaySpanDraft(
+                sessionId: sessionId, ts: ts, logId: 101, partIndex: 2,
+                startSec: 125.0, endSec: 135.0, playbackRate: 1.0, trigger: "play_button",
+                skill: "listening", entityType: "practice_log", entityId: 101,
+                barSurface: "listening_review_bar", trackKind: "listening_part",
+                coordSpace: ObsAudioPlaySpanDraft.coordSpaceAbsolute
+            ),
+            ObsAudioPlaySpanDraft(
+                sessionId: sessionId, ts: ts, logId: 101, partIndex: 2,
+                startSec: 122.0, endSec: 138.0, playbackRate: 1.0, trigger: "replay",
+                skill: "listening", entityType: "review_drill", entityId: 501,
+                reviewDrillId: 501, barSurface: "listening_cloze_bar", trackKind: "listening_slice",
+                coordSpace: ObsAudioPlaySpanDraft.coordSpaceAbsolute
+            ),
+            ObsAudioPlaySpanDraft(
+                sessionId: sessionId, ts: ts, logId: 101, partIndex: 2,
+                startSec: 2.0, endSec: 10.0, playbackRate: 1.0, trigger: "play_button",
+                skill: "listening", entityType: "review_drill", entityId: 502,
+                reviewDrillId: 502, barSurface: "listening_cloze_bar", trackKind: "listening_slice",
+                coordSpace: ObsAudioPlaySpanDraft.coordSpaceSliceRelative
+            ),
+            ObsAudioPlaySpanDraft(
+                sessionId: sessionId, ts: ts, logId: 0, partIndex: 0,
+                startSec: 5.0, endSec: 25.0, playbackRate: 1.25, trigger: "web:pause",
+                skill: "listening", entityType: "koolearn_web", entityId: 9901,
+                barSurface: "koolearn_web_audio", trackKind: "web_audio",
+                coordSpace: ObsAudioPlaySpanDraft.coordSpaceAbsolute
+            ),
+            ObsAudioPlaySpanDraft(
+                sessionId: sessionId, ts: ts, logId: 0, partIndex: 1,
+                startSec: 1.0, endSec: 9.0, playbackRate: 1.0, trigger: "play_button",
+                skill: "listening", entityType: "practice_log", entityId: 0,
+                barSurface: "listening_review_bar", trackKind: "listening_part"
+            ),
+            ObsAudioPlaySpanDraft(
+                sessionId: sessionId, ts: ts, logId: 101, partIndex: 0,
+                startSec: 1.0, endSec: 9.0, playbackRate: 1.0, trigger: "play_button",
+                skill: "listening", entityType: "practice_log", entityId: 101,
+                barSurface: "listening_review_bar", trackKind: "listening_part"
+            ),
+        ]))
+
+        let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
+        XCTAssertEqual(summary.audio_play.total_spans, 3)
+        XCTAssertEqual(summary.audio_play.total_played_sec, 34.0, accuracy: 0.001)
+        XCTAssertEqual(summary.audio_play.per_log_part.count, 1)
+
+        let partStat = try XCTUnwrap(summary.audio_play.per_log_part.first)
+        XCTAssertEqual(partStat.log_id, 101)
+        XCTAssertEqual(partStat.part_index, 2)
+        XCTAssertEqual(partStat.span_count, 3)
+        XCTAssertEqual(partStat.total_played_sec, 34.0, accuracy: 0.001)
+
+        XCTAssertEqual(summary.audio_play.transcript_block_heat.count, 1)
+        let heat = try XCTUnwrap(summary.audio_play.transcript_block_heat.first)
+        XCTAssertEqual(heat.log_id, 101)
+        XCTAssertEqual(heat.part_index, 2)
+        XCTAssertEqual(heat.block_id, "p2-b4")
+        XCTAssertEqual(heat.hit_count, 2, "Only listening_part and normalized absolute listening_slice should hit p2-b4")
+        XCTAssertEqual(heat.total_overlap_sec, 26.0, accuracy: 0.001)
+        XCTAssertFalse(
+            summary.audio_play.transcript_block_heat.contains(where: { $0.block_id == "p2-b1" }),
+            "Legacy slice_relative drill spans must not produce false hits on 0:00 opening blocks"
+        )
+    }
+
+    func testLegacyV14UpgradeTagsPreExistingListeningSliceRowsWithoutBreakingSummary() throws {
+        let dbURL = tempDir.appendingPathComponent("legacy_v14_coord_space.db")
+        do {
+            _ = try DatabaseManager(path: dbURL.path)
+        }
+
+        let blocksJSON = """
+        [
+            {"id":"p1-b1","label":"Opening","text":"Opening transcript block.","start_sec":0.0,"end_sec":15.0},
+            {"id":"p1-b3","label":"Drilled","text":"Drilled transcript block.","start_sec":90.0,"end_sec":110.0}
+        ]
+        """
+        try executeSQL(
+            """
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
+            VALUES (201, '2026-12-25', 'listening', 'Cambridge 17 Test 2', 32, 7.5);
+            INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
+            VALUES (201, 1, 'Part 1', '\(blocksJSON.replacingOccurrences(of: "'", with: "''"))');
+            ALTER TABLE obs_audio_play_spans DROP COLUMN coord_space;
+            INSERT INTO obs_audio_play_spans (
+                session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                skill, entity_type, entity_id, track_kind
+            ) VALUES
+                ('sess-upgrade', '2026-12-25T10:00:00.000Z', 201, 1, 0.0, 12.0, 1.0, 'play_button', 'listening', 'review_drill', 701, 'listening_slice'),
+                ('sess-upgrade', '2026-12-25T10:01:00.000Z', 201, 1, 95.0, 105.0, 1.0, 'play_button', 'listening', 'practice_log', 201, 'listening_part'),
+                ('sess-upgrade', '2026-12-25T10:02:00.000Z', 0, 0, 2.0, 14.0, 1.0, 'web:pause', 'listening', 'koolearn_web', 9901, 'web_audio');
+            """,
+            at: dbURL.path
+        )
+
+        // Re-opening upgrades the pre-migration v1400 DB, adding coord_space and tagging the legacy slice row.
+        do {
+            let upgradedDB = try DatabaseManager(path: dbURL.path)
+            _ = try upgradedDB.insertObservabilityBatch(ObsBatch(audioSpans: [
+                ObsAudioPlaySpanDraft(
+                    sessionId: "sess-upgrade", ts: "2026-12-25T10:05:00.000Z", logId: 201, partIndex: 1,
+                    startSec: 92.0, endSec: 108.0, playbackRate: 1.0, trigger: "replay",
+                    skill: "listening", entityType: "review_drill", entityId: 702,
+                    reviewDrillId: 702, barSurface: "listening_cloze_bar", trackKind: "listening_slice",
+                    coordSpace: ObsAudioPlaySpanDraft.coordSpaceAbsolute
+                ),
+            ]))
+        }
+
+        // Opening a second time verifies migration idempotency preserves the normalized row's absolute tag.
+        let reopenedDB = try DatabaseManager(path: dbURL.path)
+        let summary = try reopenedDB.fetchObservabilitySummary(sessionID: "sess-upgrade")
+        XCTAssertEqual(summary.audio_play.total_spans, 3)
+        XCTAssertEqual(summary.audio_play.per_log_part.count, 1)
+        XCTAssertEqual(summary.audio_play.per_log_part[0].log_id, 201)
+        XCTAssertEqual(summary.audio_play.per_log_part[0].part_index, 1)
+
+        XCTAssertEqual(summary.audio_play.transcript_block_heat.count, 1)
+        XCTAssertEqual(summary.audio_play.transcript_block_heat[0].block_id, "p1-b3")
+        XCTAssertEqual(summary.audio_play.transcript_block_heat[0].hit_count, 2)
+        XCTAssertEqual(summary.audio_play.transcript_block_heat[0].total_overlap_sec, 26.0, accuracy: 0.001)
+    }
 }

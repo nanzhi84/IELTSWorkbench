@@ -107,7 +107,7 @@ public final class DrillClipAudioController: ObservableObject {
         trigger: String = "autoplay"
     ) {
         let initialWindow = stimulus.bufferedAudioWindow(totalDurationSec: nil)
-        let start = initialWindow?.startSec ?? 0
+        let start = max(0, initialWindow?.startSec ?? 0)
         let end = initialWindow?.endSec
         let initialSliceDur = end.flatMap { ($0.isFinite && $0 > start) ? ($0 - start) : nil }
         let resolvedPart = partIndex ?? stimulus.part ?? 1
@@ -123,7 +123,8 @@ public final class DrillClipAudioController: ObservableObject {
             trackKind: "listening_slice",
             audioTakeId: nil,
             audioLocalPath: AudioTrackContext.normalizedAudioPath(from: url, explicitRelativePath: audioLocalPath),
-            trackDurationSec: initialSliceDur
+            trackDurationSec: initialSliceDur,
+            spanTimeOffsetSec: start
         )
         currentDrillId = drillId
         currentStimulus = stimulus
@@ -557,6 +558,7 @@ public final class DrillClipAudioController: ObservableObject {
         if clipDurationSec > 0 {
             telemetryTracker.updateDuration(clipDurationSec)
         }
+        telemetryTracker.updateSpanTimeOffset(windowStartSec)
         installBoundaryObserverIfNeeded()
     }
 
