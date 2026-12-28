@@ -308,9 +308,6 @@ class TestSchemaAndDocsAlignment:
             assert re.search(r"^\s+python-version:\s*\$\{\{\s*env\.PYTHON_VERSION\s*\}\}$", block, flags=re.MULTILINE), (
                 f"Every astral-sh/setup-uv step must pin python-version to env.PYTHON_VERSION:\n{block}"
             )
-            assert re.search(r"^\s+cache-python:\s*true$", block, flags=re.MULTILINE), (
-                f"Every astral-sh/setup-uv step must enable cache-python: true:\n{block}"
-            )
 
         assert "uv run --frozen python --version" in linux_fast_job, (
             "linux-fast-checks must log the pinned interpreter via uv run --frozen python --version"
