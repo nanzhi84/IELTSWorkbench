@@ -361,12 +361,12 @@ public enum ReviewRecordHierarchy {
         let resolved = CanonicalTestIdentity.resolveWriting(testName: testName, taskType: taskType, isMockHint: isMock)
         return resolveWritingDisplayTitle(
             rawName: DataDomainUtil.collapseWhitespace(testName),
-            resolved: resolved, taskType: taskType, promptText: promptText
+            resolved: resolved, promptText: promptText
         ).title
     }
 
     private static func resolveWritingDisplayTitle(
-        rawName: String, resolved: CanonicalTestIdentityResult, taskType: WritingTaskType, promptText: String
+        rawName: String, resolved: CanonicalTestIdentityResult, promptText: String
     ) -> (title: String, customBase: String?) {
         let taskLabel = resolved.unitDisplayLabel
         if let testTitle = resolved.canonicalTestTitle { return ("\(testTitle) \(taskLabel)", nil) }
@@ -407,7 +407,7 @@ public enum ReviewRecordHierarchy {
             self.subTestTrim = testTrim
             self.subResolved = resolved
             let disp = H.resolveWritingDisplayTitle(
-                rawName: testTrim, resolved: resolved, taskType: submission.taskType, promptText: submission.promptText
+                rawName: testTrim, resolved: resolved, promptText: submission.promptText
             )
             self.subCanonical = disp.title
             self.subCustomBase = disp.customBase
@@ -583,7 +583,7 @@ public enum ReviewRecordHierarchy {
         )
         let groupKey = makeGroupKey(from: resolved)
         let fallbackTitle = resolveWritingDisplayTitle(
-            rawName: raw, resolved: resolved, taskType: taskType, promptText: promptText
+            rawName: raw, resolved: resolved, promptText: promptText
         ).title
         return TestGroupInfo(
             groupId: groupKey?.id,
