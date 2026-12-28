@@ -288,7 +288,7 @@ extension DatabaseManager {
         let closedLoop = closedLoopInputs.map {
             Self.buildDashboardClosedLoopSummary(
                 chronologicalLogs: chronologicalLogs, compactParts: compactParts,
-                errorAcc: errorAcc, inputs: $0, now: now
+                errorAcc: errorAcc, inputs: $0
             )
         } ?? .empty
         let snap = DashboardSnapshot(
@@ -447,7 +447,7 @@ extension DatabaseManager {
 
     private static func buildDashboardClosedLoopSummary(
         chronologicalLogs: [PracticeLog], compactParts: CompactItemPartsTable,
-        errorAcc: ObjectiveErrorAccumulator, inputs: DashboardClosedLoopInputs, now: Date
+        errorAcc: ObjectiveErrorAccumulator, inputs: DashboardClosedLoopInputs
     ) -> DashboardClosedLoopSummary {
         struct PendingMember {
             let skill: Skill, recordId: Int64, practicedDate: String, unitSortOrder: Int, sectionPart: Int?

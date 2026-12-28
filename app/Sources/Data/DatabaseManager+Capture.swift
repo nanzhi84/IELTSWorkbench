@@ -65,7 +65,7 @@ extension DatabaseManager {
         DataDomainUtil.isLocalCachedPath(path, in: attachmentStore)
     }
 
-    private static func captureRichnessCacheScope(for draft: CaptureDraft?, fingerprint: String) -> String {
+    private static func captureRichnessCacheScope(for draft: CaptureDraft?) -> String {
         switch draft {
         case .objectiveTest(let o)?:
             let r = CanonicalTestIdentity.resolveObjective(
@@ -98,7 +98,7 @@ extension DatabaseManager {
         forFingerprint fingerprint: String, fallbackDraft draft: CaptureDraft? = nil
     ) throws -> PersistedCaptureRichness? {
         if let trimmed = DataDomainUtil.nonEmpty(fingerprint) {
-            let scope = Self.captureRichnessCacheScope(for: draft, fingerprint: trimmed)
+            let scope = Self.captureRichnessCacheScope(for: draft)
             let cacheKey = CaptureRichnessCacheKey(fingerprint: trimmed, scope: scope)
             let domains = CacheDomain.captureRichnessReadDomains
             let storeEpoch = AttachmentStore.currentMutationEpoch
