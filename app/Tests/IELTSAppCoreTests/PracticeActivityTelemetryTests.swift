@@ -13,51 +13,6 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         testDefaults = makeIsolatedUserDefaults(prefix: "io.github.nanzhi84.IELTSWorkbench.tests")
     }
 
-    private struct RawAudioSpanRow {
-        let logId: Int64
-        let partIndex: Int
-        let startSec: Double
-        let endSec: Double
-        let playbackRate: Double
-        let trigger: String
-        let skill: String
-        let entityType: String
-        let entityId: Int64
-        let barSurface: String
-        let trackKind: String
-        let playSessionId: String
-        let trackDurationSec: Double?
-        let endReason: String
-    }
-
-    private func fetchAudioSpanRows(at dbPath: String) -> [RawAudioSpanRow] {
-        let sql = """
-        SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger,
-               skill, entity_type, entity_id, bar_surface, track_kind,
-               play_session_id, track_duration_sec, end_reason
-        FROM obs_audio_play_spans
-        ORDER BY id ASC;
-        """
-        return IELTSTestSupport.querySQL(at: dbPath, sql: sql) { row in
-            RawAudioSpanRow(
-                logId: row.int64(0),
-                partIndex: row.int(1),
-                startSec: row.double(2),
-                endSec: row.double(3),
-                playbackRate: row.double(4),
-                trigger: row.string(5),
-                skill: row.string(6),
-                entityType: row.string(7),
-                entityId: row.int64(8),
-                barSurface: row.string(9),
-                trackKind: row.string(10),
-                playSessionId: row.string(11),
-                trackDurationSec: row.optionalDouble(12),
-                endReason: row.string(13)
-            )
-        }
-    }
-
     private func makeEvent(
         tsMs: Int,
         kind: String,
@@ -615,7 +570,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(pauseEvent.to_sec, 25.0)
         XCTAssertEqual(pauseEvent.to_rate, 1.25)
 
-        let spans = fetchAudioSpanRows(at: dbPath)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbPath)
         XCTAssertEqual(spans.count, 2, "Only pause (10.5->25.0) and ended (100.0->120.0) should persist audio spans")
         XCTAssertEqual(spans[0].logId, 0)
         XCTAssertEqual(spans[0].partIndex, 0)

@@ -599,36 +599,6 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertFalse(auth.gateInCooldownAfterSuccess, "Recovered auth refresh must not trip proactive cooldown")
     }
 
-    private func makeSilentWAVData(durationSeconds: Double, sampleRate: UInt32 = 8000) -> Data {
-        let numChannels: UInt16 = 1
-        let bitsPerSample: UInt16 = 16
-        let bytesPerSample = UInt32(bitsPerSample / 8)
-        let numSamples = UInt32((Double(sampleRate) * durationSeconds).rounded())
-        let dataSize = numSamples * UInt32(numChannels) * bytesPerSample
-        let byteRate = sampleRate * UInt32(numChannels) * bytesPerSample
-        let blockAlign = numChannels * UInt16(bytesPerSample)
-        var data = Data(capacity: 44 + Int(dataSize))
-        func appendLE<T: FixedWidthInteger>(_ value: T) {
-            var le = value.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
-        data.append(contentsOf: Array("RIFF".utf8))
-        appendLE(UInt32(36) + dataSize)
-        data.append(contentsOf: Array("WAVE".utf8))
-        data.append(contentsOf: Array("fmt ".utf8))
-        appendLE(UInt32(16))
-        appendLE(UInt16(1))
-        appendLE(numChannels)
-        appendLE(sampleRate)
-        appendLE(byteRate)
-        appendLE(blockAlign)
-        appendLE(bitsPerSample)
-        data.append(contentsOf: Array("data".utf8))
-        appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
-        return data
-    }
-
     func testKoolearnMediaDownloaderParallelSpeakingDurationProbingAndEquivalence() async throws {
         let benchStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("speaking_probe_bench.db").path)
         let bench = await KoolearnMediaDownloader.verifyParallelSpeakingDurationProbing(attachmentStore: benchStore)
@@ -645,11 +615,11 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(bench.preservedExistingDurations, "Pre-existing speaking audio durations must remain unchanged")
 
         let realStore = AttachmentStore(databasePath: tempDir.appendingPathComponent("speaking_probe_real.db").path)
-        let rel05 = try realStore.saveAttachment(data: makeSilentWAVData(durationSeconds: 0.5), kind: .audio, preferredExtension: "wav")
-        let rel10 = try realStore.saveAttachment(data: makeSilentWAVData(durationSeconds: 1.0), kind: .audio, preferredExtension: "wav")
+        let rel05 = try realStore.saveAttachment(data: IELTSTestSupport.makeSilentWAVData(durationSeconds: 0.5), kind: .audio, preferredExtension: "wav")
+        let rel10 = try realStore.saveAttachment(data: IELTSTestSupport.makeSilentWAVData(durationSeconds: 1.0), kind: .audio, preferredExtension: "wav")
         let remote15URL = "https://chuguo-cos.koocdn.com/ielts/speaking_real_15.wav"
         let rel15 = try realStore.saveAndRecordCachedMedia(
-            data: makeSilentWAVData(durationSeconds: 1.5),
+            data: IELTSTestSupport.makeSilentWAVData(durationSeconds: 1.5),
             kind: .audio,
             preferredExtension: "wav",
             remoteURL: remote15URL
