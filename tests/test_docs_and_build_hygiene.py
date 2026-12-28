@@ -268,6 +268,57 @@ class TestSchemaAndDocsAlignment:
                 f"GitHub Action must be pinned to a 40-char commit SHA: {ref!r}"
             )
 
+        workflow_env_match = re.search(
+            r"^env:\n((?:  [^\n]+\n)+)",
+            ci_text,
+            flags=re.MULTILINE,
+        )
+        assert workflow_env_match is not None, (
+            "ci.yml must define a top-level env: block pinning UV_VERSION and PYTHON_VERSION"
+        )
+        workflow_env_block = workflow_env_match.group(1)
+        assert re.search(r'^  UV_VERSION:\s*"[0-9]+\.[0-9]+\.[0-9]+"$', workflow_env_block, flags=re.MULTILINE), (
+            "ci.yml top-level env: must pin UV_VERSION to an explicit semver string"
+        )
+        assert re.search(r'^  PYTHON_VERSION:\s*"[0-9]+\.[0-9]+(?:\.[0-9]+)?"$', workflow_env_block, flags=re.MULTILINE), (
+            "ci.yml top-level env: must pin PYTHON_VERSION to an explicit Python version string"
+        )
+
+        ci_lines = ci_text.splitlines()
+        setup_uv_blocks: list[str] = []
+        for idx, line in enumerate(ci_lines):
+            if re.match(r"^[ \t]+uses:\s*astral-sh/setup-uv@[0-9a-f]{40}\b", line):
+                indent = len(line) - len(line.lstrip(" "))
+                block_lines = [line]
+                for next_line in ci_lines[idx + 1 :]:
+                    if not next_line.strip():
+                        break
+                    next_indent = len(next_line) - len(next_line.lstrip(" "))
+                    if next_indent < indent or next_line.lstrip(" ").startswith("- "):
+                        break
+                    block_lines.append(next_line)
+                setup_uv_blocks.append("\n".join(block_lines))
+        assert len(setup_uv_blocks) == 2, (
+            f"Expected 2 astral-sh/setup-uv steps in ci.yml (linux-fast-checks and build-and-test), found {len(setup_uv_blocks)}"
+        )
+        for block in setup_uv_blocks:
+            assert re.search(r"^\s+version:\s*\$\{\{\s*env\.UV_VERSION\s*\}\}$", block, flags=re.MULTILINE), (
+                f"Every astral-sh/setup-uv step must pin version to env.UV_VERSION:\n{block}"
+            )
+            assert re.search(r"^\s+python-version:\s*\$\{\{\s*env\.PYTHON_VERSION\s*\}\}$", block, flags=re.MULTILINE), (
+                f"Every astral-sh/setup-uv step must pin python-version to env.PYTHON_VERSION:\n{block}"
+            )
+            assert re.search(r"^\s+cache-python:\s*true$", block, flags=re.MULTILINE), (
+                f"Every astral-sh/setup-uv step must enable cache-python: true:\n{block}"
+            )
+
+        assert "uv run --frozen python --version" in linux_fast_job, (
+            "linux-fast-checks must log the pinned interpreter via uv run --frozen python --version"
+        )
+        assert "uv run --frozen python --version" in build_job, (
+            "build-and-test must log the pinned interpreter via uv run --frozen python --version"
+        )
+
 
 class TestBuildAndCodesignHygiene:
     def test_build_app_script_enforces_warnings_as_errors_and_codesign_identity(self) -> None:
