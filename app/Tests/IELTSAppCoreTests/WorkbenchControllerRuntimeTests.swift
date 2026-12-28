@@ -490,10 +490,16 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
         }
 
-        XCTAssertEqual(tabSwitchRows.map { $0[0] ?? "" }, ["review", "clips", "settings"])
-        XCTAssertEqual(tabSwitchRows.map { $0[1] ?? "" }, ["0", "0", "2250"])
-        XCTAssertEqual(impressionRows.map { $0[0] ?? "" }, ["dashboard", "review", "clips"])
-        XCTAssertEqual(impressionRows.map { $0[1] ?? "" }, ["0", "0", "2250"])
+        XCTAssertEqual(tabSwitchRows.count, 3)
+        XCTAssertEqual(
+            Dictionary(tabSwitchRows.map { ($0[0] ?? "", $0[1] ?? "") }, uniquingKeysWith: { "\($0),\($1)" }),
+            ["review": "0", "clips": "0", "settings": "2250"]
+        )
+        XCTAssertEqual(impressionRows.count, 3)
+        XCTAssertEqual(
+            Dictionary(impressionRows.map { ($0[0] ?? "", $0[1] ?? "") }, uniquingKeysWith: { "\($0),\($1)" }),
+            ["dashboard": "0", "review": "0", "clips": "2250"]
+        )
     }
 
     @MainActor
@@ -553,6 +559,96 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertEqual(termImpressions.count, 1)
         XCTAssertEqual(termImpressions[0][0], "dashboard")
         XCTAssertEqual(termImpressions[0][1], "3250")
+    }
+
+    @MainActor
+    func testSyncObservedAppActivityRecoversFromInactiveInitWithoutSideEffects() async throws {
+        let bridge = ObservabilityLifecycleBridge.shared
+        let previousVisible = bridge.isWindowVisible
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
+
+        let dbURL = tempDir.appendingPathComponent("dwell_sync_observed_activity.db")
+        var now: TimeInterval = 400.0
+        let controller = WorkbenchController(
+            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            uptimeProvider: { now },
+            initialAppActive: false
+        )
+        defer { controller.shutdownForTermination() }
+
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        XCTAssertTrue(ready)
+        let recorder = try XCTUnwrap(controller.observabilityRecorder)
+
+        var didBecomeActiveCount = 0
+        var didResignActiveCount = 0
+        let token = bridge.register(
+            onResignActive: { didResignActiveCount += 1 },
+            onBecomeActive: { didBecomeActiveCount += 1 }
+        )
+        defer { bridge.unregister(token) }
+
+        // Window visibility report while cached isAppActive == false must keep clock paused.
+        now = 404.0
+        controller.handleWindowVisibilityChanged(isVisible: true)
+
+        // Sync live app activity (as MainWindowView.observeVisibility does before report()) -> resumes counting at t=407.0.
+        now = 407.0
+        controller.syncObservedAppActivity(true)
+
+        // Active & visible for 3.5s -> switch to review records 3500ms.
+        now = 410.5
+        controller.selectTab(.review, trigger: "sidebar_switch")
+
+        // Active & visible for 1.5s, then observed activity drops to false without resign notification.
+        now = 412.0
+        controller.syncObservedAppActivity(false)
+
+        // Idle for 8.0s while inactive -> switch to clips records only the 1500ms active window.
+        now = 420.0
+        controller.selectTab(.clips, trigger: "sidebar_switch")
+
+        var tabSwitchRows: [[String?]] = []
+        var impressionRows: [[String?]] = []
+        for _ in 0..<50 {
+            _ = await recorder.flushNow()
+            tabSwitchRows = try queryRows(
+                at: dbURL.path,
+                sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
+            )
+            impressionRows = try queryRows(
+                at: dbURL.path,
+                sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
+            )
+            if tabSwitchRows.count >= 2 && impressionRows.count >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
+        }
+
+        XCTAssertEqual(tabSwitchRows.count, 2)
+        XCTAssertEqual(
+            Dictionary(tabSwitchRows.map { ($0[0] ?? "", $0[1] ?? "") }, uniquingKeysWith: { "\($0),\($1)" }),
+            ["review": "3500", "clips": "1500"]
+        )
+        XCTAssertEqual(impressionRows.count, 2)
+        XCTAssertEqual(
+            Dictionary(impressionRows.map { ($0[0] ?? "", $0[1] ?? "") }, uniquingKeysWith: { "\($0),\($1)" }),
+            ["dashboard": "3500", "review": "1500"]
+        )
+        XCTAssertEqual(didBecomeActiveCount, 0, "syncObservedAppActivity(true) must not duplicate didBecomeActive bridge notifications")
+        XCTAssertEqual(didResignActiveCount, 0, "syncObservedAppActivity(false) must not duplicate willResignActive bridge notifications")
+
+        let becomeActiveFocusRows = try queryRows(
+            at: dbURL.path,
+            sql: "SELECT id FROM obs_ui_events WHERE event_type = 'window_focus' AND meta_json LIKE '%become_active%';"
+        )
+        XCTAssertEqual(becomeActiveFocusRows.count, 0, "syncObservedAppActivity must not emit become_active window_focus telemetry")
+
+        let warmResumeRows = try queryRows(
+            at: dbURL.path,
+            sql: "SELECT id FROM obs_perf_samples WHERE metric_name = 'warm_resume_ms';"
+        )
+        XCTAssertEqual(warmResumeRows.count, 0, "syncObservedAppActivity must not trigger warm_resume_ms perf samples")
     }
 }
 

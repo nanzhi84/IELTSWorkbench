@@ -431,19 +431,20 @@ public final class WorkbenchController: ObservableObject {
         databaseManager: DatabaseManager? = nil,
         webController: KoolearnWebController? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        uptimeProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        uptimeProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        initialAppActive: Bool? = nil
     ) {
         WorkbenchLaunchClock.markMainEntryIfNeeded()
         self.uptimeProvider = uptimeProvider
         let entryUptime = uptimeProvider()
         if let ms = WorkbenchLaunchClock.preMainMs { self.capturedLaunchMetrics[ObsPerfMetricName.preMainMs] = ms }
         if let ms = WorkbenchLaunchClock.didFinishLaunchingMs { self.capturedLaunchMetrics["did_finish_launching_ms"] = ms }
-        let initialAppActive = NSApp?.isActive ?? true
+        let resolvedInitialAppActive = initialAppActive ?? (NSApp?.isActive ?? true)
         let initialWindowVisible = !(NSApp?.isHidden ?? false) && ObservabilityLifecycleBridge.shared.isWindowVisible
-        self.isAppActive = initialAppActive
+        self.isAppActive = resolvedInitialAppActive
         self.isWindowVisible = initialWindowVisible
         var initialTabClock = ActiveUptimeClock()
-        initialTabClock.reset(isCounting: initialAppActive && initialWindowVisible, now: entryUptime)
+        initialTabClock.reset(isCounting: resolvedInitialAppActive && initialWindowVisible, now: entryUptime)
         self.activeTabClock = initialTabClock
 
         let resolvedPath = databaseManager?.databasePath ?? DatabaseManager.resolveDatabasePath(environment: environment)
@@ -576,6 +577,12 @@ public final class WorkbenchController: ObservableObject {
             )
         }
         recordRuntimePerfCheckpoint("memory_pressure", bypassCooldown: true)
+    }
+
+    public func syncObservedAppActivity(_ isActive: Bool) {
+        let now = uptimeProvider()
+        isAppActive = isActive
+        activeTabClock.sync(isCounting: isTabDwellActive, now: now)
     }
 
     public func handleWindowVisibilityChanged(isVisible: Bool) {
