@@ -2122,20 +2122,27 @@ public enum KoolearnMediaDownloader {
         private let managerState = OSAllocatedUnfairLock<ManagerState>(uncheckedState: ManagerState())
 
         private func sharedSession() -> URLSession {
-            managerState.withLockUnchecked { manager in
+            if let existing = managerState.withLockUnchecked({ $0.sessionStorage }) {
+                return existing
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = KoolearnMediaDownloader.requestTimeoutSeconds
+            config.timeoutIntervalForResource = KoolearnMediaDownloader.resourceTimeoutSeconds
+            config.waitsForConnectivity = false
+            config.httpMaximumConnectionsPerHost = KoolearnMediaDownloader.maxConcurrency
+            config.httpShouldSetCookies = false; config.httpCookieAcceptPolicy = .never; config.urlCache = nil
+            let queue = OperationQueue()
+            queue.name = "com.ieltsworkbench.media.session"; queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .utility
+            let created = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+            let winner = managerState.withLockUnchecked { manager -> URLSession in
                 if let existing = manager.sessionStorage { return existing }
-                let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = KoolearnMediaDownloader.requestTimeoutSeconds
-                config.timeoutIntervalForResource = KoolearnMediaDownloader.resourceTimeoutSeconds
-                config.waitsForConnectivity = false
-                config.httpMaximumConnectionsPerHost = KoolearnMediaDownloader.maxConcurrency
-                config.httpShouldSetCookies = false; config.httpCookieAcceptPolicy = .never; config.urlCache = nil
-                let queue = OperationQueue()
-                queue.name = "com.ieltsworkbench.media.session"; queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .utility
-                let created = URLSession(configuration: config, delegate: self, delegateQueue: queue)
                 manager.sessionStorage = created
                 return created
             }
+            if winner !== created {
+                created.invalidateAndCancel()
+            }
+            return winner
         }
 
         private func setFailure(_ taskID: Int, _ error: DownloadError, overwrite: Bool = false) {

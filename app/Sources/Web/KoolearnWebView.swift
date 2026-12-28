@@ -4174,7 +4174,14 @@ private final class WebViewTeardownBox: Sendable {
 
     func insertTask(_ task: Task<Void, Never>, id: UUID) { state.withLockUnchecked { $0.tasks[id] = task } }
     func removeTask(id: UUID) { state.withLockUnchecked { _ = $0.tasks.removeValue(forKey: id) } }
-    func setObservations(_ next: [NSKeyValueObservation]) { state.withLockUnchecked { $0.observations = next } }
+    func setObservations(_ next: [NSKeyValueObservation]) {
+        let previous = state.withLockUnchecked { state -> [NSKeyValueObservation] in
+            let old = state.observations
+            state.observations = next
+            return old
+        }
+        previous.forEach { $0.invalidate() }
+    }
     func register(webView: WKWebView, messageNames: [String], cookieObserver: WeakCookieStoreObserver? = nil) {
         state.withLockUnchecked {
             $0.webView = webView; $0.messageNames = messageNames; $0.cookieObserver = cookieObserver
