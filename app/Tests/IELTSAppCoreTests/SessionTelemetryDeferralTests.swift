@@ -24,8 +24,6 @@ final class SessionTelemetryDeferralTests: XCTestCase {
     func testSprintTrackerDefersCompletionUntilFinalWriteSettlesAndPausesDwell() async throws {
         let bridge = ObservabilityLifecycleBridge.shared
         let previousVisible = bridge.isWindowVisible
-        bridge.notifyWindowVisibilityChanged(isVisible: true)
-        bridge.notifyDidBecomeActive()
         defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
 
         let tempDir = try makeTempDirectory(prefix: "ielts-sprint-defer-happy")
@@ -40,6 +38,8 @@ final class SessionTelemetryDeferralTests: XCTestCase {
         let tracker = SprintSessionTracker(nowProvider: { now })
         tracker.attach(recorder: recorder, isTabActive: true)
         defer { tracker.detach(reason: "test_cleanup") }
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        bridge.notifyDidBecomeActive()
 
         tracker.start(
             recorder: recorder,
@@ -102,8 +102,6 @@ final class SessionTelemetryDeferralTests: XCTestCase {
     func testSprintTrackerRollbackRetainsSprintIdAndRecordsRetryCompletionOnce() async throws {
         let bridge = ObservabilityLifecycleBridge.shared
         let previousVisible = bridge.isWindowVisible
-        bridge.notifyWindowVisibilityChanged(isVisible: true)
-        bridge.notifyDidBecomeActive()
         defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
 
         let tempDir = try makeTempDirectory(prefix: "ielts-sprint-defer-rollback")
@@ -118,6 +116,8 @@ final class SessionTelemetryDeferralTests: XCTestCase {
         let tracker = SprintSessionTracker(nowProvider: { now })
         tracker.attach(recorder: recorder, isTabActive: true)
         defer { tracker.detach(reason: "test_cleanup") }
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        bridge.notifyDidBecomeActive()
 
         tracker.start(
             recorder: recorder,
@@ -177,8 +177,6 @@ final class SessionTelemetryDeferralTests: XCTestCase {
     func testSprintTrackerEarlyExitAndTerminateFlushOnceAndIgnoreLateCallbacks() async throws {
         let bridge = ObservabilityLifecycleBridge.shared
         let previousVisible = bridge.isWindowVisible
-        bridge.notifyWindowVisibilityChanged(isVisible: true)
-        bridge.notifyDidBecomeActive()
         defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
 
         let tempDir = try makeTempDirectory(prefix: "ielts-sprint-defer-exit")
@@ -193,6 +191,8 @@ final class SessionTelemetryDeferralTests: XCTestCase {
         let tracker = SprintSessionTracker(nowProvider: { now })
         tracker.attach(recorder: recorder, isTabActive: true)
         defer { tracker.detach(reason: "test_cleanup") }
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        bridge.notifyDidBecomeActive()
 
         // 1) User exits while final write is still in flight.
         tracker.start(
@@ -263,8 +263,6 @@ final class SessionTelemetryDeferralTests: XCTestCase {
     func testReviewVerificationTrackerDefersCompletionSnapshotsDurationAndHandlesRollback() async throws {
         let bridge = ObservabilityLifecycleBridge.shared
         let previousVisible = bridge.isWindowVisible
-        bridge.notifyWindowVisibilityChanged(isVisible: true)
-        bridge.notifyDidBecomeActive()
         defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
 
         let tempDir = try makeTempDirectory(prefix: "ielts-drill-defer-rollback")
@@ -284,6 +282,8 @@ final class SessionTelemetryDeferralTests: XCTestCase {
             onTerminate: {}
         )
         defer { tracker.detach(exitReason: "test_cleanup") }
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        bridge.notifyDidBecomeActive()
 
         tracker.start(
             recorder: recorder,
@@ -353,8 +353,6 @@ final class SessionTelemetryDeferralTests: XCTestCase {
     func testReviewVerificationTrackerEarlyExitAndTerminateFlushOnceWithoutDuplicateEnd() async throws {
         let bridge = ObservabilityLifecycleBridge.shared
         let previousVisible = bridge.isWindowVisible
-        bridge.notifyWindowVisibilityChanged(isVisible: true)
-        bridge.notifyDidBecomeActive()
         defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
 
         let tempDir = try makeTempDirectory(prefix: "ielts-drill-defer-exit")
@@ -374,6 +372,8 @@ final class SessionTelemetryDeferralTests: XCTestCase {
             onTerminate: {}
         )
         defer { tracker.detach(exitReason: "test_cleanup") }
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        bridge.notifyDidBecomeActive()
 
         // 1) User exits while pending completion is armed.
         tracker.start(
