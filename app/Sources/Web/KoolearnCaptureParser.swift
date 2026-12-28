@@ -187,14 +187,14 @@ public enum KoolearnCaptureParser {
     }
 
     private struct IdentityHints {
-        let skill, canonicalUrl, hostNormalized, entityId, resultId, resultId2, writingNoteId: String
+        let skill, canonicalUrl, entityId, resultId, resultId2: String
         let isMock: Bool
         let taskType, serialNumber: String
-        let partKeys, titleCandidates: [String]
+        let titleCandidates: [String]
 
         static let empty = IdentityHints(
-            skill: "", canonicalUrl: "", hostNormalized: "", entityId: "", resultId: "", resultId2: "",
-            writingNoteId: "", isMock: false, taskType: "", serialNumber: "", partKeys: [], titleCandidates: []
+            skill: "", canonicalUrl: "", entityId: "", resultId: "", resultId2: "",
+            isMock: false, taskType: "", serialNumber: "", titleCandidates: []
         )
     }
 
@@ -709,15 +709,12 @@ public enum KoolearnCaptureParser {
         return IdentityHints(
             skill: ["listening", "reading", "writing", "speaking"].contains(skill) ? skill : "",
             canonicalUrl: raw.trimmed("canonical_url"),
-            hostNormalized: raw.lower("host_normalized"),
             entityId: raw.lower("entity_id"),
             resultId: raw.lower("result_id"),
             resultId2: raw.lower("result_id_2"),
-            writingNoteId: raw.lower("writing_note_id"),
             isMock: WebSharedJSON.boolValue(raw["is_mock"]) ?? false,
             taskType: normalizedTask,
             serialNumber: raw.lower("serial_number"),
-            partKeys: raw.strArr("part_keys").map(\.webLowerTrimmed).filter { !$0.isEmpty },
             titleCandidates: raw.strArr("title_candidates").map(\.webTrimmed).filter { !$0.isEmpty }
         )
     }
