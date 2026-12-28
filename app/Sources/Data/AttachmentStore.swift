@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -81,13 +82,13 @@ public struct AttachmentStore: Sendable {
     }
 
     private static let mediaIndexLock = ReadWriteLock()
-    private static let mediaIndexCacheLock = NSLock()
+    private static let mediaIndexCacheLock = OSAllocatedUnfairLock<MediaIndexCacheState>(initialState: MediaIndexCacheState())
     private static let corruptBackupLock = NSLock()
-    private static let imageKeyLock = NSLock()
+    private static let imageKeyLock = OSAllocatedUnfairLock<ImageKeyState>(initialState: ImageKeyState())
     private static let extensionTrimSet = CharacterSet(charactersIn: ". \t\n\r")
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
-    private struct MediaIndexStatStamp: Equatable {
+    private struct MediaIndexStatStamp: Equatable, Sendable {
         let dev: dev_t
         let ino: UInt64
         let mtimeSec: Int
@@ -97,7 +98,7 @@ public struct AttachmentStore: Sendable {
 
     public static let defaultStalePrefetchTTL: TimeInterval = 7 * 24 * 60 * 60
 
-    private struct MediaIndexEntry: Equatable, Codable {
+    private struct MediaIndexEntry: Equatable, Codable, Sendable {
         var path: String
         var lastAccessedAt: Int64
 
@@ -143,10 +144,21 @@ public struct AttachmentStore: Sendable {
         case corrupted(reason: String, backupPath: String?)
     }
 
-    private static var mediaIndexCache: [String: (stamp: MediaIndexStatStamp, index: [String: MediaIndexEntry])] = [:]
-    private static var backedUpCorruptStamps: [String: (stamp: MediaIndexStatStamp, backupPath: String)] = [:]
-    private static var mutationEpochValue: UInt64 = 1
-    public static var currentMutationEpoch: UInt64 { imageKeyLock.withLock { mutationEpochValue } }
+    private struct MediaIndexCacheState: Sendable {
+        var mediaIndexCache: [String: (stamp: MediaIndexStatStamp, index: [String: MediaIndexEntry])] = [:]
+        var backedUpCorruptStamps: [String: (stamp: MediaIndexStatStamp, backupPath: String)] = [:]
+    }
+
+    private struct ImageKeyState: Sendable {
+        var mutationEpochValue: UInt64 = 1
+        #if canImport(AppKit)
+        var pathVersionCache: [String: String] = [:]
+        var relativeVersionCache: [String: String] = [:]
+        var relativeKeysByCanonicalPath: [String: Set<String>] = [:]
+        #endif
+    }
+
+    public static var currentMutationEpoch: UInt64 { imageKeyLock.withLock { $0.mutationEpochValue } }
 
     #if canImport(AppKit)
     private static let imageCache: NSCache<NSString, NSImage> = {
@@ -156,10 +168,6 @@ public struct AttachmentStore: Sendable {
         c.totalCostLimit = 64 * 1024 * 1024
         return c
     }()
-
-    private static var pathVersionCache: [String: String] = [:]
-    private static var relativeVersionCache: [String: String] = [:]
-    private static var relativeKeysByCanonicalPath: [String: Set<String>] = [:]
     #endif
 
     public let databasePath: String
@@ -800,16 +808,16 @@ public struct AttachmentStore: Sendable {
     }
 
     private static func storeCachedMediaIndex(_ index: [String: MediaIndexEntry], stamp: MediaIndexStatStamp, path: String) {
-        mediaIndexCacheLock.withLock {
-            if mediaIndexCache.count >= 32 { mediaIndexCache.removeAll(keepingCapacity: true) }
-            mediaIndexCache[path] = (stamp, index)
+        mediaIndexCacheLock.withLock { state in
+            if state.mediaIndexCache.count >= 32 { state.mediaIndexCache.removeAll(keepingCapacity: true) }
+            state.mediaIndexCache[path] = (stamp, index)
         }
     }
 
     private func backupCorruptMediaIndexUnlocked(stamp: MediaIndexStatStamp, isExclusive: Bool, reason: String) -> String? {
         Self.corruptBackupLock.withLock {
             let path = mediaIndexURL.path
-            let existingBackup = Self.mediaIndexCacheLock.withLock { Self.backedUpCorruptStamps[path] }
+            let existingBackup = Self.mediaIndexCacheLock.withLock { $0.backedUpCorruptStamps[path] }
             if let existing = existingBackup, existing.stamp == stamp,
                FileManager.default.fileExists(atPath: existing.backupPath)
             {
@@ -835,9 +843,10 @@ public struct AttachmentStore: Sendable {
                 } else {
                     try fm.copyItem(at: mediaIndexURL, to: backupURL)
                 }
-                Self.mediaIndexCacheLock.withLock {
-                    if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
-                    Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
+                let backupPath = backupURL.path
+                Self.mediaIndexCacheLock.withLock { state in
+                    if state.backedUpCorruptStamps.count >= 32 { state.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
+                    state.backedUpCorruptStamps[path] = (stamp, backupPath)
                 }
                 ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
                 return backupURL.path
@@ -853,7 +862,7 @@ public struct AttachmentStore: Sendable {
         var st = Darwin.stat()
         if stat(path, &st) != 0 {
             let err = errno
-            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
+            Self.mediaIndexCacheLock.withLock { _ = $0.mediaIndexCache.removeValue(forKey: path) }
             if err == ENOENT { return .missing }
             let reason = "stat failed with errno=\(err) (\(String(cString: strerror(err))))"
             ObsLog.attachments.error("Failed stat on media_url_index.json at \(path, privacy: .public): \(reason, privacy: .public)")
@@ -863,8 +872,8 @@ public struct AttachmentStore: Sendable {
             dev: st.st_dev, ino: UInt64(st.st_ino),
             mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec, size: Int64(st.st_size)
         )
-        let cachedIndex: [String: MediaIndexEntry]? = Self.mediaIndexCacheLock.withLock {
-            guard let cached = Self.mediaIndexCache[path], cached.stamp == stamp else { return nil }
+        let cachedIndex: [String: MediaIndexEntry]? = Self.mediaIndexCacheLock.withLock { state in
+            guard let cached = state.mediaIndexCache[path], cached.stamp == stamp else { return nil }
             return cached.index
         }
         if let cachedIndex {
@@ -874,13 +883,13 @@ public struct AttachmentStore: Sendable {
         do {
             data = try Data(contentsOf: mediaIndexURL)
         } catch {
-            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
+            Self.mediaIndexCacheLock.withLock { _ = $0.mediaIndexCache.removeValue(forKey: path) }
             let reason = "read failed: \(error.localizedDescription)"
             let backup = backupCorruptMediaIndexUnlocked(stamp: stamp, isExclusive: isExclusive, reason: reason)
             return .corrupted(reason: reason, backupPath: backup)
         }
         guard !data.isEmpty else {
-            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
+            Self.mediaIndexCacheLock.withLock { _ = $0.mediaIndexCache.removeValue(forKey: path) }
             let reason = "empty file (0 bytes)"
             let backup = backupCorruptMediaIndexUnlocked(stamp: stamp, isExclusive: isExclusive, reason: reason)
             return .corrupted(reason: reason, backupPath: backup)
@@ -890,7 +899,7 @@ public struct AttachmentStore: Sendable {
             Self.storeCachedMediaIndex(decoded, stamp: stamp, path: path)
             return .loaded(decoded)
         } catch {
-            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
+            Self.mediaIndexCacheLock.withLock { _ = $0.mediaIndexCache.removeValue(forKey: path) }
             let reason = "JSON decode failed: \(error.localizedDescription)"
             let backup = backupCorruptMediaIndexUnlocked(stamp: stamp, isExclusive: isExclusive, reason: reason)
             return .corrupted(reason: reason, backupPath: backup)
@@ -908,7 +917,7 @@ public struct AttachmentStore: Sendable {
             if let stamp = Self.statStamp(forPath: path) {
                 Self.storeCachedMediaIndex(index, stamp: stamp, path: path)
             } else {
-                Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
+                Self.mediaIndexCacheLock.withLock { _ = $0.mediaIndexCache.removeValue(forKey: path) }
             }
         } catch {
             try? fm.removeItem(at: tempURL)
@@ -1244,21 +1253,22 @@ public struct AttachmentStore: Sendable {
     private static func invalidateCachedImageKeysLocked(
         absPath: String,
         canonical: String,
-        directRelativeKey: String?
+        directRelativeKey: String?,
+        in state: inout ImageKeyState
     ) {
-        pathVersionCache.removeValue(forKey: absPath)
-        pathVersionCache.removeValue(forKey: canonical)
+        state.pathVersionCache.removeValue(forKey: absPath)
+        state.pathVersionCache.removeValue(forKey: canonical)
         if let directRelativeKey,
-           let previousPrefix = relativeVersionCache.removeValue(forKey: directRelativeKey)
+           let previousPrefix = state.relativeVersionCache.removeValue(forKey: directRelativeKey)
         {
             let previousCanonical = canonicalPath(fromVersionPrefix: previousPrefix)
             if previousCanonical != canonical {
-                removeRelativeKey(directRelativeKey, forCanonicalPath: previousCanonical)
+                removeRelativeKey(directRelativeKey, forCanonicalPath: previousCanonical, in: &state)
             }
         }
-        if let indexedRelativeKeys = relativeKeysByCanonicalPath.removeValue(forKey: canonical) {
+        if let indexedRelativeKeys = state.relativeKeysByCanonicalPath.removeValue(forKey: canonical) {
             for key in indexedRelativeKeys {
-                relativeVersionCache.removeValue(forKey: key)
+                state.relativeVersionCache.removeValue(forKey: key)
             }
         }
     }
@@ -1270,12 +1280,13 @@ public struct AttachmentStore: Sendable {
         let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
         let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
         let start = DispatchTime.now().uptimeNanoseconds
-        Self.imageKeyLock.withLock {
-            Self.mutationEpochValue &+= 1
+        Self.imageKeyLock.withLock { state in
+            state.mutationEpochValue &+= 1
             Self.invalidateCachedImageKeysLocked(
                 absPath: absPath,
                 canonical: canonical,
-                directRelativeKey: directRelativeKey
+                directRelativeKey: directRelativeKey,
+                in: &state
             )
         }
         let end = DispatchTime.now().uptimeNanoseconds
@@ -1288,13 +1299,14 @@ public struct AttachmentStore: Sendable {
         let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
         let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
         #endif
-        Self.imageKeyLock.withLock {
-            Self.mutationEpochValue &+= 1
+        Self.imageKeyLock.withLock { state in
+            state.mutationEpochValue &+= 1
             #if canImport(AppKit)
             Self.invalidateCachedImageKeysLocked(
                 absPath: absPath,
                 canonical: canonical,
-                directRelativeKey: directRelativeKey
+                directRelativeKey: directRelativeKey,
+                in: &state
             )
             #endif
         }
@@ -1303,18 +1315,20 @@ public struct AttachmentStore: Sendable {
     public func purgeMemoryCaches() { Self.purgeAllMemoryCaches() }
 
     public static func purgeAllMemoryCaches() {
-        imageKeyLock.withLock {
-            mutationEpochValue &+= 1
+        imageKeyLock.withLock { state in
+            state.mutationEpochValue &+= 1
             #if canImport(AppKit)
-            imageCache.removeAllObjects()
-            pathVersionCache.removeAll(keepingCapacity: false)
-            relativeVersionCache.removeAll(keepingCapacity: false)
-            relativeKeysByCanonicalPath.removeAll(keepingCapacity: false)
+            state.pathVersionCache.removeAll(keepingCapacity: false)
+            state.relativeVersionCache.removeAll(keepingCapacity: false)
+            state.relativeKeysByCanonicalPath.removeAll(keepingCapacity: false)
             #endif
         }
-        mediaIndexCacheLock.withLock {
-            mediaIndexCache.removeAll(keepingCapacity: false)
-            backedUpCorruptStamps.removeAll(keepingCapacity: false)
+        #if canImport(AppKit)
+        imageCache.removeAllObjects()
+        #endif
+        mediaIndexCacheLock.withLock { state in
+            state.mediaIndexCache.removeAll(keepingCapacity: false)
+            state.backedUpCorruptStamps.removeAll(keepingCapacity: false)
         }
     }
 
@@ -1327,12 +1341,12 @@ public struct AttachmentStore: Sendable {
     }
 
     public static func imageVersionCacheMetrics() -> ImageVersionCacheMetrics {
-        imageKeyLock.withLock {
+        imageKeyLock.withLock { state in
             ImageVersionCacheMetrics(
-                pathVersionCount: pathVersionCache.count,
-                relativeVersionCount: relativeVersionCache.count,
-                reverseIndexBucketCount: relativeKeysByCanonicalPath.count,
-                reverseIndexTotalKeyCount: relativeKeysByCanonicalPath.values.reduce(0) { $0 + $1.count }
+                pathVersionCount: state.pathVersionCache.count,
+                relativeVersionCount: state.relativeVersionCache.count,
+                reverseIndexBucketCount: state.relativeKeysByCanonicalPath.count,
+                reverseIndexTotalKeyCount: state.relativeKeysByCanonicalPath.values.reduce(0) { $0 + $1.count }
             )
         }
     }
@@ -1364,13 +1378,17 @@ public struct AttachmentStore: Sendable {
         return String(prefix[..<secondLastBar])
     }
 
-    private static func removeRelativeKey(_ relativeLookupKey: String, forCanonicalPath canonical: String) {
-        guard var keys = relativeKeysByCanonicalPath[canonical] else { return }
+    private static func removeRelativeKey(
+        _ relativeLookupKey: String,
+        forCanonicalPath canonical: String,
+        in state: inout ImageKeyState
+    ) {
+        guard var keys = state.relativeKeysByCanonicalPath[canonical] else { return }
         keys.remove(relativeLookupKey)
         if keys.isEmpty {
-            relativeKeysByCanonicalPath.removeValue(forKey: canonical)
+            state.relativeKeysByCanonicalPath.removeValue(forKey: canonical)
         } else {
-            relativeKeysByCanonicalPath[canonical] = keys
+            state.relativeKeysByCanonicalPath[canonical] = keys
         }
     }
 
@@ -1380,36 +1398,36 @@ public struct AttachmentStore: Sendable {
         let prefix = statStamp(forPath: canonical).map {
             "\(canonical)|\(Int64($0.mtimeSec) * 1000 + Int64($0.mtimeNsec / 1_000_000))|\($0.size)"
         } ?? canonical
-        imageKeyLock.withLock {
-            let newPathKeys = (pathVersionCache[rawPath] == nil ? 1 : 0)
-                + ((canonical != rawPath && pathVersionCache[canonical] == nil) ? 1 : 0)
-            if pathVersionCache.count + newPathKeys > 512 {
-                pathVersionCache.removeAll(keepingCapacity: true)
+        imageKeyLock.withLock { state in
+            let newPathKeys = (state.pathVersionCache[rawPath] == nil ? 1 : 0)
+                + ((canonical != rawPath && state.pathVersionCache[canonical] == nil) ? 1 : 0)
+            if state.pathVersionCache.count + newPathKeys > 512 {
+                state.pathVersionCache.removeAll(keepingCapacity: true)
             }
-            pathVersionCache[rawPath] = prefix
+            state.pathVersionCache[rawPath] = prefix
             if canonical != rawPath {
-                pathVersionCache[canonical] = prefix
+                state.pathVersionCache[canonical] = prefix
             }
             if let relativeLookupKey {
-                let previousPrefix = relativeVersionCache[relativeLookupKey]
-                if setBoundedVersion(prefix, forKey: relativeLookupKey, into: &relativeVersionCache) {
-                    relativeKeysByCanonicalPath.removeAll(keepingCapacity: true)
+                let previousPrefix = state.relativeVersionCache[relativeLookupKey]
+                if setBoundedVersion(prefix, forKey: relativeLookupKey, into: &state.relativeVersionCache) {
+                    state.relativeKeysByCanonicalPath.removeAll(keepingCapacity: true)
                 } else if let previousPrefix {
                     let previousCanonical = canonicalPath(fromVersionPrefix: previousPrefix)
                     if previousCanonical != canonical {
-                        removeRelativeKey(relativeLookupKey, forCanonicalPath: previousCanonical)
+                        removeRelativeKey(relativeLookupKey, forCanonicalPath: previousCanonical, in: &state)
                     }
                 }
-                relativeKeysByCanonicalPath[canonical, default: []].insert(relativeLookupKey)
+                state.relativeKeysByCanonicalPath[canonical, default: []].insert(relativeLookupKey)
             }
         }
         return prefix
     }
 
     public static func cachedImage(atPath rawPath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        let prefix = imageKeyLock.withLock {
-            pathVersionCache[rawPath]
-                ?? ((rawPath.hasPrefix("/var/") || rawPath.hasPrefix("/tmp/")) ? pathVersionCache["/private" + rawPath] : nil)
+        let prefix = imageKeyLock.withLock { state in
+            state.pathVersionCache[rawPath]
+                ?? ((rawPath.hasPrefix("/var/") || rawPath.hasPrefix("/tmp/")) ? state.pathVersionCache["/private" + rawPath] : nil)
         }
         return prefix.flatMap { imageCache.object(forKey: "\($0)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString) }
     }
@@ -1418,7 +1436,7 @@ public struct AttachmentStore: Sendable {
         let suffix = Self.pixelSizeSuffix(for: maxPixelSize)
         func lookupRel(_ rel: String) -> NSImage? {
             let key = "\(baseDirectoryURL.path)|\(rel)"
-            return Self.imageKeyLock.withLock({ Self.relativeVersionCache[key] })
+            return Self.imageKeyLock.withLock({ $0.relativeVersionCache[key] })
                 .flatMap { Self.imageCache.object(forKey: "\($0)|\(suffix)" as NSString) }
         }
         if let hit = lookupRel(relativePath) { return hit }

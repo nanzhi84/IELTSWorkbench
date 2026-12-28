@@ -1,23 +1,25 @@
 import Foundation
 import IELTSData
+import os
 import SwiftUI
 
-private final class ObservabilityRecorderStorage: @unchecked Sendable {
-    static let shared = ObservabilityRecorderStorage()
-    let lock = NSLock()
+private struct WeakObservabilityRecorderBox: Sendable {
     weak var recorder: ObservabilityRecorder?
 }
 
 @MainActor
 public final class ObservabilityLifecycleBridge {
+    private nonisolated static let recorderLock = OSAllocatedUnfairLock<WeakObservabilityRecorderBox>(
+        initialState: WeakObservabilityRecorderBox()
+    )
     public static let shared = ObservabilityLifecycleBridge()
     public private(set) var isWindowVisible = true
     public var recorder: ObservabilityRecorder? {
-        get { ObservabilityRecorderStorage.shared.lock.withLock { ObservabilityRecorderStorage.shared.recorder } }
-        set { ObservabilityRecorderStorage.shared.lock.withLock { ObservabilityRecorderStorage.shared.recorder = newValue } }
+        get { Self.recorderLock.withLock { $0.recorder } }
+        set { Self.recorderLock.withLock { $0.recorder = newValue } }
     }
     internal nonisolated static var currentRecorder: ObservabilityRecorder? {
-        ObservabilityRecorderStorage.shared.lock.withLock { ObservabilityRecorderStorage.shared.recorder }
+        recorderLock.withLock { $0.recorder }
     }
     private var nextToken: UInt64 = 0
     private typealias Handlers = (

@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import IELTSData
+import os
 import WebKit
 
 public enum KoolearnMediaDownloader {
@@ -22,13 +23,15 @@ public enum KoolearnMediaDownloader {
     private static let sharedSessionManager = SharedMediaSessionManager()
     private static let resolvedURLCache = ResolvedMediaURLCache()
 
-    private final class WeakObservabilityBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private weak var recorderStorage: ObservabilityRecorder?
-        func setRecorder(_ recorder: ObservabilityRecorder?) { lock.withLock { recorderStorage = recorder } }
-        func currentRecorder() -> ObservabilityRecorder? { lock.withLock { recorderStorage } }
+    private final class WeakObservabilityBox: Sendable {
+        private struct State: Sendable {
+            weak var recorder: ObservabilityRecorder?
+        }
+        private let state = OSAllocatedUnfairLock<State>(initialState: State())
+        func setRecorder(_ recorder: ObservabilityRecorder?) { state.withLock { $0.recorder = recorder } }
+        func currentRecorder() -> ObservabilityRecorder? { state.withLock { $0.recorder } }
         func emitGateEvent(entityId: String, meta: [String: String], errorMessage: String) {
-            let recorder = lock.withLock { recorderStorage }
+            let recorder = state.withLock { $0.recorder }
             recorder?.recordUIEvent(type: .mediaGate, entityType: "media_gate", entityId: entityId, meta: meta)
             recorder?.recordRecentError(source: "media_gate", code: entityId, message: errorMessage)
         }
@@ -883,23 +886,26 @@ public enum KoolearnMediaDownloader {
 
     private enum DownloadMode: Hashable, Sendable { case proactivePrefetch, userSave }
 
-    private final class CancellableWaiter<Output: Sendable>: @unchecked Sendable {
+    private final class CancellableWaiter<Output: Sendable>: Sendable {
+        private struct State: Sendable {
+            var cancelled = false
+            var resumed = false
+            var continuation: CheckedContinuation<Output, Error>?
+        }
         let id = UUID()
-        private let lock = NSLock()
-        private var cancelled = false, resumed = false
-        private var continuation: CheckedContinuation<Output, Error>?
+        private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
         func attach(_ continuation: CheckedContinuation<Output, Error>) -> Bool {
-            lock.withLock {
-                if cancelled { resumed = true; return false }
-                self.continuation = continuation; return true
+            state.withLock { state in
+                if state.cancelled { state.resumed = true; return false }
+                state.continuation = continuation; return true
             }
         }
-        func markCancelled() -> Bool { lock.withLock { cancelled = true; return !resumed } }
+        func markCancelled() -> Bool { state.withLock { $0.cancelled = true; return !$0.resumed } }
         func claim(onlyIfActive: Bool = false) -> CheckedContinuation<Output, Error>? {
-            lock.withLock {
-                guard !resumed, (!onlyIfActive || !cancelled) else { return nil }
-                resumed = true; defer { continuation = nil }; return continuation
+            state.withLock { state in
+                guard !state.resumed, (!onlyIfActive || !state.cancelled) else { return nil }
+                state.resumed = true; defer { state.continuation = nil }; return state.continuation
             }
         }
         func finish(with result: Result<Output, Error>) { claim()?.resume(with: result) }
@@ -2060,29 +2066,33 @@ public enum KoolearnMediaDownloader {
         return comps.url
     }
 
-    private final class ResolvedMediaURLCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var storage: [String: String] = [:], insertionOrder: [String] = [], orderHead = 0
+    private final class ResolvedMediaURLCache: Sendable {
+        private struct State: Sendable {
+            var storage: [String: String] = [:]
+            var insertionOrder: [String] = []
+            var orderHead = 0
+        }
+        private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
-        func get(key: String) -> String? { lock.withLock { storage[key] } }
+        func get(key: String) -> String? { state.withLock { $0.storage[key] } }
         @discardableResult
         func set(key: String, value: String) -> Int {
-            lock.withLock {
-                if storage[key] == nil { insertionOrder.append(key) }
-                storage[key] = value
+            state.withLock { state in
+                if state.storage[key] == nil { state.insertionOrder.append(key) }
+                state.storage[key] = value
                 var evicted = 0
-                while storage.count > 512, orderHead < insertionOrder.count {
-                    if storage.removeValue(forKey: insertionOrder[orderHead]) != nil { evicted += 1 }
-                    orderHead += 1
+                while state.storage.count > 512, state.orderHead < state.insertionOrder.count {
+                    if state.storage.removeValue(forKey: state.insertionOrder[state.orderHead]) != nil { evicted += 1 }
+                    state.orderHead += 1
                 }
-                if orderHead > 128 && orderHead * 2 >= insertionOrder.count {
-                    insertionOrder.removeFirst(orderHead); orderHead = 0
+                if state.orderHead > 128 && state.orderHead * 2 >= state.insertionOrder.count {
+                    state.insertionOrder.removeFirst(state.orderHead); state.orderHead = 0
                 }
                 return evicted
             }
         }
-        func remove(key: String) { lock.withLock { _ = storage.removeValue(forKey: key) } }
-        func clear() { lock.withLock { storage.removeAll(keepingCapacity: false); insertionOrder.removeAll(keepingCapacity: false); orderHead = 0 } }
+        func remove(key: String) { state.withLock { _ = $0.storage.removeValue(forKey: key) } }
+        func clear() { state.withLock { $0.storage.removeAll(keepingCapacity: false); $0.insertionOrder.removeAll(keepingCapacity: false); $0.orderHead = 0 } }
     }
 
     private final class SharedMediaSessionManager: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -2104,29 +2114,41 @@ public enum KoolearnMediaDownloader {
             }
         }
 
-        private let lock = NSLock()
-        private var states: [Int: TaskState] = [:]
-        private var sessionStorage: URLSession?
+        private struct ManagerState {
+            var states: [Int: TaskState] = [:]
+            var sessionStorage: URLSession?
+        }
+
+        private let managerState = OSAllocatedUnfairLock<ManagerState>(uncheckedState: ManagerState())
 
         private func sharedSession() -> URLSession {
-            lock.withLock {
-                if let existing = sessionStorage { return existing }
-                let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = KoolearnMediaDownloader.requestTimeoutSeconds
-                config.timeoutIntervalForResource = KoolearnMediaDownloader.resourceTimeoutSeconds
-                config.waitsForConnectivity = false
-                config.httpMaximumConnectionsPerHost = KoolearnMediaDownloader.maxConcurrency
-                config.httpShouldSetCookies = false; config.httpCookieAcceptPolicy = .never; config.urlCache = nil
-                let queue = OperationQueue()
-                queue.name = "com.ieltsworkbench.media.session"; queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .utility
-                let created = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-                sessionStorage = created
+            if let existing = managerState.withLockUnchecked({ $0.sessionStorage }) {
+                return existing
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = KoolearnMediaDownloader.requestTimeoutSeconds
+            config.timeoutIntervalForResource = KoolearnMediaDownloader.resourceTimeoutSeconds
+            config.waitsForConnectivity = false
+            config.httpMaximumConnectionsPerHost = KoolearnMediaDownloader.maxConcurrency
+            config.httpShouldSetCookies = false; config.httpCookieAcceptPolicy = .never; config.urlCache = nil
+            let queue = OperationQueue()
+            queue.name = "com.ieltsworkbench.media.session"; queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .utility
+            let created = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+            let winner = managerState.withLockUnchecked { manager -> URLSession in
+                if let existing = manager.sessionStorage { return existing }
+                manager.sessionStorage = created
                 return created
             }
+            if winner !== created {
+                created.invalidateAndCancel()
+            }
+            return winner
         }
 
         private func setFailure(_ taskID: Int, _ error: DownloadError, overwrite: Bool = false) {
-            lock.withLock { if let current = states[taskID], overwrite || current.failureError == nil { current.failureError = error } }
+            managerState.withLockUnchecked { manager in
+                if let current = manager.states[taskID], overwrite || current.failureError == nil { current.failureError = error }
+            }
         }
 
         func fetchBoundedToTempFile(request: URLRequest, maxBytes: Int, tempFileURL: URL) async throws -> StreamedDownloadResult {
@@ -2135,14 +2157,14 @@ public enum KoolearnMediaDownloader {
             let state = TaskState(tempFileURL: tempFileURL, maxBytes: maxBytes, initialURL: request.url)
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    let alreadyDone = lock.withLock { () -> Bool in
+                    let alreadyDone = managerState.withLockUnchecked { manager -> Bool in
                         if state.cancelled || state.finished { state.finished = true; return true }
-                        state.task = dataTask; state.continuation = continuation; states[taskID] = state; return false
+                        state.task = dataTask; state.continuation = continuation; manager.states[taskID] = state; return false
                     }
                     if alreadyDone { continuation.resume(throwing: DownloadError.cancelled) } else { dataTask.resume() }
                 }
             } onCancel: {
-                let activeTask = lock.withLock { () -> URLSessionDataTask? in
+                let activeTask = managerState.withLockUnchecked { _ -> URLSessionDataTask? in
                     state.cancelled = true
                     if !state.finished && state.failureError == nil { state.failureError = .cancelled }
                     if state.task == nil { state.finished = true }
@@ -2164,7 +2186,7 @@ public enum KoolearnMediaDownloader {
             if let fromHost = response.url?.host?.lowercased(), let toHost = nextURL.host?.lowercased(), fromHost != toHost {
                 sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
             }
-            lock.withLock { states[task.taskIdentifier]?.finalURL = nextURL }
+            managerState.withLockUnchecked { $0.states[task.taskIdentifier]?.finalURL = nextURL }
             completionHandler(sanitized)
         }
 
@@ -2174,8 +2196,8 @@ public enum KoolearnMediaDownloader {
         ) {
             let taskID = dataTask.taskIdentifier
             func fail(_ err: DownloadError) { setFailure(taskID, err); completionHandler(.cancel) }
-            guard let (maxBytes, tempFileURL) = lock.withLock({ () -> (Int, URL)? in
-                guard let s = states[taskID], s.isActive else { return nil }
+            guard let (maxBytes, tempFileURL) = managerState.withLockUnchecked({ manager -> (Int, URL)? in
+                guard let s = manager.states[taskID], s.isActive else { return nil }
                 return (s.maxBytes, s.tempFileURL)
             }) else { return completionHandler(.cancel) }
             guard let http = response as? HTTPURLResponse else { return fail(.network("Non-HTTP response")) }
@@ -2192,8 +2214,8 @@ public enum KoolearnMediaDownloader {
                 try? FileManager.default.removeItem(at: tempFileURL)
                 return fail(.storage("Failed to open temporary media file"))
             }
-            let accepted = lock.withLock { () -> Bool in
-                guard let current = states[taskID], current.isActive else { return false }
+            let accepted = managerState.withLockUnchecked { manager -> Bool in
+                guard let current = manager.states[taskID], current.isActive else { return false }
                 current.fileHandle = handle; current.contentType = http.value(forHTTPHeaderField: "Content-Type")
                 if let respURL = http.url { current.finalURL = respURL }
                 return true
@@ -2204,8 +2226,8 @@ public enum KoolearnMediaDownloader {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             let taskID = dataTask.taskIdentifier
-            let step = lock.withLock { () -> (cancel: Bool, handle: FileHandle?) in
-                guard let state = states[taskID], state.isActive else { return (true, nil) }
+            let step = managerState.withLockUnchecked { manager -> (cancel: Bool, handle: FileHandle?) in
+                guard let state = manager.states[taskID], state.isActive else { return (true, nil) }
                 if state.bytesWritten + data.count > state.maxBytes { state.failureError = .payloadTooLarge(state.maxBytes); return (true, nil) }
                 if state.headerBytes.count < 64 { state.headerBytes.append(data.prefix(64 - state.headerBytes.count)) }
                 state.hasher.update(data: data)
@@ -2220,8 +2242,8 @@ public enum KoolearnMediaDownloader {
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            let completed = lock.withLock { () -> (TaskState, CheckedContinuation<StreamedDownloadResult, Error>?, FileHandle?)? in
-                guard let state = states.removeValue(forKey: task.taskIdentifier), !state.finished else { return nil }
+            let completed = managerState.withLockUnchecked { manager -> (TaskState, CheckedContinuation<StreamedDownloadResult, Error>?, FileHandle?)? in
+                guard let state = manager.states.removeValue(forKey: task.taskIdentifier), !state.finished else { return nil }
                 state.finished = true
                 let snap = (state, state.continuation, state.fileHandle)
                 state.continuation = nil; state.task = nil; state.fileHandle = nil

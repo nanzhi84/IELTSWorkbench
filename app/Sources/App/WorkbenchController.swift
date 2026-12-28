@@ -5,6 +5,7 @@ import Foundation
 import IELTSData
 import IELTSViews
 import IELTSWeb
+import os
 import SwiftUI
 
 @MainActor
@@ -249,21 +250,12 @@ public final class WorkbenchController: ObservableObject {
         var readError: String? = nil
     }
 
-    private final class LockedBox<Value>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: Value
-        init(_ initial: Value) { self.value = initial }
-        func withLock<R>(_ body: (inout Value) -> R) -> R { lock.withLock { body(&value) } }
-        func load() -> Value { lock.withLock { value } }
-        func store(_ next: Value) { lock.withLock { value = next } }
-    }
-
     private struct TerminationSnapshot: @unchecked Sendable {
         let recorder: ObservabilityRecorder?
         let db: DatabaseManager?
         let dbPath: String
         let isBatch: Bool
-        let endState: LockedBox<Bool>
+        let endState: OSAllocatedUnfairLock<Bool>
     }
 
     private struct EnvReader {
@@ -387,7 +379,7 @@ public final class WorkbenchController: ObservableObject {
     }
 
     nonisolated func currentHangContextMeta() -> [String: String] {
-        let s = hangContextBox.load()
+        let s = hangContextBox.withLock { $0 }
         return ["tab": s.tab, "segment": s.segment]
     }
 
@@ -400,9 +392,9 @@ public final class WorkbenchController: ObservableObject {
     private var lastForegroundCheckUptime: TimeInterval?
     private var tasks: [TaskSlot: Task<Void, Never>] = [:]
     private var memoryPressureSource: DispatchSourceMemoryPressure?
-    private let hangContextBox: LockedBox<(tab: String, segment: String)>
-    private let sessionEndState = LockedBox<Bool>(false)
-    private let terminationSnapshotBox = LockedBox<TerminationSnapshot?>(nil)
+    private let hangContextBox: OSAllocatedUnfairLock<(tab: String, segment: String)>
+    private let sessionEndState = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let terminationSnapshotBox = OSAllocatedUnfairLock<TerminationSnapshot?>(initialState: nil)
 
     private let launchSignposter = ObsSignposter(category: "Launch")
     private var capturedLaunchMetrics: [String: Double] = [:]
@@ -487,7 +479,7 @@ public final class WorkbenchController: ObservableObject {
             else { self.initialClipsSprint ? .clips : .dashboard }
         let resolvedInitialSegment = env.text("IELTS_INITIAL_REVIEW").flatMap(ReviewSegment.init) ?? .listening
         self._selectedTab = resolvedInitialTab
-        self.hangContextBox = LockedBox((tab: resolvedInitialTab.rawValue, segment: resolvedInitialSegment.rawValue))
+        self.hangContextBox = OSAllocatedUnfairLock(initialState: (tab: resolvedInitialTab.rawValue, segment: resolvedInitialSegment.rawValue))
         resolvedWeb.isPracticeSurfaceVisible = (resolvedInitialTab == .practice)
 
         self.dashboardStore = WorkbenchDashboardStore(
@@ -657,7 +649,7 @@ public final class WorkbenchController: ObservableObject {
     }
 
     private nonisolated static func claimAndRecordSessionEnd(
-        db: DatabaseManager, sessionId: String, endState: LockedBox<Bool>, label: String
+        db: DatabaseManager, sessionId: String, endState: OSAllocatedUnfairLock<Bool>, label: String
     ) {
         let claimed = endState.withLock { ended -> Bool in
             guard !ended else { return false }
@@ -687,12 +679,13 @@ public final class WorkbenchController: ObservableObject {
             dwellMs: lastDwellMs, extra: ["reason": "app_terminate"]
         )
         ObservabilityLifecycleBridge.shared.notifyWillTerminate()
-        terminationSnapshotBox.store(makeTerminationSnapshot())
+        let snapshot = makeTerminationSnapshot()
+        terminationSnapshotBox.withLock { $0 = snapshot }
     }
 
     public nonisolated func collectTerminationPerfSamplesAndFlush() async {
         let state: TerminationSnapshot
-        if let snap = terminationSnapshotBox.load() { state = snap }
+        if let snap = terminationSnapshotBox.withLock({ $0 }) { state = snap }
         else { state = await MainActor.run { self.makeTerminationSnapshot() } }
         guard !state.isBatch, let recorder = state.recorder else { return }
         await recorder.recordSelfHealthIfNeeded()

@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import os
 import SwiftUI
 
 enum ReviewSentenceExtractor {
@@ -658,38 +659,42 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     }
 }
 
-private final class ClippedTextMatcherCache: @unchecked Sendable {
+private final class ClippedTextMatcherCache: Sendable {
     static let shared = ClippedTextMatcherCache()
     private static let maxEntries = 24
-    private let lock = NSLock()
-    private var entries: [(texts: [String], addr: UnsafeRawPointer?, count: Int, matcher: ClippedTextMatcher, access: UInt64)] = []
-    private var clock: UInt64 = 0
+
+    private struct State {
+        var entries: [(texts: [String], addr: UnsafeRawPointer?, count: Int, matcher: ClippedTextMatcher, access: UInt64)] = []
+        var clock: UInt64 = 0
+    }
+
+    private let state = OSAllocatedUnfairLock<State>(uncheckedState: State())
 
     private init() {
         ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in
-            self?.lock.withLock { self?.entries.removeAll(keepingCapacity: false) }
+            self?.state.withLockUnchecked { $0.entries.removeAll(keepingCapacity: false) }
         }
     }
 
     func matcher(for texts: [String]) -> ClippedTextMatcher {
         let count = texts.count
         let addr = texts.withUnsafeBufferPointer { $0.baseAddress.map { UnsafeRawPointer($0) } }
-        if let hit: ClippedTextMatcher = lock.withLock({
-            let idx = addr.flatMap { a in entries.indices.first { entries[$0].count == count && entries[$0].addr == a } }
-                ?? entries.indices.first { entries[$0].count == count && entries[$0].texts == texts }
+        if let hit: ClippedTextMatcher = state.withLockUnchecked({ state in
+            let idx = addr.flatMap { a in state.entries.indices.first { state.entries[$0].count == count && state.entries[$0].addr == a } }
+                ?? state.entries.indices.first { state.entries[$0].count == count && state.entries[$0].texts == texts }
             guard let idx else { return nil }
-            clock &+= 1
-            entries[idx].access = clock
-            return entries[idx].matcher
+            state.clock &+= 1
+            state.entries[idx].access = state.clock
+            return state.entries[idx].matcher
         }) { return hit }
 
         let built = ClippedTextMatcher(clippedTexts: texts)
-        lock.withLock {
-            if entries.count >= Self.maxEntries, let oldest = entries.indices.min(by: { entries[$0].access < entries[$1].access }) {
-                entries.remove(at: oldest)
+        state.withLockUnchecked { state in
+            if state.entries.count >= Self.maxEntries, let oldest = state.entries.indices.min(by: { state.entries[$0].access < state.entries[$1].access }) {
+                state.entries.remove(at: oldest)
             }
-            clock &+= 1
-            entries.append((texts, addr, count, built, clock))
+            state.clock &+= 1
+            state.entries.append((texts, addr, count, built, state.clock))
         }
         return built
     }

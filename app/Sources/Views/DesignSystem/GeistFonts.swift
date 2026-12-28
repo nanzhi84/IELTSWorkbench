@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import Foundation
 import IELTSData
+import os
 import SwiftUI
 
 public enum GeistFontRegistry {
@@ -17,8 +18,7 @@ public enum GeistFontRegistry {
         boldPostScriptName: "PingFangSC-Semibold",
     ]
     private static let maxCachedFonts = 64
-    private static let lock = NSLock()
-    private static var nsFontCache: [NSFontCacheKey: NSFont] = [:]
+    private static let nsFontCache = OSAllocatedUnfairLock<[NSFontCacheKey: NSFont]>(uncheckedState: [:])
 
     private struct NSFontCacheKey: Hashable {
         let postScriptName: String
@@ -28,7 +28,7 @@ public enum GeistFontRegistry {
 
     private static let registerMemoryPurgeOnce: Void = {
         ViewsMemoryCacheRegistry.shared.registerPurgeHandler(label: "GeistFontRegistry") {
-            lock.withLock { nsFontCache.removeAll(keepingCapacity: false) }
+            nsFontCache.withLockUnchecked { $0.removeAll(keepingCapacity: false) }
         }
     }()
 
@@ -77,7 +77,7 @@ public enum GeistFontRegistry {
     ) -> NSFont {
         registerIfNeeded()
         let key = NSFontCacheKey(postScriptName: postScriptName, sizeTenths: Int((size * 10).rounded()), tabular: tabular)
-        if let cached = lock.withLock({ nsFontCache[key] }) { return cached }
+        if let cached = nsFontCache.withLockUnchecked({ $0[key] }) { return cached }
 
         let base = NSFont(name: postScriptName, size: size) ?? NSFont.systemFont(ofSize: size, weight: fallbackWeight)
         var attrs: [NSFontDescriptor.AttributeName: Any] = [:]
@@ -90,9 +90,9 @@ public enum GeistFontRegistry {
         }
         let finalFont = attrs.isEmpty ? base : (NSFont(descriptor: base.fontDescriptor.addingAttributes(attrs), size: size) ?? base)
         _ = registerMemoryPurgeOnce
-        lock.withLock {
-            if nsFontCache.count >= maxCachedFonts { nsFontCache.removeAll(keepingCapacity: true) }
-            nsFontCache[key] = finalFont
+        nsFontCache.withLockUnchecked { cache in
+            if cache.count >= maxCachedFonts { cache.removeAll(keepingCapacity: true) }
+            cache[key] = finalFont
         }
         return finalFont
     }

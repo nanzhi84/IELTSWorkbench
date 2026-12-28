@@ -2,6 +2,7 @@ import AppKit
 import IELTSData
 import IELTSViews
 import MetricKit
+import os
 import SwiftUI
 
 public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
@@ -51,29 +52,32 @@ public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscr
         }
     }
 
-    private let lock = NSLock()
-    private weak var recorder: ObservabilityRecorder?
-    private var pendingDrafts: [ObsPerfSampleDraft] = []
-    private var pendingErrors: [PendingError] = []
-    private var evictedPendingDraftCount = 0
-    private var evictedPendingErrorCount = 0
+    private struct State: Sendable {
+        weak var recorder: ObservabilityRecorder?
+        var pendingDrafts: [ObsPerfSampleDraft] = []
+        var pendingErrors: [PendingError] = []
+        var evictedPendingDraftCount = 0
+        var evictedPendingErrorCount = 0
+    }
+
+    private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
     public override init() {
         super.init()
     }
 
     public func attachRecorder(_ recorder: ObservabilityRecorder?) {
-        let flushed: (drafts: [ObsPerfSampleDraft], errors: [PendingError], droppedDrafts: Int, droppedErrors: Int) = lock.withLock {
-            self.recorder = recorder
+        let flushed: (drafts: [ObsPerfSampleDraft], errors: [PendingError], droppedDrafts: Int, droppedErrors: Int) = state.withLock { state in
+            state.recorder = recorder
             guard recorder != nil else { return ([], [], 0, 0) }
-            let drafts = pendingDrafts
-            let errors = pendingErrors
-            let droppedDrafts = evictedPendingDraftCount
-            let droppedErrors = evictedPendingErrorCount
-            pendingDrafts.removeAll(keepingCapacity: false)
-            pendingErrors.removeAll(keepingCapacity: false)
-            evictedPendingDraftCount = 0
-            evictedPendingErrorCount = 0
+            let drafts = state.pendingDrafts
+            let errors = state.pendingErrors
+            let droppedDrafts = state.evictedPendingDraftCount
+            let droppedErrors = state.evictedPendingErrorCount
+            state.pendingDrafts.removeAll(keepingCapacity: false)
+            state.pendingErrors.removeAll(keepingCapacity: false)
+            state.evictedPendingDraftCount = 0
+            state.evictedPendingErrorCount = 0
             return (drafts, errors, droppedDrafts, droppedErrors)
         }
         guard let recorder else { return }
@@ -326,27 +330,27 @@ public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscr
 
     public func enqueueOrDeliver(_ drafts: [ObsPerfSampleDraft], errors: [PendingError] = []) {
         guard !drafts.isEmpty || !errors.isEmpty else { return }
-        let outcome: (active: ObservabilityRecorder?, evictedDrafts: Int, totalEvictedDrafts: Int, evictedErrors: Int, totalEvictedErrors: Int) = lock.withLock {
-            if let recorder { return (recorder, 0, 0, 0, 0) }
+        let outcome: (active: ObservabilityRecorder?, evictedDrafts: Int, totalEvictedDrafts: Int, evictedErrors: Int, totalEvictedErrors: Int) = state.withLock { state in
+            if let recorder = state.recorder { return (recorder, 0, 0, 0, 0) }
             var droppedDrafts = 0
             if !drafts.isEmpty {
-                pendingDrafts.append(contentsOf: drafts)
-                if pendingDrafts.count > Self.maxPendingDrafts {
-                    droppedDrafts = pendingDrafts.count - Self.maxPendingDrafts
-                    pendingDrafts.removeFirst(droppedDrafts)
-                    evictedPendingDraftCount += droppedDrafts
+                state.pendingDrafts.append(contentsOf: drafts)
+                if state.pendingDrafts.count > Self.maxPendingDrafts {
+                    droppedDrafts = state.pendingDrafts.count - Self.maxPendingDrafts
+                    state.pendingDrafts.removeFirst(droppedDrafts)
+                    state.evictedPendingDraftCount += droppedDrafts
                 }
             }
             var droppedErrors = 0
             if !errors.isEmpty {
-                pendingErrors.append(contentsOf: errors)
-                if pendingErrors.count > Self.maxPendingErrors {
-                    droppedErrors = pendingErrors.count - Self.maxPendingErrors
-                    pendingErrors.removeFirst(droppedErrors)
-                    evictedPendingErrorCount += droppedErrors
+                state.pendingErrors.append(contentsOf: errors)
+                if state.pendingErrors.count > Self.maxPendingErrors {
+                    droppedErrors = state.pendingErrors.count - Self.maxPendingErrors
+                    state.pendingErrors.removeFirst(droppedErrors)
+                    state.evictedPendingErrorCount += droppedErrors
                 }
             }
-            return (nil, droppedDrafts, evictedPendingDraftCount, droppedErrors, evictedPendingErrorCount)
+            return (nil, droppedDrafts, state.evictedPendingDraftCount, droppedErrors, state.evictedPendingErrorCount)
         }
         if let active = outcome.active {
             if !drafts.isEmpty { active.recordPerfSamples(drafts) }

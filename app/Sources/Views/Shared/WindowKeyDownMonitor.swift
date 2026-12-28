@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import os
 import SwiftUI
 
 internal final class UncheckedSendableBox<Value>: @unchecked Sendable {
@@ -61,36 +62,35 @@ public struct WindowKeyDownMonitorStats: Equatable, Sendable {
 }
 
 public struct WindowKeyDownMonitor: NSViewRepresentable {
-    private final class StatsBox: @unchecked Sendable {
-        let lock = NSLock()
+    private struct StatsState: Sendable {
         var activeMonitorCount = 0
         var handledCount: Int64 = 0
         var bypassedTextInputCount: Int64 = 0
         var passedUnhandledCount: Int64 = 0
     }
 
-    private nonisolated static let statsBox = StatsBox()
+    private nonisolated static let statsLock = OSAllocatedUnfairLock<StatsState>(initialState: StatsState())
 
     public nonisolated static func stats() -> WindowKeyDownMonitorStats {
-        statsBox.lock.withLock {
+        statsLock.withLock { state in
             WindowKeyDownMonitorStats(
-                activeMonitorCount: statsBox.activeMonitorCount,
-                handledCount: statsBox.handledCount,
-                bypassedTextInputCount: statsBox.bypassedTextInputCount,
-                passedUnhandledCount: statsBox.passedUnhandledCount
+                activeMonitorCount: state.activeMonitorCount,
+                handledCount: state.handledCount,
+                bypassedTextInputCount: state.bypassedTextInputCount,
+                passedUnhandledCount: state.passedUnhandledCount
             )
         }
     }
 
     fileprivate nonisolated static func recordMonitorDelta(_ delta: Int) {
-        statsBox.lock.withLock { statsBox.activeMonitorCount = max(0, statsBox.activeMonitorCount + delta) }
+        statsLock.withLock { $0.activeMonitorCount = max(0, $0.activeMonitorCount + delta) }
     }
 
     fileprivate nonisolated static func recordEventOutcome(handled: Bool, bypassedForTextInput: Bool) {
-        statsBox.lock.withLock {
-            if bypassedForTextInput { statsBox.bypassedTextInputCount += 1 }
-            else if handled { statsBox.handledCount += 1 }
-            else { statsBox.passedUnhandledCount += 1 }
+        statsLock.withLock { state in
+            if bypassedForTextInput { state.bypassedTextInputCount += 1 }
+            else if handled { state.handledCount += 1 }
+            else { state.passedUnhandledCount += 1 }
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import IELTSData
+import os
 import WebKit
 
 public enum KoolearnPurifier {
@@ -225,14 +226,13 @@ html.ielts-wb-pure #highlightNote-wrap, html.ielts-wb-pure :is([class*="lyric"],
 html.ielts-wb-pure :is(.dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetest_panel, .geetest_panel_box, [class*="xdf-slide"], [class*="AutoPlayErrorModal_"], [class*="Finish_modal"], [class*="TestEnd_modal"], [class*="Setting_modal"], [class*="Result_banner__"], [class*="style_speak__"] ~ [class*="style_footer__"], [class*="style_speak__"] [class*="style_footer__"], [class*="style_footer__"] > [class*="style_footer-warp__"]) { visibility: visible !important; pointer-events: auto !important; }
 """#
 
-    private static let scriptCacheLock = NSLock()
     private static let encodedFocusCSS: String = WebSharedJSON.jsStringLiteral(focusCSS)
-    private static var scriptCache: [String: WKUserScript] = [:]
+    private static let scriptCache = OSAllocatedUnfairLock<[String: WKUserScript]>(uncheckedState: [:])
 
     private static func cachedUserScript(key: String, injectionTime: WKUserScriptInjectionTime, build: () -> String) -> WKUserScript {
-        if let cached = scriptCacheLock.withLock({ scriptCache[key] }) { return cached }
+        if let cached = scriptCache.withLockUnchecked({ $0[key] }) { return cached }
         let script = WKUserScript(source: build(), injectionTime: injectionTime, forMainFrameOnly: true)
-        scriptCacheLock.withLock { scriptCache[key] = script }
+        scriptCache.withLockUnchecked { $0[key] = script }
         return script
     }
 

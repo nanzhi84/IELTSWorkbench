@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import os
 import SwiftUI
 
 extension String {
@@ -67,13 +68,12 @@ extension Array {
 }
 
 final class ReviewLockedLazy<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cached: Value?
+    private let lock = OSAllocatedUnfairLock<Value?>(uncheckedState: nil)
 
     func get(_ build: () -> Value) -> Value {
-        if let hit = lock.withLock({ cached }) { return hit }
+        if let hit = lock.withLockUnchecked({ $0 }) { return hit }
         let built = build()
-        return lock.withLock {
+        return lock.withLockUnchecked { cached in
             if let hit = cached { return hit }
             cached = built
             return built
