@@ -119,7 +119,6 @@ private struct ClozeBlankInputTelemetryItem: Encodable {
 }
 
 private struct SavedSpokenTakePayload: Sendable {
-    let updated: ReviewDrillRecord
     let relPath: String
     let audioTakeId: Int64?
     let audioSHA256: String
@@ -919,7 +918,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                         kind: .audio,
                         preferredExtension: "m4a"
                     )
-                    let updated = try db.submitSpokenReviewDrillRecording(
+                    try db.submitSpokenReviewDrillRecording(
                         drillID: drillId,
                         audioLocalPath: relPath,
                         audioDurationSec: durationSec,
@@ -937,7 +936,6 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                     )
                     try? FileManager.default.removeItem(at: tempURL)
                     return .success(SavedSpokenTakePayload(
-                        updated: updated,
                         relPath: relPath,
                         audioTakeId: audioTakeId,
                         audioSHA256: audioSHA256,

@@ -44,7 +44,6 @@ public enum ReviewImageTileLoader {
 
     public struct LoadResolution {
         public let image: NSImage?
-        public let loadedPath: String?
         public let didAttemptLoad: Bool
         public let wasWarmHit: Bool
         public let didSpawnDetachedLoad: Bool
@@ -65,26 +64,21 @@ public enum ReviewImageTileLoader {
         onDetachedLoadAttempt: (@Sendable () -> Void)? = nil
     ) async -> LoadResolution {
         let warmImage: NSImage?
-        let resolvedLoadedPath: String?
         let wasWarmHit: Bool
         if currentLoadedPath == targetPath {
             warmImage = currentLoadedImage
-            resolvedLoadedPath = currentLoadedPath
             wasWarmHit = currentLoadedImage != nil
         } else if didCheckWarmCache {
             warmImage = nil
-            resolvedLoadedPath = nil
             wasWarmHit = false
         } else {
             let warm = AttachmentStore.cachedImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx)
             warmImage = warm
-            resolvedLoadedPath = warm != nil ? targetPath : nil
             wasWarmHit = warm != nil
         }
         if shouldSkipDetachedLoad(wasWarmHit: wasWarmHit, reloadNonce: reloadNonce) {
             return LoadResolution(
                 image: warmImage,
-                loadedPath: resolvedLoadedPath,
                 didAttemptLoad: true,
                 wasWarmHit: true,
                 didSpawnDetachedLoad: false,
@@ -100,7 +94,6 @@ public enum ReviewImageTileLoader {
         let loadMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
         return LoadResolution(
             image: fresh,
-            loadedPath: fresh != nil ? targetPath : nil,
             didAttemptLoad: true,
             wasWarmHit: wasWarmHit,
             didSpawnDetachedLoad: true,
