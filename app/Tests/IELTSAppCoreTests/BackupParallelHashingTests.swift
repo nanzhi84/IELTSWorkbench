@@ -21,7 +21,7 @@ final class BackupParallelHashingTests: XCTestCase {
     }
 
     func testCreateBackupSnapshotReleasesReadPoolBeforeManifestHashing() throws {
-        let dbURL = tempDir.appendingPathComponent("read_pool_release.db")
+        let dbURL = tempDir.appending(component: "read_pool_release.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         defer { db.close() }
 
@@ -97,7 +97,7 @@ final class BackupParallelHashingTests: XCTestCase {
     }
 
     func testBuildAttachmentsManifestHashesConcurrentlyAndMatchesSingleThreadedDigests() throws {
-        let dbURL = tempDir.appendingPathComponent("parallel_hash.db")
+        let dbURL = tempDir.appending(component: "parallel_hash.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         defer { db.close() }
 
@@ -127,7 +127,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let manifest = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:00Z",
             databasePath: dbURL.path,
-            backupPath: tempDir.appendingPathComponent("backups/test.db").path,
+            backupPath: tempDir.appending(path: "backups/test.db", directoryHint: .notDirectory).path,
             dbParentURL: dbParentURL,
             attachmentsRootURL: db.attachmentStore.attachmentsDirectoryURL,
             maxWorkers: targetParallel,
@@ -181,7 +181,7 @@ final class BackupParallelHashingTests: XCTestCase {
     }
 
     func testBuildAttachmentsManifestCollectsErrorsDeterministicallyUnderParallelHashing() throws {
-        let dbURL = tempDir.appendingPathComponent("parallel_errors.db")
+        let dbURL = tempDir.appending(component: "parallel_errors.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         defer { db.close() }
 
@@ -190,7 +190,7 @@ final class BackupParallelHashingTests: XCTestCase {
 
         let names = ["z_fail.bin", "a_ok.bin", "m_fail.bin", "b_fail.bin", "c_ok.bin"]
         for name in names {
-            let fileURL = attachmentsRoot.appendingPathComponent(name, isDirectory: false)
+            let fileURL = attachmentsRoot.appending(component: name, directoryHint: .notDirectory)
             try Data("payload-\(name)".utf8).write(to: fileURL)
         }
 
@@ -201,7 +201,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let manifest = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:00Z",
             databasePath: dbURL.path,
-            backupPath: tempDir.appendingPathComponent("backups/err.db").path,
+            backupPath: tempDir.appending(path: "backups/err.db", directoryHint: .notDirectory).path,
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot,
             maxWorkers: 4,
@@ -275,7 +275,7 @@ final class BackupParallelHashingTests: XCTestCase {
     }
 
     func testPreMigrationBackupCompletesBeforeMigrationAndVerifiesCleanly() throws {
-        let dbURL = tempDir.appendingPathComponent("pre_migration_parallel.db")
+        let dbURL = tempDir.appending(component: "pre_migration_parallel.db", directoryHint: .notDirectory)
         var expectedDigests: [String: String] = [:]
 
         do {
@@ -296,7 +296,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let health = try migrated.fetchDatabaseHealth()
         XCTAssertEqual(health.user_version, 1500)
 
-        let backupsDir = tempDir.appendingPathComponent("backups", isDirectory: true)
+        let backupsDir = tempDir.appending(component: "backups", directoryHint: .isDirectory)
         let files = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
         let preV15 = files.filter { $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db" }
         XCTAssertEqual(preV15.count, 1)
@@ -322,13 +322,13 @@ final class BackupParallelHashingTests: XCTestCase {
     }
 
     func testBuildAttachmentsManifestFstatBindingAndConcurrentReplaceAvoidsStaleCachePoisoning() throws {
-        let dbURL = tempDir.appendingPathComponent("fstat_toctou.db")
+        let dbURL = tempDir.appending(component: "fstat_toctou.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         defer { db.close() }
 
         let attachmentsRoot = db.attachmentStore.attachmentsDirectoryURL
         try FileManager.default.createDirectory(at: attachmentsRoot, withIntermediateDirectories: true)
-        let targetURL = attachmentsRoot.appendingPathComponent("media_url_index.json", isDirectory: false)
+        let targetURL = attachmentsRoot.appending(component: "media_url_index.json", directoryHint: .notDirectory)
         let dbParentURL = dbURL.standardizedFileURL.deletingLastPathComponent()
 
         let v1 = Data("{\"version\":1,\"entries\":[\"a\"]}".utf8)
@@ -341,7 +341,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let first = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:00Z",
             databasePath: dbURL.path,
-            backupPath: tempDir.appendingPathComponent("backups/f1.db").path,
+            backupPath: tempDir.appending(path: "backups/f1.db", directoryHint: .notDirectory).path,
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot
         )
@@ -356,7 +356,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let replaced = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:01Z",
             databasePath: dbURL.path,
-            backupPath: tempDir.appendingPathComponent("backups/f2.db").path,
+            backupPath: tempDir.appending(path: "backups/f2.db", directoryHint: .notDirectory).path,
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot,
             maxWorkers: 2,
@@ -379,7 +379,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let third = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:02Z",
             databasePath: dbURL.path,
-            backupPath: tempDir.appendingPathComponent("backups/f3.db").path,
+            backupPath: tempDir.appending(path: "backups/f3.db", directoryHint: .notDirectory).path,
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot
         )

@@ -1060,11 +1060,11 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static func repoLocalDataDirectory(currentDirectoryPath: String, bundleURL: URL) -> URL? {
-        func dataDir(in parent: URL) -> URL? { existingDirectoryURL(at: parent.appendingPathComponent("data", isDirectory: true)) }
+        func dataDir(in parent: URL) -> URL? { existingDirectoryURL(at: parent.appending(component: "data", directoryHint: .isDirectory)) }
         if !currentDirectoryPath.isEmpty {
             let cwd = URL(filePath: currentDirectoryPath, directoryHint: .isDirectory).standardizedFileURL
             if let hit = dataDir(in: cwd) { return hit }
-            if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("Package.swift").path),
+            if FileManager.default.fileExists(atPath: cwd.appending(component: "Package.swift", directoryHint: .notDirectory).path),
                let hit = dataDir(in: cwd.deletingLastPathComponent()) { return hit }
         }
         if bundleURL.pathExtension.lowercased() == "app" {
@@ -1083,8 +1083,8 @@ public final class DatabaseManager: @unchecked Sendable {
     ) -> URL {
         func appSupport(home: String) -> URL {
             URL(filePath: home, directoryHint: .isDirectory).standardizedFileURL
-                .appendingPathComponent("Library", isDirectory: true)
-                .appendingPathComponent("Application Support", isDirectory: true)
+                .appending(component: "Library", directoryHint: .isDirectory)
+                .appending(component: "Application Support", directoryHint: .isDirectory)
         }
         if let applicationSupportDirectory { return applicationSupportDirectory.standardizedFileURL }
         if let envHome = DataDomainUtil.nonEmpty(environment["HOME"]) { return appSupport(home: envHome) }
@@ -1104,15 +1104,15 @@ public final class DatabaseManager: @unchecked Sendable {
             return (override as NSString).expandingTildeInPath
         }
         if let localDataDir = repoLocalDataDirectory(currentDirectoryPath: currentDirectoryPath, bundleURL: bundleURL) {
-            return localDataDir.appendingPathComponent("ielts.db", isDirectory: false).path
+            return localDataDir.appending(component: "ielts.db", directoryHint: .notDirectory).path
         }
         let appSupportDir = defaultApplicationSupportDirectory(
             environment: environment,
             applicationSupportDirectory: applicationSupportDirectory
         )
         return appSupportDir
-            .appendingPathComponent("IELTSWorkbench", isDirectory: true)
-            .appendingPathComponent("ielts.db", isDirectory: false)
+            .appending(component: "IELTSWorkbench", directoryHint: .isDirectory)
+            .appending(component: "ielts.db", directoryHint: .notDirectory)
             .path
     }
 

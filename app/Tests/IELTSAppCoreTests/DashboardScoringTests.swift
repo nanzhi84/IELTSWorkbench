@@ -194,7 +194,7 @@ final class DashboardScoringTests: XCTestCase {
     }
 
     func testDatabaseSnapshotIntegrationAndCacheInvalidationOnFourthSkillCompletion() throws {
-        let dbURL = tempDir.appendingPathComponent("dashboard_scoring_e2e.db")
+        let dbURL = tempDir.appending(component: "dashboard_scoring_e2e.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         // Seed 3 skills on 剑16 Test 1 + Reading on 剑16 Test 2 (incomplete 4-skill set -> overall must be nil)

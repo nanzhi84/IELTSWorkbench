@@ -82,7 +82,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
     }
 
     func testWarmCacheHitsAndPostWriteAndOrphanPruneInvalidation() throws {
-        let dbURL = tempDir.appendingPathComponent("image_cache_invalidation.db")
+        let dbURL = tempDir.appending(component: "image_cache_invalidation.db", directoryHint: .notDirectory)
         let store = AttachmentStore(databasePath: dbURL.path)
         let pngData = try makePNGData(seed: 42)
         let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
@@ -146,17 +146,17 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
     }
 
     func testReverseIndexCleanupAt512EntryCapAndPurge() throws {
-        let dbURL = tempDir.appendingPathComponent("image_cache_cap.db")
+        let dbURL = tempDir.appending(component: "image_cache_cap.db", directoryHint: .notDirectory)
         let store = AttachmentStore(databasePath: dbURL.path)
         let pngData = try makePNGData(seed: 7)
         let fm = FileManager.default
-        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let imagesDir = store.attachmentsDirectoryURL.appending(component: "images", directoryHint: .isDirectory)
         try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
 
         // Populate exactly 512 distinct relative keys and canonical files
         for idx in 0..<512 {
             let fileName = String(format: "cap_%04d.png", idx)
-            let fileURL = imagesDir.appendingPathComponent(fileName, isDirectory: false)
+            let fileURL = imagesDir.appending(component: fileName, directoryHint: .notDirectory)
             try pngData.write(to: fileURL, options: [.atomic])
             let relPath = "attachments/images/\(fileName)"
             XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: 64))
@@ -176,7 +176,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
         // Inserting the 513th distinct key resets both relativeVersionCache and relativeKeysByCanonicalPath
         let overflowName = "cap_0512.png"
-        let overflowURL = imagesDir.appendingPathComponent(overflowName, isDirectory: false)
+        let overflowURL = imagesDir.appending(component: overflowName, directoryHint: .notDirectory)
         try pngData.write(to: overflowURL, options: [.atomic])
         let overflowRelPath = "attachments/images/\(overflowName)"
         XCTAssertNotNil(store.loadImage(forRelativePath: overflowRelPath, maxPixelSize: 64))
@@ -207,12 +207,12 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         let pngData = try makePNGData(seed: 19)
         let fm = FileManager.default
         let canonicalRoot = tempDir.resolvingSymlinksInPath()
-        let imagesDir = canonicalRoot.appendingPathComponent("boundary_511", isDirectory: true)
+        let imagesDir = canonicalRoot.appending(component: "boundary_511", directoryHint: .isDirectory)
         try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
 
         // Populate exactly 511 distinct canonical pathVersionCache entries (rawPath == canonical).
         for idx in 0..<511 {
-            let fileURL = imagesDir.appendingPathComponent(String(format: "b_%04d.png", idx))
+            let fileURL = imagesDir.appending(component: String(format: "b_%04d.png", idx), directoryHint: .notDirectory)
             try pngData.write(to: fileURL, options: [.atomic])
             XCTAssertNotNil(AttachmentStore.loadImage(atPath: fileURL.path, maxPixelSize: 32))
         }
@@ -220,9 +220,9 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
         // Insert a 2-key pair (symlink rawPath != canonical) at count 511:
         // cache must reset once before inserting the pair so BOTH rawPath and canonical survive.
-        let targetURL = imagesDir.appendingPathComponent("target_512.png")
+        let targetURL = imagesDir.appending(component: "target_512.png", directoryHint: .notDirectory)
         try pngData.write(to: targetURL, options: [.atomic])
-        let symlinkURL = imagesDir.appendingPathComponent("alias_512.png")
+        let symlinkURL = imagesDir.appending(component: "alias_512.png", directoryHint: .notDirectory)
         try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: targetURL)
         XCTAssertNotEqual(symlinkURL.path, targetURL.path)
 
@@ -240,7 +240,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
     @MainActor
     func testReviewImageTileSkipsDetachedRevalidationOnWarmHitsAndReloadsOnRetryOrInvalidation() async throws {
-        let dbURL = tempDir.appendingPathComponent("review_tile_warm_hit.db")
+        let dbURL = tempDir.appending(component: "review_tile_warm_hit.db", directoryHint: .notDirectory)
         let store = AttachmentStore(databasePath: dbURL.path)
         let pngData = try makePNGData(seed: 99)
         let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
@@ -320,11 +320,11 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
     }
 
     func testInvalidateCachedImageKeysLockHoldTimeBenchmark() throws {
-        let dbURL = tempDir.appendingPathComponent("invalidate_lock_bench.db")
+        let dbURL = tempDir.appending(component: "invalidate_lock_bench.db", directoryHint: .notDirectory)
         let store = AttachmentStore(databasePath: dbURL.path)
         let pngData = try makePNGData(seed: 123)
         let fm = FileManager.default
-        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let imagesDir = store.attachmentsDirectoryURL.appending(component: "images", directoryHint: .isDirectory)
         try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
 
         let entryCount = 450
@@ -333,7 +333,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         targetFiles.reserveCapacity(entryCount)
         for idx in 0..<entryCount {
             let fileName = String(format: "bench_%04d.png", idx)
-            let fileURL = imagesDir.appendingPathComponent(fileName, isDirectory: false)
+            let fileURL = imagesDir.appending(component: fileName, directoryHint: .notDirectory)
             try pngData.write(to: fileURL, options: [.atomic])
             let relPath = "attachments/images/\(fileName)"
             XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: 64))

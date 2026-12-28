@@ -101,7 +101,7 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
         defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
 
         let tempDir = try makeTempDirectory(prefix: "ielts-recorder-lifecycle")
-        let tempURL = tempDir.appendingPathComponent("manual-owner.m4a")
+        let tempURL = tempDir.appending(component: "manual-owner.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: tempURL)
 
         let recorder = LocalAudioRecorder(autoCancelOnLifecycleLoss: false)
@@ -147,21 +147,21 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
             }
         }
 
-        let url1 = tempDir.appendingPathComponent("standalone-resign.m4a")
+        let url1 = tempDir.appending(component: "standalone-resign.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: url1)
         recorder.activateSimulatedRecordingForTesting(runId: "standalone-1", tempFileURL: url1)
         bridge.notifyWillResignActive()
         XCTAssertFalse(recorder.isRecording)
         XCTAssertEqual(cancelReasons, ["app_resign_active"])
 
-        let url2 = tempDir.appendingPathComponent("standalone-hide.m4a")
+        let url2 = tempDir.appending(component: "standalone-hide.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: url2)
         recorder.activateSimulatedRecordingForTesting(runId: "standalone-2", tempFileURL: url2)
         bridge.notifyWindowVisibilityChanged(isVisible: false)
         XCTAssertFalse(recorder.isRecording)
         XCTAssertEqual(cancelReasons, ["app_resign_active", "window_hidden"])
 
-        let url3 = tempDir.appendingPathComponent("standalone-term.m4a")
+        let url3 = tempDir.appending(component: "standalone-term.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: url3)
         recorder.activateSimulatedRecordingForTesting(runId: "standalone-3", tempFileURL: url3)
         bridge.notifyWillTerminate()
@@ -229,7 +229,7 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
         let audioRecorder = try XCTUnwrap(model.audioRecorder)
 
         // 1) App resign active -> cancels once with lifecycle_background, trigger=lifecycle, edge_state + notice.
-        let resignTempURL = tempDir.appendingPathComponent("spoken-resign.m4a")
+        let resignTempURL = tempDir.appending(component: "spoken-resign.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: resignTempURL)
         audioRecorder.activateSimulatedRecordingForTesting(runId: "run-resign-1", tempFileURL: resignTempURL)
 
@@ -241,7 +241,7 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
 
         // Restore active state, then test window hiding.
         bridge.notifyDidBecomeActive()
-        let hideTempURL = tempDir.appendingPathComponent("spoken-hide.m4a")
+        let hideTempURL = tempDir.appending(component: "spoken-hide.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: hideTempURL)
         audioRecorder.activateSimulatedRecordingForTesting(runId: "run-hide-2", tempFileURL: hideTempURL)
 
@@ -305,20 +305,20 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
         let audioRecorder = try XCTUnwrap(model.audioRecorder)
 
         // Direct audio_configuration_changed cancellation must map trigger to "system".
-        let cfgURL = tempDir.appendingPathComponent("cfg-change.m4a")
+        let cfgURL = tempDir.appending(component: "cfg-change.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: cfgURL)
         audioRecorder.activateSimulatedRecordingForTesting(runId: "run-cfg-1", tempFileURL: cfgURL)
         audioRecorder.cancelRecording(reason: "audio_configuration_changed")
         XCTAssertEqual(model.spokenTooShortMessage, "音频输入设备发生变化，本次录音已中断，请重新录制。")
 
         // Direct app_resign_active and window_hidden cancellations must map trigger to "lifecycle" and emit background notice.
-        let resignURL = tempDir.appendingPathComponent("direct-resign.m4a")
+        let resignURL = tempDir.appending(component: "direct-resign.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: resignURL)
         audioRecorder.activateSimulatedRecordingForTesting(runId: "run-direct-resign", tempFileURL: resignURL)
         audioRecorder.cancelRecording(reason: "app_resign_active")
         XCTAssertEqual(model.spokenTooShortMessage, "应用切换至后台，本次录音已中断，请重新录制。")
 
-        let hiddenURL = tempDir.appendingPathComponent("direct-hidden.m4a")
+        let hiddenURL = tempDir.appending(component: "direct-hidden.m4a", directoryHint: .notDirectory)
         try Data("stub".utf8).write(to: hiddenURL)
         audioRecorder.activateSimulatedRecordingForTesting(runId: "run-direct-hidden", tempFileURL: hiddenURL)
         audioRecorder.cancelRecording(reason: "window_hidden")

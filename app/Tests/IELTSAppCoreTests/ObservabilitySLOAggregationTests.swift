@@ -17,7 +17,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
     }
 
     func testSQLiteWALHealthUsesPersistedSlowQueriesAndBusyRetriesOnReadOnlyDB() throws {
-        let dbURL = tempDir.appendingPathComponent("persisted_sqlite_health.db")
+        let dbURL = tempDir.appending(component: "persisted_sqlite_health.db", directoryHint: .notDirectory)
         let writer = try DatabaseManager(path: dbURL.path)
         let ts = ObsTimestamp.nowISO8601()
         _ = try writer.insertObservabilityBatch(ObsBatch(perfSamples: [
@@ -52,7 +52,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
     }
 
     func testSQLiteWALHealthDetectsSlowQueryOnlyAndBusyRetryOnlyOnReadOnlyDB() throws {
-        let slowOnlyURL = tempDir.appendingPathComponent("slow_only.db")
+        let slowOnlyURL = tempDir.appending(component: "slow_only.db", directoryHint: .notDirectory)
         let slowWriter = try DatabaseManager(path: slowOnlyURL.path)
         let ts = ObsTimestamp.nowISO8601()
         _ = try slowWriter.insertObservabilityBatch(ObsBatch(perfSamples: [
@@ -68,7 +68,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
         XCTAssertTrue(slowWal.observed_summary.contains("慢查询 1 次"), slowWal.observed_summary)
         XCTAssertFalse(slowWal.observed_summary.contains("busy 重试"), slowWal.observed_summary)
 
-        let busyOnlyURL = tempDir.appendingPathComponent("busy_only.db")
+        let busyOnlyURL = tempDir.appending(component: "busy_only.db", directoryHint: .notDirectory)
         let busyWriter = try DatabaseManager(path: busyOnlyURL.path)
         _ = try busyWriter.insertObservabilityBatch(ObsBatch(perfSamples: [
             ObsPerfSampleDraft(
@@ -131,7 +131,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
 
     func testRecorderSelfHealthExactSumAtHighSampleCountAndBackpressureSampleCount() throws {
         // 1. 1500 samples per metric: 500x1.0 + 1000x2.0 = 2500.0 (avg = 1.6666..., rounded avg = 1.667; 1.667 * 1500 = 2500.5 -> 2501 if reconstructed).
-        let highCountURL = tempDir.appendingPathComponent("self_health_high_count.db")
+        let highCountURL = tempDir.appending(component: "self_health_high_count.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: highCountURL.path)
         let ts = ObsTimestamp.nowISO8601()
         var samples: [ObsPerfSampleDraft] = []
@@ -163,7 +163,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
         )
 
         // 2. Backpressure-only DB reports warning status and non-zero sample_count.
-        let bpOnlyURL = tempDir.appendingPathComponent("self_health_bp_only.db")
+        let bpOnlyURL = tempDir.appending(component: "self_health_bp_only.db", directoryHint: .notDirectory)
         let bpDB = try DatabaseManager(path: bpOnlyURL.path)
         _ = try bpDB.insertObservabilityBatch(ObsBatch(perfSamples: [
             ObsPerfSampleDraft(sessionId: "sess-bp", ts: ts, sampleKind: .stability, metricName: ObsPerfMetricName.obsBackpressureCount, value: 1.0, unit: "count"),
@@ -200,7 +200,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
     }
 
     func testSummarySpeakingAudioTakesCountRespectsTimeWindowAndSessionFilters() throws {
-        let dbURL = tempDir.appendingPathComponent("speaking_takes_filter.db")
+        let dbURL = tempDir.appending(component: "speaking_takes_filter.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         let t1 = Date(timeIntervalSince1970: 1_770_000_000)

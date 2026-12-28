@@ -177,7 +177,7 @@ cg.restoreGState()
 NSGraphicsContext.restoreGraphicsState()
 
 guard let pngData = rep.representation(using: .png, properties: [:]) else { exit(1) }
-try pngData.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+try pngData.write(to: URL(filePath: CommandLine.arguments[1], directoryHint: .notDirectory))
 SWIFT
 
     for sz in 16 32 128 256 512; do

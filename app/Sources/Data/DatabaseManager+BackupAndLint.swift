@@ -295,21 +295,21 @@ extension DatabaseManager {
             if let custom = DataDomainUtil.nonEmpty(toDirectory) {
                 return URL(filePath: (custom as NSString).expandingTildeInPath, directoryHint: .isDirectory).standardizedFileURL
             }
-            return dbParentURL.appendingPathComponent("backups", isDirectory: true)
+            return dbParentURL.appending(component: "backups", directoryHint: .isDirectory)
         }()
         try fm.createDirectory(at: backupDirURL, withIntermediateDirectories: true)
 
         let now = Date()
         let createdAtISO = ObsTimestamp.formatISO8601(now)
         let tsTag = Self.backupFilenameTimestamp(for: now)
-        var finalURL = backupDirURL.appendingPathComponent("\(cleanPrefix)-\(tsTag).db", isDirectory: false)
+        var finalURL = backupDirURL.appending(component: "\(cleanPrefix)-\(tsTag).db", directoryHint: .notDirectory)
         var suffixIdx = 1
         while fm.fileExists(atPath: finalURL.path) {
-            finalURL = backupDirURL.appendingPathComponent("\(cleanPrefix)-\(tsTag)-\(suffixIdx).db", isDirectory: false)
+            finalURL = backupDirURL.appending(component: "\(cleanPrefix)-\(tsTag)-\(suffixIdx).db", directoryHint: .notDirectory)
             suffixIdx += 1
         }
 
-        let tmpURL = backupDirURL.appendingPathComponent(".\(finalURL.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp", isDirectory: false)
+        let tmpURL = backupDirURL.appending(component: ".\(finalURL.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp", directoryHint: .notDirectory)
         defer {
             try? fm.removeItem(at: tmpURL)
             try? fm.removeItem(atPath: tmpURL.path + "-wal")
