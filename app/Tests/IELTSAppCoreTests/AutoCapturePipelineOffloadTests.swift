@@ -489,4 +489,61 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         XCTAssertTrue(events.allSatisfy { $0.score == expectedScore })
         coord.cancelPendingWork()
     }
+
+    func testIdentityHintsIgnoresRemovedExtraKeysAlongsideActiveHints() throws {
+        let activeHints: [String: Any] = [
+            "skill": "listening",
+            "canonical_url": "https://liuxue.koolearn.com/ielts/listen/result/?test=88409",
+            "entity_id": "entity_88409",
+            "result_id": "88409",
+            "result_id_2": "88410",
+            "is_mock": false,
+            "task_type": "",
+            "serial_number": "sn_88409",
+            "title_candidates": ["剑18 Test 1"],
+        ]
+        var hintsWithExtra = activeHints
+        hintsWithExtra["host_normalized"] = "liuxue.koolearn.com"
+        hintsWithExtra["writing_note_id"] = "note_88409"
+        hintsWithExtra["part_keys"] = ["part:1", "part:2"]
+
+        func makeEnvelope(hints: [String: Any]) -> [String: Any] {
+            var envelope = sampleObjectiveEnvelope(resultId: 88409)
+            if var payload = envelope["payload"] as? [String: Any] {
+                payload["skill_hint"] = ""
+                payload["identity_hints"] = hints
+                envelope["payload"] = payload
+            }
+            return envelope
+        }
+
+        let baselineData = try JSONSerialization.data(
+            withJSONObject: makeEnvelope(hints: activeHints),
+            options: [.sortedKeys]
+        )
+        let extraKeysData = try JSONSerialization.data(
+            withJSONObject: makeEnvelope(hints: hintsWithExtra),
+            options: [.sortedKeys]
+        )
+
+        let baselineParse = KoolearnCaptureParser.parseWithDiagnostics(payloadData: baselineData)
+        let extraKeysParse = KoolearnCaptureParser.parseWithDiagnostics(payloadData: extraKeysData)
+
+        XCTAssertNil(extraKeysParse.errorCode)
+        XCTAssertEqual(extraKeysParse.diagnostics, baselineParse.diagnostics)
+        XCTAssertEqual(extraKeysParse.canonicalIdentity, baselineParse.canonicalIdentity)
+        XCTAssertEqual(extraKeysParse.qualityAudit, baselineParse.qualityAudit)
+
+        guard case .objectiveTest(let baselineDraft) = baselineParse.draft,
+              case .objectiveTest(let extraKeysDraft) = extraKeysParse.draft else {
+            return XCTFail("Expected objectiveTest drafts for both baseline and extra identity_hints payloads")
+        }
+
+        XCTAssertEqual(extraKeysDraft.skill, .listening)
+        XCTAssertEqual(extraKeysDraft.skill, baselineDraft.skill)
+        XCTAssertEqual(extraKeysDraft.testName, baselineDraft.testName)
+        XCTAssertEqual(extraKeysDraft.items.count, baselineDraft.items.count)
+        XCTAssertEqual(extraKeysDraft.captureFingerprint, baselineDraft.captureFingerprint)
+        XCTAssertEqual(extraKeysDraft.sourceUrl, baselineDraft.sourceUrl)
+    }
 }
