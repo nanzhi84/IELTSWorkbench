@@ -156,8 +156,8 @@ enum ReviewDrillStepEvaluation: Equatable {
 }
 
 @MainActor
-private final class ReviewVerificationSessionTracker {
-    enum EndOutcome: String {
+public final class ReviewVerificationSessionTracker {
+    public enum EndOutcome: String {
         case passed
         case submitted
         case abandoned
@@ -171,14 +171,23 @@ private final class ReviewVerificationSessionTracker {
     private var passedCount = 0
     private var attempts = 0
     private var isRetest = false
+    private var pendingCompletionOutcome: EndOutcome?
     private var clock = ActiveUptimeClock()
     private let observer = ForegroundDwellObserver(tracksTabActivity: true)
+    private let nowProvider: () -> TimeInterval
     private var onBackgrounded: (() -> Void)?
     private var onTerminateCallback: (() -> Void)?
 
-    private var isCounting: Bool { activeSessionId != nil && observer.isForegroundActive }
+    public init(nowProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.nowProvider = nowProvider
+    }
 
-    func attach(
+    public var currentSessionId: String? { activeSessionId }
+    public var isPendingCompletionArmed: Bool { activeSessionId != nil && pendingCompletionOutcome != nil }
+
+    private var isCounting: Bool { activeSessionId != nil && pendingCompletionOutcome == nil && observer.isForegroundActive }
+
+    public func attach(
         recorder: ObservabilityRecorder?,
         isTabActive: Bool,
         onBackgrounded: @escaping () -> Void,
@@ -191,7 +200,7 @@ private final class ReviewVerificationSessionTracker {
             isTabActive: isTabActive,
             onForegroundChanged: { [weak self] in
                 guard let self else { return }
-                self.clock.sync(isCounting: self.isCounting)
+                self.clock.sync(isCounting: self.isCounting, now: self.nowProvider())
             },
             onBackgrounded: { [weak self] in self?.onBackgrounded?() },
             onTerminate: { [weak self] in
@@ -201,18 +210,18 @@ private final class ReviewVerificationSessionTracker {
         )
     }
 
-    func detach(exitReason: String) {
+    public func detach(exitReason: String) {
         _ = end(outcome: .abandoned, exitReason: exitReason)
         onBackgrounded = nil
         onTerminateCallback = nil
         observer.detach()
     }
 
-    func setTabActive(_ active: Bool) {
+    public func setTabActive(_ active: Bool) {
         observer.setTabActive(active)
     }
 
-    func start(
+    public func start(
         recorder: ObservabilityRecorder?, skill: ReviewDrillSkill, target: ReviewDrillTarget,
         totalCount: Int, isRetest: Bool, isTabActive: Bool
     ) {
@@ -227,21 +236,45 @@ private final class ReviewVerificationSessionTracker {
         self.passedCount = 0
         self.attempts = 0
         self.isRetest = isRetest
-        clock.reset(isCounting: isCounting)
+        pendingCompletionOutcome = nil
+        clock.reset(isCounting: isCounting, now: nowProvider())
         emitSessionEvent(outcome: "started", sessionId: sessionId, durationMs: nil, allPassed: false, exitReason: "")
     }
 
-    func updateProgress(passedCount: Int, attempts: Int) {
+    public func updateProgress(passedCount: Int, attempts: Int) {
         guard activeSessionId != nil else { return }
         self.passedCount = max(0, passedCount)
         self.attempts = max(0, attempts)
     }
 
     @discardableResult
-    func end(outcome: EndOutcome, exitReason: String) -> Int? {
+    public func beginPendingCompletion(outcome: EndOutcome) -> Int? {
+        guard activeSessionId != nil else { return nil }
+        let now = nowProvider()
+        pendingCompletionOutcome = outcome
+        clock.sync(isCounting: isCounting, now: now)
+        return clock.elapsedDurationMs(now: now)
+    }
+
+    public func cancelPendingCompletion() {
+        guard activeSessionId != nil, pendingCompletionOutcome != nil else { return }
+        pendingCompletionOutcome = nil
+        clock.sync(isCounting: isCounting, now: nowProvider())
+    }
+
+    @discardableResult
+    public func completePendingIfArmed() -> (outcome: EndOutcome, durationMs: Int)? {
+        guard activeSessionId != nil, let outcome = pendingCompletionOutcome else { return nil }
+        guard let durationMs = end(outcome: outcome, exitReason: "completed") else { return nil }
+        return (outcome, durationMs)
+    }
+
+    @discardableResult
+    public func end(outcome: EndOutcome, exitReason: String) -> Int? {
         guard let sessionId = activeSessionId else { return nil }
-        let durationMs = clock.finishDurationMs()
+        let durationMs = clock.finishDurationMs(now: nowProvider())
         activeSessionId = nil
+        pendingCompletionOutcome = nil
         emitSessionEvent(
             outcome: outcome.rawValue, sessionId: sessionId, durationMs: durationMs,
             allPassed: outcome == .passed, exitReason: exitReason
@@ -309,6 +342,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
     private var persistenceTailTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     private var sessionGeneration: UInt64 = 0
+    private var inFlightPersistenceCount = 0
     private var isTornDown = false
     private var isTabActive = true
     private var hasMutatedProgress = false
@@ -384,6 +418,8 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             },
             onTerminate: { [weak self] in
                 self?.recordAbandonedClozeDraftIfNeeded(exitReason: "app_terminate")
+                self?.inFlightPersistenceCount = 0
+                self?.finishActiveSpans(status: .cancelled, reason: "app_terminate")
                 self?.audioController.cleanup(endReason: "app_terminate")
                 self?.activeRecordingStopTrigger = "lifecycle"
                 self?.audioRecorder?.cancelRecording(reason: "app_terminate")
@@ -463,6 +499,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         recordAbandonedClozeDraftIfNeeded(exitReason: exitReason)
         isTornDown = true
         sessionGeneration &+= 1
+        inFlightPersistenceCount = 0
         loadTask?.cancel()
         loadTask = nil
         finishActiveSpans(status: .cancelled, reason: exitReason)
@@ -485,6 +522,8 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         loadTask?.cancel()
         loadGeneration &+= 1
         sessionGeneration &+= 1
+        inFlightPersistenceCount = 0
+        _ = sessionTracker.end(outcome: .abandoned, exitReason: "restart")
         let expectedLoadGen = loadGeneration
 
         finishActiveSpans(status: .cancelled, reason: "reload")
@@ -1086,6 +1125,34 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         advanceQueueOrComplete(outcome: .submitted)
     }
 
+    private func finalizeSessionCompletion(outcome: ReviewVerificationSessionTracker.EndOutcome) {
+        if let durationMs = sessionTracker.end(outcome: outcome, exitReason: "completed") {
+            finalDurationMs = durationMs
+        }
+        sessionTraceSpan?.end(
+            status: .ok,
+            attributes: [
+                "outcome": outcome.rawValue, "attempts": "\(totalAttempts)",
+                "settled_count": "\(settledDrillIds.count)",
+            ]
+        )
+        sessionTraceSpan = nil
+    }
+
+    private func finalizePendingCompletionIfReady() {
+        guard phase == .summary, inFlightPersistenceCount == 0 else { return }
+        guard let completed = sessionTracker.completePendingIfArmed() else { return }
+        finalDurationMs = completed.durationMs
+        sessionTraceSpan?.end(
+            status: .ok,
+            attributes: [
+                "outcome": completed.outcome.rawValue, "attempts": "\(totalAttempts)",
+                "settled_count": "\(settledDrillIds.count)",
+            ]
+        )
+        sessionTraceSpan = nil
+    }
+
     private func advanceQueueOrComplete(outcome: ReviewVerificationSessionTracker.EndOutcome) {
         audioController.cleanup(endReason: "advance")
         activeRecordingStopTrigger = "advance"
@@ -1096,15 +1163,11 @@ public final class ReviewVerificationSessionModel: ObservableObject {
             currentIndex = next
             prepareCurrentDrillPresentation(autoPlayListening: true)
         } else {
-            finalDurationMs = sessionTracker.end(outcome: outcome, exitReason: "completed") ?? 0
-            sessionTraceSpan?.end(
-                status: .ok,
-                attributes: [
-                    "outcome": outcome.rawValue, "attempts": "\(totalAttempts)",
-                    "settled_count": "\(settledDrillIds.count)",
-                ]
-            )
-            sessionTraceSpan = nil
+            if inFlightPersistenceCount == 0 {
+                finalizeSessionCompletion(outcome: outcome)
+            } else if let snapshotMs = sessionTracker.beginPendingCompletion(outcome: outcome) {
+                finalDurationMs = snapshotMs
+            }
             phase = .summary
             if hasMutatedProgress {
                 hasMutatedProgress = false
@@ -1366,6 +1429,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
         )
         let notifyProgressChanged = onProgressChanged
         let notifyNotice = onShowNotice
+        inFlightPersistenceCount += 1
 
         persistenceTailTask = Task { @MainActor [weak self] in
             await priorTask?.value
@@ -1391,9 +1455,18 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                     return
                 }
                 self.hasMutatedProgress = true
-                if self.isTornDown || self.phase == .summary {
+                guard !self.isTornDown, self.sessionGeneration == expectedSessionGen else {
+                    if self.isTornDown || self.phase == .summary {
+                        self.hasMutatedProgress = false
+                        notifyProgressChanged()
+                    }
+                    return
+                }
+                self.inFlightPersistenceCount = max(0, self.inFlightPersistenceCount - 1)
+                if self.phase == .summary {
                     self.hasMutatedProgress = false
                     notifyProgressChanged()
+                    self.finalizePendingCompletionIfReady()
                 }
             case .failure(let error):
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
@@ -1413,6 +1486,7 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                 )
                 notifyNotice?("保存验收进度失败：\(detail)", .error)
                 guard let self, !self.isTornDown, self.sessionGeneration == expectedSessionGen else { return }
+                self.inFlightPersistenceCount = max(0, self.inFlightPersistenceCount - 1)
                 self.persistenceErrorMessage = "保存验收进度失败：\(detail)"
                 if passed {
                     self.settledDrillIds.remove(drillId)
@@ -1422,10 +1496,13 @@ public final class ReviewVerificationSessionModel: ObservableObject {
                         self.queue.append(ReviewDrillQueueEntry(drill: entry.drill, isRequeueRetry: true))
                     }
                     if self.phase == .summary {
+                        self.sessionTracker.cancelPendingCompletion()
                         self.currentIndex = max(0, self.queue.count - 1)
                         self.phase = .active
                         self.prepareCurrentDrillPresentation(autoPlayListening: false)
                     }
+                } else if self.phase == .summary {
+                    self.finalizePendingCompletionIfReady()
                 }
             }
         }

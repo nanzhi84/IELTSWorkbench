@@ -34,6 +34,13 @@ public struct ActiveUptimeClock: Equatable, Sendable {
         resumeUptime = nil
     }
 
+    public func elapsedDurationMs(
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Int {
+        let runningSec = resumeUptime.map { max(0, now - $0) } ?? 0
+        return Int(max(0, (accumulatedSec + runningSec) * 1000.0).rounded())
+    }
+
     public mutating func finishDurationMs(
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Int {
