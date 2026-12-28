@@ -303,11 +303,9 @@ public final class WorkbenchController: ObservableObject {
         guard isChanged else { return }
         let previousTab = _selectedTab
         let navStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        let now = ProcessInfo.processInfo.systemUptime
-        let elapsedSec = activeTabAccumulatedSec + (activeTabResumedUptime.map { max(0, now - $0) } ?? 0)
-        let prevDurationMs = Int(max(0, elapsedSec * 1000.0).rounded())
-        activeTabAccumulatedSec = 0
-        activeTabResumedUptime = (NSApp?.isActive ?? true) ? now : nil
+        let now = uptimeProvider()
+        let prevDurationMs = activeTabClock.finishDurationMs(now: now)
+        activeTabClock.reset(isCounting: isTabDwellActive, now: now)
 
         flushDeferredStore(for: newValue)
         webController.isPracticeSurfaceVisible = (newValue == .practice)
@@ -420,8 +418,11 @@ public final class WorkbenchController: ObservableObject {
     private var pendingEarlyUIEvents: [ObsUIEventDraft] = []
     private var pendingEarlyErrorEvents: [(draft: ObsUIEventDraft, recent: ObsRecentErrorEvent)] = []
     private var fallbackRecentErrors: [ObsRecentErrorEvent] = []
-    private var activeTabAccumulatedSec: TimeInterval = 0
-    private var activeTabResumedUptime: TimeInterval?
+    private let uptimeProvider: () -> TimeInterval
+    private var activeTabClock = ActiveUptimeClock()
+    private var isAppActive: Bool
+    private var isWindowVisible: Bool
+    private var isTabDwellActive: Bool { isAppActive && isWindowVisible }
     private var lastResignActiveUptime: TimeInterval?
     private var lastPerfSampleUptime: TimeInterval = -1000
     private let perfSampleCooldownSeconds: TimeInterval = 30.0
@@ -429,13 +430,21 @@ public final class WorkbenchController: ObservableObject {
     public init(
         databaseManager: DatabaseManager? = nil,
         webController: KoolearnWebController? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        uptimeProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         WorkbenchLaunchClock.markMainEntryIfNeeded()
-        let entryUptime = ProcessInfo.processInfo.systemUptime
+        self.uptimeProvider = uptimeProvider
+        let entryUptime = uptimeProvider()
         if let ms = WorkbenchLaunchClock.preMainMs { self.capturedLaunchMetrics[ObsPerfMetricName.preMainMs] = ms }
         if let ms = WorkbenchLaunchClock.didFinishLaunchingMs { self.capturedLaunchMetrics["did_finish_launching_ms"] = ms }
-        self.activeTabResumedUptime = (NSApp?.isActive ?? true) ? entryUptime : nil
+        let initialAppActive = NSApp?.isActive ?? true
+        let initialWindowVisible = !(NSApp?.isHidden ?? false) && ObservabilityLifecycleBridge.shared.isWindowVisible
+        self.isAppActive = initialAppActive
+        self.isWindowVisible = initialWindowVisible
+        var initialTabClock = ActiveUptimeClock()
+        initialTabClock.reset(isCounting: initialAppActive && initialWindowVisible, now: entryUptime)
+        self.activeTabClock = initialTabClock
 
         let resolvedPath = databaseManager?.databasePath ?? DatabaseManager.resolveDatabasePath(environment: environment)
         self.databasePath = resolvedPath
@@ -507,13 +516,6 @@ public final class WorkbenchController: ObservableObject {
         tasks[slot] = task
     }
 
-    private func pauseActiveTabTimer(now: TimeInterval) {
-        if let resumed = activeTabResumedUptime {
-            activeTabAccumulatedSec += max(0, now - resumed)
-            activeTabResumedUptime = nil
-        }
-    }
-
     private nonisolated static func currentPhysFootprintBytes() -> UInt64 {
         var vmInfo = task_vm_info_data_t()
         var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
@@ -578,17 +580,18 @@ public final class WorkbenchController: ObservableObject {
 
     public func handleWindowVisibilityChanged(isVisible: Bool) {
         webController.setWindowVisibility(isVisible: isVisible)
-        let now = ProcessInfo.processInfo.systemUptime
-        if isVisible { if (NSApp?.isActive ?? true) && activeTabResumedUptime == nil { activeTabResumedUptime = now } }
-        else { pauseActiveTabTimer(now: now) }
+        let now = uptimeProvider()
+        isWindowVisible = isVisible
+        activeTabClock.sync(isCounting: isTabDwellActive, now: now)
         ObservabilityLifecycleBridge.shared.notifyWindowVisibilityChanged(isVisible: isVisible)
         recordUI(.windowFocus, entityType: "window", entityId: "main", meta: ["state": isVisible ? "visible" : "hidden", "tab": _selectedTab.rawValue])
     }
 
     public func handleAppWillResignActive() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = uptimeProvider()
         lastResignActiveUptime = now
-        pauseActiveTabTimer(now: now)
+        isAppActive = false
+        activeTabClock.sync(isCounting: false, now: now)
         ObservabilityLifecycleBridge.shared.notifyWillResignActive()
         guard !isCaptureBatchMode else { return }
         recordUI(.windowFocus, entityType: "window", entityId: "main", meta: ["state": "resign_active", "tab": _selectedTab.rawValue])
@@ -666,9 +669,7 @@ public final class WorkbenchController: ObservableObject {
     public func prepareForTerminationOnMainActor() {
         guard !hasPreparedForTermination else { return }
         hasPreparedForTermination = true
-        pauseActiveTabTimer(now: ProcessInfo.processInfo.systemUptime)
-        let lastDwellMs = Int(max(0, activeTabAccumulatedSec * 1000.0).rounded())
-        activeTabAccumulatedSec = 0
+        let lastDwellMs = activeTabClock.finishDurationMs(now: uptimeProvider())
         recordUI(
             .tabSwitch, entityType: "tab", entityId: _selectedTab.rawValue, durationMs: lastDwellMs,
             meta: ["from": _selectedTab.rawValue, "to": "app_terminate", "reason": "app_terminate"]
@@ -1303,8 +1304,9 @@ public final class WorkbenchController: ObservableObject {
     }
 
     public func handleAppDidBecomeActive() {
-        let now = ProcessInfo.processInfo.systemUptime
-        if activeTabResumedUptime == nil { activeTabResumedUptime = now }
+        let now = uptimeProvider()
+        isAppActive = true
+        activeTabClock.sync(isCounting: isTabDwellActive, now: now)
         ObservabilityLifecycleBridge.shared.notifyDidBecomeActive()
 
         let warmResume: (startUptime: TimeInterval, awaySec: Double)? = lastResignActiveUptime.flatMap { awayStart in

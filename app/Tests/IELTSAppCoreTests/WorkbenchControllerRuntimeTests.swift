@@ -373,6 +373,187 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         }
         XCTAssertTrue(recorded, "Failed resign-active WAL checkpoint must record wal_checkpoint_failed on ObservabilityRecorder")
     }
+
+    @MainActor
+    func testTabDwellStaysPausedWhenAppActivatesWhileWindowIsHidden() async throws {
+        let bridge = ObservabilityLifecycleBridge.shared
+        let previousVisible = bridge.isWindowVisible
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
+
+        let dbURL = tempDir.appendingPathComponent("dwell_hidden_activation.db")
+        var now: TimeInterval = 100.0
+        let controller = WorkbenchController(
+            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            uptimeProvider: { now }
+        )
+        defer { controller.shutdownForTermination() }
+
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        XCTAssertTrue(ready)
+        let recorder = try XCTUnwrap(controller.observabilityRecorder)
+
+        // Establish deterministic active + visible foreground state regardless of test host NSApp state.
+        controller.handleAppDidBecomeActive()
+        controller.handleWindowVisibilityChanged(isVisible: true)
+
+        // Active & visible for 3.0s, then window miniaturizes/hides at t=103.0.
+        now = 103.0
+        controller.handleWindowVisibilityChanged(isVisible: false)
+
+        // App activates while window remains hidden at t=113.0 — dwell must stay paused.
+        now = 113.0
+        controller.handleAppDidBecomeActive()
+
+        // Window stays hidden until t=120.0, then becomes visible again.
+        now = 120.0
+        controller.handleWindowVisibilityChanged(isVisible: true)
+
+        // Active & visible for 1.5s, then switch tab at t=121.5 -> expected 4500ms.
+        now = 121.5
+        controller.selectTab(.review, trigger: "sidebar_switch")
+
+        var tabSwitchRows: [[String?]] = []
+        var impressionRows: [[String?]] = []
+        for _ in 0..<50 {
+            _ = await recorder.flushNow()
+            tabSwitchRows = try queryRows(
+                at: dbURL.path,
+                sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
+            )
+            impressionRows = try queryRows(
+                at: dbURL.path,
+                sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
+            )
+            if tabSwitchRows.count >= 1 && impressionRows.count >= 1 { break }
+            try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
+        }
+
+        XCTAssertEqual(tabSwitchRows.count, 1)
+        XCTAssertEqual(tabSwitchRows[0][0], "review")
+        XCTAssertEqual(tabSwitchRows[0][1], "4500")
+        XCTAssertEqual(impressionRows.count, 1)
+        XCTAssertEqual(impressionRows[0][0], "dashboard")
+        XCTAssertEqual(impressionRows[0][1], "4500")
+    }
+
+    @MainActor
+    func testHiddenMenuShortcutTabSwitchDoesNotRestartDwellCounting() async throws {
+        let bridge = ObservabilityLifecycleBridge.shared
+        let previousVisible = bridge.isWindowVisible
+        bridge.notifyWindowVisibilityChanged(isVisible: false)
+        defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
+
+        let dbURL = tempDir.appendingPathComponent("dwell_hidden_menu_shortcut.db")
+        var now: TimeInterval = 200.0
+        let controller = WorkbenchController(
+            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            uptimeProvider: { now }
+        )
+        defer { controller.shutdownForTermination() }
+
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        XCTAssertTrue(ready)
+        let recorder = try XCTUnwrap(controller.observabilityRecorder)
+
+        // App becomes active while window is still hidden -> clock must remain paused.
+        now = 205.0
+        controller.handleAppDidBecomeActive()
+
+        // Menu shortcut switches tabs while hidden -> 0ms flushed and new tab stays paused.
+        now = 215.0
+        controller.selectTab(.review, trigger: "menu_shortcut")
+
+        now = 235.0
+        controller.selectTab(.clips, trigger: "menu_shortcut")
+
+        // Window becomes visible at t=240.0, then active for 2.25s before switching to settings.
+        now = 240.0
+        controller.handleWindowVisibilityChanged(isVisible: true)
+
+        now = 242.25
+        controller.selectTab(.settings, trigger: "menu_shortcut")
+
+        var tabSwitchRows: [[String?]] = []
+        var impressionRows: [[String?]] = []
+        for _ in 0..<50 {
+            _ = await recorder.flushNow()
+            tabSwitchRows = try queryRows(
+                at: dbURL.path,
+                sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
+            )
+            impressionRows = try queryRows(
+                at: dbURL.path,
+                sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
+            )
+            if tabSwitchRows.count >= 3 && impressionRows.count >= 3 { break }
+            try? await Task.sleep(for: .milliseconds(25), clock: .suspending)
+        }
+
+        XCTAssertEqual(tabSwitchRows.map { $0[0] ?? "" }, ["review", "clips", "settings"])
+        XCTAssertEqual(tabSwitchRows.map { $0[1] ?? "" }, ["0", "0", "2250"])
+        XCTAssertEqual(impressionRows.map { $0[0] ?? "" }, ["dashboard", "review", "clips"])
+        XCTAssertEqual(impressionRows.map { $0[1] ?? "" }, ["0", "0", "2250"])
+    }
+
+    @MainActor
+    func testTabDwellResignActiveUnhideOrderingAndTerminationFlush() async throws {
+        let bridge = ObservabilityLifecycleBridge.shared
+        let previousVisible = bridge.isWindowVisible
+        bridge.notifyWindowVisibilityChanged(isVisible: true)
+        defer { bridge.notifyWindowVisibilityChanged(isVisible: previousVisible) }
+
+        let dbURL = tempDir.appendingPathComponent("dwell_resign_unhide_terminate.db")
+        var now: TimeInterval = 300.0
+        let controller = WorkbenchController(
+            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            uptimeProvider: { now }
+        )
+        defer { controller.shutdownForTermination() }
+
+        let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        XCTAssertTrue(ready)
+
+        // Establish deterministic active + visible foreground state at t=300.0.
+        controller.handleAppDidBecomeActive()
+        controller.handleWindowVisibilityChanged(isVisible: true)
+
+        // Active & visible for 2.0s, then window hides at t=302.0.
+        now = 302.0
+        controller.handleWindowVisibilityChanged(isVisible: false)
+
+        // App resigns active while hidden at t=305.0.
+        now = 305.0
+        controller.handleAppWillResignActive()
+
+        // Window unhides while app is still inactive at t=315.0 — must remain paused.
+        now = 315.0
+        controller.handleWindowVisibilityChanged(isVisible: true)
+
+        // App becomes active again at t=325.0 — resumes counting with both flags true.
+        now = 325.0
+        controller.handleAppDidBecomeActive()
+
+        // Active & visible for 1.25s, then terminate at t=326.25 -> expected 3250ms.
+        now = 326.25
+        controller.shutdownForTermination()
+
+        let termSwitches = try queryRows(
+            at: dbURL.path,
+            sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' AND meta_json LIKE '%app_terminate%';"
+        )
+        XCTAssertEqual(termSwitches.count, 1)
+        XCTAssertEqual(termSwitches[0][0], "dashboard")
+        XCTAssertEqual(termSwitches[0][1], "3250")
+
+        let termImpressions = try queryRows(
+            at: dbURL.path,
+            sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' AND meta_json LIKE '%app_terminate%';"
+        )
+        XCTAssertEqual(termImpressions.count, 1)
+        XCTAssertEqual(termImpressions[0][0], "dashboard")
+        XCTAssertEqual(termImpressions[0][1], "3250")
+    }
 }
 
 private final class LockedCounter: @unchecked Sendable {
