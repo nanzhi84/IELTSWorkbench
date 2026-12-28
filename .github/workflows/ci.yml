@@ -16,6 +16,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  UV_VERSION: "0.14.0"
+  PYTHON_VERSION: "3.14"
+
 jobs:
   changes:
     name: Detect Changed Paths
@@ -86,11 +90,13 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
 
       - name: Print toolchain versions
         run: |
-          python3 --version
+          uv run --frozen python --version
           uv --version
           node --version
 
@@ -128,6 +134,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
 
       - name: Print toolchain versions and compute Swift version hash
@@ -139,7 +147,7 @@ jobs:
           swift_hash="$(printf '%s' "$swift_ver" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
           echo "swift_version_hash=${swift_hash}" >> "$GITHUB_OUTPUT"
           echo "Swift version hash: ${swift_hash}"
-          python3 --version
+          uv run --frozen python --version
           uv --version
           node --version
 
