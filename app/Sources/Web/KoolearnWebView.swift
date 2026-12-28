@@ -2173,6 +2173,39 @@ public final class KoolearnWebController: ObservableObject {
         return ObsCompactJSON.encodeDictionary(ObsSanitizer.sanitizeMetaDictionary(meta))
     }
 
+    nonisolated private static func recordPracticeInputEvent(
+        recorder: ObservabilityRecorder,
+        ts: String?,
+        surface: String,
+        entityType: String,
+        payload: [String: Any],
+        fieldName: String,
+        action: String,
+        entityId: String,
+        trigger: String,
+        contentText: String,
+        previousText: String? = nil,
+        outcome: String,
+        meta: [String: String]
+    ) {
+        let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+        recorder.recordInputEvent(ObsInputEventDraft(
+            ts: ts ?? "",
+            source: "koolearn_web",
+            surface: surface,
+            fieldName: fieldName,
+            action: action,
+            entityType: entityType,
+            entityId: entityId,
+            trigger: trigger,
+            contentText: contentText,
+            previousText: previousText,
+            contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(contentText),
+            outcome: outcome,
+            metaJSON: Self.sanitizedActivityMetaJSON(meta)
+        ))
+    }
+
     private func handlePracticeActivityMessage(_ body: Any) {
         guard let recorder = observabilityRecorder else { return }
         let payload: PracticeActivityMessagePayload
@@ -2299,54 +2332,50 @@ public final class KoolearnWebController: ObservableObject {
                 let prevValue = (payload["prev_value"] as? String).map { ObsSanitizer.capLearningContent($0, maxLength: 500) }
                 let fieldKey = ObsSanitizer.capLearningContent(((payload["field_key"] as? String)?.webTrimmed ?? ""), maxLength: 120)
                 let trigger = ObsSanitizer.capLearningContent(((payload["trigger"] as? String)?.webTrimmed ?? "commit"), maxLength: 48)
-                let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
                 if !fieldKey.isEmpty { meta["field_key"] = fieldKey }
-                recorder.recordInputEvent(ObsInputEventDraft(
-                    ts: ts ?? "",
-                    source: "koolearn_web",
+                Self.recordPracticeInputEvent(
+                    recorder: recorder,
+                    ts: ts,
                     surface: surface,
+                    entityType: entityType,
+                    payload: payload,
                     fieldName: "web_input_commit",
                     action: "commit",
-                    entityType: entityType,
                     entityId: resolvedEntityId ?? fieldKey,
                     trigger: trigger,
                     contentText: value,
                     previousText: prevValue,
-                    contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(value),
                     outcome: "committed",
-                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
-                ))
+                    meta: meta
+                )
                 recordedCount += 1
 
             case "web_option_select":
                 let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
                 let fieldKey = ObsSanitizer.capLearningContent(((payload["field_key"] as? String)?.webTrimmed ?? ""), maxLength: 120)
                 let trigger = ObsSanitizer.capLearningContent(((payload["trigger"] as? String)?.webTrimmed ?? "select"), maxLength: 48)
-                let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
                 if !fieldKey.isEmpty { meta["field_key"] = fieldKey }
                 if let checked = payload["checked"] as? Bool { meta["checked"] = checked ? "true" : "false" }
-                recorder.recordInputEvent(ObsInputEventDraft(
-                    ts: ts ?? "",
-                    source: "koolearn_web",
+                Self.recordPracticeInputEvent(
+                    recorder: recorder,
+                    ts: ts,
                     surface: surface,
+                    entityType: entityType,
+                    payload: payload,
                     fieldName: "web_option_select",
                     action: "select",
-                    entityType: entityType,
                     entityId: resolvedEntityId ?? fieldKey,
                     trigger: trigger,
                     contentText: value,
-                    previousText: nil,
-                    contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(value),
                     outcome: "selected",
-                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
-                ))
+                    meta: meta
+                )
                 recordedCount += 1
 
             case "web_draft_snapshot":
                 let essayText = ObsSanitizer.capLearningContent(
                     (payload["essay_text"] as? String) ?? "", maxLength: ObsSanitizer.maxInputContentLength
                 )
-                let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
                 let trigger = ObsSanitizer.capLearningContent(((payload["trigger"] as? String)?.webTrimmed ?? "snapshot"), maxLength: 48)
                 if let taskType = (payload["task_type"] as? String)?.webTrimmed, !taskType.isEmpty {
                     meta["task_type"] = ObsSanitizer.capLearningContent(taskType, maxLength: 32)
@@ -2354,21 +2383,20 @@ public final class KoolearnWebController: ObservableObject {
                 if let wordCount = WebSharedJSON.intValue(payload["word_count"]) { meta["word_count"] = "\(wordCount)" }
                 if let charCount = WebSharedJSON.intValue(payload["char_count"]) { meta["char_count"] = "\(charCount)" }
                 if let charDelta = WebSharedJSON.intValue(payload["char_delta"]) { meta["char_delta"] = "\(charDelta)" }
-                recorder.recordInputEvent(ObsInputEventDraft(
-                    ts: ts ?? "",
-                    source: "koolearn_web",
+                Self.recordPracticeInputEvent(
+                    recorder: recorder,
+                    ts: ts,
                     surface: surface,
+                    entityType: entityType,
+                    payload: payload,
                     fieldName: "web_draft_snapshot",
                     action: "draft_snapshot",
-                    entityType: entityType,
                     entityId: resolvedEntityId ?? "",
                     trigger: trigger,
                     contentText: essayText,
-                    previousText: nil,
-                    contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(essayText),
                     outcome: "captured",
-                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
-                ))
+                    meta: meta
+                )
                 recordedCount += 1
 
             case "web_submit":
@@ -2413,22 +2441,20 @@ public final class KoolearnWebController: ObservableObject {
                         contentText = ObsSanitizer.capLearningContent(rawAnswer, maxLength: 2_000)
                     }
                     let outcome = httpStatus.map { (200...299).contains($0) ? "http_\($0)" : "http_err_\($0)" } ?? "submitted"
-                    let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
-                    recorder.recordInputEvent(ObsInputEventDraft(
-                        ts: ts ?? "",
-                        source: "koolearn_web",
+                    Self.recordPracticeInputEvent(
+                        recorder: recorder,
+                        ts: ts,
                         surface: surface,
+                        entityType: entityType,
+                        payload: payload,
                         fieldName: "web_submit",
                         action: isFormal ? "submit" : "draft_snapshot",
-                        entityType: entityType,
                         entityId: submitEntityId,
                         trigger: endpoint,
                         contentText: contentText,
-                        previousText: nil,
-                        contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(contentText),
                         outcome: outcome,
-                        metaJSON: Self.sanitizedActivityMetaJSON(meta)
-                    ))
+                        meta: meta
+                    )
                 }
                 recordedCount += 1
 

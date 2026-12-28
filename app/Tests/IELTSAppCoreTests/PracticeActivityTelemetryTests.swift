@@ -593,6 +593,106 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     }
 
     @MainActor
+    func testPracticeActivityInputEventsFallbackToSHA256HashWhenContentHashAbsentOrBlank() async throws {
+        let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(
+            in: tempDir, name: "input_hash_fallback", userDefaults: testDefaults
+        )
+
+        let events: [[String: Any]] = [
+            makeEvent(
+                tsMs: 1_796_700_400_001,
+                kind: "web_input_commit",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4301",
+                skill: "reading",
+                entityId: "4301",
+                payload: [
+                    "field_key": "q1",
+                    "value": "absent_hash_value",
+                    "trigger": "blur",
+                ]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_400_002,
+                kind: "web_option_select",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4301",
+                skill: "reading",
+                entityId: "4301",
+                payload: [
+                    "field_key": "q2",
+                    "value": "NOT GIVEN",
+                    "content_hash": "   \t\n  ",
+                    "trigger": "click",
+                ]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_400_003,
+                kind: "web_draft_snapshot",
+                routeURL: "https://liuxue.koolearn.com/ielts/write/answer/?id=8901",
+                skill: "writing",
+                entityId: "8901",
+                payload: [
+                    "essay_text": "Draft text without a JS hash.",
+                    "content_hash": "   ",
+                    "trigger": "idle_pause",
+                ]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_400_004,
+                kind: "web_submit",
+                routeURL: "https://liuxue.koolearn.com/ielts/listen/answer/?id=9905",
+                skill: "listening",
+                entityId: "9905",
+                payload: [
+                    "endpoint": "submitSingleUserAnswer",
+                    "http_status": 200,
+                    "submitted_answer": "library",
+                    "is_formal": true,
+                ]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_400_005,
+                kind: "web_submit",
+                routeURL: "https://liuxue.koolearn.com/ielts/listen/answer/?id=9906",
+                skill: "listening",
+                entityId: "9906",
+                payload: [
+                    "endpoint": "submitEmpty",
+                    "http_status": 200,
+                    "is_formal": true,
+                ]
+            ),
+        ]
+
+        let handled = controller.handleScriptMessage(
+            name: "ieltsWorkbenchPracticeActivity",
+            body: makeEnvelope(events: events),
+            origin: WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "liuxue.koolearn.com")
+        )
+        XCTAssertTrue(handled)
+        await controller.drainPracticeActivityQueueForTesting()
+        _ = await recorder.flushNow()
+
+        let commits = try db.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_input_commit", limit: 10)
+        XCTAssertEqual(commits.count, 1)
+        XCTAssertEqual(commits[0].content_hash, ObsSanitizer.sha256Hex("absent_hash_value"))
+
+        let options = try db.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_option_select", limit: 10)
+        XCTAssertEqual(options.count, 1)
+        XCTAssertEqual(options[0].content_hash, ObsSanitizer.sha256Hex("NOT GIVEN"))
+
+        let drafts = try db.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_draft_snapshot", limit: 10)
+        XCTAssertEqual(drafts.count, 1)
+        XCTAssertEqual(drafts[0].content_hash, ObsSanitizer.sha256Hex("Draft text without a JS hash."))
+
+        let submitUI = try db.fetchObservabilityEvents(eventType: "web_submit", source: "koolearn_web", limit: 10)
+        XCTAssertEqual(submitUI.count, 2)
+        let submitInputs = try db.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_submit", limit: 10)
+        XCTAssertEqual(submitInputs.count, 1)
+        XCTAssertEqual(submitInputs[0].entity_id, "9905")
+        XCTAssertEqual(submitInputs[0].content_hash, ObsSanitizer.sha256Hex("library"))
+    }
+
+    @MainActor
     func testPracticeActivityProcessesOffMainThreadWithStringAndDictionaryParity() async throws {
         let (stringController, stringDB, stringRecorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "parity_string", userDefaults: testDefaults)
         let (dictController, dictDB, dictRecorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "parity_dict", userDefaults: testDefaults)
