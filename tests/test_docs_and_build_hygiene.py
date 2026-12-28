@@ -36,6 +36,7 @@ from test_design_system_lint import strip_swift_comments_and_strings
 
 BUILD_APP_SH = APP_DIR / "scripts" / "build_app.sh"
 CI_WORKFLOW_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SUMMARIZE_JUNIT_SCRIPT = REPO_ROOT / ".github" / "scripts" / "summarize_pytest_junit.py"
 SETUP_CODESIGN_SH = APP_DIR / "scripts" / "setup_local_codesign.sh"
 ENTITLEMENTS_PLIST = APP_DIR / "scripts" / "IELTSWorkbench.entitlements"
 PRUNE_SCRIPT = REPO_ROOT / "scripts" / "prune_workspace.py"
@@ -261,6 +262,17 @@ class TestSchemaAndDocsAlignment:
             f"build-and-test must not duplicate the legacy {legacy_task_sleep}) check"
         )
 
+        assert SUMMARIZE_JUNIT_SCRIPT.is_file(), "Missing .github/scripts/summarize_pytest_junit.py"
+        assert '--junitxml="${RUNNER_TEMP:-/tmp}/pytest-linux-fast.xml"' in linux_fast_job
+        assert "Summarize Linux pytest results" in linux_fast_job
+        assert "summarize_pytest_junit.py" in linux_fast_job
+        assert "if: always()" in linux_fast_job
+        assert (
+            linux_fast_job.index("uv run --frozen pytest -m linux_fast -v")
+            < linux_fast_job.index("Summarize Linux pytest results")
+            < linux_fast_job.index("summarize_pytest_junit.py")
+        ), "linux-fast-checks must run summarize_pytest_junit.py after pytest"
+
         uses_refs = re.findall(r"^\s*uses:\s*([^\s#]+)", ci_text, flags=re.MULTILINE)
         assert uses_refs, "Expected pinned GitHub Actions uses: references in ci.yml"
         for ref in uses_refs:
@@ -354,13 +366,122 @@ class TestBuildAndCodesignHygiene:
         assert "swift test --package-path app --disable-index-store -Xswiftc -warnings-as-errors" in build_job
         assert "pytest-swift-cache.marker" in build_job
         assert build_job.index("pytest-swift-cache.marker") < build_job.index("uv run --frozen pytest tests/ -v")
+        assert '--junitxml="${RUNNER_TEMP:-/tmp}/pytest-macos-full.xml"' in build_job
+        assert "Summarize macOS pytest results" in build_job
+        assert "summarize_pytest_junit.py" in build_job
+        assert "if: always()" in build_job
         assert "find app/.build/pytest-swift-cache" in build_job
         assert "! -newer" in build_job
         assert (
             build_job.index("uv run --frozen pytest tests/ -v")
+            < build_job.index("Summarize macOS pytest results")
+            < build_job.index("Verify clean working tree before packaging")
             < build_job.index("find app/.build/pytest-swift-cache")
             < build_job.index(f"actions/cache/save@{pinned_sha}")
-        ), "build-and-test must prune stale pytest Swift probe binaries after pytest and before saving cache"
+        ), (
+            "build-and-test must summarize pytest results before packaging check and prune stale "
+            "pytest Swift probe binaries after pytest and before saving cache"
+        )
+
+    def test_summarize_pytest_junit_script_handles_pass_fail_error_and_missing_xml(self, tmp_path: Path) -> None:
+        assert SUMMARIZE_JUNIT_SCRIPT.is_file()
+
+        def _run_summarizer(xml_path: Path, summary_path: Path, title: str = "CI Pytest") -> subprocess.CompletedProcess[str]:
+            env = dict(os.environ)
+            env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+            return subprocess.run(
+                [sys.executable, str(SUMMARIZE_JUNIT_SCRIPT), "--xml", str(xml_path), "--title", title],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+        # 1) Passing JUnit XML
+        pass_xml = tmp_path / "pass.xml"
+        pass_xml.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<testsuites>\n'
+            '  <testsuite name="pytest" tests="2" errors="0" failures="0" skipped="0" time="1.25">\n'
+            '    <testcase classname="tests.test_alpha" name="test_one" time="0.50" />\n'
+            '    <testcase classname="tests.test_alpha" name="test_two" time="0.75" />\n'
+            '  </testsuite>\n'
+            '</testsuites>\n',
+            encoding="utf-8",
+        )
+        pass_summary = tmp_path / "pass_summary.md"
+        res_pass = _run_summarizer(pass_xml, pass_summary, title="Linux Fast Checks (pytest)")
+        assert res_pass.returncode == 0, res_pass.stderr
+        assert "::error" not in res_pass.stdout
+        pass_md = pass_summary.read_text(encoding="utf-8")
+        assert "Linux Fast Checks (pytest) — PASSED" in pass_md
+        assert "| 2 | 2 | 0 | 0 | 0 | 1.25s |" in pass_md
+
+        # 2) Failing + errored + skipped XML with special characters, large traceback, and >10 failures
+        long_tb = "Traceback line\n" * 400
+        extra_cases = "\n".join(
+            f'    <testcase classname="tests.test_bulk" name="test_fail_{idx}" time="0.10">'
+            f'<failure message="bulk fail {idx}">trace {idx}</failure></testcase>'
+            for idx in range(11)
+        )
+        fail_xml = tmp_path / "fail.xml"
+        fail_xml.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<testsuite name="pytest" tests="15" errors="1" failures="12" skipped="1" time="4.50">\n'
+            '  <testcase classname="tests.test_ok" name="test_good" time="0.05" />\n'
+            '  <testcase classname="tests.test_skip" name="test_skipped" time="0.01">'
+            '<skipped message="macos only" /></testcase>\n'
+            '  <testcase classname="tests.test_special" name="test_escape,colon:case" time="0.20">'
+            f'<failure message="100% bad&#13;&#10;line2">{long_tb}</failure></testcase>\n'
+            '  <testcase classname="tests.test_setup" name="test_fixture_err" time="0.15">'
+            '<error message="setup boom&#10;detail">RuntimeError: boom</error></testcase>\n'
+            f'{extra_cases}\n'
+            '</testsuite>\n',
+            encoding="utf-8",
+        )
+        fail_summary = tmp_path / "fail_summary.md"
+        res_fail = _run_summarizer(fail_xml, fail_summary, title="macOS Full Suite (pytest)")
+        assert res_fail.returncode == 0, res_fail.stderr
+
+        fail_md = fail_summary.read_text(encoding="utf-8")
+        assert "macOS Full Suite (pytest) — FAILED" in fail_md
+        assert "| 15 | 1 | 12 | 1 | 1 | 4.50s |" in fail_md
+        assert "tests.test_special::test_escape,colon:case" in fail_md
+        assert "tests.test_setup::test_fixture_err" in fail_md
+        assert "... (truncated)" in fail_md
+        assert len(fail_md.encode("utf-8")) < 256 * 1024
+
+        error_lines = [line for line in res_fail.stdout.splitlines() if line.startswith("::error")]
+        assert len(error_lines) == 10, f"Expected cap of 10 ::error annotations, got {len(error_lines)}"
+        assert any(
+            "title=FAIL%3A tests.test_special%3A%3Atest_escape%2Ccolon%3Acase::" in line
+            and "100%25 bad%0D%0Aline2" in line
+            for line in error_lines
+        ), error_lines
+        assert any(
+            "title=ERROR%3A tests.test_setup%3A%3Atest_fixture_err::" in line
+            and "setup boom%0Adetail" in line
+            for line in error_lines
+        ), error_lines
+
+        # 3) Missing, empty, and malformed XML files must exit 0 with warning note
+        for label, path_obj in (
+            ("missing", tmp_path / "does_not_exist.xml"),
+            ("empty", tmp_path / "empty.xml"),
+            ("malformed", tmp_path / "malformed.xml"),
+        ):
+            if label == "empty":
+                path_obj.write_text("   \n", encoding="utf-8")
+            elif label == "malformed":
+                path_obj.write_text("<testsuite><unclosed>", encoding="utf-8")
+            warn_summary = tmp_path / f"{label}_summary.md"
+            res_warn = _run_summarizer(path_obj, warn_summary, title=f"Warning {label}")
+            assert res_warn.returncode == 0, f"{label} XML should exit 0, stderr={res_warn.stderr}"
+            assert "::error" not in res_warn.stdout
+            warn_md = warn_summary.read_text(encoding="utf-8")
+            assert f"## Warning {label}" in warn_md
+            assert "Warning:" in warn_md
 
     def test_entitlements_and_setup_local_codesign_script_valid(self) -> None:
         assert ENTITLEMENTS_PLIST.is_file()

@@ -103,7 +103,11 @@ jobs:
           fi
 
       - name: Run Linux-compatible fast checks
-        run: uv run --frozen pytest -m linux_fast -v
+        run: uv run --frozen pytest -m linux_fast -v --junitxml="${RUNNER_TEMP:-/tmp}/pytest-linux-fast.xml"
+
+      - name: Summarize Linux pytest results
+        if: always()
+        run: python3 .github/scripts/summarize_pytest_junit.py --xml "${RUNNER_TEMP:-/tmp}/pytest-linux-fast.xml" --title "Linux Fast Checks (pytest)"
 
   build-and-test:
     name: Build & Test (SwiftPM + pytest)
@@ -162,7 +166,11 @@ jobs:
         run: |
           set -euo pipefail
           touch "${RUNNER_TEMP:-/tmp}/pytest-swift-cache.marker"
-          uv run --frozen pytest tests/ -v
+          uv run --frozen pytest tests/ -v --junitxml="${RUNNER_TEMP:-/tmp}/pytest-macos-full.xml"
+
+      - name: Summarize macOS pytest results
+        if: always()
+        run: python3 .github/scripts/summarize_pytest_junit.py --xml "${RUNNER_TEMP:-/tmp}/pytest-macos-full.xml" --title "macOS Full Suite (pytest)"
 
       - name: Verify clean working tree before packaging
         if: >-
