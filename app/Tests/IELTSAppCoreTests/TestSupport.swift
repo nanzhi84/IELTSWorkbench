@@ -26,6 +26,31 @@ struct SQLiteRowReader {
     func optionalDouble(_ index: Int32) -> Double? { isNull(index) ? nil : sqlite3_column_double(statement, index) }
 }
 
+struct PersistedAudioSpanRow {
+    let sessionId: String
+    let logId: Int64
+    let partIndex: Int
+    let startSec: Double
+    let endSec: Double
+    let playbackRate: Double
+    let trigger: String
+    let skill: String
+    let entityType: String
+    let entityId: Int64
+    let speakingTurnId: Int64?
+    let reviewDrillId: Int64?
+    let barSurface: String
+    let trackKind: String
+    let audioTakeId: Int64?
+    let audioLocalPath: String
+    let playSessionId: String
+    let trackDurationSec: Double?
+    let wallListenedMs: Int?
+    let endReason: String
+    let coverageRatio: Double?
+    let coordSpace: String
+}
+
 enum IELTSTestSupport {
     static func makeTempDirectory(prefix: String = "ielts-tests") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -120,16 +145,62 @@ enum IELTSTestSupport {
         return rows
     }
 
-    /// Generates a valid 16-bit mono PCM silent WAV file at `url` (zero repo binary assets).
-    static func writeSilentWAV(
-        to url: URL,
+    static func fetchAudioSpanRows(
+        at dbPath: String,
+        sessionId: String? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> [PersistedAudioSpanRow] {
+        var clauses = [
+            """
+            SELECT session_id, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                   skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
+                   bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
+                   track_duration_sec, wall_listened_ms, end_reason, coverage_ratio, coord_space
+            FROM obs_audio_play_spans
+            """
+        ]
+        var parameters: [String] = []
+        if let sessionId {
+            clauses.append("WHERE session_id = ?")
+            parameters.append(sessionId)
+        }
+        clauses.append("ORDER BY id ASC;")
+        let sql = clauses.joined(separator: "\n")
+
+        return querySQL(at: dbPath, sql: sql, parameters: parameters, file: file, line: line) { row in
+            PersistedAudioSpanRow(
+                sessionId: row.string(0),
+                logId: row.int64(1),
+                partIndex: row.int(2),
+                startSec: row.double(3),
+                endSec: row.double(4),
+                playbackRate: row.double(5),
+                trigger: row.string(6),
+                skill: row.string(7),
+                entityType: row.string(8),
+                entityId: row.int64(9),
+                speakingTurnId: row.optionalInt64(10),
+                reviewDrillId: row.optionalInt64(11),
+                barSurface: row.string(12),
+                trackKind: row.string(13),
+                audioTakeId: row.optionalInt64(14),
+                audioLocalPath: row.string(15),
+                playSessionId: row.string(16),
+                trackDurationSec: row.optionalDouble(17),
+                wallListenedMs: row.optionalInt(18),
+                endReason: row.string(19),
+                coverageRatio: row.optionalDouble(20),
+                coordSpace: row.string(21)
+            )
+        }
+    }
+
+    /// Generates a valid 16-bit mono PCM silent WAV buffer (zero repo binary assets).
+    static func makeSilentWAVData(
         sampleRate: UInt32 = 8000,
         durationSeconds: Double = 0.5
-    ) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+    ) -> Data {
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
         let sampleCount = UInt32(max(1, Int((Double(sampleRate) * durationSeconds).rounded())))
@@ -162,6 +233,20 @@ enum IELTSTestSupport {
         appendLE(dataSize)
         data.append(Data(count: Int(dataSize)))
 
+        return data
+    }
+
+    /// Generates a valid 16-bit mono PCM silent WAV file at `url` (zero repo binary assets).
+    static func writeSilentWAV(
+        to url: URL,
+        sampleRate: UInt32 = 8000,
+        durationSeconds: Double = 0.5
+    ) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = makeSilentWAVData(sampleRate: sampleRate, durationSeconds: durationSeconds)
         try data.write(to: url, options: .atomic)
     }
 

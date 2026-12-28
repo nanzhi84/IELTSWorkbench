@@ -11,69 +11,6 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         tempDir = try makeTempDirectory(prefix: "ielts-audio-telemetry-tests")
     }
 
-    private struct PersistedAudioSpanRow {
-        let sessionId: String
-        let logId: Int64
-        let partIndex: Int
-        let startSec: Double
-        let endSec: Double
-        let playbackRate: Double
-        let trigger: String
-        let skill: String
-        let entityType: String
-        let entityId: Int64
-        let speakingTurnId: Int64?
-        let reviewDrillId: Int64?
-        let barSurface: String
-        let trackKind: String
-        let audioTakeId: Int64?
-        let audioLocalPath: String
-        let playSessionId: String
-        let trackDurationSec: Double?
-        let wallListenedMs: Int?
-        let endReason: String
-        let coverageRatio: Double?
-        let coordSpace: String
-    }
-
-    private func fetchAudioSpanRows(at dbURL: URL, sessionId: String) throws -> [PersistedAudioSpanRow] {
-        let sql = """
-        SELECT session_id, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
-               skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
-               bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
-               track_duration_sec, wall_listened_ms, end_reason, coverage_ratio, coord_space
-        FROM obs_audio_play_spans
-        WHERE session_id = ?
-        ORDER BY id ASC;
-        """
-        return IELTSTestSupport.querySQL(at: dbURL.path, sql: sql, parameters: [sessionId]) { row in
-            PersistedAudioSpanRow(
-                sessionId: row.string(0),
-                logId: row.int64(1),
-                partIndex: row.int(2),
-                startSec: row.double(3),
-                endSec: row.double(4),
-                playbackRate: row.double(5),
-                trigger: row.string(6),
-                skill: row.string(7),
-                entityType: row.string(8),
-                entityId: row.int64(9),
-                speakingTurnId: row.optionalInt64(10),
-                reviewDrillId: row.optionalInt64(11),
-                barSurface: row.string(12),
-                trackKind: row.string(13),
-                audioTakeId: row.optionalInt64(14),
-                audioLocalPath: row.string(15),
-                playSessionId: row.string(16),
-                trackDurationSec: row.optionalDouble(17),
-                wallListenedMs: row.optionalInt(18),
-                endReason: row.string(19),
-                coverageRatio: row.optionalDouble(20),
-                coordSpace: row.string(21)
-            )
-        }
-    }
-
     func testClassifyPlayActionAndNormalizedAudioPath() {
         XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.0, durationSec: 40.0), .play)
         XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.08, durationSec: 40.0), .play)
@@ -382,7 +319,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
 
         _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
 
-        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
         XCTAssertEqual(spans.count, 2, "Micro-play (<0.05s) must be filtered while both lifecycle spans persist")
 
         let first = spans[0]
@@ -501,7 +438,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(playingSeek.trigger, "keyboard_seek")
         XCTAssertEqual(playingSeek.end_reason, "seek")
 
-        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
         XCTAssertEqual(spans.count, 1)
         XCTAssertEqual(spans[0].startSec, 25.5, accuracy: 0.001)
         XCTAssertEqual(spans[0].endSec, 40.0, accuracy: 0.001)
@@ -652,7 +589,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(completeEvent.end_reason, "complete")
         XCTAssertTrue(completeEvent.meta_json?.contains("\"coverage_ratio\":\"0.9500\"") == true)
 
-        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
         XCTAssertEqual(spans.count, 3)
 
         XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
@@ -720,7 +657,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(events[2].was_playing, true)
         XCTAssertEqual(events[6].was_playing, true)
 
-        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
         XCTAssertEqual(spans.count, 2, "Only the two pre-scrub spans should persist with no dangling spans")
         XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
         XCTAssertEqual(spans[0].endSec, 15.0, accuracy: 0.001)
@@ -760,7 +697,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
 
         _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
 
-        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
         XCTAssertEqual(spans.count, 2)
 
         XCTAssertEqual(spans[0].logId, 42)
