@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import IELTSData
 import IELTSWeb
+import os
 import SQLite3
 
 private enum CLIError: Error, LocalizedError {
@@ -567,14 +568,20 @@ private func writeClipListResultJSON(_ result: ClipListResult) throws {
     try FileHandle.standardOutput.write(contentsOf: buf)
 }
 
-private final class ConcurrentStressAccumulator: @unchecked Sendable {
-    private let lock = NSLock()
-    private(set) var readOps = 0, writeOps = 0, busyErrors = 0, otherErrors = 0
-    func recordRead() { lock.withLock { readOps += 1 } }
-    func recordWrite() { lock.withLock { writeOps += 1 } }
+private final class ConcurrentStressAccumulator: Sendable {
+    private struct State: Sendable {
+        var readOps = 0, writeOps = 0, busyErrors = 0, otherErrors = 0
+    }
+    private let state = OSAllocatedUnfairLock<State>(initialState: State())
+    var readOps: Int { state.withLock { $0.readOps } }
+    var writeOps: Int { state.withLock { $0.writeOps } }
+    var busyErrors: Int { state.withLock { $0.busyErrors } }
+    var otherErrors: Int { state.withLock { $0.otherErrors } }
+    func recordRead() { state.withLock { $0.readOps += 1 } }
+    func recordWrite() { state.withLock { $0.writeOps += 1 } }
     func recordError(_ err: Error) {
         let l = err.localizedDescription.lowercased()
-        lock.withLock { if l.contains("busy") || l.contains("locked") { busyErrors += 1 } else { otherErrors += 1 } }
+        state.withLock { if l.contains("busy") || l.contains("locked") { $0.busyErrors += 1 } else { $0.otherErrors += 1 } }
     }
 }
 
@@ -1448,13 +1455,13 @@ private func handleObsRecordBatch(args: [String]) throws {
             attributes: attrs
         ), metricName: sp.str("metric_name"), persistPerfSample: sp.bool("persist_perf_sample") ?? true)
     }
-    let stopLock = NSLock(), stopped = SendableBox(false), group = DispatchGroup()
+    let stopped = OSAllocatedUnfairLock(initialState: false), group = DispatchGroup()
     if inp.bool("concurrent_readers") ?? false {
         for _ in 0..<2 {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
-                while !stopLock.withLock({ stopped.value }) {
+                while !stopped.withLock({ $0 }) {
                     _ = try? db.fetchSettings()
                     _ = db.databaseChangeToken()
                     usleep(500)
@@ -1468,7 +1475,7 @@ private func handleObsRecordBatch(args: [String]) throws {
         let before = await recorder.stats()
         return (before, skipFlush ? 0 : await recorder.flushNow(), await recorder.stats())
     }
-    stopLock.withLock { stopped.value = true }
+    stopped.withLock { $0 = true }
     group.wait()
     _ = try db.fetchSettings()
     guard let res = result else { throw CLIError.invalidArgument("Failed to collect recorder stats") }

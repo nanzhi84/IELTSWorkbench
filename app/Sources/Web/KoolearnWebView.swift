@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import Foundation
 import IELTSData
+import os
 import SwiftUI
 import WebKit
 
@@ -4160,22 +4161,29 @@ public final class KoolearnWebController: ObservableObject {
     }
 }
 
-private final class WebViewTeardownBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tasks: [UUID: Task<Void, Never>] = [:], observations: [NSKeyValueObservation] = [], messageNames: [String] = []
-    private weak var webView: WKWebView?
-    private var cookieObserver: WeakCookieStoreObserver?
+private final class WebViewTeardownBox: Sendable {
+    private struct State {
+        var tasks: [UUID: Task<Void, Never>] = [:]
+        var observations: [NSKeyValueObservation] = []
+        var messageNames: [String] = []
+        weak var webView: WKWebView?
+        var cookieObserver: WeakCookieStoreObserver?
+    }
 
-    func insertTask(_ task: Task<Void, Never>, id: UUID) { lock.withLock { tasks[id] = task } }
-    func removeTask(id: UUID) { lock.withLock { _ = tasks.removeValue(forKey: id) } }
-    func setObservations(_ next: [NSKeyValueObservation]) { lock.withLock { observations = next } }
+    private let state = OSAllocatedUnfairLock<State>(uncheckedState: State())
+
+    func insertTask(_ task: Task<Void, Never>, id: UUID) { state.withLockUnchecked { $0.tasks[id] = task } }
+    func removeTask(id: UUID) { state.withLockUnchecked { _ = $0.tasks.removeValue(forKey: id) } }
+    func setObservations(_ next: [NSKeyValueObservation]) { state.withLockUnchecked { $0.observations = next } }
     func register(webView: WKWebView, messageNames: [String], cookieObserver: WeakCookieStoreObserver? = nil) {
-        lock.withLock { self.webView = webView; self.messageNames = messageNames; self.cookieObserver = cookieObserver }
+        state.withLockUnchecked {
+            $0.webView = webView; $0.messageNames = messageNames; $0.cookieObserver = cookieObserver
+        }
     }
     private func drainState() -> ([Task<Void, Never>], [NSKeyValueObservation], WKWebView?, [String], WeakCookieStoreObserver?) {
-        lock.withLock {
-            let snap = (Array(tasks.values), observations, webView, messageNames, cookieObserver)
-            tasks.removeAll(); observations.removeAll(); webView = nil; messageNames.removeAll(); cookieObserver = nil
+        state.withLockUnchecked {
+            let snap = (Array($0.tasks.values), $0.observations, $0.webView, $0.messageNames, $0.cookieObserver)
+            $0.tasks.removeAll(); $0.observations.removeAll(); $0.webView = nil; $0.messageNames.removeAll(); $0.cookieObserver = nil
             return snap
         }
     }
