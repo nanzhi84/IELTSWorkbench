@@ -849,7 +849,7 @@ public final class LocalAudioRecorder: ObservableObject {
         meterState.reset()
 
         let tempFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ielts-spoken-\(runId).m4a")
+            .appending(component: "ielts-spoken-\(runId).m4a", directoryHint: .notDirectory)
         try? FileManager.default.removeItem(at: tempFileURL)
 
         let sessionStartUptimeNs = RuntimePerfSampler.monotonicUptimeNanoseconds()

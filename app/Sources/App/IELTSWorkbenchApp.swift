@@ -608,7 +608,7 @@ final class WorkbenchCaptureCoordinator {
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             try? await Task.sleep(for: .milliseconds(80), clock: .suspending)
-            captureCompositedWindowPNG(window: window, to: outURL.appendingPathComponent("\(scene).png"))
+            captureCompositedWindowPNG(window: window, to: outURL.appending(component: "\(scene).png", directoryHint: .notDirectory))
             if scene.hasPrefix("menu-") { DesktopMenuDebugBridge.shared.closeActiveMenu() }
             if scene == "clips-hover" { post(Self.clipsHoverNotification, false) }
             if scene.hasSuffix("-cards") { post(Self.reviewScrollToCardsNotification, false) }

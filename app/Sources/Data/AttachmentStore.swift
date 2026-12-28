@@ -176,14 +176,14 @@ public struct AttachmentStore: Sendable {
     ) -> URL {
         if let databasePath {
             let base = URL(filePath: databasePath, directoryHint: .notDirectory).standardizedFileURL.deletingLastPathComponent()
-            return base.appendingPathComponent("attachments", isDirectory: true)
+            return base.appending(component: "attachments", directoryHint: .isDirectory)
         }
         if let override = DataDomainUtil.nonEmpty(environment["IELTS_ATTACHMENTS_DIR"]) {
             return URL(filePath: (override as NSString).expandingTildeInPath, directoryHint: .isDirectory).standardizedFileURL
         }
         let resolvedDB = DatabaseManager.resolveDatabasePath(environment: environment)
         let base = URL(filePath: resolvedDB, directoryHint: .notDirectory).standardizedFileURL.deletingLastPathComponent()
-        return base.appendingPathComponent("attachments", isDirectory: true)
+        return base.appending(component: "attachments", directoryHint: .isDirectory)
     }
 
     public init(
@@ -201,13 +201,13 @@ public struct AttachmentStore: Sendable {
         self.baseDirectoryURL = attachDir.deletingLastPathComponent()
         self.attachmentsDirectoryURL = attachDir
         self.resolvedAttachmentsRootPrefix = Self.canonicalResolvedPath(attachDir)
-        self.tempDirectoryURL = attachDir.appendingPathComponent(".tmp", isDirectory: true)
-        self.mediaIndexURL = attachDir.appendingPathComponent("media_url_index.json", isDirectory: false)
-        self.mediaIndexLockURL = attachDir.appendingPathComponent(".media_url_index.lock", isDirectory: false)
+        self.tempDirectoryURL = attachDir.appending(component: ".tmp", directoryHint: .isDirectory)
+        self.mediaIndexURL = attachDir.appending(component: "media_url_index.json", directoryHint: .notDirectory)
+        self.mediaIndexLockURL = attachDir.appending(component: ".media_url_index.lock", directoryHint: .notDirectory)
     }
 
     private func directoryURL(for kind: AttachmentKind) -> URL {
-        attachmentsDirectoryURL.appendingPathComponent(kind.subdirectoryName, isDirectory: true)
+        attachmentsDirectoryURL.appending(component: kind.subdirectoryName, directoryHint: .isDirectory)
     }
 
     private static func formatDigestPrefix16(_ digest: SHA256.Digest) -> String {
@@ -270,7 +270,7 @@ public struct AttachmentStore: Sendable {
         }
         let cleaned = prefix.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
         let safePrefix = cleaned.isEmpty ? "media" : String(cleaned.prefix(24))
-        return tempDirectoryURL.appendingPathComponent(".\(safePrefix)-\(UUID().uuidString).tmp", isDirectory: false)
+        return tempDirectoryURL.appending(component: ".\(safePrefix)-\(UUID().uuidString).tmp", directoryHint: .notDirectory)
     }
 
     @discardableResult
@@ -329,7 +329,7 @@ public struct AttachmentStore: Sendable {
         let ext = Self.sanitizeExtension(preferredExtension, fallback: kind.defaultExtension)
         let relPath = "attachments/\(kind.subdirectoryName)/\(hashPrefix).\(ext)"
         let targetDir = directoryURL(for: kind)
-        let targetURL = targetDir.appendingPathComponent("\(hashPrefix).\(ext)", isDirectory: false)
+        let targetURL = targetDir.appending(component: "\(hashPrefix).\(ext)", directoryHint: .notDirectory)
         do {
             try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         } catch {
@@ -510,7 +510,7 @@ public struct AttachmentStore: Sendable {
             }
         }
 
-        let tempURL = target.targetDir.appendingPathComponent(".\(hashPrefix)-\(UUID().uuidString).tmp", isDirectory: false)
+        let tempURL = target.targetDir.appending(component: ".\(hashPrefix)-\(UUID().uuidString).tmp", directoryHint: .notDirectory)
         return try commitTempFile(
             tempURL,
             to: target,
@@ -576,7 +576,7 @@ public struct AttachmentStore: Sendable {
         let renameErr = errno
         if renameErr == EXDEV {
             let stagedURL = targetURL.deletingLastPathComponent()
-                .appendingPathComponent(".staged-\(UUID().uuidString).tmp", isDirectory: false)
+                .appending(component: ".staged-\(UUID().uuidString).tmp", directoryHint: .notDirectory)
             do {
                 try fm.copyItem(at: tempURL, to: stagedURL)
                 try moveOrReplace(stagedURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
@@ -823,11 +823,11 @@ public struct AttachmentStore: Sendable {
                 return existing.backupPath
             }
             let ts = Int64(Date().timeIntervalSince1970)
-            var backupURL = attachmentsDirectoryURL.appendingPathComponent("media_url_index.json.corrupt.\(ts)", isDirectory: false)
+            var backupURL = attachmentsDirectoryURL.appending(component: "media_url_index.json.corrupt.\(ts)", directoryHint: .notDirectory)
             let fm = FileManager.default
             if fm.fileExists(atPath: backupURL.path) {
                 let suffix = UUID().uuidString.prefix(8).lowercased()
-                backupURL = attachmentsDirectoryURL.appendingPathComponent("media_url_index.json.corrupt.\(ts).\(suffix)", isDirectory: false)
+                backupURL = attachmentsDirectoryURL.appending(component: "media_url_index.json.corrupt.\(ts).\(suffix)", directoryHint: .notDirectory)
             }
             do {
                 if isExclusive {
@@ -899,7 +899,7 @@ public struct AttachmentStore: Sendable {
 
     private func saveMediaIndexUnlocked(_ index: [String: MediaIndexEntry]) throws {
         let fm = FileManager.default
-        let tempURL = attachmentsDirectoryURL.appendingPathComponent(".media_url_index-\(UUID().uuidString).tmp", isDirectory: false)
+        let tempURL = attachmentsDirectoryURL.appending(component: ".media_url_index-\(UUID().uuidString).tmp", directoryHint: .notDirectory)
         do {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
             try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
@@ -993,7 +993,7 @@ public struct AttachmentStore: Sendable {
         }
         var resolved = current.resolvingSymlinksInPath()
         for component in trailingComponents.reversed() {
-            resolved.appendPathComponent(component)
+            resolved.append(component: component, directoryHint: .inferFromPath)
         }
         return resolved.standardizedFileURL.path
     }
@@ -1015,10 +1015,10 @@ public struct AttachmentStore: Sendable {
                 candidate = attachmentsDirectoryURL.standardizedFileURL
             } else if stripped.hasPrefix("attachments/") {
                 candidate = attachmentsDirectoryURL
-                    .appendingPathComponent(String(stripped.dropFirst("attachments/".count)))
+                    .appending(path: String(stripped.dropFirst("attachments/".count)), directoryHint: .inferFromPath)
                     .standardizedFileURL
             } else {
-                candidate = baseDirectoryURL.appendingPathComponent(stripped).standardizedFileURL
+                candidate = baseDirectoryURL.appending(path: stripped, directoryHint: .inferFromPath).standardizedFileURL
             }
         }
         let rootPrefix = resolvedRootPrefix ?? resolvedAttachmentsRootPrefix

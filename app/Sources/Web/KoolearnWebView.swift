@@ -4139,8 +4139,8 @@ public final class KoolearnWebController: ObservableObject {
     private nonisolated static func loadGeistVariableFontBase64FromDisk() -> String? {
         let vb = "IELTSWorkbench_IELTSViews.bundle"
         let bundles = [
-            Bundle.main.resourceURL.flatMap { Bundle(url: $0.appendingPathComponent(vb)) },
-            Bundle(url: Bundle.module.bundleURL.deletingLastPathComponent().appendingPathComponent(vb)), Bundle.main,
+            Bundle.main.resourceURL.flatMap { Bundle(url: $0.appending(component: vb, directoryHint: .isDirectory)) },
+            Bundle(url: Bundle.module.bundleURL.deletingLastPathComponent().appending(component: vb, directoryHint: .isDirectory)), Bundle.main,
         ].compactMap { $0 } + Bundle.allBundles
         return loadResourceData(bundles: bundles, name: "Geist[wght]", ext: "ttf", subdirs: ["Fonts", "Resources/Fonts", nil])?
             .base64EncodedString()
@@ -4149,7 +4149,7 @@ public final class KoolearnWebController: ObservableObject {
     private static func loadCaptureBridgeSourceFromDisk() -> String? {
         let bundles = [
             Bundle.module, Bundle.main,
-            Bundle.main.resourceURL.flatMap { Bundle(url: $0.appendingPathComponent("IELTSWorkbench_IELTSWeb.bundle")) },
+            Bundle.main.resourceURL.flatMap { Bundle(url: $0.appending(component: "IELTSWorkbench_IELTSWeb.bundle", directoryHint: .isDirectory)) },
         ].compactMap { $0 }
         let loaded = loadResourceData(bundles: bundles, name: "KoolearnCaptureBridge", ext: "js")
             .flatMap { String(data: $0, encoding: .utf8) }

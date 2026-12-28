@@ -59,7 +59,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
     }
 
     func testConsolidationSummaryParityAcrossStatesAndFilters() throws {
-        let dbURL = tempDir.appendingPathComponent("parity.db")
+        let dbURL = tempDir.appending(component: "parity.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         let cal = Calendar.current
@@ -162,7 +162,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
     }
 
     func testConsolidationSummaryNonGregorianCalendarAndDayBoundary() throws {
-        let dbURL = tempDir.appendingPathComponent("calendar_fallback.db")
+        let dbURL = tempDir.appending(component: "calendar_fallback.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
@@ -211,7 +211,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
     }
 
     func testConsolidationSummary5000ClipBenchmarkComparison() throws {
-        let dbURL = tempDir.appendingPathComponent("benchmark_5000.db")
+        let dbURL = tempDir.appending(component: "benchmark_5000.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         let totalSeeded = 5_000
@@ -381,7 +381,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
     }
 
     func testFetchClippedTextsSourcesOrderDedupCacheAndIndexPlan() throws {
-        let dbURL = tempDir.appendingPathComponent("clipped_texts.db")
+        let dbURL = tempDir.appending(component: "clipped_texts.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
@@ -457,7 +457,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
     }
 
     func testConsolidationSummaryReadCacheHitsInvalidationDayRolloverAndCustomCalendarBypass() throws {
-        let dbURL = tempDir.appendingPathComponent("summary_cache.db")
+        let dbURL = tempDir.appending(component: "summary_cache.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         var localCal = Calendar(identifier: .gregorian)

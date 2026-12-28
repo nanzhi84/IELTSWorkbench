@@ -685,12 +685,12 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
 private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     let flags = try CLIFlags.parse(args: args, subcommand: "bench", valueFlags: ["db", "iterations"])
     let iterations = try flags.int("iterations", min: 1) ?? 50, fm = FileManager.default
-    let tempDir = fm.temporaryDirectory.appendingPathComponent("ielts-bench-\(UUID().uuidString)", isDirectory: true)
+    let tempDir = fm.temporaryDirectory.appending(component: "ielts-bench-\(UUID().uuidString)", directoryHint: .isDirectory)
     try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: tempDir) }
 
     let envPath = expandOptionalPath(ProcessInfo.processInfo.environment["IELTS_DB_PATH"]).flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
-    let syntheticPath = tempDir.appendingPathComponent("synthetic_stress.db").path
+    let syntheticPath = tempDir.appending(component: "synthetic_stress.db", directoryHint: .notDirectory).path
     let targetDbPath = expandOptionalPath(flags.str("db")) ?? envPath ?? syntheticPath
     if targetDbPath == syntheticPath {
         try benchSeedSyntheticSQLiteDatabase(at: targetDbPath, clipCount: 500, logCount: 60, attemptsPerLog: 34)
@@ -745,7 +745,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     let classifyUs = benchMeanMicros(coldRuns) { _ = ErrorClassifier.classifyListening(batch) }
     let classifyOps = Double(batchSize) / max(classifyUs / 1_000_000.0, 1e-9)
 
-    let stressDbPath = tempDir.appendingPathComponent("rw_stress.db").path
+    let stressDbPath = tempDir.appending(component: "rw_stress.db", directoryHint: .notDirectory).path
     try benchSeedSyntheticSQLiteDatabase(at: stressDbPath, clipCount: 120, logCount: 12, attemptsPerLog: 20)
     let stressDB = try DatabaseManager(path: stressDbPath), readerCount = 4
     let stats = ConcurrentStressAccumulator(), group = DispatchGroup()
@@ -1748,13 +1748,13 @@ private func resolveDsymDwarfPath(binaryName: String, customDsym: String?) -> (p
         let std = URL(filePath: customDsym, directoryHint: .inferFromPath).standardizedFileURL
         let candidate = (customDsym.contains("/Contents/Resources/DWARF/") || isRegularFile(std.path))
             ? std.path
-            : std.appendingPathComponent("Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
+            : std.appending(path: "Contents/Resources/DWARF/\(binaryName)", directoryHint: .notDirectory).path
         return (candidate, isRegularFile(candidate))
     }
     let cwd = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory).standardizedFileURL
     for base in [cwd, cwd.deletingLastPathComponent()] {
         for suffix in ["dist/\(binaryName).app.dSYM", "dist/\(binaryName).dSYM"] {
-            let dwarf = base.appendingPathComponent("\(suffix)/Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
+            let dwarf = base.appending(path: "\(suffix)/Contents/Resources/DWARF/\(binaryName)", directoryHint: .notDirectory).path
             if isRegularFile(dwarf) { return (dwarf, true) }
         }
     }

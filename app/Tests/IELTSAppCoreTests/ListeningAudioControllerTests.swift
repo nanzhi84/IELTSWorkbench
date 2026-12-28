@@ -13,8 +13,8 @@ final class ListeningAudioControllerTests: XCTestCase {
 
     private func makeListeningAudioFile(named fileName: String, durationSeconds: Double = 0.25) throws -> URL {
         let url = tempDir
-            .appendingPathComponent("attachments/audio", isDirectory: true)
-            .appendingPathComponent(fileName)
+            .appending(path: "attachments/audio", directoryHint: .isDirectory)
+            .appending(component: fileName, directoryHint: .notDirectory)
         try IELTSTestSupport.writeSilentWAV(to: url, sampleRate: 8000, durationSeconds: durationSeconds)
         return url
     }
@@ -274,7 +274,7 @@ final class ListeningAudioControllerTests: XCTestCase {
         }
         controller.attachObservabilityRecorder(recorder)
 
-        let missingPart1URL = tempDir.appendingPathComponent("attachments/audio/missing_p1.wav")
+        let missingPart1URL = tempDir.appending(path: "attachments/audio/missing_p1.wav", directoryHint: .notDirectory)
         let parts = [
             AudioPartSegment(part: 1, title: "Part 1", localAudioURL: missingPart1URL),
         ]

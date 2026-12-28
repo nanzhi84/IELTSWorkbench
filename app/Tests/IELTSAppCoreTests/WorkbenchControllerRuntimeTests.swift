@@ -26,7 +26,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testDatabaseInitRejectsFutureSchemaWithoutMutationAndRecoversOnRetry() async throws {
-        let dbURL = tempDir.appendingPathComponent("future_schema.db")
+        let dbURL = tempDir.appending(component: "future_schema.db", directoryHint: .notDirectory)
         IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "CREATE TABLE sentinel (id INTEGER PRIMARY KEY); PRAGMA user_version = 9999;", createIfMissing: true)
         let beforeBytes = try Data(contentsOf: dbURL)
 
@@ -61,7 +61,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testDatabaseInitRejectsUnsupportedLegacySchemaWithoutMutation() async throws {
-        let dbURL = tempDir.appendingPathComponent("legacy_schema.db")
+        let dbURL = tempDir.appending(component: "legacy_schema.db", directoryHint: .notDirectory)
         IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "CREATE TABLE legacy_t (id INTEGER PRIMARY KEY); PRAGMA user_version = 1000;", createIfMissing: true)
         let beforeBytes = try Data(contentsOf: dbURL)
 
@@ -85,7 +85,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testWarmResumeIgnoresLocalMutationsAndDetectsExternalSQLiteWrites() async throws {
-        let dbURL = tempDir.appendingPathComponent("warm_resume.db")
+        let dbURL = tempDir.appending(component: "warm_resume.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(
             environment: makeCleanEnvironment(dbPath: dbURL.path, extra: ["IELTS_INITIAL_TAB": "clips"])
         )
@@ -157,7 +157,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testTabSwitchTelemetryConsolidatesScreenImpressionsWithoutDuplicates() async throws {
-        let dbURL = tempDir.appendingPathComponent("tab_switch.db")
+        let dbURL = tempDir.appending(component: "tab_switch.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
@@ -215,7 +215,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testHandleMemoryPressurePurgesCachesAndSweepsStaleTempFiles() async throws {
-        let dbURL = tempDir.appendingPathComponent("mem_pressure.db")
+        let dbURL = tempDir.appending(component: "mem_pressure.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
@@ -259,7 +259,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testShutdownForTerminationIsIdempotent() async throws {
-        let dbURL = tempDir.appendingPathComponent("shutdown_idempotent.db")
+        let dbURL = tempDir.appending(component: "shutdown_idempotent.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
 
         let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
@@ -296,7 +296,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testRecentDiagnosticErrorsSingleEntryCleanlinessWithoutPrefixHack() async throws {
-        let dbURL = tempDir.appendingPathComponent("diag_errors.db")
+        let dbURL = tempDir.appending(component: "diag_errors.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
@@ -316,7 +316,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testSelectTabMenuShortcutAndPreDBEarlyClickBuffer() async throws {
-        let dbURL = tempDir.appendingPathComponent("early_clicks_and_shortcuts.db")
+        let dbURL = tempDir.appending(component: "early_clicks_and_shortcuts.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 
@@ -350,7 +350,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
     @MainActor
     func testResignActiveWALCheckpointFailureLogsAndRecordsRecentError() async throws {
-        let dbURL = tempDir.appendingPathComponent("resign_wal_fail.db")
+        let dbURL = tempDir.appending(component: "resign_wal_fail.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
         defer { controller.shutdownForTermination() }
 

@@ -34,7 +34,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
 
     @MainActor
     private func makeHarness(dbName: String) throws -> FailureTestHarness {
-        let dbURL = tempDir.appendingPathComponent(dbName)
+        let dbURL = tempDir.appending(component: dbName, directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let recorder = ObservabilityRecorder(database: db)
         let box = SelectionClipHostBox()
@@ -306,7 +306,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
 
     @MainActor
     func testMutationFailureStillRunsCallbacksAndTelemetryAfterControllerDeallocates() async throws {
-        let dbURL = tempDir.appendingPathComponent("dealloc_failure.db")
+        let dbURL = tempDir.appending(component: "dealloc_failure.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let recorder = ObservabilityRecorder(database: db)
 

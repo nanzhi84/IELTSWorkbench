@@ -29,7 +29,7 @@ struct SQLiteRowReader {
 enum IELTSTestSupport {
     static func makeTempDirectory(prefix: String = "ielts-tests") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+            .appending(component: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -186,7 +186,7 @@ enum IELTSTestSupport {
         flushBatchSize: Int = 200,
         flushIntervalSeconds: TimeInterval = 60.0
     ) throws -> (db: DatabaseManager, dbURL: URL, recorder: ObservabilityRecorder) {
-        let dbURL = directory.appendingPathComponent("\(name).db")
+        let dbURL = directory.appending(component: "\(name).db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let recorder = ObservabilityRecorder(
             database: db,
@@ -203,7 +203,7 @@ enum IELTSTestSupport {
         name: String,
         userDefaults: UserDefaults
     ) throws -> (controller: KoolearnWebController, db: DatabaseManager, recorder: ObservabilityRecorder, dbPath: String) {
-        let dbURL = directory.appendingPathComponent("\(name).db")
+        let dbURL = directory.appending(component: "\(name).db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let recorder = ObservabilityRecorder(database: db, sessionId: "test-session-\(name)")
         let controller = KoolearnWebController(userDefaults: userDefaults)

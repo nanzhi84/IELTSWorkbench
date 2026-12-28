@@ -900,9 +900,9 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     }
 
     func testV14ToV15UpgradeCreatesPreMigrationBackupAndTagsLegacySliceRowsIdempotently() throws {
-        let dbDir = tempDir.appendingPathComponent("v14_to_v15_upgrade", isDirectory: true)
+        let dbDir = tempDir.appending(component: "v14_to_v15_upgrade", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
-        let dbURL = dbDir.appendingPathComponent("ielts.db")
+        let dbURL = dbDir.appending(component: "ielts.db", directoryHint: .notDirectory)
         do {
             let initial = try DatabaseManager(path: dbURL.path)
             initial.close()
@@ -956,7 +956,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         }
 
         // Verify pre-v1500 backup snapshot was captured with the pre-migration v1400 schema!
-        let backupsDir = dbDir.appendingPathComponent("backups", isDirectory: true)
+        let backupsDir = dbDir.appending(component: "backups", directoryHint: .isDirectory)
         let backupFiles = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
         let preV15Backups = backupFiles.filter {
             $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db"
@@ -1002,7 +1002,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     }
 
     func testReadOnlySummaryOnUnmigratedV1400DatabaseSucceedsWithoutCoordSpaceColumn() throws {
-        let dbURL = tempDir.appendingPathComponent("readonly_v1400_no_coord_space.db")
+        let dbURL = tempDir.appending(component: "readonly_v1400_no_coord_space.db", directoryHint: .notDirectory)
         do {
             let initial = try DatabaseManager(path: dbURL.path)
             initial.close()

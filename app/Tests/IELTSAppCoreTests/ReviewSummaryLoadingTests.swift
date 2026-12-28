@@ -12,7 +12,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     }
 
     func testWritingAndSpeakingSummaryQueriesMatchFullRecordsAndInvalidateOnWrite() throws {
-        let dbURL = tempDir.appendingPathComponent("summary_parity.db")
+        let dbURL = tempDir.appending(component: "summary_parity.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         let longPrompt = "   \n\t  Some people believe that governments should invest more in public transport than in building new roads for private cars."
@@ -91,7 +91,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     }
 
     func testNextPendingReviewRecordSkipsAllCorrectAndFinishedSets() throws {
-        let dbURL = tempDir.appendingPathComponent("next_pending_review.db")
+        let dbURL = tempDir.appending(component: "next_pending_review.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score) VALUES
@@ -252,7 +252,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     }
 
     func testPromptSnippetPreservedAndWhitespaceCollapsedForGenericTestNameWithCambridgeCanonicalKey() throws {
-        let dbURL = tempDir.appendingPathComponent("prompt_snippet_cambridge_generic.db")
+        let dbURL = tempDir.appending(component: "prompt_snippet_cambridge_generic.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         let formattedPrompt = "   \n\t  Topic:\n\n          Some   people    believe\t\tthat cities should prioritize rail transit over highways in modern economies."
@@ -344,7 +344,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     @MainActor
     func testTelemetryCoordinatorColdAndCachedNavigationAndSLOCacheHitRates() async throws {
-        let dbURL = tempDir.appendingPathComponent("telemetry_cold_cached.db")
+        let dbURL = tempDir.appending(component: "telemetry_cold_cached.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let sessionId = "review-telemetry-cold-cached"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
@@ -449,7 +449,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     @MainActor
     func testTelemetryCoordinatorSupersededAndCancelledNavigation() async throws {
-        let dbURL = tempDir.appendingPathComponent("telemetry_superseded.db")
+        let dbURL = tempDir.appending(component: "telemetry_superseded.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let sessionId = "review-telemetry-superseded"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
@@ -497,7 +497,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     @MainActor
     func testTelemetryCoordinatorFailuresMissingRecordsAndRetries() async throws {
-        let dbURL = tempDir.appendingPathComponent("telemetry_errors_retries.db")
+        let dbURL = tempDir.appending(component: "telemetry_errors_retries.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let sessionId = "review-telemetry-errors-retries"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
@@ -581,7 +581,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     @MainActor
     func testTelemetryCoordinatorDeferredTokenCompletionAndStaleTokenSuppression() async throws {
-        let dbURL = tempDir.appendingPathComponent("telemetry_deferred_token.db")
+        let dbURL = tempDir.appending(component: "telemetry_deferred_token.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let sessionId = "review-telemetry-deferred-token"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
@@ -643,7 +643,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     }
 
     func testInspectReviewDrillsLazyProjectionParityAndEdgeCases() throws {
-        let dbURL = tempDir.appendingPathComponent("inspect_drills_lazy.db")
+        let dbURL = tempDir.appending(component: "inspect_drills_lazy.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
 
         let essay = "Public transportation funding is rising very fast in modern cities today. Many citizens rely on buses."

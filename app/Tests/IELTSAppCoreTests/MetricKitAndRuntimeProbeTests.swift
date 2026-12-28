@@ -28,7 +28,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
     }
 
     func testStartupCrashErrorsBufferedAndReplayedOnAttachWithBound() throws {
-        let dbURL = tempDir.appendingPathComponent("mk_errors.db")
+        let dbURL = tempDir.appending(component: "mk_errors.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let recorder = ObservabilityRecorder(
             database: db,
@@ -64,7 +64,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
     }
 
     func testPendingDraftEvictionEmitsDropCountSampleOnAttach() async throws {
-        let dbURL = tempDir.appendingPathComponent("mk_draft_eviction.db")
+        let dbURL = tempDir.appending(component: "mk_draft_eviction.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
         let sessionId = "sess-mk-evict"
         let recorder = ObservabilityRecorder(

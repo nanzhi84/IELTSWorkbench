@@ -34,7 +34,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
     func testValidateLocalFileHandlesMissingDirectoryEmptyAndValidWAV() throws {
         XCTAssertEqual(LocalAudioPlaybackEngine.validateLocalFile(nil), .missing)
 
-        let missingURL = tempDir.appendingPathComponent("does_not_exist.wav")
+        let missingURL = tempDir.appending(component: "does_not_exist.wav", directoryHint: .notDirectory)
         XCTAssertEqual(LocalAudioPlaybackEngine.validateLocalFile(missingURL), .missing)
 
         if case .emptyOrDirectory(let msg) = LocalAudioPlaybackEngine.validateLocalFile(tempDir) {
@@ -43,7 +43,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
             XCTFail("Directory URL should fail validation with .emptyOrDirectory")
         }
 
-        let emptyURL = tempDir.appendingPathComponent("empty.wav")
+        let emptyURL = tempDir.appending(component: "empty.wav", directoryHint: .notDirectory)
         try Data().write(to: emptyURL)
         if case .emptyOrDirectory(let msg) = LocalAudioPlaybackEngine.validateLocalFile(emptyURL) {
             XCTAssertFalse(msg.isEmpty)
@@ -51,14 +51,14 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
             XCTFail("Zero-byte file should fail validation with .emptyOrDirectory")
         }
 
-        let validURL = tempDir.appendingPathComponent("valid.wav")
+        let validURL = tempDir.appending(component: "valid.wav", directoryHint: .notDirectory)
         try IELTSTestSupport.writeSilentWAV(to: validURL, durationSeconds: 0.5)
         XCTAssertEqual(LocalAudioPlaybackEngine.validateLocalFile(validURL), .valid(validURL))
     }
 
     @MainActor
     func testCorruptAudioFileReportsErrorWithoutCrashing() async throws {
-        let corruptURL = tempDir.appendingPathComponent("corrupt.wav")
+        let corruptURL = tempDir.appending(component: "corrupt.wav", directoryHint: .notDirectory)
         try Data("NOT_A_VALID_AUDIO_STREAM_0123456789".utf8).write(to: corruptURL)
         XCTAssertEqual(LocalAudioPlaybackEngine.validateLocalFile(corruptURL), .valid(corruptURL))
 
@@ -122,7 +122,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
         XCTAssertEqual(engine.wholeSecondState.displayedSecond, 4)
 
         // Real silent WAV load + duration validation + exact seek
-        let wavURL = tempDir.appendingPathComponent("silent_half_sec.wav")
+        let wavURL = tempDir.appending(component: "silent_half_sec.wav", directoryHint: .notDirectory)
         try IELTSTestSupport.writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
         let session = try await prepareSession(using: engine, for: wavURL)
 
@@ -186,7 +186,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
 
     @MainActor
     func testPauseStopAndTeardownAreIdempotent() async throws {
-        let wavURL = tempDir.appendingPathComponent("teardown_test.wav")
+        let wavURL = tempDir.appending(component: "teardown_test.wav", directoryHint: .notDirectory)
         try IELTSTestSupport.writeSilentWAV(to: wavURL, durationSeconds: 0.3)
 
         let engine = LocalAudioPlaybackEngine()
@@ -216,7 +216,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
 
     @MainActor
     func testStartPreparePlayerValidatesAndBuildsOffMainActor() async throws {
-        let wavURL = tempDir.appendingPathComponent("async_prepare.wav")
+        let wavURL = tempDir.appending(component: "async_prepare.wav", directoryHint: .notDirectory)
         try IELTSTestSupport.writeSilentWAV(to: wavURL, sampleRate: 8000, durationSeconds: 0.5)
 
         let engine = LocalAudioPlaybackEngine()
@@ -272,7 +272,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
 
         let missingExp = expectation(description: "Missing file reports .missing")
         var missingValidation: LocalAudioFileValidation?
-        engine.startPreparePlayer(for: tempDir.appendingPathComponent("nonexistent.wav")) { result in
+        engine.startPreparePlayer(for: tempDir.appending(component: "nonexistent.wav", directoryHint: .notDirectory)) { result in
             if case .invalid(let validation) = result {
                 missingValidation = validation
             } else {
@@ -284,7 +284,7 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
         XCTAssertEqual(missingValidation, .missing)
         XCTAssertNil(engine.player)
 
-        let emptyURL = tempDir.appendingPathComponent("empty_async.wav")
+        let emptyURL = tempDir.appending(component: "empty_async.wav", directoryHint: .notDirectory)
         try Data().write(to: emptyURL)
         let emptyExp = expectation(description: "Empty file reports .emptyOrDirectory")
         var isEmptyFailure = false
@@ -303,8 +303,8 @@ final class LocalAudioPlaybackEngineTests: XCTestCase {
 
     @MainActor
     func testStartPreparePlayerCancelsStaleGenerationOnRapidSwitch() async throws {
-        let wav1 = tempDir.appendingPathComponent("rapid_1.wav")
-        let wav2 = tempDir.appendingPathComponent("rapid_2.wav")
+        let wav1 = tempDir.appending(component: "rapid_1.wav", directoryHint: .notDirectory)
+        let wav2 = tempDir.appending(component: "rapid_2.wav", directoryHint: .notDirectory)
         try IELTSTestSupport.writeSilentWAV(to: wav1, durationSeconds: 0.3)
         try IELTSTestSupport.writeSilentWAV(to: wav2, durationSeconds: 0.4)
 
