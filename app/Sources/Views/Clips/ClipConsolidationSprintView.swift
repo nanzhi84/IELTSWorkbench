@@ -3,37 +3,46 @@ import IELTSData
 import SwiftUI
 
 @MainActor
-private final class SprintSessionTracker {
+public final class SprintSessionTracker {
     private weak var recorder: ObservabilityRecorder?
     private var activeSprintId: String?
     private var scopeLabel = "all"
     private var initialCount = 0, totalJudgments = 0, passedJudgments = 0, settledCount = 0, promotedCount = 0
     private var includeEarlyCooldown = false
+    private var isPendingCompletion = false
     private let observer = ForegroundDwellObserver(tracksTabActivity: true)
     private var clock = ActiveUptimeClock()
+    private let nowProvider: () -> TimeInterval
 
-    private var isCounting: Bool { activeSprintId != nil && observer.isForegroundActive }
+    public init(nowProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.nowProvider = nowProvider
+    }
 
-    func attach(recorder: ObservabilityRecorder?, isTabActive: Bool) {
+    public var currentSprintId: String? { activeSprintId }
+    public var isPendingCompletionArmed: Bool { activeSprintId != nil && isPendingCompletion }
+
+    private var isCounting: Bool { activeSprintId != nil && !isPendingCompletion && observer.isForegroundActive }
+
+    public func attach(recorder: ObservabilityRecorder?, isTabActive: Bool) {
         self.recorder = recorder
         observer.attach(
             isTabActive: isTabActive,
             onForegroundChanged: { [weak self] in
                 guard let self else { return }
-                self.clock.sync(isCounting: self.isCounting)
+                self.clock.sync(isCounting: self.isCounting, now: self.nowProvider())
             },
             onTerminate: { [weak self] in self?.end(reason: "app_terminate") }
         )
     }
 
-    func detach(reason: String) {
+    public func detach(reason: String) {
         end(reason: reason)
         observer.detach()
     }
 
-    func setTabActive(_ active: Bool) { observer.setTabActive(active) }
+    public func setTabActive(_ active: Bool) { observer.setTabActive(active) }
 
-    func start(
+    public func start(
         recorder: ObservabilityRecorder?, scope: String, initialCount: Int,
         includeEarlyCooldown: Bool, isTabActive: Bool
     ) {
@@ -43,7 +52,8 @@ private final class SprintSessionTracker {
         let sprintId = UUID().uuidString.lowercased()
         (activeSprintId, scopeLabel, self.initialCount, self.includeEarlyCooldown) = (sprintId, scope, initialCount, includeEarlyCooldown)
         (totalJudgments, passedJudgments, settledCount, promotedCount) = (0, 0, 0, 0)
-        clock.reset(isCounting: isCounting)
+        isPendingCompletion = false
+        clock.reset(isCounting: isCounting, now: nowProvider())
         recorder?.recordScreenImpression(
             screen: "clips_sprint", tab: "clips", segment: "sprint",
             extra: ["scope": scope, "initial_count": "\(initialCount)"]
@@ -57,18 +67,43 @@ private final class SprintSessionTracker {
         )
     }
 
-    func recordJudgment(passed: Bool, settledCount: Int, promotedCount: Int) {
+    public func recordJudgment(passed: Bool, settledCount: Int, promotedCount: Int) {
         guard activeSprintId != nil else { return }
         totalJudgments += 1
         if passed { passedJudgments += 1 }
         (self.settledCount, self.promotedCount) = (settledCount, promotedCount)
     }
 
-    func end(reason: String) {
+    public func syncCounts(settledCount: Int, promotedCount: Int) {
+        guard activeSprintId != nil else { return }
+        (self.settledCount, self.promotedCount) = (settledCount, promotedCount)
+    }
+
+    public func beginPendingCompletion() {
+        guard activeSprintId != nil else { return }
+        isPendingCompletion = true
+        clock.sync(isCounting: isCounting, now: nowProvider())
+    }
+
+    public func cancelPendingCompletion() {
+        guard activeSprintId != nil, isPendingCompletion else { return }
+        isPendingCompletion = false
+        clock.sync(isCounting: isCounting, now: nowProvider())
+    }
+
+    @discardableResult
+    public func completePendingIfArmed() -> Bool {
+        guard activeSprintId != nil, isPendingCompletion else { return false }
+        end(reason: "completed")
+        return true
+    }
+
+    public func end(reason: String) {
         guard let sprintId = activeSprintId else { return }
-        let durationMs = clock.finishDurationMs()
+        let durationMs = clock.finishDurationMs(now: nowProvider())
         let passRate = totalJudgments > 0 ? Double(passedJudgments) / Double(totalJudgments) : 0.0
         activeSprintId = nil
+        isPendingCompletion = false
         recorder?.recordScreenImpression(
             screen: "clips_sprint", tab: "clips", segment: "sprint", dwellMs: durationMs,
             extra: ["reason": reason, "scope": scopeLabel]
@@ -185,6 +220,7 @@ struct ClipConsolidationSprintView: View {
     @State private var isAudioPromptHovered = false
     @FocusState private var isAnswerFieldFocused: Bool
     @State private var isQuickNoteFocused = false
+    @State private var inFlightJudgmentWrites = 0
     @State private var sprintTracker = SprintSessionTracker()
 
     private var currentItem: SprintQueueItem? {
@@ -850,6 +886,7 @@ struct ClipConsolidationSprintView: View {
     private func teardownSprint() {
         isTornDown = true
         sprintSessionGeneration &+= 1
+        inFlightJudgmentWrites = 0
         sprintTracker.detach(reason: "view_disappear")
         cancelPendingTasks()
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
@@ -867,6 +904,8 @@ struct ClipConsolidationSprintView: View {
         (lastIncludeEarlyCooldown, sprintInlineError, phase) = (includeEarlyCooldown, nil, .loading)
         loadGeneration &+= 1
         sprintSessionGeneration &+= 1
+        inFlightJudgmentWrites = 0
+        sprintTracker.end(reason: "restart")
         let generation = loadGeneration
         cancelPendingTasks()
 
@@ -1087,6 +1126,7 @@ struct ClipConsolidationSprintView: View {
         }
         let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let actionName = isOverrideFromPass ? "sprint_judgment_override" : "sprint_judgment"
+        inFlightJudgmentWrites += 1
         ClipAsyncWriteQueue.shared.enqueueDetached({
             try db.recordStudyClipRecall(
                 id: clipId, passed: passed, hadMissedEarlierInSprint: hadMissedEarlier,
@@ -1095,7 +1135,6 @@ struct ClipConsolidationSprintView: View {
         }, onComplete: { result in
             let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
             if case .success(let persisted) = result {
-                sprintTracker.recordJudgment(passed: passed, settledCount: stats.count(.settled), promotedCount: stats.count(.promoted))
                 observabilityRecorder?.recordOptimisticUpdate(
                     action: actionName, entityType: "clip", entityId: "\(persisted.clip.id)", outcome: .committed,
                     durationMs: elapsedMs, extra: ["passed": passed ? "1" : "0", "mode": modeRaw]
@@ -1122,13 +1161,19 @@ struct ClipConsolidationSprintView: View {
                 )
             }
             guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
+            inFlightJudgmentWrites = max(0, inFlightJudgmentWrites - 1)
             switch result {
             case .success(let persisted):
+                sprintTracker.recordJudgment(passed: passed, settledCount: stats.count(.settled), promotedCount: stats.count(.promoted))
                 if presentationStepId == rollback.stepId, card.updatedClip?.id == persisted.clip.id {
                     (card.updatedClip, card.lastTransition) = (persisted.clip, persisted.transition)
                 }
+                if inFlightJudgmentWrites == 0 && phase == .summary {
+                    finalizePendingSprintCompletionIfReady()
+                }
             case .failure(let error):
                 stats.restoreMembership(for: clipId, from: rollback.stats)
+                sprintTracker.syncCounts(settledCount: stats.count(.settled), promotedCount: stats.count(.promoted))
                 let msg: String
                 if phase == .active && presentationStepId == rollback.stepId {
                     queueItems = rollback.queueItems
@@ -1144,6 +1189,7 @@ struct ClipConsolidationSprintView: View {
                     let reinsertIdx = min(currentIndex + 1, queueItems.count)
                     queueItems.insert(item, at: reinsertIdx)
                     if phase == .summary {
+                        sprintTracker.cancelPendingCompletion()
                         (currentIndex, phase) = (reinsertIdx, .active)
                         resetCurrentCardState()
                         beginActiveCard()
@@ -1157,6 +1203,20 @@ struct ClipConsolidationSprintView: View {
         return true
     }
 
+    private func recordSprintCompletedFunnelTransition() {
+        observabilityRecorder?.recordFunnelTransition(
+            from: .clipSprint, to: .clipSprint, trigger: "sprint_completed",
+            entityId: ClipsHelpers.scopeLabel(for: navigationFilter),
+            extra: ["settled": "\(stats.count(.settled))", "promoted": "\(stats.count(.promoted))"]
+        )
+    }
+
+    private func finalizePendingSprintCompletionIfReady() {
+        guard phase == .summary, inFlightJudgmentWrites == 0 else { return }
+        guard sprintTracker.completePendingIfArmed() else { return }
+        recordSprintCompletedFunnelTransition()
+    }
+
     private func advanceToNextCard() {
         guard phase == .active else { return }
         if card.isEditingQuickNote { commitQuickNoteEdit(trigger: "advance") }
@@ -1166,12 +1226,14 @@ struct ClipConsolidationSprintView: View {
             animate(0.16) { currentIndex = next; resetCurrentCardState() }
             beginActiveCard()
         } else {
-            sprintTracker.end(reason: "completed")
-            observabilityRecorder?.recordFunnelTransition(
-                from: .clipSprint, to: .clipSprint, trigger: "sprint_completed",
-                entityId: ClipsHelpers.scopeLabel(for: navigationFilter),
-                extra: ["settled": "\(stats.count(.settled))", "promoted": "\(stats.count(.promoted))"]
-            )
+            if inFlightJudgmentWrites == 0 {
+                if sprintTracker.currentSprintId != nil {
+                    sprintTracker.end(reason: "completed")
+                    recordSprintCompletedFunnelTransition()
+                }
+            } else {
+                sprintTracker.beginPendingCompletion()
+            }
             syncPendingMutationsIfNeeded()
             animate(0.16) { phase = .summary }
         }
