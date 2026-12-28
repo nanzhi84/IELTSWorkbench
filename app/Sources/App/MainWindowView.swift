@@ -458,6 +458,7 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
             observe([NSApplication.didBecomeActiveNotification], object: NSApp) { [weak controller] in
                 controller?.handleAppDidBecomeActive()
             }
+            controller.syncObservedAppActivity(NSApp.isActive)
             report()
         }
     }
