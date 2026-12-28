@@ -410,6 +410,9 @@ public enum ObsSanitizer {
 }
 
 public enum ObsTimestamp {
+    private static let iso8601FractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let iso8601BasicStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     public static func nowISO8601() -> String {
         var tv = timeval()
         gettimeofday(&tv, nil)
@@ -426,14 +429,7 @@ public enum ObsTimestamp {
     public static func parseISO8601(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFractional.date(from: trimmed) {
-            return date
-        }
-        let basic = ISO8601DateFormatter()
-        basic.formatOptions = [.withInternetDateTime]
-        return basic.date(from: trimmed)
+        return (try? iso8601FractionalStyle.parse(trimmed)) ?? (try? iso8601BasicStyle.parse(trimmed))
     }
 
     public static func formatSQLiteLocalTime(_ date: Date) -> String {

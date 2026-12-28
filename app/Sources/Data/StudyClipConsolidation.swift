@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 public enum StudyClipSourceOrganizer {
     public static let unclassifiedDisplayName = "未归类来源"
@@ -418,17 +417,8 @@ public enum StudyClipConsolidationEngine {
     private static let punctuationAndSymbolTrimSet = CharacterSet.punctuationCharacters.union(.symbols)
     private static let typedAnswerEdgeTrimSet = CharacterSet(charactersIn: ".,;:!?\"'()[]")
     private static let maxDiffChars = 160
-    private struct ISOFormatters {
-        let withFractional: ISO8601DateFormatter
-        let basic: ISO8601DateFormatter
-    }
-    private static let isoFormatters: OSAllocatedUnfairLock<ISOFormatters> = {
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let basic = ISO8601DateFormatter()
-        basic.formatOptions = [.withInternetDateTime]
-        return OSAllocatedUnfairLock(uncheckedState: ISOFormatters(withFractional: withFractional, basic: basic))
-    }()
+    private static let iso8601FractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let iso8601BasicStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
     private static func analyzeShape(for clip: StudyClip) -> (
         display: ResolvedClipDisplay, wc: Int, distinct: Bool, full: Bool,
@@ -1007,7 +997,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     private static func parseISO8601Date(_ trimmed: String) -> Date? {
-        isoFormatters.withLockUnchecked { $0.withFractional.date(from: trimmed) ?? $0.basic.date(from: trimmed) }
+        (try? iso8601FractionalStyle.parse(trimmed)) ?? (try? iso8601BasicStyle.parse(trimmed))
     }
 
     private static func gregorianCivilDay(for date: Date, calendar: Calendar) -> Int? {
