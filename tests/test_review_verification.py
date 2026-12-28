@@ -2996,3 +2996,40 @@ struct ClozeCaretCenteringProbe {
         assert "accessibilityReduceMotion" in spoken_src
         assert "onRetry: onReplayAudio" in cloze_src
         assert "accessibilityReduceMotion" in cloze_src
+
+    def test_verification_sprint_shortcut_telemetry_uses_single_helper(self) -> None:
+        sprint_path = VIEWS_DIR / "Review" / "Verification" / "ReviewVerificationSprintView.swift"
+        sprint_raw = sprint_path.read_text(encoding="utf-8")
+        sprint_code = strip_swift_comments_and_strings(sprint_raw)
+
+        assert sprint_code.count("WindowKeyDownMonitor.recordHandledShortcut(") == 1, (
+            "ReviewVerificationSprintView.swift must consolidate all shortcut telemetry through a single "
+            "WindowKeyDownMonitor.recordHandledShortcut( call site"
+        )
+        helper_body = extract_method_body(
+            sprint_code,
+            r"\bprivate\s+func\s+recordShortcut\s*\(\s*_\s+actionId\s*:\s*String\s*,\s*event\s*:\s*NSEvent\s*\)\s*\{",
+        )
+        assert "WindowKeyDownMonitor.recordHandledShortcut(" in helper_body
+        assert "meta: verificationEntityContext" in helper_body
+        assert 'surface: "review.verification"' in sprint_raw
+        assert sprint_code.count("recordShortcut(") == 14, (
+            "Expected 1 recordShortcut definition + 13 call sites in ReviewVerificationSprintView.swift"
+        )
+        for action_id in (
+            "verification.cloze_focus_next_blank",
+            "verification.cloze_submit",
+            "verification.cancel_recording",
+            "verification.exit",
+            "verification.summary_exit",
+            "verification.cloze_replay_audio",
+            "verification.cloze_prev_blank",
+            "verification.cloze_next_blank",
+            "verification.cloze_advance",
+            "verification.spoken_replay_question",
+            "verification.spoken_save_draft",
+            "verification.spoken_stop_recording",
+            "verification.spoken_start_recording",
+            "verification.spoken_release_stop_recording",
+        ):
+            assert f'"{action_id}"' in sprint_raw, f"Missing shortcut actionId {action_id!r} in ReviewVerificationSprintView.swift"
