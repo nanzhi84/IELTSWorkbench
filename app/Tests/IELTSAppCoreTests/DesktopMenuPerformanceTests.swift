@@ -269,18 +269,23 @@ final class DesktopMenuPerformanceTests: XCTestCase {
         }
         let wideModel = DesktopMenuLevelModel(nodes: wideNodes)
 
+        let clock = ContinuousClock()
+        let seconds: (Duration) -> Double = {
+            Double($0.components.seconds) + Double($0.components.attoseconds) * 1e-18
+        }
+
         var measuredRows = 0
-        let tOptWidthStart = CFAbsoluteTimeGetCurrent()
+        let tOptWidthStart = clock.now
         let optWidth = DesktopMenuLevelModel.computeWidth(
             rows: wideModel.flatRows,
             hasCheckGutter: wideModel.needsCheckGutter,
             onMeasureRow: { measuredRows += 1 }
         )
-        let optWidthDuration = CFAbsoluteTimeGetCurrent() - tOptWidthStart
+        let optWidthDuration = seconds(tOptWidthStart.duration(to: clock.now))
 
-        let tFullWidthStart = CFAbsoluteTimeGetCurrent()
+        let tFullWidthStart = clock.now
         let fullWidth = fullListReferenceWidth(rows: wideModel.flatRows, hasCheckGutter: wideModel.needsCheckGutter)
-        let fullWidthDuration = CFAbsoluteTimeGetCurrent() - tFullWidthStart
+        let fullWidthDuration = seconds(tFullWidthStart.duration(to: clock.now))
 
         XCTAssertEqual(optWidth, fullWidth)
         XCTAssertEqual(optWidth, DesktopMenuLevelModel.maxWidth)
@@ -306,22 +311,22 @@ final class DesktopMenuPerformanceTests: XCTestCase {
         }
 
         var binarySum = 0
-        let tBinaryStart = CFAbsoluteTimeGetCurrent()
+        let tBinaryStart = clock.now
         for (pt, scrollY) in queries {
             if let idx = largeModel.rowIndex(atScreenPoint: pt, in: panelFrame, scrollOffsetY: scrollY) {
                 binarySum += idx
             }
         }
-        let binaryDuration = CFAbsoluteTimeGetCurrent() - tBinaryStart
+        let binaryDuration = seconds(tBinaryStart.duration(to: clock.now))
 
         var linearSum = 0
-        let tLinearStart = CFAbsoluteTimeGetCurrent()
+        let tLinearStart = clock.now
         for (pt, scrollY) in queries {
             if let idx = linearRowIndex(model: largeModel, atScreenPoint: pt, in: panelFrame, scrollOffsetY: scrollY) {
                 linearSum += idx
             }
         }
-        let linearDuration = CFAbsoluteTimeGetCurrent() - tLinearStart
+        let linearDuration = seconds(tLinearStart.duration(to: clock.now))
 
         XCTAssertEqual(binarySum, linearSum)
         XCTAssertLessThan(
