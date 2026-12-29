@@ -719,13 +719,24 @@ struct CacheProbe {{
         skill_row_idx = dv.index("private struct PracticeSkillRow: View, Equatable")
         skill_row_block = extract_brace_block(dv, dv.index("{", skill_row_idx))
         for tok in (
+            "ClosedLoopInteractiveRow(",
+            "applyOverhang: false",
+            "action: action",
+            r'.obsControlId("dashboard_practice_\(item.skill.rawValue)")',
+            '.obsEntityContext(["skill": item.skill.rawValue])',
+        ):
+            assert tok in skill_row_block, f"PracticeSkillRow missing {tok}"
+
+        interactive_row_idx = dv.index("private struct ClosedLoopInteractiveRow<Content: View>: View")
+        interactive_row_block = extract_brace_block(dv, dv.index("{", interactive_row_idx))
+        for tok in (
             "DSPressableButton(action: action)",
             "DS.Space.menuRowHeight",
             "Reicon(.arrowRight5",
             ".intentReveal(isVisible:",
             ".dsTrackHover($isHovered)",
         ):
-            assert tok in skill_row_block, f"PracticeSkillRow missing {tok}"
+            assert tok in interactive_row_block, f"ClosedLoopInteractiveRow missing {tok}"
 
         assert "private let onOpenPractice: (Skill) -> Void" in dv
         main_win = MAIN_WINDOW_VIEW_SWIFT.read_text(encoding="utf-8")
