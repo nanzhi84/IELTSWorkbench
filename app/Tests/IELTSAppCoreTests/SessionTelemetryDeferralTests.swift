@@ -71,6 +71,11 @@ final class SessionTelemetryDeferralTests: XCTestCase {
         ).sorted { $0.id < $1.id }
         XCTAssertEqual(beforeSettle.count, 1)
         XCTAssertEqual(IELTSTestSupport.decodeMetaDict(beforeSettle[0].meta_json)["phase"] as? String, "start")
+        let impressionsBeforeSettle = try db.fetchObservabilityEvents(
+            sessionID: sessionId,
+            eventType: ObsUIEventType.screenImpression.rawValue
+        )
+        XCTAssertTrue(impressionsBeforeSettle.isEmpty, "SprintSessionTracker.start must not emit a dwell-less screen_impression")
 
         // Detached DB write settles and reports judgment before pending completion finalizes.
         tracker.recordJudgment(passed: true, settledCount: 1, promotedCount: 1)
@@ -96,6 +101,24 @@ final class SessionTelemetryDeferralTests: XCTestCase {
         XCTAssertEqual(endMeta["settled"] as? String, "1")
         XCTAssertEqual(endMeta["promoted"] as? String, "1")
         XCTAssertEqual(endMeta["pass_rate"] as? String, "1.000")
+
+        let impressions = try db.fetchObservabilityEvents(
+            sessionID: sessionId,
+            eventType: ObsUIEventType.screenImpression.rawValue
+        ).sorted { $0.id < $1.id }
+        XCTAssertEqual(impressions.count, 1)
+        XCTAssertEqual(impressions[0].entity_id, "clips_sprint")
+        XCTAssertEqual(impressions[0].duration_ms, 4000)
+        let impressionMeta = IELTSTestSupport.decodeMetaDict(impressions[0].meta_json)
+        XCTAssertEqual(impressionMeta["reason"] as? String, "completed")
+        XCTAssertEqual(impressionMeta["scope"] as? String, "all")
+        XCTAssertEqual(impressionMeta["initial_count"] as? String, "1")
+
+        let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
+        let sprintStat = try XCTUnwrap(summary.ux_telemetry?.screen_impressions.first { $0.screen == "clips_sprint" })
+        XCTAssertEqual(sprintStat.impressions, 1)
+        XCTAssertEqual(sprintStat.total_dwell_ms, 4000)
+        XCTAssertEqual(sprintStat.avg_dwell_ms, 4000.0, accuracy: 0.0001)
     }
 
     @MainActor

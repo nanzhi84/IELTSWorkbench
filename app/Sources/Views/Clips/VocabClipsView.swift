@@ -1662,6 +1662,7 @@ public struct VocabClipsView: View {
 private final class ClipsBrowseObsBox {
     private weak var recorder: ObservabilityRecorder?
     private var isBrowsing = false
+    private var activeScope = "all"
     private var clock = ActiveUptimeClock()
     private let foregroundObserver = ForegroundDwellObserver()
     var lastEdgeKey: String?
@@ -1697,13 +1698,13 @@ private final class ClipsBrowseObsBox {
 
     func enterBrowse(recorder: ObservabilityRecorder?, scope: String) {
         self.recorder = recorder
+        activeScope = scope
         guard !isBrowsing else {
             clock.sync(isCounting: isCounting)
             return
         }
         isBrowsing = true
         clock.reset(isCounting: isCounting)
-        recorder?.recordScreenImpression(screen: "clips_browse", tab: "clips", segment: "browse", extra: ["scope": scope])
     }
 
     func leaveBrowse(recorder: ObservabilityRecorder? = nil, reason: String) {
@@ -1712,7 +1713,8 @@ private final class ClipsBrowseObsBox {
         isBrowsing = false
         let dwellMs = clock.finishDurationMs()
         activeRecorder?.recordScreenImpression(
-            screen: "clips_browse", tab: "clips", segment: "browse", dwellMs: dwellMs, extra: ["reason": reason]
+            screen: "clips_browse", tab: "clips", segment: "browse", dwellMs: dwellMs,
+            extra: ["reason": reason, "scope": activeScope]
         )
     }
 }

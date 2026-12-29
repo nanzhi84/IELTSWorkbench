@@ -1857,6 +1857,22 @@ class TestClipsStage2ObservabilityWiringContracts:
         assert attach_idx < on_appear_enter_idx
         assert 'obsBox.detach(recorder: observabilityRecorder, reason: "disappear")' in vocab_src
 
+        enter_body = obs_box_body.split("func enterBrowse(", 1)[1].split("func leaveBrowse(", 1)[0]
+        leave_body = obs_box_body.split("func leaveBrowse(", 1)[1]
+        assert "recordScreenImpression(" not in enter_body
+        assert "activeScope = scope" in enter_body
+        assert '"scope": activeScope' in leave_body
+
+        sprint_src = (VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
+        tracker_body = sprint_src.split("public final class SprintSessionTracker", 1)[1].split(
+            "struct ClipConsolidationSprintView", 1
+        )[0]
+        start_body = tracker_body.split("public func start(", 1)[1].split("public func recordJudgment(", 1)[0]
+        end_body = tracker_body.split("public func end(", 1)[1]
+        assert "recordScreenImpression(" not in start_body
+        assert '"initial_count": "\\(initialCount)"' in end_body
+        assert '"empty": edge.detail' not in sprint_src
+
 
 @pytest.mark.requires_macos
 class TestClipsNoteEditorFocusRuntime:

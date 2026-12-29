@@ -181,6 +181,10 @@ class TestUIEventHooks:
             "ProcessInfo.processInfo.systemUptime",
         ):
             assert token in dwell_body
+        sync_segment_body = extract_method_body(dwell_body, r"\bprivate\s+func\s+syncSegment\b[^{]*\{")
+        assert "recordScreenImpression(" not in sync_segment_body
+        assert '"phase": "enter"' not in review_raw
+        assert '"phase": "leave"' in review_raw
         assert "app_terminate" in review_raw
         _, helper_code = _read(VIEWS_DIR / "Shared" / "ForegroundDwellTracking.swift")
         observer_body = extract_class_body(helper_code, "ForegroundDwellObserver")

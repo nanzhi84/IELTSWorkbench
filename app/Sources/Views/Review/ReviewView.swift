@@ -128,10 +128,6 @@ private final class ReviewDwellTracker {
         guard let next = effective else { return }
         currentSegment = next
         segmentClock.reset(isCounting: foregroundObserver.isForegroundActive)
-        recorder?.recordScreenImpression(
-            screen: "review.\(next.rawValue)", tab: "review", segment: next.rawValue,
-            extra: ["phase": "enter", "reason": reason]
-        )
     }
 
     func recordEmptySegmentIfNeeded(_ segment: ReviewSegment, isEmpty: Bool, recorder: ObservabilityRecorder?) {
