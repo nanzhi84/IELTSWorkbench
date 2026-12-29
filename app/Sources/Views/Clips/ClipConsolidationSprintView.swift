@@ -54,10 +54,6 @@ public final class SprintSessionTracker {
         (totalJudgments, passedJudgments, settledCount, promotedCount) = (0, 0, 0, 0)
         isPendingCompletion = false
         clock.reset(isCounting: isCounting, now: nowProvider())
-        recorder?.recordScreenImpression(
-            screen: "clips_sprint", tab: "clips", segment: "sprint",
-            extra: ["scope": scope, "initial_count": "\(initialCount)"]
-        )
         recorder?.recordUIEvent(
             type: .sprintSession, entityType: "sprint", entityId: sprintId,
             meta: [
@@ -106,7 +102,7 @@ public final class SprintSessionTracker {
         isPendingCompletion = false
         recorder?.recordScreenImpression(
             screen: "clips_sprint", tab: "clips", segment: "sprint", dwellMs: durationMs,
-            extra: ["reason": reason, "scope": scopeLabel]
+            extra: ["reason": reason, "scope": scopeLabel, "initial_count": "\(initialCount)"]
         )
         recorder?.recordUIEvent(
             type: .sprintSession, entityType: "sprint", entityId: sprintId, durationMs: durationMs,
@@ -945,10 +941,6 @@ struct ClipConsolidationSprintView: View {
                     let edge: (kind: ObsEdgeStateKind, detail: String) = built.coolingDownCount > 0
                         ? (.zeroPendingReview, "sprint_cooldown_only")
                         : (payload.scopeClipCount > 0 ? (.allGoalsMet, "sprint_all_mastered") : (.emptyDB, "sprint_empty_scope"))
-                    observabilityRecorder?.recordScreenImpression(
-                        screen: "clips_sprint", tab: "clips", segment: "sprint",
-                        extra: ["scope": scopeLabel, "empty": edge.detail]
-                    )
                     observabilityRecorder?.recordEdgeState(
                         kind: edge.kind, screen: "clips_sprint", detail: edge.detail,
                         extra: ["scope": scopeLabel, "cooling_down": "\(built.coolingDownCount)"]

@@ -1522,8 +1522,14 @@ extension DatabaseManager {
     }
 
     private struct UXTelemetryAccumulator {
+        private struct ScreenAgg {
+            var totalCount: Int = 0
+            var dwellCount: Int = 0
+            var dwellMs: Int64 = 0
+        }
+
         private var hasEvents = false
-        private var screenStats: [String: (count: Int, dwellMs: Int64)] = [:]
+        private var screenStats: [String: ScreenAgg] = [:]
         private var funnelTransitions: [String: Int] = [:], edgeStates: [String: Int] = [:]
         private var errorByCategory: [String: Int] = [:], recoveryByAction: [String: Int] = [:], captureDedupByOutcome: [String: Int] = [:]
         private var optimisticTotal = 0, optimisticCommitted = 0, optimisticRolledBack = 0, settingsChangeCount = 0
@@ -1533,9 +1539,15 @@ extension DatabaseManager {
             let resolvedEntityId = DataDomainUtil.nonEmpty(entityId) ?? "unknown"
             switch eventType {
             case ObsUIEventType.screenImpression.rawValue:
-                var cur = screenStats[resolvedEntityId] ?? (0, 0)
-                cur.count += 1
-                if let d = durationMs, d > 0 { cur.dwellMs += d }
+                var cur = screenStats[resolvedEntityId] ?? ScreenAgg()
+                cur.totalCount += 1
+                if let d = durationMs, d >= 0 {
+                    let phase = ObsMetaDict(metaJSON)?.str("phase")?.lowercased()
+                    if phase != "enter" {
+                        cur.dwellCount += 1
+                        cur.dwellMs += d
+                    }
+                }
                 screenStats[resolvedEntityId] = cur
             case ObsUIEventType.funnelTransition.rawValue:
                 let meta = ObsMetaDict(metaJSON)
@@ -1569,9 +1581,21 @@ extension DatabaseManager {
 
         func build(topLimit: Int) -> ObsUXTelemetrySummary? {
             guard hasEvents else { return nil }
-            let topScreens = screenStats.map { s, st in
-                ObsScreenDwellStat(screen: s, impressions: st.count, total_dwell_ms: st.dwellMs,
-                                   avg_dwell_ms: st.count > 0 ? DatabaseManager.roundScale(Double(st.dwellMs) / Double(st.count)) : 0)
+            let topScreens = screenStats.map { s, st -> ObsScreenDwellStat in
+                if st.dwellCount > 0 {
+                    return ObsScreenDwellStat(
+                        screen: s,
+                        impressions: st.dwellCount,
+                        total_dwell_ms: st.dwellMs,
+                        avg_dwell_ms: DatabaseManager.roundScale(Double(st.dwellMs) / Double(st.dwellCount))
+                    )
+                }
+                return ObsScreenDwellStat(
+                    screen: s,
+                    impressions: st.totalCount,
+                    total_dwell_ms: 0,
+                    avg_dwell_ms: 0
+                )
             }.sorted { ($0.impressions, $0.total_dwell_ms, $1.screen) > ($1.impressions, $1.total_dwell_ms, $0.screen) }.prefix(topLimit)
             let rollbackRate = optimisticTotal > 0 ? DatabaseManager.roundScale(Double(optimisticRolledBack) / Double(optimisticTotal), scale: 10_000) : 0
             return ObsUXTelemetrySummary(

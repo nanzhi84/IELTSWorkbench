@@ -140,6 +140,7 @@ final class ActiveUptimeClockTests: XCTestCase {
 
         var now: TimeInterval = 100.0
         var isBrowsing = false
+        var activeScope = "all"
         var clock = ActiveUptimeClock()
         let observer = ForegroundDwellObserver()
 
@@ -152,7 +153,7 @@ final class ActiveUptimeClockTests: XCTestCase {
                 tab: "clips",
                 segment: "browse",
                 dwellMs: dwellMs,
-                extra: ["reason": reason]
+                extra: ["reason": reason, "scope": activeScope]
             )
         }
 
@@ -170,15 +171,10 @@ final class ActiveUptimeClockTests: XCTestCase {
         bridge.notifyDidBecomeActive()
         XCTAssertTrue(observer.isForegroundActive)
 
-        // Enter browse at t=100.0.
+        // Enter browse at t=100.0 (leave-only contract: no dwell-less enter impression).
+        activeScope = "all"
         isBrowsing = true
         clock.reset(isCounting: isBrowsing && observer.isForegroundActive, now: now)
-        recorder.recordScreenImpression(
-            screen: "clips_browse",
-            tab: "clips",
-            segment: "browse",
-            extra: ["scope": "all"]
-        )
 
         // Active for 3.0s, then resign active at t=103.0.
         now = 103.0
@@ -219,11 +215,17 @@ final class ActiveUptimeClockTests: XCTestCase {
         let rows = try db.fetchObservabilityEvents(sessionID: sessionId)
             .filter { $0.event_type == "screen_impression" && $0.entity_id == "clips_browse" }
             .sorted { $0.id < $1.id }
-        XCTAssertEqual(rows.count, 2)
-        XCTAssertNil(rows[0].duration_ms)
-        XCTAssertEqual(IELTSTestSupport.decodeMetaDict(rows[0].meta_json)["scope"] as? String, "all")
-        XCTAssertEqual(rows[1].duration_ms, 5250)
-        XCTAssertEqual(IELTSTestSupport.decodeMetaDict(rows[1].meta_json)["reason"] as? String, "app_terminate")
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].duration_ms, 5250)
+        let leaveMeta = IELTSTestSupport.decodeMetaDict(rows[0].meta_json)
+        XCTAssertEqual(leaveMeta["scope"] as? String, "all")
+        XCTAssertEqual(leaveMeta["reason"] as? String, "app_terminate")
+
+        let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
+        let browseStat = try XCTUnwrap(summary.ux_telemetry?.screen_impressions.first { $0.screen == "clips_browse" })
+        XCTAssertEqual(browseStat.impressions, 1)
+        XCTAssertEqual(browseStat.total_dwell_ms, 5250)
+        XCTAssertEqual(browseStat.avg_dwell_ms, 5250.0, accuracy: 0.0001)
     }
 
     @MainActor
@@ -298,5 +300,90 @@ final class ActiveUptimeClockTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows[0].duration_ms, 2000)
         XCTAssertEqual(IELTSTestSupport.decodeMetaDict(rows[0].meta_json)["reason"] as? String, "enter_sprint")
+    }
+
+    func testUXTelemetryScreenImpressionAggregationHandlesSingleRowLegacyPairedAndDwellLessOnly() async throws {
+        let tempDir = try makeTempDirectory(prefix: "ielts-ux-telemetry-agg")
+        let sessionId = "sess-ux-telemetry-screen-agg"
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "ux_telemetry_screen_agg",
+            sessionId: sessionId
+        )
+
+        // 1. New single-row leave contract: one dwell-bearing row per completed visit.
+        recorder.recordScreenImpression(
+            screen: "review.listening", tab: "review", segment: "listening",
+            dwellMs: 4200, extra: ["phase": "leave", "reason": "tab_switch"]
+        )
+        recorder.recordScreenImpression(
+            screen: "clips_sprint", tab: "clips", segment: "sprint",
+            dwellMs: 8400, extra: ["reason": "completed", "scope": "all", "initial_count": "3"]
+        )
+
+        // 2. Historical paired rows without phase (legacy clips_browse): nil-dwell enter + 5250 ms leave.
+        recorder.recordScreenImpression(
+            screen: "clips_browse", tab: "clips", segment: "browse",
+            extra: ["scope": "all"]
+        )
+        recorder.recordScreenImpression(
+            screen: "clips_browse", tab: "clips", segment: "browse",
+            dwellMs: 5250, extra: ["reason": "app_terminate"]
+        )
+
+        // 3. Historical paired rows with explicit phase="enter" (legacy review.reading): enter + leave.
+        recorder.recordScreenImpression(
+            screen: "review.reading", tab: "review", segment: "reading",
+            extra: ["phase": "enter", "reason": "appear"]
+        )
+        recorder.recordScreenImpression(
+            screen: "review.reading", tab: "review", segment: "reading",
+            dwellMs: 0, extra: ["phase": "enter", "reason": "legacy_zero_enter"]
+        )
+        recorder.recordScreenImpression(
+            screen: "review.reading", tab: "review", segment: "reading",
+            dwellMs: 3600, extra: ["phase": "leave", "reason": "segment_switch"]
+        )
+
+        // 4. Historical dwell-less-only screen: must remain visible with avg_dwell_ms == 0.
+        recorder.recordScreenImpression(
+            screen: "legacy_enter_only", tab: "review",
+            extra: ["phase": "enter"]
+        )
+        recorder.recordScreenImpression(
+            screen: "legacy_enter_only", tab: "review"
+        )
+
+        _ = await recorder.flushNow()
+
+        let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
+        let screens = Dictionary(
+            uniqueKeysWithValues: (summary.ux_telemetry?.screen_impressions ?? []).map { ($0.screen, $0) }
+        )
+
+        let listening = try XCTUnwrap(screens["review.listening"])
+        XCTAssertEqual(listening.impressions, 1)
+        XCTAssertEqual(listening.total_dwell_ms, 4200)
+        XCTAssertEqual(listening.avg_dwell_ms, 4200.0, accuracy: 0.0001)
+
+        let sprint = try XCTUnwrap(screens["clips_sprint"])
+        XCTAssertEqual(sprint.impressions, 1)
+        XCTAssertEqual(sprint.total_dwell_ms, 8400)
+        XCTAssertEqual(sprint.avg_dwell_ms, 8400.0, accuracy: 0.0001)
+
+        let browse = try XCTUnwrap(screens["clips_browse"])
+        XCTAssertEqual(browse.impressions, 1)
+        XCTAssertEqual(browse.total_dwell_ms, 5250)
+        XCTAssertEqual(browse.avg_dwell_ms, 5250.0, accuracy: 0.0001)
+
+        let reading = try XCTUnwrap(screens["review.reading"])
+        XCTAssertEqual(reading.impressions, 1)
+        XCTAssertEqual(reading.total_dwell_ms, 3600)
+        XCTAssertEqual(reading.avg_dwell_ms, 3600.0, accuracy: 0.0001)
+
+        let legacyOnly = try XCTUnwrap(screens["legacy_enter_only"])
+        XCTAssertEqual(legacyOnly.impressions, 2)
+        XCTAssertEqual(legacyOnly.total_dwell_ms, 0)
+        XCTAssertEqual(legacyOnly.avg_dwell_ms, 0.0, accuracy: 0.0001)
     }
 }
