@@ -466,8 +466,6 @@ private struct SkillMetricSelectorColumn: View {
 private struct PracticeSkillRow: View, Equatable {
     let item: DashboardSkillPracticeVolume
     let action: () -> Void
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func == (lhs: PracticeSkillRow, rhs: PracticeSkillRow) -> Bool { lhs.item == rhs.item }
 
@@ -484,48 +482,32 @@ private struct PracticeSkillRow: View, Equatable {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        DSPressableButton(action: action) { isPressed in
-            let engaged = isHovered || isPressed
-            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
-            HStack(alignment: .center, spacing: DS.Space.s2) {
-                Text(item.skill.displayName)
-                    .font(DS.Font.body)
-                    .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
-                    .fixedSize()
-                Spacer(minLength: DS.Space.s2)
-                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
-                    Text("\(item.completeTestCount) 套")
-                        .font(DS.Font.bodyStrongTabular)
-                        .foregroundStyle(item.completeTestCount > 0 ? DS.Color.ink : DS.Color.inkSecondary)
-                    if let extraText {
-                        Text(extraText)
-                            .font(DS.Font.bodyTabular)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .lineLimit(1)
-                    }
-                }
+        ClosedLoopInteractiveRow(
+            applyOverhang: false,
+            tooltip: "前往雅思真题：\(item.skill.displayName)（\(accessibilityStatus)）",
+            accessibilityLabelText: "\(item.skill.displayName)，\(accessibilityStatus)",
+            action: action
+        ) { engaged in
+            Text(item.skill.displayName)
+                .font(DS.Font.body)
+                .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
                 .fixedSize()
-                Reicon(.arrowRight5, size: .chevron, color: engaged ? DS.Color.ink : DS.Color.inkSecondary)
-                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
-                    .padding(.leading, -DS.Space.s1)
-                    .intentReveal(isVisible: engaged)
+            Spacer(minLength: DS.Space.s2)
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
+                Text("\(item.completeTestCount) 套")
+                    .font(DS.Font.bodyStrongTabular)
+                    .foregroundStyle(item.completeTestCount > 0 ? DS.Color.ink : DS.Color.inkSecondary)
+                if let extraText {
+                    Text(extraText)
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1)
+                }
             }
-            .padding(.leading, DS.Space.s3)
-            .padding(.trailing, DS.Space.s2)
-            .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
-            .background {
-                shape.fill(fill)
-                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
-            }
-            .contentShape(shape)
+            .fixedSize()
         }
-        .dsTrackHover($isHovered)
         .obsControlId("dashboard_practice_\(item.skill.rawValue)")
         .obsEntityContext(["skill": item.skill.rawValue])
-        .help("前往雅思真题：\(item.skill.displayName)（\(accessibilityStatus)）")
-        .accessibilityLabel("\(item.skill.displayName)，\(accessibilityStatus)")
     }
 }
 
