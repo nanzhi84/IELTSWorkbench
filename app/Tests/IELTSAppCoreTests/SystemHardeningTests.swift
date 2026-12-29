@@ -1962,7 +1962,7 @@ final class SystemHardeningTests: XCTestCase {
                     localHits += 1
                 }
             }
-            readHits.withLock { $0 += localHits }
+            readHits.withLock { [localHits] in $0 += localHits }
         }
         let concurrentReadSeconds = ProcessInfo.processInfo.systemUptime - readStart
         XCTAssertEqual(readHits.withLock { $0 }, indexedCount, "All \(indexedCount) concurrent cachedRelativePath lookups must hit")
