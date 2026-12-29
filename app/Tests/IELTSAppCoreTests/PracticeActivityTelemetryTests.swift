@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 import IELTSData
 import IELTSWeb
@@ -50,20 +51,15 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         return try XCTUnwrap(String(data: data, encoding: .utf8))
     }
 
-    private final class MetricsCollector: @unchecked Sendable {
-        private let lock = NSLock()
-        private var items: [KoolearnWebController.PracticeActivityWorkerThreadMetrics] = []
+    private final class MetricsCollector: Sendable {
+        private let items = OSAllocatedUnfairLock<[KoolearnWebController.PracticeActivityWorkerThreadMetrics]>(initialState: [])
 
         func append(_ item: KoolearnWebController.PracticeActivityWorkerThreadMetrics) {
-            lock.lock()
-            items.append(item)
-            lock.unlock()
+            items.withLock { $0.append(item) }
         }
 
         func snapshot() -> [KoolearnWebController.PracticeActivityWorkerThreadMetrics] {
-            lock.lock()
-            defer { lock.unlock() }
-            return items
+            items.withLock { $0 }
         }
     }
 

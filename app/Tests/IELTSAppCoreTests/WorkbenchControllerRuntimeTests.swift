@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 import IELTSAppCore
 import IELTSData
@@ -231,9 +232,9 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let oldDate = Date().addingTimeInterval(-7200)
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleTmp.path)
 
-        let purgeBox = LockedCounter()
+        let purgeBox = OSAllocatedUnfairLock(initialState: 0)
         ViewsMemoryCacheRegistry.shared.registerPurgeHandler {
-            purgeBox.increment()
+            purgeBox.withLock { $0 += 1 }
         }
 
         controller.handleMemoryPressure()
@@ -241,7 +242,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let swept = await IELTSTestSupport.waitUntil { !FileManager.default.fileExists(atPath: staleTmp.path) }
         XCTAssertTrue(swept, "handleMemoryPressure must asynchronously sweep stale .tmp attachment files")
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshTmp.path), "Fresh .tmp file must not be deleted")
-        XCTAssertGreaterThanOrEqual(purgeBox.value, 1, "ViewsMemoryCacheRegistry purge handlers must be invoked")
+        XCTAssertGreaterThanOrEqual(purgeBox.withLock { $0 }, 1, "ViewsMemoryCacheRegistry purge handlers must be invoked")
 
         _ = await recorder.flushNow()
         let purgeEvents = try queryRows(
@@ -650,11 +651,4 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         )
         XCTAssertEqual(warmResumeRows.count, 0, "syncObservedAppActivity must not trigger warm_resume_ms perf samples")
     }
-}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func increment() { lock.withLock { count += 1 } }
-    var value: Int { lock.withLock { count } }
 }

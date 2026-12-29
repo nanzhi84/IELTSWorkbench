@@ -1,24 +1,24 @@
 import Foundation
+import os
 import XCTest
 import IELTSData
 import IELTSViews
 import IELTSWeb
 
 final class AutoCapturePipelineOffloadTests: XCTestCase {
-    private final class RichnessEventBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var storage: [PracticeAutoCaptureCoordinator.RichnessEvaluationEvent] = []
+    private final class RichnessEventBox: Sendable {
+        private let storage = OSAllocatedUnfairLock<[PracticeAutoCaptureCoordinator.RichnessEvaluationEvent]>(initialState: [])
 
         func append(_ event: PracticeAutoCaptureCoordinator.RichnessEvaluationEvent) {
-            lock.withLock { storage.append(event) }
+            storage.withLock { $0.append(event) }
         }
 
         func snapshot() -> [PracticeAutoCaptureCoordinator.RichnessEvaluationEvent] {
-            lock.withLock { storage }
+            storage.withLock { $0 }
         }
 
         func reset() {
-            lock.withLock { storage.removeAll() }
+            storage.withLock { $0.removeAll() }
         }
     }
 
