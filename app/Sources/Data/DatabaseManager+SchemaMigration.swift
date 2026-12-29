@@ -260,6 +260,15 @@ extension DatabaseManager {
         return parts
     }
 
+    internal static func speakingCoveredPartsMaskSQL(sessionIdColumn: String) -> String {
+        """
+        COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
+                       + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
+                       + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
+                  FROM speaking_turns st WHERE st.session_id = \(sessionIdColumn)), 0)
+        """
+    }
+
     private func ensureV13SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
         var addedAnyColumn = false
         let v13Columns: [(name: String, def: String)] = [
@@ -497,10 +506,7 @@ extension DatabaseManager {
             """
             SELECT ss.id, ss.practiced_date, ss.topic_title, ss.part_scope,
                    (SELECT COUNT(*) FROM speaking_turns st WHERE st.session_id = ss.id),
-                   COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                                  + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                                  + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-                             FROM speaking_turns st WHERE st.session_id = ss.id), 0),
+                   \(Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")),
                    CASE WHEN ss.status = 'graded' OR ss.band_overall IS NOT NULL
                              OR TRIM(ss.review_json) NOT IN ('', '{}')
                              OR EXISTS(SELECT 1 FROM speaking_turns st WHERE st.session_id = ss.id

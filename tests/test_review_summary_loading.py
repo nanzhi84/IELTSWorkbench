@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import statistics
+import textwrap
 import time
 from pathlib import Path
 
@@ -15,19 +16,57 @@ from conftest import (
 from test_design_system_lint import strip_swift_comments_and_strings
 
 DB_DRILLS_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+ReviewDrills.swift"
+DB_DASHBOARD_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+Dashboard.swift"
+DB_MIGRATION_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+SchemaMigration.swift"
 DB_CORE_SWIFT = APP_SOURCES / "Data" / "DatabaseManager.swift"
 HIERARCHY_SWIFT = APP_SOURCES / "Data" / "ReviewRecordHierarchy.swift"
 REVIEW_VIEW_SWIFT = VIEWS_DIR / "Review" / "ReviewView.swift"
 
 
-def _extract_multiline_swift_string(source: str, const_name: str) -> str:
+def _extract_swift_func_multiline_string(source: str, func_name: str) -> str:
+    match = re.search(
+        rf"static\s+func\s+{re.escape(func_name)}\s*\([^)]*\)\s*->\s*String\s*\{{\s*\"\"\"\n(.*?)\n\s*\"\"\"",
+        source,
+        re.DOTALL,
+    )
+    assert match is not None, f"Could not find multiline SQL builder function {func_name}"
+    return textwrap.dedent(match.group(1)).strip()
+
+
+def _extract_multiline_swift_string(source: str, const_name: str, migration_source: str | None = None) -> str:
     match = re.search(
         rf"static\s+let\s+{re.escape(const_name)}\s*=\s*\"\"\"\n(.*?)\n\s*\"\"\"",
         source,
         re.DOTALL,
     )
-    assert match is not None, f"Could not find multiline SQL constant {const_name}"
-    return match.group(1).strip()
+    if match is not None:
+        return textwrap.dedent(match.group(1)).strip()
+
+    builder_match = re.search(
+        rf"static\s+let\s+{re.escape(const_name)}\s*=\s*(?:Self\.)?(\w+)\(\s*reviewColumnSQL:\s*\"((?:[^\"\\]|\\.)*)\"\s*\)",
+        source,
+        re.DOTALL,
+    )
+    assert builder_match is not None, f"Could not find multiline SQL constant or builder call for {const_name}"
+    builder_name, review_column_sql = builder_match.group(1), builder_match.group(2)
+    template = _extract_swift_func_multiline_string(source, builder_name)
+    resolved = template.replace(r"\(reviewColumnSQL)", review_column_sql)
+
+    if r"speakingCoveredPartsMaskSQL(" in resolved:
+        mig_src = migration_source if migration_source is not None else DB_MIGRATION_SWIFT.read_text(encoding="utf-8")
+        mask_template = _extract_swift_func_multiline_string(mig_src, "speakingCoveredPartsMaskSQL")
+
+        def _replace_mask(m: re.Match[str]) -> str:
+            return mask_template.replace(r"\(sessionIdColumn)", m.group(1))
+
+        resolved = re.sub(
+            r"\\\(\s*(?:Self\.)?speakingCoveredPartsMaskSQL\(\s*sessionIdColumn:\s*\"([^\"]+)\"\s*\)\s*\)",
+            _replace_mask,
+            resolved,
+        )
+
+    assert r"\(" not in resolved, f"Unresolved Swift string interpolation in {const_name}: {resolved}"
+    return resolved
 
 
 def _split_top_level_select_items(select_columns_sql: str) -> list[str]:
@@ -85,11 +124,30 @@ class TestReviewSummaryStaticRegressions:
         speaking_cols = _split_top_level_select_items(
             _extract_multiline_swift_string(raw, "speakingSessionSummarySelectColumnsSQL")
         )
+        speaking_full_cols = _split_top_level_select_items(
+            _extract_multiline_swift_string(raw, "speakingSessionSelectColumnsSQL")
+        )
+        assert len(speaking_cols) == 18 and len(speaking_full_cols) == 18
+        assert speaking_cols[:10] == speaking_full_cols[:10]
+        assert speaking_cols[11:] == speaking_full_cols[11:]
+        assert speaking_full_cols[10].lower() == "review_json"
+        assert "as covered_parts_mask" in speaking_cols[17].lower()
+
         speaking_plain_cols = {c.lower() for c in speaking_cols if " " not in c and "(" not in c}
         assert "review_json" not in speaking_plain_cols, (
             "speakingSessionSummarySelectColumnsSQL must not select raw column 'review_json'"
         )
         assert any("as has_review" in c.lower() and "trim(review_json" in c.lower() for c in speaking_cols)
+
+        dash_raw = DB_DASHBOARD_SWIFT.read_text(encoding="utf-8")
+        mig_raw = DB_MIGRATION_SWIFT.read_text(encoding="utf-8")
+        inline_mask_token = "MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)"
+        assert raw.count(inline_mask_token) == 0
+        assert dash_raw.count(inline_mask_token) == 0
+        assert mig_raw.count(inline_mask_token) == 1
+        assert 'Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "speaking_sessions.id")' in raw
+        assert dash_raw.count('Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")') == 3
+        assert mig_raw.count('Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")') == 1
 
     def test_review_view_uses_summaries_gated_detail_loads_and_memoized_menus(self) -> None:
         raw = REVIEW_VIEW_SWIFT.read_text(encoding="utf-8")

@@ -306,28 +306,24 @@ extension DatabaseManager {
         )
     }
 
-    internal static let speakingSessionSummarySelectColumnsSQL = """
-    id, practiced_date, topic_title, part_scope, status,
-    band_overall, fc_score, lr_score, gra_score, p_score,
-    CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review,
-    capture_fingerprint, source_url,
-    canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
-    COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                   + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                   + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-              FROM speaking_turns st WHERE st.session_id = speaking_sessions.id), 0) AS covered_parts_mask
-    """
+    private static func makeSpeakingSessionSelectColumnsSQL(reviewColumnSQL: String) -> String {
+        """
+        id, practiced_date, topic_title, part_scope, status,
+        band_overall, fc_score, lr_score, gra_score, p_score,
+        \(reviewColumnSQL),
+        capture_fingerprint, source_url,
+        canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
+        \(Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "speaking_sessions.id")) AS covered_parts_mask
+        """
+    }
 
-    private static let speakingSessionSelectColumnsSQL = """
-    id, practiced_date, topic_title, part_scope, status,
-    band_overall, fc_score, lr_score, gra_score, p_score, review_json,
-    capture_fingerprint, source_url,
-    canonical_test_key, canonical_unit_key, source_entity_id, attempt_status,
-    COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                   + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                   + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-              FROM speaking_turns st WHERE st.session_id = speaking_sessions.id), 0) AS covered_parts_mask
-    """
+    internal static let speakingSessionSummarySelectColumnsSQL = makeSpeakingSessionSelectColumnsSQL(
+        reviewColumnSQL: "CASE WHEN TRIM(review_json, ' ' || char(9, 10, 13)) NOT IN ('', '{}') THEN 1 ELSE 0 END AS has_review"
+    )
+
+    private static let speakingSessionSelectColumnsSQL = makeSpeakingSessionSelectColumnsSQL(
+        reviewColumnSQL: "review_json"
+    )
 
     internal static let speakingTurnSelectColumnsSQL = """
     id, session_id, part, turn_order, source_question_key, examiner_question,
