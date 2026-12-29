@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import plistlib
 import subprocess
 import sys
@@ -32,13 +31,13 @@ class TestPerfBenchmarkHarness:
 
         cli_bin = tmp_path / "ielts-cli"
         cli_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        os.chmod(cli_bin, 0o755)
+        cli_bin.chmod(0o755)
 
         stale_bundle = tmp_path / "StaleBench.app"
         exe = stale_bundle / "Contents" / "MacOS" / "IELTSWorkbench"
         exe.parent.mkdir(parents=True)
         exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        os.chmod(exe, 0o755)
+        exe.chmod(0o755)
         (stale_bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"IELTSGitSHA": "000000000000"}))
 
         res_stale = subprocess.run(
