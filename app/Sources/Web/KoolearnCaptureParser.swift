@@ -262,30 +262,6 @@ public enum KoolearnCaptureParser {
         ("listening", ["listening", "听力"]), ("reading", ["reading", "阅读"]),
         ("writing", ["writing", "写作", "作文"]), ("speaking", ["speaking", "口语"]),
     ]
-    private static let tfngNeedles = [
-        "true if the statement agrees", "yes if the statement agrees",
-        "yes if the statements agree", "do the following statements agree",
-    ]
-    private static let headingNeedles = [
-        "list of headings", "choose the correct heading",
-        "correct heading for each paragraph", "correct heading for each section",
-    ]
-    private static let multiMcqNeedles = [
-        "choose two letters", "choose three letters", "choose two of the following",
-        "which two of the following", "which three of the following",
-    ]
-    private static let summaryBoxNeedles = ["list of words", "from the box"]
-    private static let mapNeedles = ["label the map", "label the plan", "label the diagram"]
-    private static let matchingNeedles = [
-        "match each ", "list of people", "list of researchers", "list of findings", "answers from the box",
-        "which paragraph contains the following information", "which section contains the following information",
-        "complete each sentence with the correct ending",
-    ]
-    private static let matchingBoxFollowupNeedles = ["next to questions", "write the correct letter"]
-    private static let gapFillNeedles = [
-        "complete the notes", "complete the table", "complete the sentences", "complete the flow-chart",
-        "complete the summary", "one word only", "no more than",
-    ]
 
     private static func rx(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression? {
         try? NSRegularExpression(pattern: p, options: o)
@@ -754,7 +730,7 @@ public enum KoolearnCaptureParser {
             if !imgs.isEmpty { imagesByQNum[qNum] = imgs }
             let questionText = (isDOM && !asciiContainsCaseInsensitive(rawText, lowerNeedle: "<img")) ? cleanWhitespace(rawText) : stripHTML(rawText)
             let opts = isDOM ? [] : extractQuestionOptions(from: row["options"])
-            let qType = isDOM ? "" : inferRefinedQuestionTypeFast(rawType: normalizeQuestionType(row.firstStr(["question_type", "questionType", "type"]) ?? ""), questionText: questionText, options: opts, answerCount: 1)
+            let qType = isDOM ? "" : ObjectiveMaterialNormalizer.inferRefinedQuestionType(rawType: row.firstStr(["question_type", "questionType", "type"]) ?? "", questionText: questionText, options: opts, answerCount: 1)
             let isCorrect = (isDOM ? nil : WebSharedJSON.boolValue(row.firstVal(["is_correct", "isCorrect", "correct"]))) ?? ErrorClassifier.answersMatch(userAnswer: userAnswer, correctAnswer: correctAnswer)
             let directExp = isDOM ? "" : stripHTML(row.firstStr(["official_explanation", "officialExplanation", "analysis"]) ?? "")
             let fbExp = isDOM ? cleanWhitespace(row.str("transcript_excerpt") ?? "") : stripHTML(row.firstStr(["transcript_excerpt", "transcriptExcerpt", "transcript", "evidence"]) ?? "")
@@ -888,8 +864,8 @@ public enum KoolearnCaptureParser {
             let directTranscript = stripHTML(questionObj.firstStr(["transcript", "evidence"]) ?? "")
             let userAnswers = extractAnswerValues(resultGroup["userAnswer"], diagnostics: envelope.diagnostics)
             let userResults = extractResultFlagValues(resultGroup["userResults"], diagnostics: envelope.diagnostics)
-            let refinedType = inferRefinedQuestionTypeFast(
-                rawType: isTFNGOptionSet ? "tfng" : normalizeQuestionType(qInfo.str("questionType") ?? child.str("questionType") ?? ""),
+            let refinedType = ObjectiveMaterialNormalizer.inferRefinedQuestionType(
+                rawType: isTFNGOptionSet ? "tfng" : (qInfo.str("questionType") ?? child.str("questionType") ?? ""),
                 questionText: stemText, options: structuredOptions, answerCount: subCount
             )
             let alignedMultiMCQ = (refinedType == "multi_mcq" && subCount >= 2)
@@ -3368,26 +3344,6 @@ public enum KoolearnCaptureParser {
         return qNum <= 13 ? 1 : (qNum <= 26 ? 2 : 3)
     }
 
-    private static func normalizeQuestionType(_ raw: String) -> String {
-        let lowered = raw.webLowerTrimmed
-        guard !lowered.isEmpty else { return "" }
-        switch lowered {
-        case "gap_fill", "gap_filling", "reading_gap_filling", "listening_gap_filling", "listening_table",
-             "reading_table", "fill", "completion", "summary", "sentence_completion", "note_completion",
-             "table_completion", "flowchart": return "gap_fill"
-        case "multi_mcq", "multi_choice", "multiple_selection", "listening_multi_choice", "reading_multi_choice": return "multi_mcq"
-        case "mcq", "single_choice", "multiple_choice", "listening_single_choice", "reading_single_choice": return "mcq"
-        case "matching", "match", "choice_filling", "reading_choice_filling", "listening_choice_filling",
-             "listening_matching", "feature_matching", "info_matching", "paragraph_matching": return "matching"
-        case "summary_word_bank", "word_bank": return "summary_word_bank"
-        case "tfng", "true_false_not_given", "ynng", "yes_no_not_given": return "tfng"
-        case "heading", "headings", "list_of_headings": return "heading"
-        case "map", "map_labeling", "listening_map", "diagram": return "map"
-        case "short_answer": return "short_answer"
-        default: return lowered
-        }
-    }
-
     private static func inferWritingTaskType(
         explicit: String?, testName: String, promptText: String, sourceUrl: String, imageUrl: String,
         identityHintTaskType: String = ""
@@ -3650,34 +3606,6 @@ public enum KoolearnCaptureParser {
             }
         }
         return (lt, amp, cr, blank, brace)
-    }
-
-    private static func inferRefinedQuestionTypeFast(
-        rawType: String, questionText: String, options: [QuestionOption] = [], answerCount: Int = 1
-    ) -> String {
-        let normalizedRaw = normalizeQuestionType(rawType)
-        if normalizedRaw == "tfng" { return "tfng" }
-        let cleaned = cleanWhitespace(questionText)
-        if cleaned.isEmpty {
-            if normalizedRaw == "mcq" && answerCount >= 2 { return "multi_mcq" }
-            return !normalizedRaw.isEmpty ? normalizedRaw : (options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq"))
-        }
-        let lower = cleaned.lowercased()
-        @inline(__always) func has(_ needle: String) -> Bool { lower.contains(needle) }
-        @inline(__always) func hasAny(_ needles: [String]) -> Bool { needles.contains(where: has) }
-        if hasAny(tfngNeedles) { return "tfng" }
-        if normalizedRaw == "heading" || hasAny(headingNeedles) { return "heading" }
-        if normalizedRaw == "multi_mcq" || (normalizedRaw == "mcq" && answerCount >= 2) || hasAny(multiMcqNeedles) { return "multi_mcq" }
-        if normalizedRaw == "summary_word_bank" || (has("summary") && hasAny(summaryBoxNeedles))
-            || (has("complete the summary") && has("write the correct letter")) { return "summary_word_bank" }
-        if normalizedRaw == "map" || hasAny(mapNeedles) { return "map" }
-        if normalizedRaw == "matching" || hasAny(matchingNeedles)
-            || (has("from the box") && hasAny(matchingBoxFollowupNeedles)) { return "matching" }
-        if normalizedRaw == "mcq" || has("choose the correct letter") { return "mcq" }
-        if normalizedRaw == "short_answer" || has("answer the questions below") { return "short_answer" }
-        if normalizedRaw == "gap_fill" || hasAny(gapFillNeedles) { return "gap_fill" }
-        if !normalizedRaw.isEmpty { return normalizedRaw }
-        return options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq")
     }
 
     private static func separateDigitBeforeBlankFast(_ text: String) -> String {
