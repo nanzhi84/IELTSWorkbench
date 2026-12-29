@@ -80,7 +80,7 @@ def _make_stub_app_bundle(bundle_dir: Path, *, git_sha: str, executable_body: st
     exe = bundle_dir / "Contents" / "MacOS" / "IELTSWorkbench"
     exe.parent.mkdir(parents=True, exist_ok=True)
     exe.write_text(executable_body, encoding="utf-8")
-    os.chmod(exe, 0o755)
+    exe.chmod(0o755)
     plist_path = bundle_dir / "Contents" / "Info.plist"
     plist_path.write_bytes(plistlib.dumps({"IELTSGitSHA": git_sha}))
     return bundle_dir

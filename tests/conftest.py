@@ -626,7 +626,7 @@ def compile_and_run_swift(
             if comp.returncode != 0:
                 tmp_exe.unlink(missing_ok=True)
                 assert comp.returncode == 0, f"swiftc failed for {name}:\nstdout={comp.stdout}\nstderr={comp.stderr}"
-            os.replace(tmp_exe, cached_exe)
+            tmp_exe.replace(cached_exe)
             _prune_swift_cache(cache_dir)
         else:
             try:

@@ -84,7 +84,7 @@ def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
     if res.returncode != 0:
         tmp_exe.unlink(missing_ok=True)
         raise RuntimeError(f"Failed to compile Swift Layer 2 runner (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
-    os.replace(tmp_exe, exe_path)
+    tmp_exe.replace(exe_path)
     return exe_path
 
 def _run_layer2_batch(swift_bin: Path, db_dir: Path, tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

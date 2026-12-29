@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import plistlib
 import re
 import sqlite3
@@ -1616,12 +1615,12 @@ struct AttemptProbe {{
 
             db_sha_before = hashlib.sha256(db_path.read_bytes()).hexdigest()
             wal_sha_before = hashlib.sha256(wal_path.read_bytes()).hexdigest()
-            entries_before = sorted(os.listdir(ro_dir))
+            entries_before = sorted(p.name for p in ro_dir.iterdir())
 
-            os.chmod(db_path, 0o444)
-            os.chmod(wal_path, 0o444)
-            os.chmod(shm_path, 0o444)
-            os.chmod(ro_dir, 0o555)
+            db_path.chmod(0o444)
+            wal_path.chmod(0o444)
+            shm_path.chmod(0o444)
+            ro_dir.chmod(0o555)
             try:
                 ro_active = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--pending"], db_path=db_path)
                 assert ro_active["scanned_record_count"] == 4
@@ -1638,14 +1637,14 @@ struct AttemptProbe {{
                 assert len(ro_submitted["items"]) == 1 and ro_submitted["items"][0]["is_awaiting_agy_review"] is True
                 ro_ctx = ro_submitted["items"][0]["drills"][0]["speaking_turn_context"]
                 assert ro_ctx["user_audio_exists"] is True and ro_ctx["speaking_turn_part"] == 1
-                assert sorted(os.listdir(ro_dir)) == entries_before
+                assert sorted(p.name for p in ro_dir.iterdir()) == entries_before
                 assert hashlib.sha256(db_path.read_bytes()).hexdigest() == db_sha_before
                 assert hashlib.sha256(wal_path.read_bytes()).hexdigest() == wal_sha_before
             finally:
-                os.chmod(ro_dir, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+                ro_dir.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
                 for p in (db_path, wal_path, shm_path):
                     if p.exists():
-                        os.chmod(p, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+                        p.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
         finally:
             live_conn.close()
 
@@ -1656,17 +1655,17 @@ struct AttemptProbe {{
             if sidecar.exists():
                 sidecar.unlink()
         sealed_sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
-        sealed_entries = sorted(os.listdir(ro_dir))
-        os.chmod(db_path, 0o444)
-        os.chmod(ro_dir, 0o555)
+        sealed_entries = sorted(p.name for p in ro_dir.iterdir())
+        db_path.chmod(0o444)
+        ro_dir.chmod(0o555)
         try:
             ro_sealed = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--skill", "writing"], db_path=db_path)
             assert ro_sealed["total_count"] == 1 and ro_sealed["pending_count"] == 1
-            assert sorted(os.listdir(ro_dir)) == sealed_entries
+            assert sorted(p.name for p in ro_dir.iterdir()) == sealed_entries
             assert hashlib.sha256(db_path.read_bytes()).hexdigest() == sealed_sha
         finally:
-            os.chmod(ro_dir, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
-            os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+            ro_dir.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+            db_path.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
 
         missing_db = tmp_path / "missing_inspect_target.db"
         res_missing = run_cli_raw(["review-drills-inspect", "--db", str(missing_db)], db_path=missing_db)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 import stat
 import statistics
@@ -1020,10 +1019,10 @@ class TestTrueReadOnlyCLIContract:
                 sidecar.unlink()
 
         sha_before = hashlib.sha256(db_path.read_bytes()).hexdigest()
-        entries_before = sorted(os.listdir(ro_dir))
+        entries_before = sorted(p.name for p in ro_dir.iterdir())
 
-        os.chmod(db_path, 0o444)
-        os.chmod(ro_dir, 0o555)
+        db_path.chmod(0o444)
+        ro_dir.chmod(0o555)
         try:
             commands: list[tuple[list[str], str]] = [
                 (["obs-audit", "--db", str(db_path)], ""),
@@ -1082,11 +1081,11 @@ class TestTrueReadOnlyCLIContract:
             assert results["speaking-review-inspect"]["count"] == 0
             assert results["review-switcher-inspect"]["segment"] == "reading"
 
-            assert sorted(os.listdir(ro_dir)) == entries_before, "Read-only CLI created sidecar/new files!"
+            assert sorted(p.name for p in ro_dir.iterdir()) == entries_before, "Read-only CLI created sidecar/new files!"
             assert hashlib.sha256(db_path.read_bytes()).hexdigest() == sha_before, "Read-only CLI modified DB bytes!"
         finally:
-            os.chmod(ro_dir, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
-            os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+            ro_dir.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+            db_path.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
 
         missing_db = tmp_path / "never_create_me.db"
         for cmd, raw_stdin in (

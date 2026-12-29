@@ -532,7 +532,7 @@ def _create_pre_migration_backup(conn: sqlite3.Connection, target: Path, target_
         sidecar = Path(str(tmp_path) + suffix)
         if sidecar.exists():
             sidecar.unlink()
-    os.replace(tmp_path, backup_path)
+    tmp_path.replace(backup_path)
     return backup_path
 
 
