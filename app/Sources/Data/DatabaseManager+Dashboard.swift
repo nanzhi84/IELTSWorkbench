@@ -69,10 +69,7 @@ extension DatabaseManager {
     private func fetchGradedSpeakingOfficialInputsUnlocked(on conn: SQLiteConnection) throws -> [SpeakingOfficialInput] {
         let sql = """
         SELECT ss.id, ss.practiced_date, ss.topic_title, ss.part_scope, ss.band_overall,
-               COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                              + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                              + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-                         FROM speaking_turns st WHERE st.session_id = ss.id), 0),
+               \(Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")),
                ss.canonical_test_key, ss.canonical_unit_key, ss.source_url, ss.capture_fingerprint
         FROM speaking_sessions ss
         WHERE ss.attempt_status = 'active' AND ss.status = 'graded' AND ss.band_overall IS NOT NULL
@@ -1292,12 +1289,7 @@ extension DatabaseManager {
     ) {
         let includeRowsCoveredPartsSQL = precomputedTurnPartsBySession != nil
             ? "0"
-            : """
-              COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                             + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                             + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-                        FROM speaking_turns st WHERE st.session_id = ss.id), 0)
-              """
+            : Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")
         let sql = includeRows
             ? """
               SELECT ss.id, ss.practiced_date, ss.band_overall, ss.topic_title, ss.part_scope,
@@ -1310,10 +1302,7 @@ extension DatabaseManager {
             : """
               SELECT ss.id, ss.practiced_date, ss.band_overall, ss.topic_title, ss.part_scope,
                      ss.fc_score, ss.lr_score, ss.gra_score, ss.p_score,
-                     COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
-                                    + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
-                                    + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
-                               FROM speaking_turns st WHERE st.session_id = ss.id), 0),
+                     \(Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")),
                      ss.canonical_test_key, ss.canonical_unit_key, ss.source_url, ss.capture_fingerprint
               FROM speaking_sessions ss
               WHERE ss.attempt_status = 'active' AND ss.status = 'graded' AND ss.band_overall IS NOT NULL
