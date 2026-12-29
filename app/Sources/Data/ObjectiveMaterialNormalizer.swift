@@ -223,48 +223,57 @@ public enum ObjectiveMaterialNormalizer {
         )
     }
 
-    private static func inferRefinedQuestionType(
+    private static let tfngNeedles = [
+        "true if the statement agrees", "yes if the statement agrees",
+        "yes if the statements agree", "do the following statements agree",
+    ]
+    private static let headingNeedles = [
+        "list of headings", "choose the correct heading",
+        "correct heading for each paragraph", "correct heading for each section",
+    ]
+    private static let multiMcqNeedles = [
+        "choose two letters", "choose three letters", "choose two of the following",
+        "which two of the following", "which three of the following",
+    ]
+    private static let summaryBoxNeedles = ["list of words", "from the box"]
+    private static let mapNeedles = ["label the map", "label the plan", "label the diagram"]
+    private static let matchingNeedles = [
+        "match each ", "list of people", "list of researchers", "list of findings", "answers from the box",
+        "which paragraph contains the following information", "which section contains the following information",
+        "complete each sentence with the correct ending",
+    ]
+    private static let matchingBoxFollowupNeedles = ["next to questions", "write the correct letter"]
+    private static let gapFillNeedles = [
+        "complete the notes", "complete the table", "complete the sentences", "complete the flow-chart",
+        "complete the summary", "one word only", "no more than",
+    ]
+
+    public static func inferRefinedQuestionType(
         rawType: String, questionText: String, options: [QuestionOption] = [], answerCount: Int = 1
     ) -> String {
-        let raw = canonicalizeBaseType(rawType)
-        let low = collapse(questionText).lowercased()
-        let keywordRules: [(String, [String])] = [
-            ("tfng", [
-                "true if the statement agrees", "yes if the statement agrees",
-                "yes if the statements agree", "do the following statements agree",
-            ]),
-            ("heading", [
-                "list of headings", "choose the correct heading",
-                "correct heading for each paragraph", "correct heading for each section",
-            ]),
-            ("multi_mcq", [
-                "choose two letters", "choose three letters", "choose two of the following",
-                "which two of the following", "which three of the following",
-            ]),
-            ("map", ["label the map", "label the plan", "label the diagram"]),
-            ("matching", [
-                "match each ", "list of people", "list of researchers", "list of findings", "answers from the box",
-                "which paragraph contains the following information", "which section contains the following information",
-                "complete each sentence with the correct ending",
-            ]),
-            ("mcq", ["choose the correct letter"]),
-            ("short_answer", ["answer the questions below"]),
-            ("gap_fill", [
-                "complete the notes", "complete the table", "complete the sentences",
-                "complete the flow-chart", "complete the summary", "one word only", "no more than",
-            ]),
-        ]
-        for (kind, phrases) in keywordRules {
-            let special = (kind == "multi_mcq" && raw == "mcq" && answerCount >= 2)
-                || (kind == "matching" && low.contains("from the box")
-                    && (low.contains("next to questions") || low.contains("write the correct letter")))
-            if raw == kind || special || phrases.contains(where: low.contains) { return kind }
-            if kind == "multi_mcq" && (raw == "summary_word_bank"
-                || (low.contains("summary") && (low.contains("list of words") || low.contains("from the box")))
-                || (low.contains("complete the summary") && low.contains("write the correct letter")))
-            { return "summary_word_bank" }
+        let normalizedRaw = canonicalizeBaseType(rawType)
+        if normalizedRaw == "tfng" { return "tfng" }
+        let cleaned = DataDomainUtil.collapseWhitespace(questionText)
+        if cleaned.isEmpty {
+            if normalizedRaw == "mcq" && answerCount >= 2 { return "multi_mcq" }
+            return !normalizedRaw.isEmpty ? normalizedRaw : (options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq"))
         }
-        return !raw.isEmpty ? raw : (options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq"))
+        let lower = cleaned.lowercased()
+        @inline(__always) func has(_ needle: String) -> Bool { lower.contains(needle) }
+        @inline(__always) func hasAny(_ needles: [String]) -> Bool { needles.contains(where: has) }
+        if hasAny(tfngNeedles) { return "tfng" }
+        if normalizedRaw == "heading" || hasAny(headingNeedles) { return "heading" }
+        if normalizedRaw == "multi_mcq" || (normalizedRaw == "mcq" && answerCount >= 2) || hasAny(multiMcqNeedles) { return "multi_mcq" }
+        if normalizedRaw == "summary_word_bank" || (has("summary") && hasAny(summaryBoxNeedles))
+            || (has("complete the summary") && has("write the correct letter")) { return "summary_word_bank" }
+        if normalizedRaw == "map" || hasAny(mapNeedles) { return "map" }
+        if normalizedRaw == "matching" || hasAny(matchingNeedles)
+            || (has("from the box") && hasAny(matchingBoxFollowupNeedles)) { return "matching" }
+        if normalizedRaw == "mcq" || has("choose the correct letter") { return "mcq" }
+        if normalizedRaw == "short_answer" || has("answer the questions below") { return "short_answer" }
+        if normalizedRaw == "gap_fill" || hasAny(gapFillNeedles) { return "gap_fill" }
+        if !normalizedRaw.isEmpty { return normalizedRaw }
+        return options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq")
     }
 
     public static func parseOfficialExplanation(_ raw: String) -> OfficialExplanationSections {
@@ -694,20 +703,21 @@ public enum ObjectiveMaterialNormalizer {
         }
     }
 
-    private static func canonicalizeBaseType(_ raw: String) -> String {
+    public static func canonicalizeBaseType(_ raw: String) -> String {
         let lowered = raw.trimmed.lowercased()
         switch lowered {
         case "": return ""
         case "tfng", "ynng", "true_false_not_given", "yes_no_not_given": return "tfng"
         case "heading", "headings", "list_of_headings": return "heading"
         case "summary_word_bank", "word_bank": return "summary_word_bank"
-        case "matching", "match", "choice_filling", "reading_choice_filling",
-             "feature_matching", "info_matching", "paragraph_matching": return "matching"
+        case "matching", "match", "choice_filling", "reading_choice_filling", "listening_choice_filling",
+             "listening_matching", "feature_matching", "info_matching", "paragraph_matching": return "matching"
         case "multi_mcq", "multiple_selection", "reading_multi_choice", "listening_multi_choice", "multi_choice": return "multi_mcq"
         case "mcq", "single_choice", "multiple_choice", "reading_single_choice", "listening_single_choice": return "mcq"
         case "gap_fill", "gap_filling", "listening_gap_filling", "reading_gap_filling", "listening_table",
-             "fill", "completion", "summary", "sentence_completion", "note_completion", "table_completion", "flowchart": return "gap_fill"
-        case "map", "map_labeling", "diagram": return "map"
+             "reading_table", "fill", "completion", "summary", "sentence_completion", "note_completion",
+             "table_completion", "flowchart": return "gap_fill"
+        case "map", "map_labeling", "listening_map", "diagram": return "map"
         case "short_answer": return "short_answer"
         default: return lowered
         }
