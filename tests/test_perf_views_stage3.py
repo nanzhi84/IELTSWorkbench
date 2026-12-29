@@ -568,12 +568,10 @@ struct Stage3ViewsBenchRunner {
             SkillTrendPoint(logId: 3, practicedDate: "2026-11-19", date: d2, skill: .listening, bandScore: 7.5, testName: "T3"),
             SkillTrendPoint(logId: 4, practicedDate: "2026-11-19", date: d2, skill: .reading, bandScore: 6.5, testName: "T4"),
         ], targetBand: 6.5)
-        guard preparedTrend.dailyPoints.count == 3, preparedTrend.xAxisTickDates.count == 2,
-              preparedTrend.shortDateByTick[preparedTrend.xAxisTickDates[0]] == "03/05",
-              preparedTrend.shortDateByTick[preparedTrend.xAxisTickDates[1]] == "11/19",
-              preparedTrend.singlePointSkills == Set([Skill.reading]),
-              preparedTrend.mutedPointsBySkill[.listening]?.count == 1,
-              preparedTrend.mutedPointsBySkill[.reading]?.count == 2
+        guard preparedTrend.dailyPoints.count == 3, preparedTrend.uniqueDates.count == 2,
+              preparedTrend.shortDateByTick[preparedTrend.uniqueDates[0]] == "03/05",
+              preparedTrend.shortDateByTick[preparedTrend.uniqueDates[1]] == "11/19",
+              preparedTrend.singlePointSkills == Set([Skill.reading])
         else {
             fputs("DashboardPreparedTrendData parity failure\n", stderr)
             exit(6)

@@ -503,13 +503,11 @@ public enum DashboardTrendLabelLayout {
 public struct DashboardPreparedTrendData: Equatable, Sendable {
     public let dailyPoints: [DashboardDailyTrendPoint]
     public let pointsBySkill: [Skill: [DashboardDailyTrendPoint]]
-    public let mutedPointsBySkill: [Skill: [DashboardDailyTrendPoint]]
     public let singlePointSkills: Set<Skill>
     public let lastPointBySkill: [Skill: DashboardDailyTrendPoint]
     public let uniqueDates: [Date]
     public let pointCountByDate: [Date: Int]
     public let latestDate: Date?
-    public let xAxisTickDates: [Date]
     public let shortDateByTick: [Date: String]
     public let singleDateDomain: ClosedRange<Date>?
     public let yAxisScale: TrendYAxisScale
@@ -549,7 +547,6 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
         .sorted { $0.date != $1.date ? $0.date < $1.date : $0.skill.rawValue < $1.skill.rawValue }
         var bySkill: [Skill: [DashboardDailyTrendPoint]] = [:]
         var lastBySkill: [Skill: DashboardDailyTrendPoint] = [:]
-        var mutedBySkill = Dictionary(uniqueKeysWithValues: Skill.allCases.map { ($0, [DashboardDailyTrendPoint]()) })
         var uniqueDatesList: [Date] = []
         var countByDate: [Date: Int] = [:]
         for p in points {
@@ -557,14 +554,9 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
             lastBySkill[p.skill] = p
             countByDate[p.date, default: 0] += 1
             if uniqueDatesList.last != p.date { uniqueDatesList.append(p.date) }
-            for skill in Skill.allCases where skill != p.skill { mutedBySkill[skill, default: []].append(p) }
         }
-        let tickDates: [Date] = uniqueDatesList.count <= 5 ? uniqueDatesList : (0..<5).reduce(into: []) { acc, idx in
-            let i = min(max(Int((Double(idx) * Double(uniqueDatesList.count - 1) / 4.0).rounded()), 0), uniqueDatesList.count - 1)
-            if acc.last != uniqueDatesList[i] { acc.append(uniqueDatesList[i]) }
-        }
-        (dailyPoints, pointsBySkill, mutedPointsBySkill, lastPointBySkill, uniqueDates, pointCountByDate, latestDate, xAxisTickDates) = (
-            points, bySkill, mutedBySkill, lastBySkill, uniqueDatesList, countByDate, uniqueDatesList.last, tickDates
+        (dailyPoints, pointsBySkill, lastPointBySkill, uniqueDates, pointCountByDate, latestDate) = (
+            points, bySkill, lastBySkill, uniqueDatesList, countByDate, uniqueDatesList.last
         )
         singlePointSkills = Set(bySkill.compactMap { $0.value.count == 1 ? $0.key : nil })
         shortDateByTick = Dictionary(uniqueKeysWithValues: uniqueDatesList.map { ($0, shortLabel(for: $0)) })
