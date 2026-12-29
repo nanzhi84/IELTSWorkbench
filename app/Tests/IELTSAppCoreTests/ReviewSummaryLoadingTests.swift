@@ -241,12 +241,14 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         let cachedWritingNodes = ReviewRecordHierarchy.buildWritingMenu(summaries: writingSummaries, selectedId: 1)
         let cachedSpeakingNodes = ReviewRecordHierarchy.buildSpeakingMenu(summaries: speakingSummaries, selectedId: 1)
         let iterations = 50
-        let start = CFAbsoluteTimeGetCurrent()
+        let clock = ContinuousClock()
+        let start = clock.now
         var totalNodes = 0
         for _ in 0..<iterations {
             totalNodes += cachedWritingNodes.count + cachedSpeakingNodes.count
         }
-        let elapsedMs = ((CFAbsoluteTimeGetCurrent() - start) * 1000.0) / Double(iterations)
+        let elapsed = start.duration(to: clock.now)
+        let elapsedMs = ((Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18) * 1000.0) / Double(iterations)
         XCTAssertGreaterThan(totalNodes, 0)
         XCTAssertLessThan(elapsedMs, 1.0, "Memoized menu open should stay sub-millisecond, got \(elapsedMs) ms")
     }

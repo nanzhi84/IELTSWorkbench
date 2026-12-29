@@ -211,25 +211,30 @@ final class ClippedTextMatcherTests: XCTestCase {
 
         let iterations = 5
 
+        let clock = ContinuousClock()
+        let seconds: (Duration) -> Double = {
+            Double($0.components.seconds) + Double($0.components.attoseconds) * 1e-18
+        }
+
         // "Before" baseline: ICU findWordBoundedRanges fallback for every clip on every block.
-        let icuStart = CFAbsoluteTimeGetCurrent()
+        let icuStart = clock.now
         var icuHits = 0
         for _ in 0..<iterations {
             for block in blocks {
                 icuHits += icuReferenceRanges(for: matcher, in: block, maxMatchesPerNeedle: 3).count
             }
         }
-        let icuElapsed = CFAbsoluteTimeGetCurrent() - icuStart
+        let icuElapsed = seconds(icuStart.duration(to: clock.now))
 
         // "After" fast path: PreparedHaystack with expanded BMP allowlist + asciiMask prefilter.
-        let fastStart = CFAbsoluteTimeGetCurrent()
+        let fastStart = clock.now
         var fastHits = 0
         for _ in 0..<iterations {
             for block in blocks {
                 fastHits += matcher.matchedRanges(in: block, maxMatchesPerNeedle: 3).count
             }
         }
-        let fastElapsed = max(1e-6, CFAbsoluteTimeGetCurrent() - fastStart)
+        let fastElapsed = max(1e-6, seconds(fastStart.duration(to: clock.now)))
 
         XCTAssertEqual(fastHits, icuHits)
         XCTAssertLessThan(

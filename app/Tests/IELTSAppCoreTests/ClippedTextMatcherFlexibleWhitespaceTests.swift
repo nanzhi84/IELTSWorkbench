@@ -183,6 +183,11 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
             "gallery admission policy",
         ]
 
+        let clock = ContinuousClock()
+        let milliseconds: (Duration) -> Double = {
+            (Double($0.components.seconds) + Double($0.components.attoseconds) * 1e-18) * 1000.0
+        }
+
         for (label, blocks, clips) in [
             ("reading_40x250", readingBlocks, readingClips),
             ("listening_80x150", listeningBlocks, listeningClips),
@@ -190,13 +195,13 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
             let expected = Self.referenceFlexibleMatches(clippedTexts: clips, in: blocks, maxMatchesPerNeedle: 3)
             let matcher = ClippedTextMatcher(clippedTexts: clips)
 
-            let tRefStart = CFAbsoluteTimeGetCurrent()
+            let tRefStart = clock.now
             let refHits = Self.referenceFlexibleMatches(clippedTexts: clips, in: blocks, maxMatchesPerNeedle: 3)
-            let refMs = (CFAbsoluteTimeGetCurrent() - tRefStart) * 1000.0
+            let refMs = milliseconds(tRefStart.duration(to: clock.now))
 
-            let tFastStart = CFAbsoluteTimeGetCurrent()
+            let tFastStart = clock.now
             let fastHits = matcher.matchedRangesAcrossBlocks(blocks, maxMatchesPerNeedle: 3)
-            let fastMs = max(0.001, (CFAbsoluteTimeGetCurrent() - tFastStart) * 1000.0)
+            let fastMs = max(0.001, milliseconds(tFastStart.duration(to: clock.now)))
 
             XCTAssertEqual(fastHits, expected, "Result mismatch for \(label)")
             XCTAssertEqual(refHits, expected, "Reference mismatch for \(label)")

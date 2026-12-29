@@ -497,13 +497,18 @@ struct Stage3ViewsBenchRunner {
                 ? "Question \(i): Discuss how academic_collocation_\(i) shapes urban policy in modern cities."
                 : "Question \(i): Summarize the primary reasons why coastal towns experienced rapid demographic shifts."
         }
-        let tN = CFAbsoluteTimeGetCurrent()
+        let clock = ContinuousClock()
+        let milliseconds: (Duration) -> Double = {
+            (Double($0.components.seconds) + Double($0.components.attoseconds) * 1e-18) * 1000.0
+        }
+
+        let tN = clock.now
         let naiveHits = benchRows.reduce(0) { $0 + refAllClippedRanges(clippedTexts: sharedClips, fullText: $1).count }
-        let naiveMs = (CFAbsoluteTimeGetCurrent() - tN) * 1000.0
+        let naiveMs = milliseconds(tN.duration(to: clock.now))
         let matcher = ClippedTextMatcher.shared(for: sharedClips)
-        let tF = CFAbsoluteTimeGetCurrent()
+        let tF = clock.now
         let fastHits = benchRows.reduce(0) { $0 + matcher.matchedRanges(in: $1, maxMatchesPerNeedle: 3).count }
-        let fastMs = max(0.0001, (CFAbsoluteTimeGetCurrent() - tF) * 1000.0)
+        let fastMs = max(0.0001, milliseconds(tF.duration(to: clock.now)))
         guard naiveHits == fastHits && fastHits == 5 else {
             fputs("Bench hit mismatch\n", stderr)
             exit(4)
@@ -512,7 +517,7 @@ struct Stage3ViewsBenchRunner {
         let anchorRef = ReviewOverlayAnchorRef()
         let selCoord = ReviewTextSelectionCoordinator()
         let sampleTexts = (1...40).map { "Question stem \($0) describing long-term ecological transitions across northern basins." }
-        let tE = CFAbsoluteTimeGetCurrent()
+        let tE = clock.now
         var eagerLen = 0
         for _ in 0..<25 {
             for t in sampleTexts {
@@ -526,9 +531,9 @@ struct Stage3ViewsBenchRunner {
                 eagerLen += NSAttributedString(string: t, attributes: attrs).length
             }
         }
-        let eagerInitMs = (CFAbsoluteTimeGetCurrent() - tE) * 1000.0
+        let eagerInitMs = milliseconds(tE.duration(to: clock.now))
 
-        let tD = CFAbsoluteTimeGetCurrent()
+        let tD = clock.now
         var deferredKeys = 0
         for _ in 0..<25 {
             for t in sampleTexts {
@@ -544,7 +549,7 @@ struct Stage3ViewsBenchRunner {
                 deferredKeys &+= v.contentKey.hashValue
             }
         }
-        let deferredInitMs = max(0.0001, (CFAbsoluteTimeGetCurrent() - tD) * 1000.0)
+        let deferredInitMs = max(0.0001, milliseconds(tD.duration(to: clock.now)))
 
         GeistFontRegistry.registerIfNeeded()
         let expectedFaces = [
