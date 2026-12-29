@@ -376,10 +376,9 @@ extension DatabaseManager {
 
         // 2. Backfill practice_logs canonical identity & auto-archive any duplicate active rows (never deleting!)
         struct LogMigRow {
-            let id: Int64, skill: Skill, practicedDate: String, testName: String, bandScore: Double?
-            let totalQ: Int, coveredMask: Int, matCount: Int, hasReview: Bool
-            let fp: String, url: String, status: String
-            var testKey: String, unitKey: String, entityId: String
+            let id: Int64, skill: Skill, practicedDate: String, totalQ: Int, matCount: Int
+            let hasReview: Bool, status: String
+            let testKey: String, unitKey: String, entityId: String
         }
         var logRows: [LogMigRow] = []
         try conn.forEachRow(
@@ -397,8 +396,7 @@ extension DatabaseManager {
                                          OR TRIM(qi.evidence_anchor_json) NOT IN ('', '{}')))
                              OR EXISTS(SELECT 1 FROM review_drills rd WHERE rd.log_id = pl.id)
                         THEN 1 ELSE 0 END,
-                   pl.capture_fingerprint, pl.source_url, pl.attempt_status,
-                   pl.canonical_test_key, pl.canonical_unit_key, pl.source_entity_id
+                   pl.capture_fingerprint, pl.source_url, pl.attempt_status, pl.source_entity_id
             FROM practice_logs pl;
             """, cacheable: false
         ) { r in
@@ -406,12 +404,11 @@ extension DatabaseManager {
             let covered = Set(Self.decodePartsMask(r.i(6)))
             let resolved = CanonicalTestIdentity.resolveObjective(
                 testName: r.str(3), skill: sk, totalQuestions: r.i(5), coveredParts: covered,
-                bandScore: r.optDbl(4), sourceEntityId: r.str(14), sourceUrl: r.str(10), captureFingerprint: r.str(9)
+                bandScore: r.optDbl(4), sourceEntityId: r.str(12), sourceUrl: r.str(10), captureFingerprint: r.str(9)
             )
             logRows.append(LogMigRow(
-                id: r.i64(0), skill: sk, practicedDate: r.str(2), testName: r.str(3), bandScore: r.optDbl(4),
-                totalQ: r.i(5), coveredMask: r.i(6), matCount: r.i(7), hasReview: r.bool(8),
-                fp: r.str(9), url: r.str(10), status: r.str(11),
+                id: r.i64(0), skill: sk, practicedDate: r.str(2), totalQ: r.i(5), matCount: r.i(7),
+                hasReview: r.bool(8), status: r.str(11),
                 testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
             ))
         }
