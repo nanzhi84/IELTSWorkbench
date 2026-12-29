@@ -523,7 +523,6 @@ public final class LocalAudioRecorder: ObservableObject {
 
     private struct ActiveRunContext {
         let runId: String
-        let generation: UInt64
         let tempFileURL: URL
         let sampleRate: Double
         let channelCount: Int
@@ -732,11 +731,9 @@ public final class LocalAudioRecorder: ObservableObject {
         channelCount: Int = 1
     ) {
         runGeneration &+= 1
-        let gen = runGeneration
         cleanupBox.activeTempFileURL = tempFileURL
         activeRun = ActiveRunContext(
             runId: runId,
-            generation: gen,
             tempFileURL: tempFileURL,
             sampleRate: sampleRate,
             channelCount: channelCount,
@@ -917,7 +914,6 @@ public final class LocalAudioRecorder: ObservableObject {
             let recordingStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             activeRun = ActiveRunContext(
                 runId: runId,
-                generation: gen,
                 tempFileURL: tempFileURL,
                 sampleRate: writer.outputSampleRate,
                 channelCount: writer.outputChannelCount,
