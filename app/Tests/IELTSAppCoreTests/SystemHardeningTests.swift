@@ -1700,8 +1700,7 @@ final class SystemHardeningTests: XCTestCase {
         }
 
         // Exercise both cold-cache (after purge) and warm-cache concurrent readers under the reader-writer lock.
-        let errorLock = NSLock()
-        var mismatches: [String] = []
+        let mismatchesLock = OSAllocatedUnfairLock(initialState: [String]())
         for round in 0..<2 {
             if round == 0 {
                 AttachmentStore.purgeAllMemoryCaches()
@@ -1711,13 +1710,14 @@ final class SystemHardeningTests: XCTestCase {
                     let item = expected[(worker * 7 + step) % expected.count]
                     let actual = store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600)
                     if actual != item.relPath {
-                        errorLock.withLock {
-                            mismatches.append("round=\(round) worker=\(worker) expected=\(item.relPath) got=\(String(describing: actual))")
+                        mismatchesLock.withLock {
+                            $0.append("round=\(round) worker=\(worker) expected=\(item.relPath) got=\(String(describing: actual))")
                         }
                     }
                 }
             }
         }
+        let mismatches = mismatchesLock.withLock { $0 }
         XCTAssertTrue(mismatches.isEmpty, "Concurrent cachedRelativePath reads had mismatches: \(mismatches.prefix(5))")
 
         // Verify concurrent readers encountering a corrupt media_url_index.json fail closed without dictionary races.
@@ -1725,14 +1725,14 @@ final class SystemHardeningTests: XCTestCase {
         try Data("{corrupt-json".utf8).write(to: indexURL, options: [.atomic])
         AttachmentStore.purgeAllMemoryCaches()
 
-        var corruptHits = 0
+        let corruptHits = OSAllocatedUnfairLock(initialState: 0)
         DispatchQueue.concurrentPerform(iterations: 8) { worker in
             let item = expected[worker % expected.count]
             if store.cachedRelativePath(forRemoteURL: item.url, now: now, touchThreshold: 3600) != nil {
-                errorLock.withLock { corruptHits += 1 }
+                corruptHits.withLock { $0 += 1 }
             }
         }
-        XCTAssertEqual(corruptHits, 0, "Corrupt media_url_index.json must return nil across all concurrent readers")
+        XCTAssertEqual(corruptHits.withLock { $0 }, 0, "Corrupt media_url_index.json must return nil across all concurrent readers")
 
         let filesInAttachDir = try FileManager.default.contentsOfDirectory(
             at: store.attachmentsDirectoryURL,
@@ -1952,8 +1952,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertLessThan(batchedSeconds, baselineSeconds, "Batched prune (\(batchedSeconds)s) must outperform O(O * M) per-orphan index scanning (\(baselineSeconds)s)")
 
         // Measure concurrent cachedRelativePath reads across 8 threads under the reader-writer lock.
-        let readLock = NSLock()
-        var readHits = 0
+        let readHits = OSAllocatedUnfairLock(initialState: 0)
         let readStart = ProcessInfo.processInfo.systemUptime
         DispatchQueue.concurrentPerform(iterations: 8) { worker in
             var localHits = 0
@@ -1963,10 +1962,10 @@ final class SystemHardeningTests: XCTestCase {
                     localHits += 1
                 }
             }
-            readLock.withLock { readHits += localHits }
+            readHits.withLock { [localHits] in $0 += localHits }
         }
         let concurrentReadSeconds = ProcessInfo.processInfo.systemUptime - readStart
-        XCTAssertEqual(readHits, indexedCount, "All \(indexedCount) concurrent cachedRelativePath lookups must hit")
+        XCTAssertEqual(readHits.withLock { $0 }, indexedCount, "All \(indexedCount) concurrent cachedRelativePath lookups must hit")
 
         print(
             String(
@@ -2081,8 +2080,7 @@ final class SystemHardeningTests: XCTestCase {
         }
 
         let expected = #"{"a":"https://ielts.koolearn.com/a/b","m":"mid","z":"last"}"#
-        let lock = NSLock()
-        var mismatches: [String] = []
+        let mismatchesLock = OSAllocatedUnfairLock(initialState: [String]())
 
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
             for _ in 0..<200 {
@@ -2095,13 +2093,14 @@ final class SystemHardeningTests: XCTestCase {
                     SamplePayload(z: "last", a: "https://ielts.koolearn.com/a/b", m: "mid")
                 )
                 if dictJSON != expected || structJSON != expected {
-                    lock.lock()
-                    mismatches.append("dict=\(dictJSON ?? "nil") struct=\(structJSON ?? "nil")")
-                    lock.unlock()
+                    mismatchesLock.withLock {
+                        $0.append("dict=\(dictJSON ?? "nil") struct=\(structJSON ?? "nil")")
+                    }
                 }
             }
         }
 
+        let mismatches = mismatchesLock.withLock { $0 }
         XCTAssertTrue(mismatches.isEmpty, "Concurrent ObsCompactJSON encoding mismatches: \(mismatches.prefix(3))")
         XCTAssertNil(ObsCompactJSON.encodeDictionary(nil))
         XCTAssertNil(ObsCompactJSON.encodeDictionary([:]))
@@ -2286,25 +2285,27 @@ final class SystemHardeningTests: XCTestCase {
     }
 
     func testMainThreadHangObserverDispatchesFluidityHandlerOffMainThread() throws {
-        final class MainThreadProbe: @unchecked Sendable {
-            private let lock = NSLock()
-            private var calledOnMainValues: [Bool] = []
-            private var signaled = false
+        final class MainThreadProbe: Sendable {
+            private struct State: Sendable {
+                var calledOnMainValues: [Bool] = []
+                var signaled = false
+            }
+
+            private let state = OSAllocatedUnfairLock(initialState: State())
             let sem = DispatchSemaphore(value: 0)
 
             func record(isMain: Bool) {
-                lock.lock()
-                calledOnMainValues.append(isMain)
-                let shouldSignal = !signaled
-                signaled = true
-                lock.unlock()
+                let shouldSignal = state.withLock { state -> Bool in
+                    state.calledOnMainValues.append(isMain)
+                    let shouldSignal = !state.signaled
+                    state.signaled = true
+                    return shouldSignal
+                }
                 if shouldSignal { sem.signal() }
             }
 
             func values() -> [Bool] {
-                lock.lock()
-                defer { lock.unlock() }
-                return calledOnMainValues
+                state.withLock { $0.calledOnMainValues }
             }
         }
 

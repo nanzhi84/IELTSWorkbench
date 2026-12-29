@@ -3,23 +3,11 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import XCTest
 import IELTSData
 import IELTSViews
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func increment() {
-        lock.withLock { count += 1 }
-    }
-
-    var value: Int {
-        lock.withLock { count }
-    }
-}
 
 final class AttachmentStoreImageCacheTests: XCTestCase {
     private var tempDir: URL!
@@ -246,9 +234,9 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
         let absURL = try XCTUnwrap(store.resolveAbsoluteURL(forRelativePath: relPath))
 
-        let detachedCounter = LockedCounter()
+        let detachedCounter = OSAllocatedUnfairLock(initialState: 0)
         let countDetached: @Sendable () -> Void = {
-            detachedCounter.increment()
+            detachedCounter.withLock { $0 += 1 }
         }
 
         // 1. Cold miss spawns exactly 1 detached load and populates warm cache
@@ -263,7 +251,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         XCTAssertFalse(coldRes.wasWarmHit)
         XCTAssertTrue(coldRes.didAttemptLoad)
         XCTAssertNotNil(coldRes.image)
-        XCTAssertEqual(detachedCounter.value, 1)
+        XCTAssertEqual(detachedCounter.withLock { $0 }, 1)
 
         // 2. Warm cache hits with reloadNonce == 0 spawn 0 detached tasks
         let warmIterations = 50
@@ -280,7 +268,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
             XCTAssertTrue(warmRes.didAttemptLoad)
             XCTAssertNotNil(warmRes.image)
         }
-        let warmSpawns = detachedCounter.value - 1
+        let warmSpawns = detachedCounter.withLock { $0 } - 1
         XCTAssertEqual(warmSpawns, 0, "Warm cache hits with reloadNonce == 0 must spawn 0 detached tasks")
 
         // 3. Explicit retry (reloadNonce > 0) still runs detached load even if warm
@@ -294,7 +282,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         XCTAssertTrue(retryRes.didSpawnDetachedLoad)
         XCTAssertTrue(retryRes.didAttemptLoad)
         XCTAssertNotNil(retryRes.image)
-        XCTAssertEqual(detachedCounter.value, 2)
+        XCTAssertEqual(detachedCounter.withLock { $0 }, 2)
 
         // 4. After AttachmentStore invalidation, warm hit misses and spawns 1 detached reload
         _ = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
@@ -309,7 +297,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         XCTAssertTrue(postInvalidationRes.didSpawnDetachedLoad)
         XCTAssertFalse(postInvalidationRes.wasWarmHit)
         XCTAssertNotNil(postInvalidationRes.image)
-        XCTAssertEqual(detachedCounter.value, 3)
+        XCTAssertEqual(detachedCounter.withLock { $0 }, 3)
 
         print(
             String(
