@@ -677,7 +677,6 @@ public final class DatabaseManager: @unchecked Sendable {
         var writingSubmissionSummaries: [WritingSubmissionSummary]?, writingSubmissionSummariesAll: [WritingSubmissionSummary]?
         var speakingSessions: [SpeakingSession]?, speakingSessionsAll: [SpeakingSession]?, speakingSessionById: [Int64: SpeakingSession] = [:], speakingTurns: [Int64: [SpeakingTurn]] = [:]
         var speakingSessionSummaries: [SpeakingSessionSummary]?, speakingSessionSummariesAll: [SpeakingSessionSummary]?
-        var pendingRawCaptureCount: Int?
         var reviewDrillsByTarget: [ReviewDrillTarget: [ReviewDrillRecord]] = [:]
         var reviewDrillProgressMap: [ReviewDrillSkill: [Int64: ReviewDrillProgressSummary]] = [:]
 
@@ -710,7 +709,6 @@ public final class DatabaseManager: @unchecked Sendable {
                 speakingSessions = nil; speakingSessionsAll = nil; speakingSessionById = [:]; speakingTurns = [:]
                 speakingSessionSummaries = nil; speakingSessionSummariesAll = nil
             }
-            if domains.contains(.rawCaptures) { pendingRawCaptureCount = nil }
             if !domains.isDisjoint(with: .reviewDrillsReadDomains) { reviewDrillsByTarget = [:]; reviewDrillProgressMap = [:] }
         }
 

@@ -1739,29 +1739,6 @@ extension DatabaseManager {
         )
     }
 
-    public func fetchRawCaptures() throws -> [RawCapture] {
-        try performRead { conn in
-            let sql = """
-                SELECT id, source_url, page_title, skill_hint, payload_json, status, created_at
-                FROM raw_captures ORDER BY created_at DESC, id DESC;
-                """
-            return try conn.queryRows(sql) { r in
-                RawCapture(
-                    id: r.i64(0), sourceUrl: r.str(1), pageTitle: r.str(2), skillHint: r.str(3),
-                    payloadJson: r.str(4), status: RawCaptureStatus(rawValue: r.str(5)) ?? .pending,
-                    createdAt: r.str(6)
-                )
-            }
-        }
-    }
-
-    public func countPendingRawCaptures() throws -> Int {
-        try cachedRead(
-            domains: .rawCaptures, lookup: { $0.pendingRawCaptureCount },
-            store: { $0.pendingRawCaptureCount = $1 }, load: countPendingRawCapturesUnlocked(on:)
-        )
-    }
-
     internal func countPendingRawCapturesUnlocked(on conn: SQLiteConnection) throws -> Int {
         Int(try conn.queryInt64("SELECT COUNT(*) FROM raw_captures WHERE status = 'pending';") ?? 0)
     }
