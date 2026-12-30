@@ -18,6 +18,7 @@ from test_design_system_lint import strip_swift_comments_and_strings
 DB_DRILLS_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+ReviewDrills.swift"
 DB_DASHBOARD_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+Dashboard.swift"
 DB_MIGRATION_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+SchemaMigration.swift"
+DB_CAPTURE_SWIFT = APP_SOURCES / "Data" / "DatabaseManager+Capture.swift"
 DB_CORE_SWIFT = APP_SOURCES / "Data" / "DatabaseManager.swift"
 HIERARCHY_SWIFT = APP_SOURCES / "Data" / "ReviewRecordHierarchy.swift"
 REVIEW_VIEW_SWIFT = VIEWS_DIR / "Review" / "ReviewView.swift"
@@ -141,6 +142,7 @@ class TestReviewSummaryStaticRegressions:
 
         dash_raw = DB_DASHBOARD_SWIFT.read_text(encoding="utf-8")
         mig_raw = DB_MIGRATION_SWIFT.read_text(encoding="utf-8")
+        cap_raw = DB_CAPTURE_SWIFT.read_text(encoding="utf-8")
         inline_mask_token = "MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)"
         assert raw.count(inline_mask_token) == 0
         assert dash_raw.count(inline_mask_token) == 0
@@ -148,6 +150,18 @@ class TestReviewSummaryStaticRegressions:
         assert 'Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "speaking_sessions.id")' in raw
         assert dash_raw.count('Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")') == 3
         assert mig_raw.count('Self.speakingCoveredPartsMaskSQL(sessionIdColumn: "ss.id")') == 1
+
+        for obj_inline_mask_token in (
+            "MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)",
+            "MAX(CASE WHEN part = 1 THEN 1 ELSE 0 END)",
+        ):
+            assert dash_raw.count(obj_inline_mask_token) == 0
+            assert mig_raw.count(obj_inline_mask_token) == 0
+            assert cap_raw.count(obj_inline_mask_token) == 0
+        assert mig_raw.count(r"MAX(CASE WHEN \(column) = 1 THEN 1 ELSE 0 END)") == 1
+        assert dash_raw.count('Self.objectiveCoveredPartsMaskSQL(column: "qi.part")') == 1
+        assert mig_raw.count('Self.objectiveCoveredPartsMaskSQL(column: "qi.part")') == 1
+        assert cap_raw.count('Self.objectiveCoveredPartsMaskSQL(column: "part")') == 1
 
     def test_review_view_uses_summaries_gated_detail_loads_and_memoized_menus(self) -> None:
         raw = REVIEW_VIEW_SWIFT.read_text(encoding="utf-8")

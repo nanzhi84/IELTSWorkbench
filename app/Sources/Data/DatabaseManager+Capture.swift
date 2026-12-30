@@ -1141,10 +1141,7 @@ extension DatabaseManager {
             """
             SELECT COUNT(*),
                    COALESCE(SUM(CASE WHEN is_correct != 0 THEN 1 ELSE 0 END), 0),
-                   COALESCE(MAX(CASE WHEN part = 1 THEN 1 ELSE 0 END), 0)
-                   + COALESCE(MAX(CASE WHEN part = 2 THEN 2 ELSE 0 END), 0)
-                   + COALESCE(MAX(CASE WHEN part = 3 THEN 4 ELSE 0 END), 0)
-                   + COALESCE(MAX(CASE WHEN part = 4 THEN 8 ELSE 0 END), 0)
+                   \(Self.objectiveCoveredPartsMaskSQL(column: "part"))
             FROM question_items WHERE log_id = ?;
             """, logId
         ) { (total: $0.i(0), correct: $0.i(1), partsMask: $0.i(2)) } ?? (total: 0, correct: 0, partsMask: 0)
