@@ -255,7 +255,7 @@ def compute_png_pixel_stddev(path: Path) -> float:
             )
             if res.returncode == 0 and bmp_out.is_file():
                 std = _decode_bmp_stddev(bmp_out.read_bytes())
-                if std is not None:
+                if std is not None and std >= DEFAULT_MIN_PIXEL_STDDEV:
                     return round(std, 3)
     return round(_decode_png_stddev_pure_python(path.read_bytes()), 3)
 
@@ -315,7 +315,7 @@ def compute_png_pixel_stddevs_batch(
                     bmp_out = td_path / f"{path.stem}.bmp"
                     if bmp_out.is_file():
                         std = _decode_bmp_stddev(bmp_out.read_bytes())
-                        if std is not None:
+                        if std is not None and std >= DEFAULT_MIN_PIXEL_STDDEV:
                             results[path] = round(std, 3)
 
         for path in large_paths:
