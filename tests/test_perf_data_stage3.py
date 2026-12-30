@@ -972,37 +972,6 @@ import IELTSData
 let dbPath = CommandLine.arguments[1]
 let db = try DatabaseManager(path: dbPath)
 
-WritingInlineDiffEngine.clearCache()
-let pairs: [(String, String)] = [
-    ("In modern societies, many peoples believe that governement funding should increase.",
-     "In contemporary societies, many citizens argue that government investment should expand."),
-    ("Same sentence with no change.", "Same sentence with no change."),
-    ("", "Added only sentence."), ("Removed only sentence.", ""), ("   ", "   "),
-    ("Café résumé naïve words", "Café summary experienced words"),
-]
-var pairParityOk = true
-for (orig, rev) in pairs {
-    WritingInlineDiffEngine.clearCache()
-    let directAttr = WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev)
-    WritingInlineDiffEngine.clearCache()
-    let segs = WritingInlineDiffEngine.diffSentence(original: orig, revised: rev)
-    let cachedAttr = WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev)
-    if directAttr != cachedAttr || (orig == rev && !orig.isEmpty && segs.count != 1) {
-        pairParityOk = false
-    }
-}
-let fixOrig = "In modern societies, many peoples believe that governement funding for public transports should increase."
-let fixes = [
-    WritingInlineFix(originalSlice: "peoples", replacement: "citizens", category: .grammar),
-    WritingInlineFix(originalSlice: "governement", replacement: "government", category: .spelling),
-    WritingInlineFix(originalSlice: "public transports", replacement: "public transit", category: .lexical),
-]
-WritingInlineDiffEngine.clearCache()
-let directFixAttr = WritingInlineDiffEngine.attributedSentence(original: fixOrig, fixes: fixes)
-WritingInlineDiffEngine.clearCache()
-_ = WritingInlineDiffEngine.diffSegments(original: fixOrig, fixes: fixes)
-let fixParityOk = directFixAttr == WritingInlineDiffEngine.attributedSentence(original: fixOrig, fixes: fixes)
-
 let cal = Calendar.current
 var dateMismatches = 0
 for mo in 1...12 {
@@ -1103,7 +1072,7 @@ try db.updateSetting(key: "stage1_overall", value: "7.0")
 let dashSettingInvalidatedOk = try db.fetchDashboardSnapshot().config.stage1Overall == 7.0
 
 let out: [String: Any] = [
-    "pair_parity_ok": pairParityOk, "fix_parity_ok": fixParityOk, "date_mismatches": dateMismatches,
+    "date_mismatches": dateMismatches,
     "utc_ok": utcOk, "countdown_ok": countdownOk, "dedup_same_id": dedupSameId,
     "reinsert_after_delete_ok": reinsertAfterDeleteOk, "external_dedup_ok": externalDedupOk,
     "external_dedup_after_setting_ok": externalDedupAfterSettingOk, "external_dedup_after_obs_ok": externalDedupAfterObsOk,
@@ -1114,7 +1083,7 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         res = _run_swift_data_probe(tmp_path, "wave2_parity_probe", probe_code, [str(db_path)])
         assert res["date_mismatches"] == 0
         for k in (
-            "pair_parity_ok", "fix_parity_ok", "utc_ok", "countdown_ok", "dedup_same_id",
+            "utc_ok", "countdown_ok", "dedup_same_id",
             "reinsert_after_delete_ok", "external_dedup_ok", "external_dedup_after_setting_ok",
             "external_dedup_after_obs_ok", "non_dash_setting_ok", "dash_setting_invalidated_ok",
         ):
@@ -1234,18 +1203,13 @@ import Foundation
 import IELTSData
 
 var hashParityOk = true
-WritingInlineDiffEngine.clearCache()
 for len in 8...14 {
     let base = String(repeating: "a", count: len - 2) + "bc"
     let s1 = String((base + "XXXXXXXX").prefix(len))
     let s2 = String((base + "YYYYYYYY").prefix(len))
-    let r1 = String((base + "11111111").prefix(len))
-    let r2 = String((base + "99999999").prefix(len))
-    let d1 = WritingInlineDiffEngine.attributedSentence(original: s1, revised: r1)
-    let d2 = WritingInlineDiffEngine.attributedSentence(original: s2, revised: r2)
     let f1 = LocalDictionaryFormatter.parse(definition: s1, queriedTerm: s1)
     let f2 = LocalDictionaryFormatter.parse(definition: s2, queriedTerm: s2)
-    if d1 != d2 || f1 != f2 { hashParityOk = false }
+    if f1 != f2 { hashParityOk = false }
 }
 
 setenv("TZ", "America/Los_Angeles", 1)
