@@ -738,6 +738,23 @@ public struct AttachmentStore: Sendable {
         }
     }
 
+    public func recordCachedMediaBatch(
+        _ entries: [(remoteURL: String, relativePath: String)],
+        now: Date = Date()
+    ) throws {
+        guard !entries.isEmpty else { return }
+        let normalized: [(key: String, canonical: String)] = try entries.map { entry in
+            let key = try requireRemoteKey(entry.remoteURL)
+            guard let canonical = resolveCanonical(for: entry.relativePath)?.canonicalRelative else {
+                throw AttachmentStoreError.invalidPath(entry.relativePath)
+            }
+            return (key: key, canonical: canonical)
+        }
+        try withMediaIndexLock(createDirectory: true) {
+            try recordCachedMediaBatchUnlocked(normalized, now: now)
+        }
+    }
+
     public func protectedRelativePaths() -> Set<String> {
         guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return [] }
         do {
@@ -749,7 +766,16 @@ public struct AttachmentStore: Sendable {
     }
 
     private func recordCachedMediaUnlocked(key: String, canonicalRelativePath canonical: String, now: Date = Date()) throws {
+        try recordCachedMediaBatchUnlocked([(key: key, canonical: canonical)], now: now)
+    }
+
+    private func recordCachedMediaBatchUnlocked(
+        _ entries: [(key: String, canonical: String)],
+        now: Date = Date()
+    ) throws {
+        guard !entries.isEmpty else { return }
         var index: [String: MediaIndexEntry]
+        var indexWasCorruptedAndReset = false
         switch loadMediaIndexUnlocked(isExclusive: true) {
         case .loaded(let existing):
             index = existing
@@ -760,15 +786,22 @@ public struct AttachmentStore: Sendable {
                 throw AttachmentStoreError.corruptedIndex(path: mediaIndexURL.path, backupPath: nil, underlying: reason)
             }
             index = [:]
+            indexWasCorruptedAndReset = true
         }
         let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
-        if let existing = index[key], existing.path == canonical,
-           existing.lastAccessedAt > 0, abs(nowEpoch - existing.lastAccessedAt) < 3600
-        {
-            return
+        var mutated = indexWasCorruptedAndReset
+        for entry in entries {
+            if let existing = index[entry.key], existing.path == entry.canonical,
+               existing.lastAccessedAt > 0, abs(nowEpoch - existing.lastAccessedAt) < 3600
+            {
+                continue
+            }
+            index[entry.key] = MediaIndexEntry(path: entry.canonical, lastAccessedAt: nowEpoch)
+            mutated = true
         }
-        index[key] = MediaIndexEntry(path: canonical, lastAccessedAt: nowEpoch)
-        try saveMediaIndexUnlocked(index)
+        if mutated {
+            try saveMediaIndexUnlocked(index)
+        }
     }
 
     private func protectedRelativePathsUnlocked(resolvedRootPrefix: String? = nil) -> (paths: Set<String>, indexCorrupted: Bool) {
@@ -911,7 +944,7 @@ public struct AttachmentStore: Sendable {
         let tempURL = attachmentsDirectoryURL.appending(component: ".media_url_index-\(UUID().uuidString).tmp", directoryHint: .notDirectory)
         do {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
-            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
+            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL)
             try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
             let path = mediaIndexURL.path
             if let stamp = Self.statStamp(forPath: path) {
@@ -953,35 +986,19 @@ public struct AttachmentStore: Sendable {
 
     public static func canonicalRemoteURLKey(_ raw: String) -> String? {
         guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return nil }
-        if var comps = URLComponents(string: trimmed) {
-            comps.fragment = nil
-            if let scheme = comps.scheme?.lowercased() {
-                comps.scheme = scheme
-                if (scheme == "https" && comps.port == 443) || (scheme == "http" && comps.port == 80) { comps.port = nil }
+        if let normalized = DataDomainUtil.canonicalizeURL(
+            trimmed,
+            shouldDropAllQuery: { path in
+                let lowerPath = path.lowercased()
+                return staticMediaExtensions.contains { lowerPath.hasSuffix($0) }
+                    || DataDomainUtil.firstMatch(ieltsRecordTokenRegex, in: lowerPath) != nil
+            },
+            shouldDropQueryKey: { key in
+                key.hasPrefix("x-amz-") || key.hasPrefix("x-oss-") || key.hasPrefix("utm_")
+                    || volatileSignedQueryKeys.contains(key)
             }
-            comps.host = comps.host?.lowercased()
-            var path = comps.path
-            while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
-            comps.path = path
-            let lowerPath = path.lowercased()
-            let hasStaticMediaExt = staticMediaExtensions.contains { lowerPath.hasSuffix($0) }
-            let hasRecordToken = DataDomainUtil.firstMatch(ieltsRecordTokenRegex, in: lowerPath) != nil
-            if hasStaticMediaExt || hasRecordToken {
-                comps.queryItems = nil
-                comps.query = nil
-            } else if let items = comps.queryItems, !items.isEmpty {
-                let kept: [URLQueryItem] = items.compactMap { item in
-                    let k = item.name.trimmed.lowercased()
-                    guard !k.isEmpty, !k.hasPrefix("x-amz-"), !k.hasPrefix("x-oss-"), !k.hasPrefix("utm_"),
-                          !volatileSignedQueryKeys.contains(k)
-                    else { return nil }
-                    return URLQueryItem(name: k, value: item.value?.trimmed)
-                }.sorted { lhs, rhs in
-                    lhs.name != rhs.name ? lhs.name < rhs.name : (lhs.value ?? "") < (rhs.value ?? "")
-                }
-                comps.queryItems = kept.isEmpty ? nil : kept
-            }
-            if let normalized = comps.string, !normalized.isEmpty { return normalized }
+        ), !normalized.isEmpty {
+            return normalized
         }
         return trimmed
     }
@@ -1279,18 +1296,20 @@ public struct AttachmentStore: Sendable {
     ) -> UInt64 {
         let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
         let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
-        let start = DispatchTime.now().uptimeNanoseconds
-        Self.imageKeyLock.withLock { state in
-            state.mutationEpochValue &+= 1
-            Self.invalidateCachedImageKeysLocked(
-                absPath: absPath,
-                canonical: canonical,
-                directRelativeKey: directRelativeKey,
-                in: &state
-            )
+        let elapsed = ContinuousClock().measure {
+            Self.imageKeyLock.withLock { state in
+                state.mutationEpochValue &+= 1
+                Self.invalidateCachedImageKeysLocked(
+                    absPath: absPath,
+                    canonical: canonical,
+                    directRelativeKey: directRelativeKey,
+                    in: &state
+                )
+            }
         }
-        let end = DispatchTime.now().uptimeNanoseconds
-        return end >= start ? (end - start) : 0
+        guard elapsed > .zero else { return 0 }
+        let components = elapsed.components
+        return UInt64(components.seconds) * 1_000_000_000 + UInt64(components.attoseconds / 1_000_000_000)
     }
     #endif
 

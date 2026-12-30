@@ -233,9 +233,66 @@ internal enum ReviewParagraphStyleCache {
     }
 }
 
+internal struct ExactClipPhraseIndex: Sendable {
+    static let empty = ExactClipPhraseIndex()
+
+    private var fastLowerSet: Set<String>
+    private var unicodeFallback: [String]
+
+    init() {
+        self.fastLowerSet = []
+        self.unicodeFallback = []
+    }
+
+    init(texts: [String]) {
+        var fast = Set<String>()
+        fast.reserveCapacity(texts.count)
+        var fallback: [String] = []
+        for raw in texts {
+            guard !raw.isEmpty else { continue }
+            if let key = Self.fastLowerKey(for: raw) {
+                fast.insert(key)
+            } else {
+                fallback.append(raw)
+            }
+        }
+        self.fastLowerSet = fast
+        self.unicodeFallback = fallback
+    }
+
+    mutating func insert(_ raw: String) {
+        guard !raw.isEmpty else { return }
+        if let key = Self.fastLowerKey(for: raw) {
+            fastLowerSet.insert(key)
+        } else {
+            unicodeFallback.append(raw)
+        }
+    }
+
+    func contains(_ phrase: String) -> Bool {
+        guard let needle = phrase.dsNonEmpty else { return false }
+        if fastLowerSet.isEmpty && unicodeFallback.isEmpty { return false }
+        if let key = Self.fastLowerKey(for: needle) {
+            if fastLowerSet.contains(key) { return true }
+            if unicodeFallback.isEmpty { return false }
+            return unicodeFallback.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+        }
+        if unicodeFallback.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }) {
+            return true
+        }
+        return fastLowerSet.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+    }
+
+    private static func fastLowerKey(for raw: String) -> String? {
+        guard let scanned = ClippedTextMatcher.scanUTF16Lower(raw, allowNonFoldingBMP: true) else {
+            return nil
+        }
+        return String(utf16CodeUnits: scanned.units, count: scanned.units.count)
+    }
+}
+
 public final class ClippedTextMatcher: @unchecked Sendable {
     public struct CompiledNeedle: Sendable {
-        public let rawTrimmed: String
         public let normalized: String
         public let normalizedTokens: [String]
         public let asciiLower: [UInt16]?
@@ -246,17 +303,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         let firstUnit: UInt16
         let checkLeading: Bool
         let checkTrailing: Bool
-        let hasWhitespace: Bool
-    }
-
-    public struct BlockMatch: Equatable, Sendable {
-        public let blockIndex: Int
-        public let range: NSRange
-
-        public init(blockIndex: Int, range: NSRange) {
-            self.blockIndex = blockIndex
-            self.range = range
-        }
+        public let hasWhitespace: Bool
     }
 
     public static let empty = ClippedTextMatcher(clippedTexts: [])
@@ -321,8 +368,10 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     public var isEmpty: Bool { entries.isEmpty }
     private let minASCIILen: Int
     private let hasUnicode: Bool
+    private let exactPhraseIndex: ExactClipPhraseIndex
 
     public init(clippedTexts: [String]) {
+        self.exactPhraseIndex = ExactClipPhraseIndex(texts: clippedTexts)
         var compiled: [CompiledNeedle] = []
         compiled.reserveCapacity(clippedTexts.count)
         var seen = Set<String>()
@@ -376,7 +425,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
             }
 
             compiled.append(CompiledNeedle(
-                rawTrimmed: trimmed, normalized: normalized, normalizedTokens: normalizedTokens,
+                normalized: normalized, normalizedTokens: normalizedTokens,
                 asciiLower: ascii?.units, asciiLowerTokens: asciiTokens,
                 requiredMask: ascii?.mask ?? 0, nonWhitespaceMask: nonWhitespaceMask,
                 minFlexibleLength: minFlexibleLength, firstUnit: ascii?.units.first ?? 0,
@@ -390,6 +439,10 @@ public final class ClippedTextMatcher: @unchecked Sendable {
 
     public static func shared(for clippedTexts: [String]) -> ClippedTextMatcher {
         clippedTexts.isEmpty ? .empty : ClippedTextMatcherCache.shared.matcher(for: clippedTexts)
+    }
+
+    public func containsExactPhrase(_ phrase: String) -> Bool {
+        exactPhraseIndex.contains(phrase)
     }
 
     public struct PreparedHaystack: Sendable {
@@ -418,51 +471,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         return ranges
     }
 
-    public func flexibleWhitespaceMatchedRanges(in text: String, maxMatchesPerNeedle: Int = 3) -> [NSRange] {
-        guard !entries.isEmpty, !text.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
-        let haystack = PreparedHaystack(text)
-        guard haystack.utf16Length > 0 else { return [] }
-        var ranges: [NSRange] = []
-        var localMatches: [NSRange] = []
-        localMatches.reserveCapacity(maxMatchesPerNeedle)
-        for entry in entries {
-            localMatches.removeAll(keepingCapacity: true)
-            appendMatches(for: entry, in: haystack, maxMatches: maxMatchesPerNeedle, into: &localMatches)
-            if !localMatches.isEmpty {
-                ranges.append(contentsOf: localMatches)
-            } else if entry.hasWhitespace {
-                appendFlexibleWhitespaceMatches(for: entry, in: haystack, maxMatches: maxMatchesPerNeedle, into: &localMatches)
-                if !localMatches.isEmpty { ranges.append(contentsOf: localMatches) }
-            }
-        }
-        return ranges
-    }
-
-    public func matchedRangesAcrossBlocks(_ blocks: [String], maxMatchesPerNeedle: Int = 3) -> [BlockMatch] {
-        guard !entries.isEmpty, !blocks.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
-        let haystacks = blocks.map(PreparedHaystack.init)
-        var results: [BlockMatch] = []
-        var localMatches: [NSRange] = []
-        localMatches.reserveCapacity(maxMatchesPerNeedle)
-        for entry in entries {
-            var entryHits = 0
-            for (blockIndex, haystack) in haystacks.enumerated() where entryHits < maxMatchesPerNeedle {
-                localMatches.removeAll(keepingCapacity: true)
-                let remaining = maxMatchesPerNeedle - entryHits
-                appendMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
-                if localMatches.isEmpty && entry.hasWhitespace {
-                    appendFlexibleWhitespaceMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
-                }
-                for range in localMatches {
-                    results.append(BlockMatch(blockIndex: blockIndex, range: range))
-                    entryHits += 1
-                }
-            }
-        }
-        return results
-    }
-
-    internal func appendMatches(
+    public func appendMatches(
         for entry: CompiledNeedle, in haystack: PreparedHaystack, maxMatches: Int, into outRanges: inout [NSRange]
     ) {
         guard maxMatches > 0, haystack.utf16Length > 0 else { return }
@@ -479,7 +488,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         }
     }
 
-    internal func appendFlexibleWhitespaceMatches(
+    public func appendFlexibleWhitespaceMatches(
         for entry: CompiledNeedle, in haystack: PreparedHaystack, maxMatches: Int, into outRanges: inout [NSRange]
     ) {
         guard maxMatches > 0, haystack.utf16Length > 0, entry.normalizedTokens.count >= 2 else { return }
@@ -734,8 +743,7 @@ public struct ReviewQuestionClipContext {
     }
 
     public func isPhraseClipped(_ phrase: String) -> Bool {
-        guard let needle = phrase.dsNonEmpty else { return false }
-        return clippedTexts.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+        clippedMatcher.containsExactPhrase(phrase)
     }
 }
 

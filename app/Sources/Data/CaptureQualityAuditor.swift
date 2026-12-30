@@ -222,30 +222,15 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
     public static func canonicalSourceURL(_ raw: String, normalizeHost: ((String) -> String)? = nil) -> String {
         let trimmed = raw.trimmed
         guard !trimmed.isEmpty else { return "" }
-        guard var comps = URLComponents(string: trimmed) else { return trimmed.lowercased() }
-        comps.fragment = nil
-        if let scheme = comps.scheme?.lowercased() {
-            comps.scheme = scheme
-            if (scheme == "https" && comps.port == 443) || (scheme == "http" && comps.port == 80) { comps.port = nil }
-        }
-        if let rawHost = comps.host?.lowercased(), !rawHost.isEmpty {
-            comps.host = normalizeHost?(rawHost) ?? rawHost
-        }
-        var path = comps.path.lowercased()
-        while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
-        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
-        comps.path = path
-        if let items = comps.queryItems, !items.isEmpty {
-            let kept: [URLQueryItem] = items.compactMap { item in
-                let key = item.name.trimmed.lowercased()
-                guard !key.isEmpty, !key.hasPrefix("utm_"), !volatileQueryParams.contains(key) else { return nil }
-                return URLQueryItem(name: key, value: item.value?.trimmed)
-            }.sorted { lhs, rhs in
-                lhs.name != rhs.name ? lhs.name < rhs.name : (lhs.value ?? "") < (rhs.value ?? "")
+        return DataDomainUtil.canonicalizeURL(
+            trimmed,
+            normalizeHost: normalizeHost,
+            lowercasePath: true,
+            trimTrailingSlash: true,
+            shouldDropQueryKey: { key in
+                key.hasPrefix("utm_") || volatileQueryParams.contains(key)
             }
-            comps.queryItems = kept.isEmpty ? nil : kept
-        }
-        return comps.string ?? trimmed.lowercased()
+        ) ?? trimmed.lowercased()
     }
 
     public static func canonicalMediaIdentity(_ raw: String) -> String {

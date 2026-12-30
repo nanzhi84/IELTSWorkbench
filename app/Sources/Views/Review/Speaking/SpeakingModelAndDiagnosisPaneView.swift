@@ -53,7 +53,6 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @StateObject private var readingFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
-    @State private var isPaneHovered = false
 
     private var readingFocusCoordinator: ScrollReadingFocusCoordinator { readingFocusCoordinatorBox.value }
 
@@ -91,7 +90,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.canvas)
-        .reviewPaneHover(isSurfaceActive: isSurfaceActive, isHovered: $isPaneHovered)
+        .reviewPaneHover(isSurfaceActive: isSurfaceActive, hoverState: readingFocusCoordinator.paneHoverState)
         .onChange(of: session.id) { _, _ in readingFocusCoordinator.reset() }
         .onChange(of: activeTurn?.id) { _, _ in if effectiveTab == .modelAnswer { readingFocusCoordinator.reset() } }
         .onChange(of: effectiveTab) { _, _ in
@@ -213,7 +212,10 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
         let isModelTab = currentTab == .modelAnswer
         let estBand = session.status != .recorded ? turn.analysis?.estimatedBand.flatMap { $0.isFinite ? $0 : nil } : nil
 
-        return SpeakingModelHeaderRevealLeaf(scrollState: readingFocusCoordinator.scrollState) { isScrolling, isProximityRevealed in
+        return SpeakingModelHeaderRevealLeaf(
+            scrollState: readingFocusCoordinator.scrollState,
+            paneHoverState: readingFocusCoordinator.paneHoverState
+        ) { isScrolling, isPaneHovered, isProximityRevealed in
             HStack(alignment: .center, spacing: DS.Space.s2) {
                 ReviewPaneTitleTabs(
                     primaryTitle: "示范作答", secondaryTitle: "整场诊断",
@@ -371,14 +373,16 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
 
 private struct SpeakingModelHeaderRevealLeaf<Content: View>: View {
     @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
-    let content: (_ isScrolling: Bool, _ isProximityRevealed: Bool) -> Content
+    @ObservedObject var paneHoverState: ScrollReadingFocusCoordinator.PaneHoverState
+    let content: (_ isScrolling: Bool, _ isPaneHovered: Bool, _ isProximityRevealed: Bool) -> Content
 
     var body: some View {
         let isScrolling = scrollState.isScrolling
+        let isPaneHovered = paneHoverState.isHovered
         IntentRevealContainer(
             isSelectedOrActive: false, isSuppressed: isScrolling, proximityOutset: 48
         ) { isProximityRevealed in
-            content(isScrolling, isProximityRevealed)
+            content(isScrolling, isPaneHovered, isProximityRevealed)
         }
     }
 }

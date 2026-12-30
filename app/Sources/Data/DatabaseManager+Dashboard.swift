@@ -200,7 +200,6 @@ extension DatabaseManager {
             if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = settings }
             cache.officialBandRecords = officialRecords
             cache.dashboardDiagnostics = snapshot.diagnostics
-            cache.pendingRawCaptureCount = snapshot.pendingCaptureCount
         }
     }
 
@@ -340,10 +339,6 @@ extension DatabaseManager {
         return counts
     }
 
-    private static let clipLoopSummarySQL = """
-    SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at FROM study_clips;
-    """
-
     private static let clipLoopSummaryAggSQL = """
     SELECT
         COUNT(*),
@@ -378,54 +373,12 @@ extension DatabaseManager {
     );
     """
 
-    private func fetchDashboardClipLoopSummaryFallbackUnlocked(
-        nowDay: Int, on conn: SQLiteConnection
-    ) throws -> DashboardClipLoopSummary {
-        var total = 0
-        var mastered = 0
-        var unmastered = 0
-        var readyDue = 0
-        @inline(__always) func elapsedFromCol(_ stmt: OpaquePointer, _ col: Int32) -> Int? {
-            guard let ptr = sqlite3_column_text(stmt, col) else { return nil }
-            let len = Int(sqlite3_column_bytes(stmt, col))
-            return StudyClipConsolidationEngine.parseLocalGregorianCivilDay(utf8: ptr, count: len)
-                .map { max(0, nowDay - $0) }
-        }
-        try conn.forEachRow(Self.clipLoopSummarySQL) { r in
-            total += 1
-            if r.bool(0) {
-                mastered += 1
-                let el = elapsedFromCol(r.stmt, 2) ?? elapsedFromCol(r.stmt, 3) ?? elapsedFromCol(r.stmt, 4)
-                if let el, el >= StudyClipConsolidationEngine.longTermSpotCheckDays { readyDue += 1 }
-            } else {
-                unmastered += 1
-                let streak = r.i(1)
-                if streak <= 0 {
-                    readyDue += 1
-                } else {
-                    let required = (streak == 1 ? 2 : 7)
-                    let col: Int32 = sqlite3_column_type(r.stmt, 2) != SQLITE_NULL ? 2 : 4
-                    let el = elapsedFromCol(r.stmt, col)
-                    if el == nil || (el ?? 0) >= required { readyDue += 1 }
-                }
-            }
-        }
-        return DashboardClipLoopSummary(
-            readyDueCount: readyDue, unmasteredCount: unmastered, masteredCount: mastered, totalCount: total
-        )
-    }
-
     private func fetchDashboardClipLoopSummaryUnlocked(
         now: Date, on conn: SQLiteConnection
     ) throws -> DashboardClipLoopSummary {
         guard let nowDay = StudyClipConsolidationEngine.currentLocalGregorianCivilDay(for: now) else {
             let cal = Calendar.current
-            let projs = try conn.queryRows(Self.clipLoopSummarySQL) { r in
-                StudyClipLoopProjection(
-                    isMastered: r.bool(0), recallStreak: r.i(1),
-                    lastRecalledAt: r.optStr(2), masteredAt: r.optStr(3), updatedAt: r.str(4)
-                )
-            }
+            let projs = try fetchClipSummaryProjectionsUnlocked(on: conn)
             return StudyClipConsolidationEngine.computeLoopSummary(from: projs, now: now, calendar: cal)
         }
         let cutoffSpot = DateFormatting.formatCivilDayYMD(nowDay - StudyClipConsolidationEngine.longTermSpotCheckDays)
@@ -439,7 +392,11 @@ extension DatabaseManager {
                 masteredCount: row.mastered, totalCount: row.total
             )
         }
-        return try fetchDashboardClipLoopSummaryFallbackUnlocked(nowDay: nowDay, on: conn)
+        let counters = try scanClipSummaryCountersUnlocked(nowDay: nowDay, on: conn)
+        return DashboardClipLoopSummary(
+            readyDueCount: counters.readyDue, unmasteredCount: counters.unmastered,
+            masteredCount: counters.mastered, totalCount: counters.total
+        )
     }
 
     private static func buildDashboardClosedLoopSummary(
@@ -779,7 +736,6 @@ extension DatabaseManager {
                     if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = payload.settings }
                     cache.officialBandRecords = payload.records
                     cache.dashboardDiagnostics = payload.snapshot.diagnostics
-                    cache.pendingRawCaptureCount = payload.snapshot.pendingCaptureCount
                 }
             }
             if canCacheClip && serialCachedClipLoop == nil {
@@ -1496,11 +1452,8 @@ extension DatabaseManager {
            (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id) AS total_questions,
            pl.capture_fingerprint, pl.source_url,
            pl.canonical_test_key, pl.canonical_unit_key, pl.source_entity_id, pl.attempt_status,
-           COALESCE((SELECT MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)
-                          + MAX(CASE WHEN qi.part = 2 THEN 2 ELSE 0 END)
-                          + MAX(CASE WHEN qi.part = 3 THEN 4 ELSE 0 END)
-                          + MAX(CASE WHEN qi.part = 4 THEN 8 ELSE 0 END)
-                     FROM question_items qi WHERE qi.log_id = pl.id), 0) AS covered_parts_mask
+           (SELECT \(DatabaseManager.objectiveCoveredPartsMaskSQL(column: "qi.part"))
+            FROM question_items qi WHERE qi.log_id = pl.id) AS covered_parts_mask
     FROM practice_logs pl
     """
 
@@ -1613,7 +1566,7 @@ extension DatabaseManager {
 
     public func updateQuestionErrorType(questionId: Int64, errorType: String?) throws {
         let normalized = errorType?.trimmed ?? ""
-        try performConditionalWrite(invalidating: [.questionItems, .dashboard], invalidateAttachments: true) { conn in
+        try performConditionalWrite(invalidating: [.questionItems, .dashboard], invalidateAttachments: false) { conn in
             try conn.exec("UPDATE question_items SET agy_error_type = ?1 WHERE id = ?2 AND agy_error_type != ?1;", normalized, questionId)
             return ((), sqlite3_changes(conn.handle) > 0)
         }
