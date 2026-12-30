@@ -121,19 +121,32 @@ private struct JSONInput {
     }
 }
 
+fileprivate extension Duration {
+    var elapsedMillisecondsInt: Int {
+        guard self > .zero else { return 0 }
+        let c = components
+        return Int(c.seconds * 1_000 + c.attoseconds / 1_000_000_000_000_000)
+    }
+
+    var elapsedMicrosecondsDouble: Double {
+        guard self > .zero else { return 0.0 }
+        let c = components
+        return Double(c.seconds) * 1_000_000.0 + Double(c.attoseconds) * 1e-12
+    }
+}
+
 private struct CLIExecutionContext {
     var subcommand: String = "<missing>"
-    var startNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    var startedAt: ContinuousClock.Instant = ContinuousClock().now
     var failureRecorded: Bool = false
 
     func elapsedMs() -> Int {
-        let endNs = DispatchTime.now().uptimeNanoseconds
-        return Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        startedAt.duration(to: ContinuousClock().now).elapsedMillisecondsInt
     }
 
     mutating func reset() {
         subcommand = "<missing>"
-        startNs = DispatchTime.now().uptimeNanoseconds
+        startedAt = ContinuousClock().now
         failureRecorded = false
     }
 }
@@ -308,6 +321,26 @@ private func runAsyncSync<T: Sendable>(
     return box.value
 }
 
+private func runAsyncThrowingSync<T: Sendable>(
+    _ work: @escaping @Sendable () async throws -> T
+) throws -> T {
+    let sem = DispatchSemaphore(value: 0)
+    let box = SendableBox<Result<T, Error>?>(nil)
+    Task.detached(priority: .userInitiated) {
+        do {
+            box.value = .success(try await work())
+        } catch {
+            box.value = .failure(error)
+        }
+        sem.signal()
+    }
+    sem.wait()
+    guard let result = box.value else {
+        throw CLIError.invalidArgument("Async operation completed without a result.")
+    }
+    return try result.get()
+}
+
 private func diagnosticsJSON(_ d: DashboardDiagnostics) -> JSONVal {
     func errArr(_ list: [ErrorTypeStat]) -> JSONVal {
         j(list.map {
@@ -399,16 +432,28 @@ private func speakingInspectInfo(
     ], decoded != nil, allErrors)
 }
 
-private func probeLocalAudioDurationSeconds(at fileURL: URL) -> Double? {
+private func probeLocalAudioDurationSeconds(
+    at fileURL: URL,
+    timeout: Duration = .seconds(5)
+) async -> Double? {
     @Sendable func valid(_ s: Double) -> Double? { (s.isFinite && s > 0 && s < 86_400) ? (s * 100).rounded() / 100 : nil }
     if let f = try? AVAudioFile(forReading: fileURL),
        f.processingFormat.sampleRate.isFinite, f.processingFormat.sampleRate > 0, f.length > 0,
        let sec = valid(Double(f.length) / f.processingFormat.sampleRate)
     { return sec }
 
-    return runAsyncSync(timeout: .now() + 5.0) {
-        (try? await AVURLAsset(url: fileURL).load(.duration)).flatMap { valid(CMTimeGetSeconds($0)) }
-    } ?? nil
+    return await withTaskGroup(of: Double?.self) { group in
+        group.addTask {
+            (try? await AVURLAsset(url: fileURL).load(.duration)).flatMap { valid(CMTimeGetSeconds($0)) }
+        }
+        group.addTask {
+            try? await Task.sleep(for: timeout, clock: .suspending)
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
 }
 
 @discardableResult
@@ -444,33 +489,273 @@ private func saveFileToStore(
 }
 
 private struct AudioIngestor {
-    let store: AttachmentStore
-    private(set) var ingested: [String] = []
+    enum SlotKind: Sendable {
+        case questionAudio
+        case userAudio
+        case modelAnswerAudio
 
-    static func validate(_ raw: JSONInput, prefixes: [String]) throws {
-        for pfx in prefixes {
-            if let t = raw.str("\(pfx)_source_file").map(trim), !t.isEmpty {
-                try resolveExistingFileURL(t, notFoundPrefix: "Audio source file", requireReadableNonEmpty: true)
+        var prefix: String {
+            switch self {
+            case .questionAudio: return "question_audio"
+            case .userAudio: return "user_audio"
+            case .modelAnswerAudio: return "model_answer_audio"
             }
         }
     }
 
-    private mutating func ingestPath(_ rawPath: String?, remote: String?, dur: inout Double?) throws -> String? {
-        guard let src = rawPath.map(trim), !src.isEmpty else { return nil }
+    struct PreparedSlot: Sendable {
+        let turnIndex: Int
+        let slot: SlotKind
+        let sourceKey: String
+        let sourceURL: URL
+        let remoteURL: String?
+        let needsDuration: Bool
+    }
+
+    private struct UniqueAudioJob: Sendable {
+        let key: String
+        let sourceURL: URL
+        let preferredExtension: String
+        let needsDuration: Bool
+    }
+
+    private struct UniqueAudioOutcome: Sendable {
+        let key: String
+        let relativePath: String
+        let duration: Double?
+    }
+
+    static let defaultMaxConcurrency = 4
+
+    let store: AttachmentStore
+    private(set) var ingested: [String] = []
+
+    static func prepareSlots(
+        rawTurns: [JSONInput],
+        turns: [SpeakingTurnReviewUpdate]
+    ) throws -> [PreparedSlot] {
+        var slots: [PreparedSlot] = []
+        let count = min(rawTurns.count, turns.count)
+        for i in 0..<count {
+            let rt = rawTurns[i]
+            let turn = turns[i]
+            try appendPreparedSlot(
+                raw: rt, turnIndex: i, slot: .questionAudio,
+                remoteURL: turn.questionAudioUrl, needsDuration: turn.questionAudioDurationSec == nil,
+                into: &slots
+            )
+            try appendPreparedSlot(
+                raw: rt, turnIndex: i, slot: .userAudio,
+                remoteURL: turn.userAudioUrl, needsDuration: turn.userAudioDurationSec == nil,
+                into: &slots
+            )
+            try appendPreparedSlot(
+                raw: rt, turnIndex: i, slot: .modelAnswerAudio,
+                remoteURL: nil, needsDuration: turn.modelAnswerAudioDurationSec == nil,
+                into: &slots
+            )
+        }
+        return slots
+    }
+
+    static func prepareSlots(
+        rawQuestions: [JSONInput],
+        questions: [CapturedSpeakingQuestionDraft]
+    ) throws -> [PreparedSlot] {
+        var slots: [PreparedSlot] = []
+        for i in rawQuestions.indices {
+            let rq = rawQuestions[i]
+            if i < questions.count {
+                let q = questions[i]
+                try appendPreparedSlot(
+                    raw: rq, turnIndex: i, slot: .questionAudio,
+                    remoteURL: q.questionAudioUrl, needsDuration: q.questionAudioDurationSec == nil,
+                    into: &slots
+                )
+                try appendPreparedSlot(
+                    raw: rq, turnIndex: i, slot: .userAudio,
+                    remoteURL: q.userAudioUrl, needsDuration: q.userAudioDurationSec == nil,
+                    into: &slots
+                )
+            } else {
+                for slot in [SlotKind.questionAudio, .userAudio] {
+                    if let t = rq.str("\(slot.prefix)_source_file").map(trim), !t.isEmpty {
+                        try resolveExistingFileURL(t, notFoundPrefix: "Audio source file", requireReadableNonEmpty: true)
+                    }
+                }
+            }
+        }
+        return slots
+    }
+
+    private static func appendPreparedSlot(
+        raw: JSONInput,
+        turnIndex: Int,
+        slot: SlotKind,
+        remoteURL: String?,
+        needsDuration: Bool,
+        into slots: inout [PreparedSlot]
+    ) throws {
+        guard let src = raw.str("\(slot.prefix)_source_file").map(trim), !src.isEmpty else { return }
         let url = try resolveExistingFileURL(src, notFoundPrefix: "Audio source file", requireReadableNonEmpty: true)
-        let ext = trim(url.pathExtension)
-        let rel = try saveFileToStore(url, kind: .audio, preferredExtension: ext.isEmpty ? "mp3" : ext, remoteURL: remote, store: store)
-        if dur == nil { dur = probeLocalAudioDurationSeconds(at: store.existingFileURL(forRelativePath: rel) ?? url) }
-        ingested.append(rel)
-        return rel
+        let normalizedRemote = remoteURL.map(trim).flatMap { $0.isEmpty ? nil : $0 }
+        slots.append(PreparedSlot(
+            turnIndex: turnIndex,
+            slot: slot,
+            sourceKey: url.path,
+            sourceURL: url,
+            remoteURL: normalizedRemote,
+            needsDuration: needsDuration
+        ))
     }
 
-    mutating func ingest(_ raw: JSONInput, _ pfx: String, remote: String? = nil, _ path: inout String, _ dur: inout Double?) throws {
-        if let rel = try ingestPath(raw.str("\(pfx)_source_file"), remote: remote, dur: &dur) { path = rel }
+    private static func runBatchWorkers(
+        jobs: [UniqueAudioJob],
+        store: AttachmentStore,
+        maxConcurrency: Int
+    ) async throws -> [String: UniqueAudioOutcome] {
+        guard !jobs.isEmpty else { return [:] }
+        let limit = max(1, min(maxConcurrency, jobs.count))
+        var outcomes: [String: UniqueAudioOutcome] = [:]
+        outcomes.reserveCapacity(jobs.count)
+        try await withThrowingTaskGroup(of: UniqueAudioOutcome.self) { group in
+            var nextIdx = 0
+            func enqueueNext() {
+                let job = jobs[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    let rel = try store.saveAttachment(
+                        fromFileURL: job.sourceURL,
+                        kind: .audio,
+                        preferredExtension: job.preferredExtension
+                    )
+                    let duration: Double?
+                    if job.needsDuration {
+                        duration = await probeLocalAudioDurationSeconds(
+                            at: store.existingFileURL(forRelativePath: rel) ?? job.sourceURL
+                        )
+                    } else {
+                        duration = nil
+                    }
+                    return UniqueAudioOutcome(key: job.key, relativePath: rel, duration: duration)
+                }
+            }
+            while nextIdx < limit {
+                enqueueNext()
+            }
+            while let outcome = try await group.next() {
+                outcomes[outcome.key] = outcome
+                if nextIdx < jobs.count {
+                    enqueueNext()
+                }
+            }
+        }
+        return outcomes
     }
 
-    mutating func ingest(_ raw: JSONInput, _ pfx: String, remote: String? = nil, _ path: inout String?, _ dur: inout Double?) throws {
-        if let rel = try ingestPath(raw.str("\(pfx)_source_file"), remote: remote, dur: &dur) { path = rel }
+    private mutating func executeBatch(
+        _ slots: [PreparedSlot],
+        maxConcurrency: Int = defaultMaxConcurrency
+    ) throws -> [String: UniqueAudioOutcome] {
+        guard !slots.isEmpty else { return [:] }
+        var jobIndexByKey: [String: Int] = [:]
+        var uniqueJobs: [UniqueAudioJob] = []
+        uniqueJobs.reserveCapacity(slots.count)
+        for slot in slots {
+            if let existingIdx = jobIndexByKey[slot.sourceKey] {
+                if slot.needsDuration && !uniqueJobs[existingIdx].needsDuration {
+                    let prev = uniqueJobs[existingIdx]
+                    uniqueJobs[existingIdx] = UniqueAudioJob(
+                        key: prev.key,
+                        sourceURL: prev.sourceURL,
+                        preferredExtension: prev.preferredExtension,
+                        needsDuration: true
+                    )
+                }
+            } else {
+                let ext = trim(slot.sourceURL.pathExtension)
+                jobIndexByKey[slot.sourceKey] = uniqueJobs.count
+                uniqueJobs.append(UniqueAudioJob(
+                    key: slot.sourceKey,
+                    sourceURL: slot.sourceURL,
+                    preferredExtension: ext.isEmpty ? "mp3" : ext,
+                    needsDuration: slot.needsDuration
+                ))
+            }
+        }
+
+        let storeCopy = store
+        let jobsCopy = uniqueJobs
+        let outcomesByKey = try runAsyncThrowingSync {
+            try await Self.runBatchWorkers(jobs: jobsCopy, store: storeCopy, maxConcurrency: maxConcurrency)
+        }
+
+        var remoteEntries: [(remoteURL: String, relativePath: String)] = []
+        remoteEntries.reserveCapacity(slots.count)
+        for slot in slots {
+            guard let outcome = outcomesByKey[slot.sourceKey] else { continue }
+            ingested.append(outcome.relativePath)
+            if let remote = slot.remoteURL {
+                remoteEntries.append((remoteURL: remote, relativePath: outcome.relativePath))
+            }
+        }
+        if !remoteEntries.isEmpty {
+            try store.recordCachedMediaBatch(remoteEntries)
+        }
+        return outcomesByKey
+    }
+
+    mutating func ingestBatch(
+        _ slots: [PreparedSlot],
+        into turns: inout [SpeakingTurnReviewUpdate],
+        maxConcurrency: Int = defaultMaxConcurrency
+    ) throws {
+        let outcomesByKey = try executeBatch(slots, maxConcurrency: maxConcurrency)
+        for slot in slots {
+            guard slot.turnIndex < turns.count, let outcome = outcomesByKey[slot.sourceKey] else { continue }
+            switch slot.slot {
+            case .questionAudio:
+                turns[slot.turnIndex].questionAudioLocalPath = outcome.relativePath
+                if turns[slot.turnIndex].questionAudioDurationSec == nil {
+                    turns[slot.turnIndex].questionAudioDurationSec = outcome.duration
+                }
+            case .userAudio:
+                turns[slot.turnIndex].userAudioLocalPath = outcome.relativePath
+                if turns[slot.turnIndex].userAudioDurationSec == nil {
+                    turns[slot.turnIndex].userAudioDurationSec = outcome.duration
+                }
+            case .modelAnswerAudio:
+                turns[slot.turnIndex].modelAnswerAudioLocalPath = outcome.relativePath
+                if turns[slot.turnIndex].modelAnswerAudioDurationSec == nil {
+                    turns[slot.turnIndex].modelAnswerAudioDurationSec = outcome.duration
+                }
+            }
+        }
+    }
+
+    mutating func ingestBatch(
+        _ slots: [PreparedSlot],
+        into questions: inout [CapturedSpeakingQuestionDraft],
+        maxConcurrency: Int = defaultMaxConcurrency
+    ) throws {
+        let outcomesByKey = try executeBatch(slots, maxConcurrency: maxConcurrency)
+        for slot in slots {
+            guard slot.turnIndex < questions.count, let outcome = outcomesByKey[slot.sourceKey] else { continue }
+            switch slot.slot {
+            case .questionAudio:
+                questions[slot.turnIndex].questionAudioLocalPath = outcome.relativePath
+                if questions[slot.turnIndex].questionAudioDurationSec == nil {
+                    questions[slot.turnIndex].questionAudioDurationSec = outcome.duration
+                }
+            case .userAudio:
+                questions[slot.turnIndex].userAudioLocalPath = outcome.relativePath
+                if questions[slot.turnIndex].userAudioDurationSec == nil {
+                    questions[slot.turnIndex].userAudioDurationSec = outcome.duration
+                }
+            case .modelAnswerAudio:
+                break
+            }
+        }
     }
 }
 
@@ -608,15 +893,14 @@ private func benchFinite(_ v: Double) -> Double { v.isFinite ? (v * 1000.0).roun
 
 private func benchMeanMicros(_ iterations: Int, setup: () -> Void = {}, _ body: () throws -> Void) rethrows -> Double {
     let runs = max(1, iterations)
-    var totalNs: UInt64 = 0
+    let clock = ContinuousClock()
+    var total: Duration = .zero
     for _ in 0..<runs {
         setup()
-        let s = DispatchTime.now().uptimeNanoseconds
-        try body()
-        let e = DispatchTime.now().uptimeNanoseconds
-        if e >= s { totalNs &+= (e - s) }
+        let elapsed = try clock.measure(body)
+        if elapsed > .zero { total += elapsed }
     }
-    return Double(totalNs) / Double(runs) / 1000.0
+    return total.elapsedMicrosecondsDouble / Double(runs)
 }
 
 private func benchMetric(
@@ -717,25 +1001,6 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         ObjectiveSetAssembler.clearParseCache()
     }) { _ = try db.fetchObjectiveSet() }
 
-    let sampleFixes: [WritingInlineFix] = [
-        .init(originalSlice: "peoples", replacement: "citizens", category: .grammar),
-        .init(originalSlice: "governement", replacement: "government", category: .spelling),
-        .init(originalSlice: "public transports", replacement: "public transit", category: .lexical),
-        .init(originalSlice: "congestions", replacement: "congestion", category: .grammar),
-    ]
-    let sampleSentences: [(String, String)] = (1...12).map { i in (
-        "In modern societies (\(i)), many peoples believe that governement funding for public transports "
-            + "should increase rapidly because urban congestions causes serious environmental damages every year.",
-        "In contemporary societies (\(i)), many citizens argue that government investment in public transit "
-            + "should expand substantially because urban congestion causes severe environmental degradation each year."
-    ) }
-    let diffMetric = measureColdHot(reset: { WritingInlineDiffEngine.clearCache() }) {
-        for (o, r) in sampleSentences {
-            _ = WritingInlineDiffEngine.attributedSentence(original: o, fixes: sampleFixes)
-            _ = WritingInlineDiffEngine.attributedSentence(original: o, revised: r)
-        }
-    }
-
     let batchSize = 1000
     let templates: [(Int, String, String, Bool, Bool, String)] = [
         (1, "library", "library", true, false, ""), (2, "B", "B", true, true, ""),
@@ -766,7 +1031,8 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         }
     }
 
-    let stressStart = DispatchTime.now().uptimeNanoseconds
+    let stressClock = ContinuousClock()
+    let stressStart = stressClock.now
     for rIdx in 0..<readerCount {
         spawn(max(25, iterations)) { op in
             switch (rIdx + op) % 4 {
@@ -798,8 +1064,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         stats.recordWrite()
     }
     group.wait()
-    let stressEnd = DispatchTime.now().uptimeNanoseconds
-    let stressUs = Double(stressEnd >= stressStart ? (stressEnd - stressStart) : 1) / 1000.0
+    let stressUs = stressStart.duration(to: stressClock.now).elapsedMicrosecondsDouble
     let stressOps = Double(stats.readOps + stats.writeOps) / max(stressUs / 1_000_000.0, 1e-9)
 
     let externalOK = (try? { () throws -> Bool in
@@ -826,7 +1091,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         "db_path": j(targetDbPath), "iterations": j(iterations), "external_cache_invalidation_verified": j(externalOK),
         "benchmarks": [
             "dashboard_snapshot": dashMetric, "study_clips_query": clipsMetric,
-            "objective_set_assemble": objMetric, "writing_inline_diff": diffMetric,
+            "objective_set_assemble": objMetric,
             "error_classifier_batch": benchMetric(cold: classifyUs, ops: classifyOps, extra: ["batch_size": j(batchSize)]),
             "concurrent_rw_stress": benchMetric(cold: stressUs, ops: stressOps, extra: [
                 "readers": j(readerCount), "writers": j(1), "total_read_ops": j(stats.readOps),
@@ -1019,13 +1284,13 @@ private func executeStrictDrillOp<T>(
     db: DatabaseManager, target: ReviewDrillTarget, drills: [ReviewDrillDraft], strict: Bool,
     sourceCommand: String, extractSync: (T) -> ReviewDrillSyncResult?, _ body: () throws -> T
 ) throws -> T {
-    let startNs = DispatchTime.now().uptimeNanoseconds
+    let clock = ContinuousClock()
+    let startedAt = clock.now
     let value: T
     do {
         value = try body()
     } catch {
-        let endNs = DispatchTime.now().uptimeNanoseconds
-        let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        let durationMs = startedAt.duration(to: clock.now).elapsedMillisecondsInt
         var alignmentErrors: [String] = []
         if strict {
             do {
@@ -1060,8 +1325,7 @@ private func executeStrictDrillOp<T>(
         throw error
     }
     if let syncRes = extractSync(value) {
-        let endNs = DispatchTime.now().uptimeNanoseconds
-        let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        let durationMs = startedAt.duration(to: clock.now).elapsedMillisecondsInt
         recordDrillSyncTelemetry(db: db, result: syncRes, strict: strict, sourceCommand: sourceCommand, durationMs: durationMs)
     }
     return value
@@ -1144,10 +1408,10 @@ private func handleReviewDrillsGrade(args: [String]) throws {
     let flags = try CLIFlags.parse(args: args, subcommand: "review-drills-grade", valueFlags: ["db", "input-file"])
     let grades = try decodeReviewDrillGrades(from: try JSONInput.parse(try readInputData(file: flags.str("input-file"))).raw["grades"], fieldName: "grades")
     let db = try flags.openDB()
-    let startNs = DispatchTime.now().uptimeNanoseconds
+    let clock = ContinuousClock()
+    let startedAt = clock.now
     let result = try db.gradeReviewDrills(grades: grades)
-    let endNs = DispatchTime.now().uptimeNanoseconds
-    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+    let durationMs = startedAt.duration(to: clock.now).elapsedMillisecondsInt
     let sessionIds = result.sessionProgress.map(\.recordId)
     let entityId = sessionIds.count == 1 ? String(sessionIds[0]) : sessionIds.map(String.init).joined(separator: ",")
     ObsLog.drills.info(
@@ -1296,12 +1560,8 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
         ? try decodeReviewDrillDrafts(from: rawInput.raw["review_drills"], fieldName: "review_drills") : nil
     let db = try flags.openDB()
     let preflight = try db.preflightSpeakingReviewUpdate(sessionId: targetId, update: domain)
-    let audioPrefixes = ["question_audio", "user_audio", "model_answer_audio"]
-    var hasAudioToIngest = false
-    for rt in rawTurns.prefix(domain.turns.count) {
-        try AudioIngestor.validate(rt, prefixes: audioPrefixes)
-        if audioPrefixes.contains(where: { rt.str("\($0)_source_file").map(trim)?.isEmpty == false }) { hasAudioToIngest = true }
-    }
+    let preparedAudioSlots = try AudioIngestor.prepareSlots(rawTurns: rawTurns, turns: domain.turns)
+    let hasAudioToIngest = !preparedAudioSlots.isEmpty
     if flags.flag("strict") && !preflight.isEmpty {
         throw CLIError.strictAlignmentFailed(
             message: "Strict alignment validation failed: \(preflight.joined(separator: "; "))",
@@ -1318,13 +1578,7 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
         }
     }
     var audio = AudioIngestor(store: db.attachmentStore)
-    for i in domain.turns.indices where i < rawTurns.count {
-        var u = domain.turns[i], rt = rawTurns[i]
-        try audio.ingest(rt, "question_audio", remote: u.questionAudioUrl, &u.questionAudioLocalPath, &u.questionAudioDurationSec)
-        try audio.ingest(rt, "user_audio", remote: u.userAudioUrl, &u.userAudioLocalPath, &u.userAudioDurationSec)
-        try audio.ingest(rt, "model_answer_audio", &u.modelAnswerAudioLocalPath, &u.modelAnswerAudioDurationSec)
-        domain.turns[i] = u
-    }
+    try audio.ingestBatch(preparedAudioSlots, into: &domain.turns)
     let res: SpeakingReviewUpdateResult
     let drillSync: ReviewDrillSyncResult?
     if let drills {
@@ -2486,16 +2740,10 @@ private func runCLI() throws {
         let f = try parseFlags(["db", "input-file"]), data = try readInputData(file: f.str("input-file"))
         var draft = try cliJSONDecoder.decode(CapturedSpeakingDraft.self, from: data)
         let rawQuestions = try JSONInput.parse(data).dicts("questions")
-        for rq in rawQuestions { try AudioIngestor.validate(rq, prefixes: ["question_audio", "user_audio"]) }
+        let preparedAudioSlots = try AudioIngestor.prepareSlots(rawQuestions: rawQuestions, questions: draft.questions)
         let db = try f.openDB()
         var audio = AudioIngestor(store: db.attachmentStore)
-        for i in draft.questions.indices where i < rawQuestions.count {
-            var q = draft.questions[i]
-            let rq = rawQuestions[i]
-            try audio.ingest(rq, "question_audio", remote: q.questionAudioUrl, &q.questionAudioLocalPath, &q.questionAudioDurationSec)
-            try audio.ingest(rq, "user_audio", remote: q.userAudioUrl, &q.userAudioLocalPath, &q.userAudioDurationSec)
-            draft.questions[i] = q
-        }
+        try audio.ingestBatch(preparedAudioSlots, into: &draft.questions)
         let sid = try db.saveSpeakingCapture(draft)
         let turns = try db.fetchSpeakingTurns(sessionId: sid)
         try writeObj([

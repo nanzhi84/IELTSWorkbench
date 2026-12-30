@@ -401,7 +401,9 @@
 
   let lastSelectionWasActive = false, lastSelectionPayloadHash = "", activeHighlightRanges = [];
   let lastContextHighlightId = "", lastActiveSelectionSnapshot = null, isPointerSelecting = false, highlightRestoreAttemptCount = 0;
+  let isApplyingInternalAnonWrap = false;
   const HIGHLIGHT_STORAGE_PREFIX = "ielts_wb_hl_v1:", HIGHLIGHT_STYLE_ID = "ielts-wb-hl-style", HIGHLIGHT_NAME = "ielts-wb-hl";
+  const HIGHLIGHT_ANON_WRAPPER_TAG = "ielts-wb-hl-text", HIGHLIGHT_ANON_WRAPPER_TAG_UPPER = "IELTS-WB-HL-TEXT", HIGHLIGHT_ANON_ATTR = "data-ielts-wb-anon";
   const MAX_PAGE_HIGHLIGHTS = 120, MAX_HIGHLIGHT_SELECTION_CHARS = 4000, HIGHLIGHT_CONTEXT_WINDOW_CHARS = 40, MAX_IN_MEMORY_HIGHLIGHT_KEYS = 24;
   const inMemoryHighlightsByKey = new Map(), storageWriteFailedKeys = new Set();
 
@@ -1707,7 +1709,8 @@
     if (node.nodeType === 3) return !String(node.nodeValue || "").trim();
     if (!isEl(node) || HIDDEN_TAG_NAMES.has(upperTag(node))) return true;
     if (node.id === HIGHLIGHT_STYLE_ID || node.id === "ielts-wb-pure-style" || node.id === "ielts-wb-geist-font") return true;
-    if (node.getAttribute?.("data-ielts-wb-clutter") === "1" || lower(node.getAttribute?.("aria-hidden")) === "true") return true;
+    if (node.getAttribute?.("data-ielts-wb-clutter") === "1" || node.getAttribute?.(HIGHLIGHT_ANON_ATTR) === "1" ||
+      upperTag(node) === HIGHLIGHT_ANON_WRAPPER_TAG_UPPER || lower(node.getAttribute?.("aria-hidden")) === "true") return true;
     return node.childElementCount === 0 && typeof node.className === "string" && TRIVIAL_MUTATION_CLASS_RE.test(node.className);
   }
 
@@ -4687,6 +4690,9 @@
         }
       }, true);
       on(d, "scroll", () => { if (lastSelectionWasActive) clearSelectionNotification(); });
+      on(d, "click", () => {
+        if (!isDocumentHidden() && hasSavedHighlightsForCurrentPage()) schedulePostActionHighlightVerify(120);
+      });
     }, undefined, "selection_install");
   }
 
@@ -4756,22 +4762,51 @@
     return true;
   }
 
+  function hasSavedHighlightsForCurrentPage() {
+    const key = getHighlightStorageKey();
+    if (!key) return false;
+    if (hlCache.key === key) return hlCache.items.length > 0;
+    if (inMemoryHighlightsByKey.has(key)) return asArr(inMemoryHighlightsByKey.get(key)).length > 0;
+    return loadHighlightsFromStorage().length > 0;
+  }
+
+  function withInternalHighlightDomMutation(fn) {
+    if (sharedMutationObserver && typeof sharedMutationObserver.takeRecords === "function") {
+      const pre = tryRun(() => sharedMutationObserver.takeRecords(), null);
+      if (Array.isArray(pre) && pre.length) dispatchSharedMutations(pre);
+    }
+    isApplyingInternalAnonWrap = true;
+    try {
+      const out = fn();
+      if (sharedMutationObserver && typeof sharedMutationObserver.takeRecords === "function") {
+        const internalRecs = tryRun(() => sharedMutationObserver.takeRecords(), null);
+        if (Array.isArray(internalRecs) && internalRecs.length) dispatchSharedMutations(internalRecs);
+      }
+      return out;
+    } finally {
+      isApplyingInternalAnonWrap = false;
+    }
+  }
+
   function ensureHighlightStyleInjected() {
     return tryRun(() => {
       const d = doc();
       if (typeof d?.createElement !== "function") return false;
       const cssText =
-        `::highlight(${HIGHLIGHT_NAME}) {\n  background-color: rgba(0, 113, 227, 0.12);\n  color: inherit;\n}\n` +
+        `${HIGHLIGHT_ANON_WRAPPER_TAG}[${HIGHLIGHT_ANON_ATTR}="1"] {\n  display: inline;\n}\n` +
+        `::highlight(${HIGHLIGHT_NAME}) {\n  background-color: rgba(0, 113, 227, 0.20);\n  color: inherit;\n}\n` +
         `@media (prefers-color-scheme: dark) {\n  ::highlight(${HIGHLIGHT_NAME}) {\n` +
-        "    background-color: rgba(41, 151, 255, 0.22);\n    color: inherit;\n  }\n}";
+        "    background-color: rgba(41, 151, 255, 0.24);\n    color: inherit;\n  }\n}";
       const styleEl = d.getElementById?.(HIGHLIGHT_STYLE_ID) || null;
       if (isConnectedEl(styleEl)) {
-        if (styleEl.textContent !== cssText) styleEl.textContent = cssText;
+        if (styleEl.textContent !== cssText) withInternalHighlightDomMutation(() => { styleEl.textContent = cssText; });
         return true;
       }
       const target = d.head || d.documentElement;
       if (typeof target?.appendChild !== "function") return false;
-      target.appendChild(Object.assign(d.createElement("style"), { id: HIGHLIGHT_STYLE_ID, type: "text/css", textContent: cssText }));
+      withInternalHighlightDomMutation(() => {
+        target.appendChild(Object.assign(d.createElement("style"), { id: HIGHLIGHT_STYLE_ID, type: "text/css", textContent: cssText }));
+      });
       return true;
     }, false, "highlight_style");
   }
@@ -4870,12 +4905,32 @@
     }
   }
 
+  function isNormalizedTextMapCacheFresh() {
+    const d = doc();
+    const body = d?.body;
+    const root = d?.documentElement || body;
+    if (typeof MutationObserver !== "function" || !body || !root || !normalizedTextMapCache) return false;
+    if (sharedMutationObserver && typeof sharedMutationObserver.takeRecords === "function") {
+      const pending = tryRun(() => sharedMutationObserver.takeRecords(), null);
+      if (Array.isArray(pending) && pending.length) dispatchSharedMutations(pending);
+    }
+    const cached = normalizedTextMapCache;
+    if (!cached) return false;
+    const kids = body.childNodes;
+    const childCount = kids?.length || 0;
+    return cached.root === root && cached.body === body && cached.childCount === childCount &&
+      cached.firstChild === (childCount ? kids[0] : null) &&
+      cached.lastChild === (childCount ? kids[childCount - 1] : null) &&
+      containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID);
+  }
+
   function buildNormalizedTextMap(elementStates) {
-    const empty = { text: "", nodes: [], offsets: [], realIndices: [] };
+    const empty = { text: "", nodes: [], offsets: [], realIndices: [], mixedBlockParents: null };
     return tryRun(() => {
       const body = doc()?.body;
       if (!body?.childNodes?.length) return empty;
       const chars = [], nodes = [], offsets = [], realIndices = [];
+      const mixedBlockParents = new Set();
       let prevWasSpace = true;
       const pushChar = (ch, node, off, isWs) => {
         if (node) realIndices.push(chars.length);
@@ -4892,7 +4947,7 @@
           if (!isWs || !prevWasSpace) pushChar(isWs ? " " : val[i], tn, i, isWs);
         }
       };
-      const stack = [{ node: body, childIdx: 0, isBlock: false, hiddenVis: false }];
+      const stack = [{ node: body, childIdx: 0, isBlock: false, hiddenVis: false, hasBlockChild: false }];
       while (stack.length) {
         const frame = stack[stack.length - 1], cur = frame.node;
         if (frame.childIdx === 0 && cur !== body) {
@@ -4907,22 +4962,31 @@
             stack.pop();
             continue;
           }
-          if (!cur.childNodes?.length && prevWasSpace) {
-            stack.pop();
-            continue;
+          if (tag === HIGHLIGHT_ANON_WRAPPER_TAG_UPPER || cur.getAttribute?.(HIGHLIGHT_ANON_ATTR) === "1") {
+            if (!cur.childNodes?.length) {
+              stack.pop();
+              continue;
+            }
+          } else {
+            if (!cur.childNodes?.length && prevWasSpace) {
+              stack.pop();
+              continue;
+            }
+            const cs = safeComputedStyle(cur, true);
+            if (cs?.display === "none") {
+              elementStates?.set(cur, { displayNone: true, vis: "", isBlock: false });
+              stack.pop();
+              continue;
+            }
+            const vis = normalizeVisibilityState(cur.style?.visibility || cs?.visibility || "");
+            if (vis === "hidden") frame.hiddenVis = true;
+            else if (vis === "visible") frame.hiddenVis = false;
+            frame.isBlock = HIGHLIGHT_BLOCK_TAGS.has(tag) || Boolean(cs && HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display));
+            elementStates?.set(cur, { displayNone: false, vis, isBlock: frame.isBlock });
+            const createsBlockBox = cs?.display ? HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display) : HIGHLIGHT_BLOCK_TAGS.has(tag);
+            if (createsBlockBox && stack.length >= 2) stack[stack.length - 2].hasBlockChild = true;
+            if (frame.isBlock) emitVirtualSpace();
           }
-          const cs = safeComputedStyle(cur, true);
-          if (cs?.display === "none") {
-            elementStates?.set(cur, { displayNone: true, vis: "", isBlock: false });
-            stack.pop();
-            continue;
-          }
-          const vis = normalizeVisibilityState(cur.style?.visibility || cs?.visibility || "");
-          if (vis === "hidden") frame.hiddenVis = true;
-          else if (vis === "visible") frame.hiddenVis = false;
-          frame.isBlock = HIGHLIGHT_BLOCK_TAGS.has(tag) || Boolean(cs && HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display));
-          elementStates?.set(cur, { displayNone: false, vis, isBlock: frame.isBlock });
-          if (frame.isBlock) emitVirtualSpace();
         }
         const kids = cur.childNodes;
         let pushed = false;
@@ -4931,16 +4995,20 @@
           if (!nextChild) continue;
           if (nextChild.nodeType === 3) { emitTextNode(nextChild, frame.hiddenVis); continue; }
           if (nextChild.nodeType !== 1) continue;
-          stack.push({ node: nextChild, childIdx: 0, isBlock: false, hiddenVis: frame.hiddenVis });
+          stack.push({ node: nextChild, childIdx: 0, isBlock: false, hiddenVis: frame.hiddenVis, hasBlockChild: false });
           pushed = true; break;
         }
-        if (!pushed) { if (frame.isBlock) emitVirtualSpace(); stack.pop(); }
+        if (!pushed) {
+          if (frame.hasBlockChild) mixedBlockParents.add(cur);
+          if (frame.isBlock) emitVirtualSpace();
+          stack.pop();
+        }
       }
       while (chars.length && chars[chars.length - 1] === " ") {
         if (realIndices[realIndices.length - 1] === chars.length - 1) realIndices.pop();
         chars.pop(); nodes.pop(); offsets.pop();
       }
-      return { text: chars.join(""), nodes, offsets, realIndices };
+      return { text: chars.join(""), nodes, offsets, realIndices, mixedBlockParents };
     }, empty, "highlight_text_map");
   }
 
@@ -4952,23 +5020,8 @@
       if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
       return buildNormalizedTextMap();
     }
-    if (normalizedTextMapCache && sharedMutationObserver && typeof sharedMutationObserver.takeRecords === "function") {
-      const pending = tryRun(() => sharedMutationObserver.takeRecords(), null);
-      if (Array.isArray(pending) && pending.length) dispatchSharedMutations(pending);
-    }
-    const cached = normalizedTextMapCache;
-    if (cached) {
-      const kids = body.childNodes;
-      const childCount = kids?.length || 0;
-      const firstChild = childCount ? kids[0] : null;
-      const lastChild = childCount ? kids[childCount - 1] : null;
-      if (cached.root === root && cached.body === body && cached.childCount === childCount &&
-        cached.firstChild === firstChild && cached.lastChild === lastChild &&
-        containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID)) {
-        return cached.map;
-      }
-      invalidateNormalizedTextMapCache();
-    }
+    if (isNormalizedTextMapCacheFresh()) return normalizedTextMapCache.map;
+    if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
     const elementStates = typeof WeakMap === "function" ? new WeakMap() : null;
     const map = buildNormalizedTextMap(elementStates);
     const targets = new Set([root]);
@@ -4986,7 +5039,11 @@
         subtree: true,
       },
       callback: (records) => {
+        if (isApplyingInternalAnonWrap) return;
         if (shouldInvalidateNormalizedTextMap(records)) invalidateNormalizedTextMapCache();
+        if (activeHighlightRanges.length && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) {
+          schedulePostActionHighlightVerify(60);
+        }
       },
     });
     if (syncSharedMutationObserver()) {
@@ -5129,6 +5186,111 @@
     }, null);
   }
 
+  function ensureParentSafeForAnonWrappers(parent) {
+    if (!parent || parent.__ieltsWbAnonSafe) return;
+    tryRun(() => {
+      parent.__ieltsWbAnonSafe = true;
+      const origRemove = parent.removeChild;
+      if (typeof origRemove === "function") {
+        parent.removeChild = function (child) {
+          const p = child?.parentNode;
+          if (p && p !== this && p.parentNode === this && p.getAttribute?.(HIGHLIGHT_ANON_ATTR) === "1") {
+            return origRemove.call(this, p);
+          }
+          return origRemove.apply(this, arguments);
+        };
+      }
+      const origInsert = parent.insertBefore;
+      if (typeof origInsert === "function") {
+        parent.insertBefore = function (newNode, refNode) {
+          const p = refNode?.parentNode;
+          if (p && p !== this && p.parentNode === this && p.getAttribute?.(HIGHLIGHT_ANON_ATTR) === "1") {
+            return origInsert.call(this, newNode, p);
+          }
+          return origInsert.apply(this, arguments);
+        };
+      }
+    });
+  }
+
+  // WebKit skips painting ::highlight() on RenderText nodes directly parented by an anonymous
+  // RenderBlockFlow (created when a container mixes block children with bare Text children, e.g.
+  // Koolearn's .style_read-page__). Wrapping touched bare Text nodes in an inline custom element
+  // gives RenderText a real DOM Element parent with zero layout delta and full React reconciliation safety.
+  function wrapAnonBareTextNodesForIntervals(intervals, textMap) {
+    const mixedParents = textMap?.mixedBlockParents;
+    const d = doc();
+    if (!mixedParents?.size || !intervals?.length || typeof d?.createElement !== "function") return 0;
+    const toWrap = [];
+    const seen = new Set();
+    for (const iv of intervals) {
+      if (!iv || !(iv.end > iv.start)) continue;
+      const hi = Math.min(textMap.nodes.length, iv.end);
+      for (let i = Math.max(0, iv.start); i < hi; i += 1) {
+        const tn = textMap.nodes[i];
+        if (!tn || tn.nodeType !== 3 || seen.has(tn)) continue;
+        seen.add(tn);
+        const parent = tn.parentElement || tn.parentNode;
+        if (parent && parent.nodeType === 1 && mixedParents.has(parent) &&
+            upperTag(parent) !== HIGHLIGHT_ANON_WRAPPER_TAG_UPPER &&
+            parent.getAttribute?.(HIGHLIGHT_ANON_ATTR) !== "1" &&
+            typeof parent.replaceChild === "function") {
+          toWrap.push([tn, parent]);
+        }
+      }
+    }
+    if (!toWrap.length) return 0;
+    const savedSel = tryRun(() => {
+      const active = getActiveSelectionRange(d);
+      return active ? {
+        sel: active.sel,
+        sN: active.range.startContainer, sO: active.range.startOffset,
+        eN: active.range.endContainer, eO: active.range.endOffset,
+      } : null;
+    }, null);
+    const snapRange = lastActiveSelectionSnapshot?.range;
+    const savedSnap = snapRange ? {
+      r: snapRange,
+      sN: snapRange.startContainer, sO: snapRange.startOffset,
+      eN: snapRange.endContainer, eO: snapRange.endOffset,
+    } : null;
+
+    const wrappedCount = withInternalHighlightDomMutation(() => {
+      let count = 0;
+      for (const [tn, parent] of toWrap) {
+        if (tn.parentNode !== parent) continue;
+        tryRun(() => {
+          ensureParentSafeForAnonWrappers(parent);
+          const wrapper = d.createElement(HIGHLIGHT_ANON_WRAPPER_TAG);
+          wrapper.setAttribute?.(HIGHLIGHT_ANON_ATTR, "1");
+          parent.replaceChild(wrapper, tn);
+          wrapper.appendChild(tn);
+          count += 1;
+          if (normalizedTextMapCache && parent === normalizedTextMapCache.body) {
+            const kids = parent.childNodes;
+            const len = kids?.length || 0;
+            normalizedTextMapCache.childCount = len;
+            normalizedTextMapCache.firstChild = len ? kids[0] : null;
+            normalizedTextMapCache.lastChild = len ? kids[len - 1] : null;
+          }
+        });
+      }
+      return count;
+    });
+
+    if (wrappedCount > 0) {
+      if (savedSnap) tryRun(() => { savedSnap.r.setStart(savedSnap.sN, savedSnap.sO); savedSnap.r.setEnd(savedSnap.eN, savedSnap.eO); });
+      if (savedSel && typeof d?.createRange === "function") tryRun(() => {
+        const nr = d.createRange();
+        nr.setStart(savedSel.sN, savedSel.sO);
+        nr.setEnd(savedSel.eN, savedSel.eO);
+        savedSel.sel.removeAllRanges?.();
+        savedSel.sel.addRange?.(nr);
+      });
+    }
+    return wrappedCount;
+  }
+
   function resolveSavedHighlightsInMap(saved, textMap) {
     const resolved = [];
     const unresolved = [];
@@ -5139,7 +5301,7 @@
       if (!cleanNeedle) continue;
       const idx = findBestTextMatchIndex(textMap.text, cleanNeedle, item.prefix, item.suffix, item.occ);
       const t = idx >= 0 ? trimIntervalInMap(textMap, idx, idx + cleanNeedle.length) : null;
-      if (t) resolved.push({ item, id: item.id, start: t.start, end: t.end, range: createLiveRangeFromMap(textMap, t.start, t.end) });
+      if (t) resolved.push({ item, id: item.id, start: t.start, end: t.end });
       else unresolved.push(item);
     }
     return { resolved, unresolved };
@@ -5189,8 +5351,14 @@
   function renderHighlights(precomputedTextMap) {
     const saved = loadHighlightsFromStorage();
     if (!saved.length) return { savedCount: 0, renderedCount: 0, cssSupported: clearRenderedHighlights().supported, cssApplied: 0 };
-    const { resolved } = resolveSavedHighlightsInMap(saved, precomputedTextMap || getNormalizedTextMap());
-    activeHighlightRanges = resolved.filter((e) => e.range).map(({ id, range, start, end }) => ({ id, range, start, end }));
+    const textMap = precomputedTextMap || getNormalizedTextMap();
+    const { resolved } = resolveSavedHighlightsInMap(saved, textMap);
+    if (hasCssHighlightApi() && resolved.length) wrapAnonBareTextNodesForIntervals(resolved, textMap);
+    activeHighlightRanges = [];
+    for (const e of resolved) {
+      const range = createLiveRangeFromMap(textMap, e.start, e.end);
+      if (range) activeHighlightRanges.push({ id: e.id, range, start: e.start, end: e.end });
+    }
     const cssRes = applyHighlightRangesToCSS(activeHighlightRanges.map((e) => e.range));
     return {
       savedCount: saved.length, renderedCount: activeHighlightRanges.length,
@@ -5211,13 +5379,17 @@
         else if (doc()?.getElementById && !doc().getElementById(HIGHLIGHT_STYLE_ID)) ensureHighlightStyleInjected();
       });
     }
-    if (!needsReRender && !activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) return false;
+    if (!needsReRender && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) needsReRender = true;
+    if (!needsReRender && activeHighlightRanges.length < saved.length && !precomputedTextMap && !isNormalizedTextMapCacheFresh()) {
+      needsReRender = true;
+    }
+    if (!needsReRender) return false;
     renderHighlights(precomputedTextMap);
     return true;
   }
 
-  const schedulePostActionHighlightVerify = () =>
-    tryRun(() => setTimer("highlightPostAction", 180, () => { if (!isDocumentHidden()) ensureRenderedHighlightsConnected(); }));
+  const schedulePostActionHighlightVerify = (delayMs = 180) =>
+    tryRun(() => setTimer("highlightPostAction", delayMs, () => { if (!isDocumentHidden()) ensureRenderedHighlightsConnected(); }));
   const clearSelectionSnapshot = () => { lastActiveSelectionSnapshot = null; };
 
   function captureSelectionSnapshotFromDOM(precomputedTextMap, explicitRange, explicitText) {
@@ -5482,7 +5654,7 @@
   const ACTIVITY_OPTION_CLASS_RE = /(?:style_single-|style_multiple-|style_checkbox-|choice-item|option-item)/i;
   const ACTIVITY_OPTION_ROLES = new Set(["option", "radio", "checkbox"]);
   const ACTIVITY_OPTION_CHECKED_CLASS_RE = /(?:^|[\s_-])(?:checked|selected|active)(?:$|[\s_-]|__)/i;
-  const ACTIVITY_MEDIA_EVENTS = ["play", "pause", "seeking", "seeked", "ratechange", "ended"];
+  const ACTIVITY_MEDIA_EVENTS = ["play", "pause", "seeking", "seeked", "ratechange", "ended", "timeupdate"];
   const ACTIVITY_SEG_TO_SKILL = { listen: "listening", read: "reading", write: "writing", speak: "speaking" };
   const ACTIVITY_SUBMIT_ENDPOINTS = [
     ["startexam", "startexam"],
@@ -6420,21 +6592,57 @@
     const round3 = (n) => Math.round(n * 1000) / 1000;
     const rawCur = Number(el.currentTime);
     const curTime = Number.isFinite(rawCur) && rawCur >= 0 ? round3(rawCur) : 0;
+    const state = (mediaStateByEl && mediaStateByEl.get(el)) || { playing: false, spanStartSec: null, lastTimeSec: 0, lastRate: 1 };
+    if (action === "timeupdate") {
+      if (Number.isFinite(rawCur) && rawCur >= 0 && state.seekFromSec === undefined) {
+        state.lastTimeSec = curTime;
+      }
+      mediaStateByEl?.set(el, state);
+      return;
+    }
+    if (action === "seeking") {
+      if (state.seekFromSec === undefined) {
+        state.seekFromSec = state.lastTimeSec;
+        state.seekSpanStartSec = state.playing ? state.spanStartSec : null;
+        state.seekWasPlaying = Boolean(state.playing);
+        state.seekSpanRate = state.lastRate;
+      }
+      mediaStateByEl?.set(el, state);
+      return;
+    }
     const rawDur = Number(el.duration);
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
     const rawRate = Number(el.playbackRate);
     const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
     const rawSrc = strVal(el.currentSrc || el.src || el.getAttribute?.("src"));
     const srcHash = rawSrc ? fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc) : "";
-    const state = (mediaStateByEl && mediaStateByEl.get(el)) || { playing: false, spanStartSec: null, lastTimeSec: 0, lastRate: 1 };
     let startSec = curTime;
     let endSec = curTime;
+    const payload = {
+      action,
+      start_sec: startSec,
+      end_sec: endSec,
+      duration_sec: duration,
+      playback_rate: rate,
+      src_hash: srcHash,
+    };
+    const clearPendingSeek = () => {
+      delete state.seekFromSec;
+      delete state.seekSpanStartSec;
+      delete state.seekWasPlaying;
+      delete state.seekSpanRate;
+    };
     if (action === "play") {
+      clearPendingSeek();
+      payload.was_playing = false;
       state.playing = true;
       state.spanStartSec = curTime;
       state.lastTimeSec = curTime;
       state.lastRate = rate;
     } else if (action === "pause") {
+      clearPendingSeek();
+      const wasPlaying = Boolean(state.playing);
+      payload.was_playing = wasPlaying;
       startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
       endSec = curTime;
       state.playing = false;
@@ -6442,39 +6650,51 @@
       state.lastTimeSec = curTime;
       state.lastRate = rate;
     } else if (action === "ended") {
+      clearPendingSeek();
+      const wasPlaying = Boolean(state.playing);
+      payload.was_playing = wasPlaying;
       startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
       endSec = curTime > 0 ? curTime : (duration ?? state.lastTimeSec);
       state.playing = false;
       state.spanStartSec = null;
       state.lastTimeSec = endSec;
       state.lastRate = rate;
-    } else if (action === "seeking") {
-      startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
-      endSec = curTime;
-      state.seekFromSec = startSec;
-      if (state.playing) state.spanStartSec = curTime;
     } else if (action === "seeked") {
+      const wasPlaying = state.seekWasPlaying !== undefined ? state.seekWasPlaying : Boolean(state.playing);
+      const preSpanStart = state.seekSpanStartSec !== undefined ? state.seekSpanStartSec : (wasPlaying ? state.spanStartSec : null);
+      const preSpanRate = state.seekSpanRate !== undefined ? state.seekSpanRate : state.lastRate;
       startSec = state.seekFromSec !== undefined ? state.seekFromSec : state.lastTimeSec;
       endSec = curTime;
-      delete state.seekFromSec;
+      clearPendingSeek();
+      payload.was_playing = wasPlaying;
+      if (wasPlaying && preSpanStart !== null && startSec > preSpanStart) {
+        payload.span_start_sec = preSpanStart;
+        payload.span_end_sec = startSec;
+        payload.span_rate = preSpanRate;
+      }
       state.lastTimeSec = curTime;
       if (state.playing) state.spanStartSec = curTime;
     } else if (action === "ratechange") {
+      const prevRate = state.lastRate;
+      const wasPlaying = Boolean(state.playing);
       startSec = state.spanStartSec !== null ? state.spanStartSec : curTime;
       endSec = curTime;
+      payload.from_rate = prevRate;
+      payload.was_playing = wasPlaying;
+      if (wasPlaying && endSec > startSec) {
+        payload.span_start_sec = startSec;
+        payload.span_end_sec = endSec;
+        payload.span_rate = prevRate;
+      }
+      state.lastTimeSec = curTime;
       state.lastRate = rate;
       if (state.playing) state.spanStartSec = curTime;
     }
+    payload.start_sec = startSec;
+    payload.end_sec = endSec;
     mediaStateByEl?.set(el, state);
     enqueueActivityEvent(
-      buildActivityEvent("web_audio", isEl(el) ? el : null, {
-        action,
-        start_sec: startSec,
-        end_sec: endSec,
-        duration_sec: duration,
-        playback_rate: rate,
-        src_hash: srcHash,
-      }, { targetOpts: { fallbackTag: "audio", includeLabel: false } }),
+      buildActivityEvent("web_audio", isEl(el) ? el : null, payload, { targetOpts: { fallbackTag: "audio", includeLabel: false } }),
       false
     );
   }

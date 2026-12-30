@@ -93,7 +93,7 @@ struct ClipDetailPaneView: View, Equatable {
     let clip: StudyClip
     let speechAccent: ClipSpeechAccent
     let isActive, isPlayingTerm, isPlayingSentence, isVoiceAvailable, forceHeaderReveal: Bool
-    @ObservedObject var detailCommands: ClipsDetailCommandBox
+    let detailCommands: ClipsDetailCommandBox
     let noteFlusher: ClipNoteFlushCoordinator
     let onPlayTerm: (String, Bool) -> Void
     let onPlaySentence: (String) -> Void

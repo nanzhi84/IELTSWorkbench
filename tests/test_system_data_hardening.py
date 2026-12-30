@@ -450,7 +450,7 @@ print("OK")
             assert takes[0]["source_kind"] == "koolearn_capture"
             idxs = db_indexes(conn)
             assert (
-                len(idxs) == 67
+                len(idxs) == 69
                 and "idx_raw_captures_parsed_unpruned" in idxs
                 and "idx_sturns_closed_loop_cover" in idxs
                 and "idx_clips_mastered_skill_source_date" in idxs
@@ -463,6 +463,8 @@ print("OK")
                 and "idx_review_drills_counts_cover" in idxs
                 and "idx_obs_sessions_started" in idxs
                 and "idx_obs_audio_spans_skill_ts" in idxs
+                and "idx_speaking_audio_takes_turn_active" in idxs
+                and "idx_speaking_audio_takes_drill_active" in idxs
                 and "idx_sturns_session_qkey" not in idxs
             )
 
@@ -959,16 +961,14 @@ struct P2RuntimeProbe {{
         let e4 = try db.captureFingerprintExists("koolearn:writing:note:9999")
         precondition(e1 && e2 && e3 && !e4)
 
-        // Exercise all memory cache purge hooks (DatabaseManager + 4 static Data helpers)
+        // Exercise all memory cache purge hooks (DatabaseManager + 3 static Data helpers)
         _ = try db.fetchDashboardSnapshot()
         _ = LocalDictionaryFormatter.parse(definition: "test /test/ n. a test", queriedTerm: "test")
-        _ = WritingInlineDiffEngine.attributedSentence(original: "It is good.", revised: "It is optimal.")
         _ = try db.fetchObjectiveSet()
 
         db.purgeMemoryCaches()
         DatabaseManager.purgeSharedMemoryCaches()
         LocalDictionaryFormatter.purgeMemoryCaches()
-        WritingInlineDiffEngine.purgeMemoryCaches()
         DataDomainUtil.purgeMemoryCaches()
         ObjectiveSetAssembler.purgeMemoryCaches()
 

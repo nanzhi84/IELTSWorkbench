@@ -93,13 +93,14 @@ extension ClippableText {
         )
     }
 
-    init(
+    public init(
         contentKey: AnyHashable, lazyAttributed: @escaping () -> NSAttributedString,
-        menuTitle: String = "整段", sentenceMenuTitle: String = "所在原句", clip: ClippableTextContext
+        menuTitle: String = "整段", sentenceMenuTitle: String = "所在原句",
+        clip: ClippableTextContext, onTap: (() -> Void)? = nil
     ) {
         self.init(
             content: .lazyAttributed(contentKey, lazyAttributed), maxLines: nil, clippableTargets: [],
-            menuTitle: menuTitle, sentenceMenuTitle: sentenceMenuTitle, fillsWidth: true, clip: clip, onTap: nil
+            menuTitle: menuTitle, sentenceMenuTitle: sentenceMenuTitle, fillsWidth: true, clip: clip, onTap: onTap
         )
     }
 }

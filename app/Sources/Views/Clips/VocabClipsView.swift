@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import Observation
 import SwiftUI
 
 public struct VocabClipsView: View {
@@ -95,15 +96,14 @@ public struct VocabClipsView: View {
     @State private var ignoreNextNavigationFilterChange: ClipNavigationFilter?
     @State private var priorityMutationGenerations: [Int64: UInt64] = [:]
     @State private var priorityInFlightBaseline: [Int64: StudyClipPriority] = [:]
-    @StateObject private var detailCommandHolder = UnobservedBox(ClipsDetailCommandBox())
-    @State private var searchRevealBox = UnobservedBox(ClipsSearchRevealState())
+    @State private var detailCommandBox = ClipsDetailCommandBox()
+    @State private var searchRevealState = ClipsSearchRevealState()
     @State private var callbackBoxHolder = UnobservedBox(ClipsBrowseCallbackBox())
     @State private var obsBoxHolder = UnobservedBox(ClipsBrowseObsBox())
     @State private var noteFlusher = ClipNoteFlushCoordinator()
     @State private var speechHolder = UnobservedBox(ClipSpeechPlayer())
 
     private var speechPlayer: ClipSpeechPlayer { speechHolder.value }
-    private var detailCommandBox: ClipsDetailCommandBox { detailCommandHolder.value }
     private var callbacks: ClipsBrowseCallbackBox { callbackBoxHolder.value }
     private var obsBox: ClipsBrowseObsBox { obsBoxHolder.value }
     private var isSearchBarVisible: Bool { isSearchExpanded || !searchQuery.isEmpty }
@@ -396,7 +396,7 @@ public struct VocabClipsView: View {
                 isSearchBarVisible: isSearchBarVisible, captureForceHoverReveal: captureForceHoverReveal,
                 consolidateTooltip: consolidateButtonTooltip,
                 searchTooltip: ClipsShortcutText.withKey("搜索词句", ClipsShortcutText.key(for: .searchClips)),
-                searchRevealState: searchRevealBox.value, callbacks: callbacks
+                searchRevealState: searchRevealState, callbacks: callbacks
             )
             .equatable()
 
@@ -667,7 +667,7 @@ public struct VocabClipsView: View {
                 listScrollToken: listScrollToken, listScrollTargetId: listScrollTargetId, listScrollAnchor: listScrollAnchor,
                 searchQuery: $searchQuery, isSearchFieldFocused: $isSearchFieldFocused,
                 searchClearTooltip: ClipsShortcutText.withKey("清除搜索", ClipsShortcutText.key(for: .cancelOrBack)),
-                searchRevealState: searchRevealBox.value, callbacks: callbacks,
+                searchRevealState: searchRevealState, callbacks: callbacks,
                 emptyContent: { emptyClipsView(layout: .compact) }
             )
         } right: {
@@ -1719,13 +1719,14 @@ private final class ClipsBrowseObsBox {
     }
 }
 
+@Observable
 @MainActor
-final class ClipsDetailCommandBox: ObservableObject {
-    @Published var focusNoteToken = 0
-    @Published var dictionaryLookupTriggerToken = 0
-    @Published var noteSaveFailureToken = 0
-    @Published var noteSaveSuccessToken = 0
-    var lastSavedClipId: Int64?
+final class ClipsDetailCommandBox {
+    var focusNoteToken = 0
+    var dictionaryLookupTriggerToken = 0
+    var noteSaveFailureToken = 0
+    var noteSaveSuccessToken = 0
+    @ObservationIgnored var lastSavedClipId: Int64?
 }
 
 @MainActor
@@ -1753,10 +1754,11 @@ private final class ClipsBrowseCallbackBox {
     )
 }
 
+@Observable
 @MainActor
-private final class ClipsSearchRevealState: ObservableObject {
-    @Published private(set) var isHovered = false
-    private var hoveredSources: Set<Int> = []
+private final class ClipsSearchRevealState {
+    private(set) var isHovered = false
+    @ObservationIgnored private var hoveredSources: Set<Int> = []
 
     func setHovered(_ hovering: Bool, source: Int) {
         if hovering { hoveredSources.insert(source) } else { hoveredSources.remove(source) }
@@ -1938,7 +1940,7 @@ private struct ClipsListPaneView<EmptyContent: View>: View {
 }
 
 private struct ClipsToolbarSearchButtonLeaf: View {
-    @ObservedObject var revealState: ClipsSearchRevealState
+    let revealState: ClipsSearchRevealState
     let isSearchBarVisible, captureForceHoverReveal: Bool
     let tooltip: String
     let onTap: () -> Void

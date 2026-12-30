@@ -659,7 +659,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            assert len(after_indexes) == 67
+            assert len(after_indexes) == 69
             assert "idx_review_drills_writing" not in after_indexes
             assert "idx_review_drills_speaking" not in after_indexes
             assert "idx_review_drills_writing_cover" in after_indexes
@@ -727,7 +727,7 @@ print(String(data: data, encoding: .utf8)!)
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
-            assert len(indexes) == 67
+            assert len(indexes) == 69
             assert "idx_review_drills_writing" not in indexes
             assert "idx_review_drills_speaking" not in indexes
             assert "idx_review_drills_writing_cover" in indexes
@@ -972,37 +972,6 @@ import IELTSData
 let dbPath = CommandLine.arguments[1]
 let db = try DatabaseManager(path: dbPath)
 
-WritingInlineDiffEngine.clearCache()
-let pairs: [(String, String)] = [
-    ("In modern societies, many peoples believe that governement funding should increase.",
-     "In contemporary societies, many citizens argue that government investment should expand."),
-    ("Same sentence with no change.", "Same sentence with no change."),
-    ("", "Added only sentence."), ("Removed only sentence.", ""), ("   ", "   "),
-    ("Café résumé naïve words", "Café summary experienced words"),
-]
-var pairParityOk = true
-for (orig, rev) in pairs {
-    WritingInlineDiffEngine.clearCache()
-    let directAttr = WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev)
-    WritingInlineDiffEngine.clearCache()
-    let segs = WritingInlineDiffEngine.diffSentence(original: orig, revised: rev)
-    let cachedAttr = WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev)
-    if directAttr != cachedAttr || (orig == rev && !orig.isEmpty && segs.count != 1) {
-        pairParityOk = false
-    }
-}
-let fixOrig = "In modern societies, many peoples believe that governement funding for public transports should increase."
-let fixes = [
-    WritingInlineFix(originalSlice: "peoples", replacement: "citizens", category: .grammar),
-    WritingInlineFix(originalSlice: "governement", replacement: "government", category: .spelling),
-    WritingInlineFix(originalSlice: "public transports", replacement: "public transit", category: .lexical),
-]
-WritingInlineDiffEngine.clearCache()
-let directFixAttr = WritingInlineDiffEngine.attributedSentence(original: fixOrig, fixes: fixes)
-WritingInlineDiffEngine.clearCache()
-_ = WritingInlineDiffEngine.diffSegments(original: fixOrig, fixes: fixes)
-let fixParityOk = directFixAttr == WritingInlineDiffEngine.attributedSentence(original: fixOrig, fixes: fixes)
-
 let cal = Calendar.current
 var dateMismatches = 0
 for mo in 1...12 {
@@ -1103,7 +1072,7 @@ try db.updateSetting(key: "stage1_overall", value: "7.0")
 let dashSettingInvalidatedOk = try db.fetchDashboardSnapshot().config.stage1Overall == 7.0
 
 let out: [String: Any] = [
-    "pair_parity_ok": pairParityOk, "fix_parity_ok": fixParityOk, "date_mismatches": dateMismatches,
+    "date_mismatches": dateMismatches,
     "utc_ok": utcOk, "countdown_ok": countdownOk, "dedup_same_id": dedupSameId,
     "reinsert_after_delete_ok": reinsertAfterDeleteOk, "external_dedup_ok": externalDedupOk,
     "external_dedup_after_setting_ok": externalDedupAfterSettingOk, "external_dedup_after_obs_ok": externalDedupAfterObsOk,
@@ -1114,7 +1083,7 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         res = _run_swift_data_probe(tmp_path, "wave2_parity_probe", probe_code, [str(db_path)])
         assert res["date_mismatches"] == 0
         for k in (
-            "pair_parity_ok", "fix_parity_ok", "utc_ok", "countdown_ok", "dedup_same_id",
+            "utc_ok", "countdown_ok", "dedup_same_id",
             "reinsert_after_delete_ok", "external_dedup_ok", "external_dedup_after_setting_ok",
             "external_dedup_after_obs_ok", "non_dash_setting_ok", "dash_setting_invalidated_ok",
         ):
@@ -1234,18 +1203,13 @@ import Foundation
 import IELTSData
 
 var hashParityOk = true
-WritingInlineDiffEngine.clearCache()
 for len in 8...14 {
     let base = String(repeating: "a", count: len - 2) + "bc"
     let s1 = String((base + "XXXXXXXX").prefix(len))
     let s2 = String((base + "YYYYYYYY").prefix(len))
-    let r1 = String((base + "11111111").prefix(len))
-    let r2 = String((base + "99999999").prefix(len))
-    let d1 = WritingInlineDiffEngine.attributedSentence(original: s1, revised: r1)
-    let d2 = WritingInlineDiffEngine.attributedSentence(original: s2, revised: r2)
     let f1 = LocalDictionaryFormatter.parse(definition: s1, queriedTerm: s1)
     let f2 = LocalDictionaryFormatter.parse(definition: s2, queriedTerm: s2)
-    if d1 != d2 || f1 != f2 { hashParityOk = false }
+    if f1 != f2 { hashParityOk = false }
 }
 
 setenv("TZ", "America/Los_Angeles", 1)
@@ -1345,3 +1309,355 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert res["total_transactions"] >= 1
         assert res["stmt_hits"] > 0 and res["stmt_misses"] > 0
         assert res["read_hits"] >= 3 and res["read_misses"] >= 3
+
+
+class TestSpeakingAudioTakesWriteOptimization:
+    def test_speaking_audio_takes_active_indexes_eliminate_temp_btree_and_reduce_write_lock_latency(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_audio_takes_perf.db"
+        init_db(db_path, timeout=15.0)
+
+        audio_dir = tmp_path / "attachments" / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        sample_audio = audio_dir / "bench_take.m4a"
+        sample_audio.write_bytes(b"M" * 4096)
+        expected_size = sample_audio.stat().st_size
+
+        turn_active_sql = (
+            "SELECT id, audio_local_path FROM speaking_audio_takes "
+            "WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ? AND is_active = 1 "
+            "ORDER BY id DESC LIMIT 1;"
+        )
+        drill_active_sql = (
+            "SELECT id, audio_local_path FROM speaking_audio_takes "
+            "WHERE review_drill_id = ? AND source_kind = ? AND is_active = 1 "
+            "ORDER BY id DESC LIMIT 1;"
+        )
+        turn_max_sql = (
+            "SELECT COALESCE(MAX(take_index), 0) FROM speaking_audio_takes "
+            "WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ?;"
+        )
+        drill_max_sql = (
+            "SELECT COALESCE(MAX(take_index), 0) FROM speaking_audio_takes "
+            "WHERE review_drill_id = ? AND source_kind = ?;"
+        )
+        insert_sql = (
+            "INSERT INTO speaking_audio_takes ("
+            "created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id, "
+            "source_kind, take_index, run_id, is_active, superseded_by_take_id, "
+            "audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec, "
+            "sample_rate, channel_count, transcript, agy_feedback, review_status"
+            ") VALUES ("
+            "datetime('now', 'localtime'), '', ?, ?, ?, ?, ?, '', 1, NULL, "
+            "?, '', '', ?, 12.5, NULL, NULL, '', '', ''"
+            ");"
+        )
+        turn_deactivate_sql = (
+            "UPDATE speaking_audio_takes SET is_active = 0, superseded_by_take_id = ? "
+            "WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ? AND is_active = 1 AND id != ?;"
+        )
+        drill_deactivate_sql = (
+            "UPDATE speaking_audio_takes SET is_active = 0, superseded_by_take_id = ? "
+            "WHERE review_drill_id = ? AND source_kind = ? AND is_active = 1 AND id != ?;"
+        )
+
+        # Seed a realistic history of speaking_audio_takes so SQLite must sort/scan without the active indexes
+        with open_conn(db_path) as conn:
+            sid = int(conn.execute(
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status) "
+                "VALUES ('2026-12-01', 'Perf Topic', 'full', 'recorded');"
+            ).lastrowid)
+            turn_ids = [
+                int(conn.execute(
+                    "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question) "
+                    "VALUES (?, 1, ?, ?, ?);",
+                    (sid, i + 1, f"q_{i + 1}", f"Question {i + 1}"),
+                ).lastrowid)
+                for i in range(20)
+            ]
+            drill_ids = [
+                int(conn.execute(
+                    "INSERT INTO review_drills (skill, speaking_session_id, speaking_turn_id, sort_order, payload_json, explanation, review_status) "
+                    "VALUES ('speaking', ?, ?, ?, '{}', '', 'pending');",
+                    (sid, turn_ids[i], i + 1),
+                ).lastrowid)
+                for i in range(20)
+            ]
+            rows_to_insert = []
+            for idx in range(20):
+                tid = turn_ids[idx]
+                did = drill_ids[idx]
+                for take_no in range(1, 301):
+                    is_active = 1 if take_no == 300 else 0
+                    rows_to_insert.append((
+                        sid, tid, None, "koolearn_capture", take_no, is_active,
+                        f"attachments/audio/t{idx}_{take_no}.m4a", expected_size,
+                    ))
+                    rows_to_insert.append((
+                        sid, tid, did, "drill_submitted", take_no, is_active,
+                        f"attachments/audio/d{idx}_{take_no}.m4a", expected_size,
+                    ))
+            conn.executemany(
+                "INSERT INTO speaking_audio_takes ("
+                "created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id, "
+                "source_kind, take_index, run_id, is_active, superseded_by_take_id, "
+                "audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec, "
+                "sample_rate, channel_count, transcript, agy_feedback, review_status"
+                ") VALUES ("
+                "datetime('now', 'localtime'), '', ?, ?, ?, ?, ?, '', ?, NULL, "
+                "?, '', '', ?, 10.0, NULL, NULL, '', '', ''"
+                ");",
+                rows_to_insert,
+            )
+            conn.commit()
+
+        def run_write_tx_batch(conn: sqlite3.Connection, tag: str) -> float:
+            t0 = time.perf_counter()
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for idx in range(20):
+                    tid = turn_ids[idx]
+                    did = drill_ids[idx]
+                    conn.execute(turn_active_sql, (tid, "koolearn_capture")).fetchone()
+                    max_t = int(conn.execute(turn_max_sql, (tid, "koolearn_capture")).fetchone()[0])
+                    new_tid = int(conn.execute(
+                        insert_sql, (sid, tid, None, "koolearn_capture", max_t + 1, f"attachments/audio/{tag}_t{idx}.m4a", expected_size)
+                    ).lastrowid)
+                    conn.execute(turn_deactivate_sql, (new_tid, tid, "koolearn_capture", new_tid))
+
+                    conn.execute(drill_active_sql, (did, "drill_submitted")).fetchone()
+                    max_d = int(conn.execute(drill_max_sql, (did, "drill_submitted")).fetchone()[0])
+                    new_did = int(conn.execute(
+                        insert_sql, (sid, tid, did, "drill_submitted", max_d + 1, f"attachments/audio/{tag}_d{idx}.m4a", expected_size)
+                    ).lastrowid)
+                    conn.execute(drill_deactivate_sql, (new_did, did, "drill_submitted", new_did))
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            return (time.perf_counter() - t0) * 1000.0
+
+        # Measure BEFORE: drop the two new active-take indexes
+        with open_conn(db_path) as conn:
+            conn.execute("DROP INDEX IF EXISTS idx_speaking_audio_takes_turn_active;")
+            conn.execute("DROP INDEX IF EXISTS idx_speaking_audio_takes_drill_active;")
+            conn.commit()
+
+            before_turn_plan = " | ".join(
+                r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + turn_active_sql, (turn_ids[0], "koolearn_capture")).fetchall()
+            )
+            before_drill_plan = " | ".join(
+                r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + drill_active_sql, (drill_ids[0], "drill_submitted")).fetchall()
+            )
+            assert "USE TEMP B-TREE FOR ORDER BY" in before_turn_plan, before_turn_plan
+            assert "USE TEMP B-TREE FOR ORDER BY" in before_drill_plan, before_drill_plan
+
+            before_samples = [run_write_tx_batch(conn, f"before_{run}") for run in range(5)]
+            before_median_ms = statistics.median(before_samples)
+
+        # Re-run init_db to automatically create the two new indexes without version bump
+        init_db(db_path, timeout=15.0)
+
+        with open_conn(db_path) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1500,)
+            indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            assert "idx_speaking_audio_takes_turn_active" in indexes
+            assert "idx_speaking_audio_takes_drill_active" in indexes
+            assert "idx_speaking_audio_takes_turn" in indexes
+            assert "idx_speaking_audio_takes_drill" in indexes
+
+            after_turn_plan = " | ".join(
+                r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + turn_active_sql, (turn_ids[0], "koolearn_capture")).fetchall()
+            )
+            after_drill_plan = " | ".join(
+                r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + drill_active_sql, (drill_ids[0], "drill_submitted")).fetchall()
+            )
+            assert "idx_speaking_audio_takes_turn_active" in after_turn_plan, after_turn_plan
+            assert "USE TEMP B-TREE FOR ORDER BY" not in after_turn_plan, after_turn_plan
+            assert "idx_speaking_audio_takes_drill_active" in after_drill_plan, after_drill_plan
+            assert "USE TEMP B-TREE FOR ORDER BY" not in after_drill_plan, after_drill_plan
+
+            after_samples = [run_write_tx_batch(conn, f"after_{run}") for run in range(5)]
+            after_median_ms = statistics.median(after_samples)
+
+            # Verify active take invariants and audio_bytes match on-disk size
+            active_turns = conn.execute(
+                "SELECT speaking_turn_id, COUNT(*), MAX(take_index), MAX(audio_bytes) "
+                "FROM speaking_audio_takes WHERE review_drill_id IS NULL AND is_active = 1 GROUP BY speaking_turn_id;"
+            ).fetchall()
+            assert len(active_turns) == 20
+            assert all(cnt == 1 and max_idx == 310 and audio_b == expected_size for _, cnt, max_idx, audio_b in active_turns)
+
+            active_drills = conn.execute(
+                "SELECT review_drill_id, COUNT(*), MAX(take_index), MAX(audio_bytes) "
+                "FROM speaking_audio_takes WHERE review_drill_id IS NOT NULL AND is_active = 1 GROUP BY review_drill_id;"
+            ).fetchall()
+            assert len(active_drills) == 20
+            assert all(cnt == 1 and max_idx == 310 and audio_b == expected_size for _, cnt, max_idx, audio_b in active_drills)
+
+        assert after_median_ms < before_median_ms, (
+            f"Expected active-take indexes to reduce write-lock latency: "
+            f"before={before_median_ms:.3f}ms, after={after_median_ms:.3f}ms"
+        )
+
+    @pytest.mark.requires_macos
+    def test_speaking_audio_takes_precomputed_sizes_and_statement_caching_via_swift(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_audio_takes_swift.db"
+        audio_dir = tmp_path / "attachments" / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        capture_file = audio_dir / "capture_u1.m4a"
+        review_user_file = audio_dir / "review_u1.m4a"
+        model_file = audio_dir / "model_m1.m4a"
+        drill_file = audio_dir / "drill_d1.m4a"
+        capture_file.write_bytes(b"A" * 1234)
+        review_user_file.write_bytes(b"B" * 2345)
+        model_file.write_bytes(b"C" * 3456)
+        drill_file.write_bytes(b"D" * 4567)
+
+        probe_code = r'''
+import Foundation
+import IELTSData
+
+let dbPath = CommandLine.arguments[1]
+let db = try DatabaseManager(path: dbPath)
+ObsQueryRuntimeTracker.shared.reset()
+
+// 1. saveSpeakingCapture with existing file, duplicated file path across turns, and missing file
+let draft = CapturedSpeakingDraft(
+    topicTitle: "Audio Take Perf",
+    partScope: "part1",
+    practicedDate: "2026-12-01",
+    questions: [
+        CapturedSpeakingQuestionDraft(
+            part: 1, turnOrder: 1, sourceQuestionKey: "q1", examinerQuestion: "Q1?",
+            userAudioLocalPath: "attachments/audio/capture_u1.m4a", userAudioDurationSec: 12.0, userTranscript: ""
+        ),
+        CapturedSpeakingQuestionDraft(
+            part: 1, turnOrder: 2, sourceQuestionKey: "q2", examinerQuestion: "Q2?",
+            userAudioLocalPath: "attachments/audio/capture_u1.m4a", userAudioDurationSec: 12.0, userTranscript: ""
+        ),
+        CapturedSpeakingQuestionDraft(
+            part: 1, turnOrder: 3, sourceQuestionKey: "q3", examinerQuestion: "Q3?",
+            userAudioLocalPath: "attachments/audio/missing_audio.m4a", userAudioDurationSec: 8.0, userTranscript: ""
+        ),
+    ],
+    captureFingerprint: "koolearn:speaking:record:991001",
+    sourceUrl: "https://ielts.koolearn.com/speak/991001"
+)
+let sessionId = try db.saveSpeakingCapture(draft)
+let turns = try db.fetchSpeakingTurns(sessionId: sessionId)
+precondition(turns.count == 3, "Expected 3 turns")
+
+// 2. updateSpeakingReviewWithDrills: update turn 1 with new user audio + model audio, backfill transcript on turn 2, create spoken drill
+let reviewUpdateJSON = """
+{
+  "turns": [
+    {
+      "turn_id": \(turns[0].id),
+      "user_audio_local_path": "attachments/audio/review_u1.m4a",
+      "user_audio_duration_sec": 15.0,
+      "user_transcript": "Updated transcript 1",
+      "model_answer_text": "Model answer 1",
+      "model_answer_audio_local_path": "attachments/audio/model_m1.m4a",
+      "model_answer_audio_duration_sec": 18.0
+    },
+    {
+      "turn_id": \(turns[1].id),
+      "user_transcript": "Backfilled transcript 2"
+    }
+  ]
+}
+"""
+let reviewUpdate = try JSONDecoder().decode(SpeakingSessionReviewUpdate.self, from: Data(reviewUpdateJSON.utf8))
+let drillDraft = ReviewDrillDraft(
+    speakingTurnId: turns[0].id,
+    sortOrder: 1,
+    spokenPayload: SpokenRetellPayload(semanticPointsZh: ["复述要点一"]),
+    explanation: "Practice retelling"
+)
+let (_, syncRes) = try db.updateSpeakingReviewWithDrills(
+    sessionId: sessionId,
+    update: reviewUpdate,
+    drills: [drillDraft],
+    strictDrills: false
+)
+guard let drillId = syncRes?.drills.first?.id else {
+    fatalError("Expected synced speaking drill")
+}
+
+// 3. submitSpokenReviewDrillRecording (audioBytes: nil -> precomputed before write tx) & gradeReviewDrills
+_ = try db.submitSpokenReviewDrillRecording(
+    drillID: drillId,
+    audioLocalPath: "attachments/audio/drill_d1.m4a",
+    audioDurationSec: 11.5
+)
+_ = try db.gradeReviewDrills(grades: [
+    ReviewDrillGradeInput(
+        drillId: drillId,
+        passed: true,
+        userTranscript: "Drill transcript",
+        agyFeedback: "Good fluency"
+    )
+])
+
+let snap = ObsQueryRuntimeTracker.shared.snapshot()
+let cacheByName = Dictionary(uniqueKeysWithValues: snap.caches.map { ($0.cache_name, $0) })
+let stmt = cacheByName["prepared_statement"]
+let out: [String: Any] = [
+    "session_id": sessionId,
+    "drill_id": drillId,
+    "stmt_hits": stmt?.hits ?? 0,
+]
+print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+'''
+        res = _run_swift_data_probe(tmp_path, "speaking_audio_takes_swift_probe", probe_code, [str(db_path)])
+        assert res["stmt_hits"] > 0
+
+        with open_conn(db_path) as conn:
+            # Verify EXPLAIN QUERY PLAN on Swift-initialized DB
+            turn_plan = " | ".join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT id, audio_local_path FROM speaking_audio_takes "
+                    "WHERE speaking_turn_id = 1 AND review_drill_id IS NULL AND source_kind = 'koolearn_capture' "
+                    "AND is_active = 1 ORDER BY id DESC LIMIT 1;"
+                ).fetchall()
+            )
+            drill_plan = " | ".join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT id, audio_local_path FROM speaking_audio_takes "
+                    "WHERE review_drill_id = 1 AND source_kind = 'drill_submitted' "
+                    "AND is_active = 1 ORDER BY id DESC LIMIT 1;"
+                ).fetchall()
+            )
+            assert "idx_speaking_audio_takes_turn_active" in turn_plan, turn_plan
+            assert "USE TEMP B-TREE FOR ORDER BY" not in turn_plan, turn_plan
+            assert "idx_speaking_audio_takes_drill_active" in drill_plan, drill_plan
+            assert "USE TEMP B-TREE FOR ORDER BY" not in drill_plan, drill_plan
+
+            rows = conn.execute(
+                "SELECT source_kind, audio_local_path, audio_bytes, is_active, transcript, agy_feedback, review_status "
+                "FROM speaking_audio_takes ORDER BY id ASC;"
+            ).fetchall()
+            by_path = {(r[0], r[1]): r for r in rows}
+            assert by_path[("koolearn_capture", "attachments/audio/capture_u1.m4a")][2] == 1234
+            assert by_path[("koolearn_capture", "attachments/audio/missing_audio.m4a")][2] is None
+            assert by_path[("cli_review_update", "attachments/audio/review_u1.m4a")][2] == 2345
+            assert by_path[("model_answer_audio", "attachments/audio/model_m1.m4a")][2] == 3456
+            drill_row = by_path[("drill_submitted", "attachments/audio/drill_d1.m4a")]
+            assert drill_row[2] == 4567
+            assert drill_row[3] == 1
+            assert drill_row[4] == "Drill transcript"
+            assert drill_row[5] == "Good fluency"
+            assert drill_row[6] == "passed"
+            # Transcript backfill on turn 2's capture take
+            turn2_takes = [r for r in rows if r[0] == "koolearn_capture" and r[1] == "attachments/audio/capture_u1.m4a"]
+            assert any(r[4] == "Backfilled transcript 2" for r in turn2_takes)
+

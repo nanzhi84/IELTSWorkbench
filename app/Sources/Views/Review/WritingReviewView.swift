@@ -1,5 +1,7 @@
 import AppKit
 import IELTSData
+import Observation
+import os
 import SwiftUI
 
 struct WritingReviewView: View {
@@ -15,11 +17,23 @@ struct WritingReviewView: View {
         }
     }
 
+    struct ResolvedPayload {
+        let review: WritingReviewPayload?
+        let blocks: [SourceTextBlock]
+        let contentRevision: UInt64
+    }
+
     private enum ClipPane: Hashable { case left, right, prompt }
 
-    private static let initPayloadCache = BoundedValueCache<
-        SubmissionCacheSignature, (review: WritingReviewPayload?, blocks: [SourceTextBlock])
-    >(countLimit: 4)
+    private static let initPayloadCache = BoundedValueCache<SubmissionCacheSignature, ResolvedPayload>(countLimit: 4)
+    private static let contentRevisionLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    private static func nextContentRevision() -> UInt64 {
+        contentRevisionLock.withLock { counter in
+            counter &+= 1
+            return counter
+        }
+    }
 
     let submission: WritingSubmission?
     let databaseManager: DatabaseManager
@@ -32,8 +46,8 @@ struct WritingReviewView: View {
     var onClipRemoved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
-    @StateObject private var promptPopoverBox = UnobservedBox(WritingPromptPopoverStore())
-    @StateObject private var expansionBox = UnobservedBox(ReviewSentenceExpansionStore())
+    @State private var promptPopoverStore = WritingPromptPopoverStore()
+    @State private var expansionStore = ReviewSentenceExpansionStore()
     @StateObject private var fallbackSurfaceController = SourceTextSurfaceController()
     @StateObject private var fallbackClearGuard = UnobservedBox(false)
     @StateObject private var clipHost = ReviewMultiPaneClipCoordinator<ClipPane>(paneBoxes: [
@@ -45,13 +59,9 @@ struct WritingReviewView: View {
     @State private var derivedDataEpoch: UInt64 = 1
     @State private var clipState = ReviewClipState()
 
-    private var promptPopoverStore: WritingPromptPopoverStore { promptPopoverBox.value }
-    private var expansionStore: ReviewSentenceExpansionStore { expansionBox.value }
     private var isPromptPresented: Bool { promptPopoverStore.isPromptPresented }
 
-    private static func resolvePayload(
-        for submission: WritingSubmission
-    ) -> (review: WritingReviewPayload?, blocks: [SourceTextBlock]) {
+    static func resolvePayload(for submission: WritingSubmission) -> ResolvedPayload {
         initPayloadCache.getOrInsert(SubmissionCacheSignature(submission)) {
             let blocks = submission.essayText
                 .components(separatedBy: .newlines)
@@ -59,8 +69,16 @@ struct WritingReviewView: View {
                 .filter { !$0.isEmpty }
                 .enumerated()
                 .map { SourceTextBlock(id: "p\($0 + 1)", label: "P\($0 + 1)", text: $1, timestampSec: nil) }
-            return (submission.decodedReview, blocks)
+            return ResolvedPayload(
+                review: submission.decodedReview,
+                blocks: blocks,
+                contentRevision: nextContentRevision()
+            )
         }
+    }
+
+    static func clearPayloadCache() {
+        initPayloadCache.removeAll()
     }
 
     private func setPromptPresented(_ presented: Bool, trigger: String? = nil) {
@@ -93,17 +111,18 @@ struct WritingReviewView: View {
     }
 
     private func paneVersion(
-        for sub: WritingSubmission, tag: Int, sourceTest: String, matcherId: ObjectIdentifier
+        for sub: WritingSubmission, contentRevision: UInt64, tag: Int, sourceTest: String, matcherId: ObjectIdentifier
     ) -> AnyHashable {
         AnyHashable(SubjectivePaneVersion(
             recordId: sub.id, epoch: derivedDataEpoch, sourceTest: sourceTest, sourceUrl: sub.sourceUrl,
-            clippedMatcherId: matcherId, isActive: isActive, tag: tag
+            clippedMatcherId: matcherId, isActive: isActive, contentRevision: contentRevision, tag: tag
         ))
     }
 
     var body: some View {
         let currentSignature = submission.map(SubmissionCacheSignature.init)
         let resolved = submission.map(Self.resolvePayload(for:))
+        let contentRevision = resolved?.contentRevision ?? 0
         let sourceTest = submission.map(ReviewRecordHierarchy.writingClipSourceTest(for:)) ?? ""
         let hasPromptOrChart = submission.map { !$0.promptText.dsTrimmed.isEmpty || !$0.imagePaths.isEmpty } ?? false
         let matcherId = ObjectIdentifier(ClippedTextMatcher.shared(for: clipState.texts))
@@ -112,8 +131,18 @@ struct WritingReviewView: View {
             record: submission, ratioStorageKey: "ielts.review.splitRatio.writing",
             emptyMessage: "暂无写作复盘记录，完成刷题交卷后将自动同步",
             isActive: isActive, isKeyDownActive: isActive && zoomedImageItem == nil,
-            leftVersion: { paneVersion(for: $0, tag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
-            rightVersion: { paneVersion(for: $0, tag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },
+            leftVersion: {
+                paneVersion(
+                    for: $0, contentRevision: contentRevision, tag: hasPromptOrChart ? 1 : 0,
+                    sourceTest: sourceTest, matcherId: matcherId
+                )
+            },
+            rightVersion: {
+                paneVersion(
+                    for: $0, contentRevision: contentRevision, tag: $0.taskType == .task1 ? 1 : 2,
+                    sourceTest: sourceTest, matcherId: matcherId
+                )
+            },
             rightTabStore: rightTabStore, onBeforeTabSwitch: dismissAllOverlaysAndSelections, onKeyDown: handleSentenceKeyDown
         ) { sub in
             leftPane(
@@ -121,7 +150,7 @@ struct WritingReviewView: View {
                 hasPromptOrChart: hasPromptOrChart, sourceTest: sourceTest
             )
         } right: { sub in
-            rightPane(for: sub, review: (resolved ?? Self.resolvePayload(for: sub)).review, sourceTest: sourceTest)
+            rightPane(for: sub, resolved: resolved ?? Self.resolvePayload(for: sub), sourceTest: sourceTest)
         } overlay: { sub in
             WritingPromptPopoverLeaf(store: promptPopoverStore) { paths, isResolving in
                 promptPopoverOverlay(for: sub, sourceTest: sourceTest, resolvedChartPaths: paths, isResolvingCharts: isResolving)
@@ -220,7 +249,7 @@ struct WritingReviewView: View {
 
     private func leftPane(
         for sub: WritingSubmission,
-        resolved: (review: WritingReviewPayload?, blocks: [SourceTextBlock]),
+        resolved: ResolvedPayload,
         hasPromptOrChart: Bool,
         sourceTest: String
     ) -> some View {
@@ -236,7 +265,8 @@ struct WritingReviewView: View {
             onClearSelection: clearFallbackSelectionProgrammatically
         ) { clipContext in
             WritingDraftPaperView(
-                submission: sub, dataEpoch: derivedDataEpoch, review: review, fallbackEssayBlocks: resolved.blocks,
+                submission: sub, dataEpoch: derivedDataEpoch, contentRevision: resolved.contentRevision,
+                review: review, fallbackEssayBlocks: resolved.blocks,
                 hasPromptOrChart: hasPromptOrChart, promptPopoverStore: promptPopoverStore, expansionStore: expansionStore,
                 clipContext: clipContext, fallbackSurfaceController: fallbackSurfaceController,
                 onTogglePrompt: { setPromptPresented(!isPromptPresented, trigger: "header_button") },
@@ -266,10 +296,11 @@ struct WritingReviewView: View {
         .background(DS.Color.canvas)
     }
 
-    private func rightPane(for sub: WritingSubmission, review: WritingReviewPayload?, sourceTest: String) -> some View {
+    private func rightPane(for sub: WritingSubmission, resolved: ResolvedPayload, sourceTest: String) -> some View {
         paneClipHost(pane: .right, submission: sub, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
             WritingBenchmarkPaperView(
-                submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: rightTabStore,
+                submission: sub, dataEpoch: derivedDataEpoch, contentRevision: resolved.contentRevision,
+                review: resolved.review, rightTabStore: rightTabStore,
                 clipContext: clipContext, onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
             .equatable()
@@ -427,13 +458,14 @@ struct WritingReviewView: View {
     }
 }
 
+@Observable
 @MainActor
-final class WritingPromptPopoverStore: ObservableObject {
-    @Published private(set) var isPromptPresented = false
-    @Published private(set) var resolvedChartPaths: [String] = []
-    @Published private(set) var isResolvingCharts = false
-    private var lastReportedUngradedId: Int64?
-    private var lastReportedMissingChartId: Int64?
+final class WritingPromptPopoverStore {
+    private(set) var isPromptPresented = false
+    private(set) var resolvedChartPaths: [String] = []
+    private(set) var isResolvingCharts = false
+    @ObservationIgnored private var lastReportedUngradedId: Int64?
+    @ObservationIgnored private var lastReportedMissingChartId: Int64?
 
     func setPromptPresented(_ presented: Bool) { if isPromptPresented != presented { isPromptPresented = presented } }
     func resetCharts(isResolving: Bool = false) { setChartState(resolvedPaths: [], isResolving: isResolving) }
@@ -468,10 +500,72 @@ final class WritingPromptPopoverStore: ObservableObject {
 }
 
 private struct WritingPromptPopoverLeaf<Content: View>: View {
-    @ObservedObject var store: WritingPromptPopoverStore
+    let store: WritingPromptPopoverStore
     let content: (_ resolvedChartPaths: [String], _ isResolvingCharts: Bool) -> Content
 
     var body: some View {
         if store.isPromptPresented { content(store.resolvedChartPaths, store.isResolvingCharts).transition(.opacity) }
+    }
+}
+
+public struct WritingReviewPayloadSnapshot: Sendable {
+    public let review: WritingReviewPayload?
+    public let contentRevision: UInt64
+    public let blockCount: Int
+}
+
+public enum WritingReviewPayloadCache {
+    @MainActor
+    public static func resolveSnapshot(for submission: WritingSubmission) -> WritingReviewPayloadSnapshot {
+        let resolved = WritingReviewView.resolvePayload(for: submission)
+        return WritingReviewPayloadSnapshot(
+            review: resolved.review,
+            contentRevision: resolved.contentRevision,
+            blockCount: resolved.blocks.count
+        )
+    }
+
+    @MainActor
+    public static func clearPayloadCache() {
+        WritingReviewView.clearPayloadCache()
+    }
+
+    @MainActor
+    public static func preparedDraftSentenceCount(
+        for submissionId: Int64, contentRevision: UInt64, review: WritingReviewPayload?
+    ) -> Int {
+        WritingDraftSentenceCache.prepared(
+            for: submissionId, contentRevision: contentRevision, review: review
+        ).rowByIndex.count
+    }
+
+    @MainActor
+    public static func preparedBenchmarkParagraphCount(
+        for submissionId: Int64, contentRevision: UInt64, review: WritingReviewPayload
+    ) -> Int {
+        WritingBenchmarkPaperView.preparedTargets(
+            for: submissionId, contentRevision: contentRevision, review: review
+        ).count
+    }
+
+    @MainActor
+    public static func preparedDraftSentenceOriginals(
+        for submissionId: Int64, contentRevision: UInt64, review: WritingReviewPayload?
+    ) -> [String] {
+        let prepared = WritingDraftSentenceCache.prepared(
+            for: submissionId, contentRevision: contentRevision, review: review
+        )
+        return prepared.paragraphGroups.flatMap(\.sentences).compactMap {
+            prepared.rowByIndex[$0.index]?.sentence.original
+        }
+    }
+
+    @MainActor
+    public static func preparedBenchmarkHighlightPhrases(
+        for submissionId: Int64, contentRevision: UInt64, review: WritingReviewPayload
+    ) -> [[String]] {
+        WritingBenchmarkPaperView.preparedTargets(
+            for: submissionId, contentRevision: contentRevision, review: review
+        ).map { $0.map(\.phrase) }
     }
 }

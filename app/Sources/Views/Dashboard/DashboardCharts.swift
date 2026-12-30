@@ -1,6 +1,7 @@
 import AppKit
 import Charts
 import IELTSData
+import Observation
 import SwiftUI
 
 public enum DashboardChartStyle {
@@ -782,9 +783,10 @@ public struct DashboardPreparedModel: Equatable, Sendable {
     }
 }
 
+@Observable
 @MainActor
-private final class TrendChartHoverState: ObservableObject {
-    @Published private(set) var hoveredPoint: DashboardDailyTrendPoint?
+private final class TrendChartHoverState {
+    private(set) var hoveredPoint: DashboardDailyTrendPoint?
     func setHoveredPoint(_ next: DashboardDailyTrendPoint?) { if hoveredPoint != next { hoveredPoint = next } }
 }
 
@@ -792,7 +794,7 @@ struct DashboardTrendChartView: View, Equatable {
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
     var onStartPractice: (() -> Void)? = nil
-    @State private var hoverBox = UnobservedBox(TrendChartHoverState())
+    @State private var hoverState = TrendChartHoverState()
 
     static func == (lhs: DashboardTrendChartView, rhs: DashboardTrendChartView) -> Bool {
         lhs.prepared == rhs.prepared && lhs.selectedSkill == rhs.selectedSkill
@@ -807,7 +809,6 @@ struct DashboardTrendChartView: View, Equatable {
     }
 
     var body: some View {
-        let hoverState = hoverBox.value
         VStack(alignment: .leading, spacing: DS.Space.s6) {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
                 Text("趋势").font(DS.Font.title).foregroundStyle(DS.Color.ink).fixedSize()
@@ -855,7 +856,7 @@ struct DashboardTrendChartView: View, Equatable {
 }
 
 private struct TrendHoverReadoutLeaf: View {
-    @ObservedObject var hoverState: TrendChartHoverState
+    let hoverState: TrendChartHoverState
     let targetBand: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -904,7 +905,7 @@ private struct TrendHoverReadoutLeaf: View {
 private struct TrendHoverDotLeaf: View {
     let proxy: ChartProxy
     let plotRect: CGRect
-    @ObservedObject var hoverState: TrendChartHoverState
+    let hoverState: TrendChartHoverState
 
     var body: some View {
         if let point = hoverState.hoveredPoint,

@@ -8,7 +8,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
     let activeTurn: PreparedSpeakingTurn?
     let navItems: [SpeakingTurnNavItem]
     let navGroups: [SpeakingTurnNavGroup]
-    @ObservedObject var expansionStore: ReviewSentenceExpansionStore
+    let expansionStore: ReviewSentenceExpansionStore
     let topScrollToken: UUID
     let audioController: SpeakingAudioPlaybackController
     let clipContext: ClippableTextContext
@@ -30,7 +30,6 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
     @StateObject private var readingFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var hasUserScrolled = false
-    @State private var isPaneHovered = false
 
     private var readingFocusCoordinator: ScrollReadingFocusCoordinator { readingFocusCoordinatorBox.value }
 
@@ -51,7 +50,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.canvas)
-        .reviewPaneHover(isSurfaceActive: isSurfaceActive, isHovered: $isPaneHovered)
+        .reviewPaneHover(isSurfaceActive: isSurfaceActive, hoverState: readingFocusCoordinator.paneHoverState)
         .onChange(of: sessionId) { _, _ in resetScrollFocus() }
         .onChange(of: activeTurn?.id) { _, _ in resetScrollFocus() }
     }
@@ -104,14 +103,18 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
         let defaultIndex = turn.firstExpandableSentenceIndex
         let hasExpandable = defaultIndex != nil
         let expandedCount = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex).count
-        let showCollapseAll = expandedCount > 0 && (isPaneHovered || expandedCount > 1)
 
         func variant(_ title: String, _ gap: CGFloat, _ style: SpeakingTurnSwitcher.LayoutStyle) -> some View {
             HStack(alignment: .center, spacing: 0) {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     Text("我的作答").font(DS.Font.title).foregroundStyle(DS.Color.ink).fixedSize()
                     if hasExpandable {
-                        DSTextButton(title, muted: true, tooltip: "收起全部") {
+                        SpeakingCollapseAllButton(
+                            paneHoverState: readingFocusCoordinator.paneHoverState,
+                            readingFocusCoordinator: readingFocusCoordinator,
+                            title: title,
+                            expandedCount: expandedCount
+                        ) {
                             let beforeCount = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex).count
                             onDismissOverlaysForToggle()
                             if expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex) {
@@ -126,10 +129,6 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
                                 )
                             }
                         }
-                        .obsControlId("speaking.collapse_all_sentences")
-                        .obsSkipAutoClick(true)
-                        .fixedSize()
-                        .intentReveal(isVisible: showCollapseAll, suppressedBy: readingFocusCoordinator, fadeOutDelay: 0.0)
                     }
                 }
                 Spacer(minLength: gap)
@@ -268,6 +267,23 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private struct SpeakingCollapseAllButton: View {
+        @ObservedObject var paneHoverState: ScrollReadingFocusCoordinator.PaneHoverState
+        let readingFocusCoordinator: ScrollReadingFocusCoordinator
+        let title: String
+        let expandedCount: Int
+        let onCollapseAll: () -> Void
+
+        var body: some View {
+            let showCollapseAll = expandedCount > 0 && (paneHoverState.isHovered || expandedCount > 1)
+            DSTextButton(title, muted: true, tooltip: "收起全部", action: onCollapseAll)
+                .obsControlId("speaking.collapse_all_sentences")
+                .obsSkipAutoClick(true)
+                .fixedSize()
+                .intentReveal(isVisible: showCollapseAll, suppressedBy: readingFocusCoordinator, fadeOutDelay: 0.0)
+        }
     }
 }
 

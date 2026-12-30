@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import Observation
 import SwiftUI
 
 struct SpeakingReviewView: View {
@@ -42,9 +43,9 @@ struct SpeakingReviewView: View {
     var onClipRemoved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
-    @StateObject private var promptMirrorBox = UnobservedBox(SpeakingPromptMirrorStore())
+    @State private var promptMirrorStore = SpeakingPromptMirrorStore()
     @StateObject private var audioController = SpeakingAudioPlaybackController()
-    @StateObject private var expansionBox = UnobservedBox(ReviewSentenceExpansionStore())
+    @State private var expansionStore = ReviewSentenceExpansionStore()
     @StateObject private var clipHost = ReviewMultiPaneClipCoordinator<ClipPane>(paneBoxes: [
         (.left, SelectionClipHostBox()), (.right, SelectionClipHostBox()),
     ])
@@ -55,9 +56,6 @@ struct SpeakingReviewView: View {
     @State private var clipState = ReviewClipState()
     @State private var selectedTurnId: Int64?
     @State private var turnTopScrollToken = UUID()
-
-    private var promptMirrorStore: SpeakingPromptMirrorStore { promptMirrorBox.value }
-    private var expansionStore: ReviewSentenceExpansionStore { expansionBox.value }
 
     private var sessionReloadSignature: SessionReloadSignature? {
         session.map {
@@ -514,9 +512,10 @@ struct SpeakingReviewView: View {
     }
 }
 
+@Observable
 @MainActor
-final class SpeakingPromptMirrorStore: ObservableObject {
-    @Published private(set) var heightByTurnId: [Int64: CGFloat] = [:]
+final class SpeakingPromptMirrorStore {
+    private(set) var heightByTurnId: [Int64: CGFloat] = [:]
 
     func height(for turnId: Int64) -> CGFloat { heightByTurnId[turnId] ?? 0 }
 

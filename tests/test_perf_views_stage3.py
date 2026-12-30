@@ -99,7 +99,36 @@ class TestStage3ViewsStaticContracts:
         assert cols_match is not None
         cols_body = extract_brace_block(table_code, cols_match.end() - 1)
         assert "func makeCache(" in cols_body and "func updateCache(" in cols_body
+        assert "struct StructuralSignature: Equatable" in cols_body
+        assert "guard cache.signature != nextSignature else { return }" in cols_body
         assert re.search(r"\bstruct\s+ReviewComparisonTable\b[^\{]*:\s*View\s*,\s*Equatable\b", table_code)
+        assert "@State private var hoveredRowId" not in table_code
+        for token in (
+            "class ComparisonRowHoverState: ObservableObject",
+            "class ComparisonRowHoverStore",
+            "private struct ComparisonRowArrowLeaf: View",
+            "private struct ComparisonRowRightCellLeaf: View",
+            "private struct ComparisonRowAccessoryLeaf<Accessory: View>: View",
+            "hoverStore.clearAll()",
+            "lazyAttributed:",
+        ):
+            assert token in table_code
+
+        _, fix_list_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewSentenceFixList.swift")
+        fix_layout_match = re.search(r"\bstruct\s+ReviewFixRowLayout\s*:\s*Layout\s*\{", fix_list_code)
+        assert fix_layout_match is not None
+        fix_layout_body = extract_brace_block(fix_list_code, fix_layout_match.end() - 1)
+        assert "struct StructuralSignature: Equatable" in fix_layout_body
+        assert "guard cache.signature != nextSignature else { return }" in fix_layout_body
+        assert "@State private var hoveredItemId" not in fix_list_code
+        assert "private struct ReviewSentenceFixRowView: View" in fix_list_code
+        assert "if showsClip {" in fix_list_code
+
+        _, clippable_code = _read(VIEWS_DIR / "Shared" / "Text" / "ClippableText.swift")
+        assert re.search(
+            r"lazyAttributed:\s*@escaping\s*\(\)\s*->\s*NSAttributedString[\s\S]*?onTap:\s*\(\(\)\s*->\s*Void\)\?\s*=\s*nil",
+            clippable_code,
+        )
 
         _, pool_code = _read(VIEWS_DIR / "Review" / "Components" / "SharedOptionPoolView.swift")
         assert "public struct SharedOptionPoolView: View, Equatable" in pool_code
@@ -369,6 +398,47 @@ class TestStage3ViewsStaticContracts:
             "Review/Components/ListeningAudioPlayerView.swift",
         ):
             assert "sortedByKeyIfNeeded(" in _read(VIEWS_DIR / rel)[1], f"{rel} missing sortedByKeyIfNeeded("
+
+    def test_review_pane_hover_isolation_and_o1_writing_cache_keys_contracts(self) -> None:
+        _, intent_code = _read(VIEWS_DIR / "DesignSystem" / "IntentReveal.swift")
+        assert "public final class PaneHoverState: ObservableObject" in intent_code
+        assert "public let paneHoverState = PaneHoverState()" in intent_code
+
+        _, helpers_code = _read(VIEWS_DIR / "Review" / "ReviewHelpers.swift")
+        assert "func reviewPaneHover(isSurfaceActive: Bool, hoverState: ScrollReadingFocusCoordinator.PaneHoverState)" in helpers_code
+        assert "reviewPaneHover(isSurfaceActive: Bool, isHovered: Binding<Bool>)" not in helpers_code
+
+        for rel, leaf_tok in (
+            ("Review/Writing/WritingDraftPaperView.swift", "private struct WritingCollapseAllButton: View"),
+            ("Review/Speaking/SpeakingUserAttemptPaneView.swift", "private struct SpeakingCollapseAllButton: View"),
+            ("Review/Speaking/SpeakingModelAndDiagnosisPaneView.swift", "@ObservedObject var paneHoverState: ScrollReadingFocusCoordinator.PaneHoverState"),
+        ):
+            _, code = _read(VIEWS_DIR / rel)
+            assert "@State private var isPaneHovered" not in code, f"{rel} must not hold pane-level @State isPaneHovered"
+            assert ".reviewPaneHover(isSurfaceActive: isSurfaceActive, hoverState: readingFocusCoordinator.paneHoverState)" in code
+            assert leaf_tok in code, f"{rel} missing hover observer leaf {leaf_tok}"
+
+        _, draft_code = _read(VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift")
+        draft_key = extract_brace_block(
+            draft_code,
+            re.search(r"\bprivate\s+struct\s+CacheKey\s*:\s*Hashable\s*\{", draft_code).end() - 1,
+        )
+        assert "let submissionId: Int64" in draft_key
+        assert "let contentRevision: UInt64" in draft_key
+        assert "WritingSentenceReview" not in draft_key
+
+        _, bench_code = _read(VIEWS_DIR / "Review" / "Writing" / "WritingBenchmarkPaperView.swift")
+        bench_key = extract_brace_block(
+            bench_code,
+            re.search(r"\bprivate\s+struct\s+CacheKey\s*:\s*Hashable\s*\{", bench_code).end() - 1,
+        )
+        assert "let submissionId: Int64" in bench_key
+        assert "let contentRevision: UInt64" in bench_key
+        assert "WritingReviewPayload" not in bench_key
+
+        _, writing_review_code = _read(VIEWS_DIR / "Review" / "WritingReviewView.swift")
+        assert "contentRevision: nextContentRevision()" in writing_review_code
+        assert "initPayloadCache.getOrInsert(SubmissionCacheSignature(submission))" in writing_review_code
 
     def test_stage2_review_and_shared_observability_wiring_contracts(self) -> None:
         checks = {

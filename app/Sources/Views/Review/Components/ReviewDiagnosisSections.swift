@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import QuartzCore
 import SwiftUI
 
@@ -51,11 +52,12 @@ enum SubjectiveReviewRightTab: String, CaseIterable, Identifiable, Hashable, Sen
     var id: String { rawValue }
 }
 
+@Observable
 @MainActor
-final class SubjectiveReviewRightTabStore: ObservableObject {
-    @Published private(set) var selectedTab: SubjectiveReviewRightTab = .modelAnswer
-    var onBeforeSwitch: (() -> Void)?
-    var onTabSwitched: ((_ from: SubjectiveReviewRightTab, _ to: SubjectiveReviewRightTab, _ trigger: String) -> Void)?
+final class SubjectiveReviewRightTabStore {
+    private(set) var selectedTab: SubjectiveReviewRightTab = .modelAnswer
+    @ObservationIgnored var onBeforeSwitch: (() -> Void)?
+    @ObservationIgnored var onTabSwitched: ((_ from: SubjectiveReviewRightTab, _ to: SubjectiveReviewRightTab, _ trigger: String) -> Void)?
 
     func select(_ tab: SubjectiveReviewRightTab) { select(tab, trigger: "tab") }
 
