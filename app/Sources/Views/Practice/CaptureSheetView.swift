@@ -891,8 +891,8 @@ public struct CaptureSheetView: View {
         let payloadKB = max(1, (snapshot.payloadJson.utf8.count + 512) / 1024)
         let hostPath: String = {
             guard let url = URL(string: snapshot.sourceUrl.dsTrimmed) else { return snapshot.sourceUrl.dsTrimmed }
-            let host = url.host ?? ""
-            return host.isEmpty ? snapshot.sourceUrl.dsTrimmed : "\(host)\(url.path)"
+            let host = url.host(percentEncoded: false) ?? ""
+            return host.isEmpty ? snapshot.sourceUrl.dsTrimmed : "\(host)\(url.path(percentEncoded: false))"
         }()
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
@@ -1326,8 +1326,8 @@ public struct CaptureSheetView: View {
             guard let url = resolvedCachedMediaURL(
                 localPath: ref.localPath, remoteURL: ref.remoteURL,
                 sourceUrl: writing.sourceUrl, attachmentStore: attachmentStore
-            ), seen.insert(url.standardizedFileURL.path).inserted else { return nil }
-            return AttachmentStore.decodeBitmap(atPath: url.path, maxPixelSize: 1200)
+            ), seen.insert(url.standardizedFileURL.path(percentEncoded: false)).inserted else { return nil }
+            return AttachmentStore.decodeBitmap(atPath: url.path(percentEncoded: false), maxPixelSize: 1200)
         }
     }
 

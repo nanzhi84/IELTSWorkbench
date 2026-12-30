@@ -65,7 +65,7 @@ public struct AudioTrackContext: Equatable, Hashable, Sendable {
             return explicit
         }
         guard let url else { return "" }
-        let path = url.path
+        let path = url.path(percentEncoded: false)
         if let range = path.range(of: "/attachments/") {
             return "attachments/" + String(path[range.upperBound...])
         }

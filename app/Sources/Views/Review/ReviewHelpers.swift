@@ -1268,7 +1268,7 @@ enum ReviewQuestionMutationHelper {
     static func resolveGroupImagePaths(for groups: [QuestionGroup], attachmentStore: AttachmentStore) -> [Int: [String]] {
         var result: [Int: [String]] = [:]
         func resolve(_ relPath: String?) -> String? {
-            relPath?.dsNonEmpty.flatMap(attachmentStore.existingFileURL(forRelativePath:))?.standardizedFileURL.path
+            relPath?.dsNonEmpty.flatMap(attachmentStore.existingFileURL(forRelativePath:))?.standardizedFileURL.path(percentEncoded: false)
         }
         for group in groups {
             var resolved = ObjectiveReviewNavigation.collectUniqueTexts([(group.imageLocalPaths ?? []).compactMap(resolve)])

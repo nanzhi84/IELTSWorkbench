@@ -304,7 +304,7 @@ extension DatabaseManager {
         let tsTag = Self.backupFilenameTimestamp(for: now)
         var finalURL = backupDirURL.appending(component: "\(cleanPrefix)-\(tsTag).db", directoryHint: .notDirectory)
         var suffixIdx = 1
-        while fm.fileExists(atPath: finalURL.path) {
+        while fm.fileExists(atPath: finalURL.path(percentEncoded: false)) {
             finalURL = backupDirURL.appending(component: "\(cleanPrefix)-\(tsTag)-\(suffixIdx).db", directoryHint: .notDirectory)
             suffixIdx += 1
         }
@@ -312,15 +312,15 @@ extension DatabaseManager {
         let tmpURL = backupDirURL.appending(component: ".\(finalURL.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp", directoryHint: .notDirectory)
         defer {
             try? fm.removeItem(at: tmpURL)
-            try? fm.removeItem(atPath: tmpURL.path + "-wal")
-            try? fm.removeItem(atPath: tmpURL.path + "-shm")
+            try? fm.removeItem(atPath: tmpURL.path(percentEncoded: false) + "-wal")
+            try? fm.removeItem(atPath: tmpURL.path(percentEncoded: false) + "-shm")
         }
 
-        try Self.runOnlineSQLiteBackup(from: srcConn.handle, toPath: tmpURL.path)
-        if rename(tmpURL.path, finalURL.path) != 0 {
+        try Self.runOnlineSQLiteBackup(from: srcConn.handle, toPath: tmpURL.path(percentEncoded: false))
+        if rename(tmpURL.path(percentEncoded: false), finalURL.path(percentEncoded: false)) != 0 {
             let err = errno
             throw DatabaseError.backupFailed(
-                path: finalURL.path,
+                path: finalURL.path(percentEncoded: false),
                 message: "Atomic rename into backup path failed (errno=\(err): \(String(cString: strerror(err))))."
             )
         }
@@ -344,14 +344,14 @@ extension DatabaseManager {
         let manifest = Self.buildAttachmentsManifest(
             createdAt: pending.createdAtISO,
             databasePath: databasePath,
-            backupPath: pending.finalURL.path,
+            backupPath: pending.finalURL.path(percentEncoded: false),
             dbParentURL: pending.dbParentURL,
             attachmentsRootURL: attachmentStore.attachmentsDirectoryURL,
             onError: { code, message in
                 self.notifyDatabaseErrorCallback(code: code, message: message)
             }
         )
-        let manifestPath = Self.attachmentsManifestPath(forBackup: pending.finalURL.path)
+        let manifestPath = Self.attachmentsManifestPath(forBackup: pending.finalURL.path(percentEncoded: false))
         let manifestTmpPath = manifestPath + ".\(getpid()).tmp"
         defer { try? fm.removeItem(atPath: manifestTmpPath) }
         let encoder = JSONEncoder()
@@ -367,14 +367,14 @@ extension DatabaseManager {
         }
 
         var backupStat = Darwin.stat()
-        let backupBytes: Int64 = stat(pending.finalURL.path, &backupStat) == 0 ? Int64(backupStat.st_size) : 0
+        let backupBytes: Int64 = stat(pending.finalURL.path(percentEncoded: false), &backupStat) == 0 ? Int64(backupStat.st_size) : 0
         let pruned = Self.pruneOldBackups(in: pending.backupDirURL, prefix: pending.cleanPrefix, keepCount: pending.keepCount) { code, message in
             self.notifyDatabaseErrorCallback(code: code, message: message)
         }
 
         return DatabaseBackupSnapshotResult(
             source_database_path: databasePath,
-            backup_path: pending.finalURL.path,
+            backup_path: pending.finalURL.path(percentEncoded: false),
             manifest_path: manifestPath,
             backup_size_bytes: backupBytes,
             attachment_count: manifest.file_count,
@@ -390,7 +390,7 @@ extension DatabaseManager {
 
     public static func verifyBackupSnapshot(at backupPath: String) throws -> DatabaseBackupVerificationResult {
         let expanded = (backupPath.trimmed as NSString).expandingTildeInPath
-        let stdPath = URL(filePath: expanded, directoryHint: .notDirectory).standardizedFileURL.path
+        let stdPath = URL(filePath: expanded, directoryHint: .notDirectory).standardizedFileURL.path(percentEncoded: false)
         var st = Darwin.stat()
         guard stat(stdPath, &st) == 0 else {
             throw DatabaseError.backupFailed(path: stdPath, message: "Backup file does not exist or is unreadable.")
@@ -790,7 +790,7 @@ extension DatabaseManager {
         var totalBytes: Int64 = 0
         var skippedCount = 0
         var skippedFiles: [String] = []
-        let resolvedBasePath = dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedBasePath = dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
         let basePrefix = resolvedBasePath.hasSuffix("/") ? resolvedBasePath : resolvedBasePath + "/"
 
         func recordSkipped(relPath: String, code: String, errorDescription: String) {
@@ -810,13 +810,13 @@ extension DatabaseManager {
         var enumErrors: [(relPath: String, errorDescription: String)] = []
         var statErrors: [(relPath: String, errorDescription: String)] = []
         var candidates: [AttachmentHashCandidate] = []
-        if fm.fileExists(atPath: attachmentsRootURL.path, isDirectory: &isDir), isDir.boolValue,
+        if fm.fileExists(atPath: attachmentsRootURL.path(percentEncoded: false), isDirectory: &isDir), isDir.boolValue,
            let enumerator = fm.enumerator(
                at: attachmentsRootURL,
                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
                options: [.skipsHiddenFiles],
                errorHandler: { url, error in
-                   let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+                   let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
                    let rel = resolved.hasPrefix(basePrefix) ? String(resolved.dropFirst(basePrefix.count)) : url.lastPathComponent
                    enumErrors.append((rel, error.localizedDescription))
                    return true
@@ -826,7 +826,7 @@ extension DatabaseManager {
             for case let fileURL as URL in enumerator {
                 let name = fileURL.lastPathComponent
                 if name.hasPrefix(".") || name.hasSuffix(".tmp") { continue }
-                let resolvedPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                let resolvedPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
                 let relPath = resolvedPath.hasPrefix(basePrefix)
                     ? String(resolvedPath.dropFirst(basePrefix.count))
                     : fileURL.lastPathComponent
@@ -976,7 +976,7 @@ extension DatabaseManager {
             created_at: createdAt,
             database_path: databasePath,
             backup_path: backupPath,
-            attachments_root: attachmentsRootURL.path,
+            attachments_root: attachmentsRootURL.path(percentEncoded: false),
             file_count: entries.count,
             total_bytes: totalBytes,
             entries: entries,
@@ -1034,14 +1034,14 @@ extension DatabaseManager {
         for old in snapshots.dropFirst(keepCount) {
             do {
                 try fm.removeItem(at: old.url)
-                pruned.append(old.url.path)
+                pruned.append(old.url.path(percentEncoded: false))
             } catch {
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
                 ObsLog.database.error("Failed removing old backup snapshot: \(detail, privacy: .public)")
                 onError?("backup_prune_remove_failed", "Failed removing old backup snapshot: \(detail)")
                 continue
             }
-            let manifestPath = attachmentsManifestPath(forBackup: old.url.path)
+            let manifestPath = attachmentsManifestPath(forBackup: old.url.path(percentEncoded: false))
             if fm.fileExists(atPath: manifestPath) {
                 do {
                     try fm.removeItem(atPath: manifestPath)

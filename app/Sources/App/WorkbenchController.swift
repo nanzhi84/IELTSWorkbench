@@ -1119,8 +1119,8 @@ public final class WorkbenchController: ObservableObject {
         }
         let dbURL = URL(filePath: databasePath, directoryHint: .notDirectory)
         let dataDir = dbURL.deletingLastPathComponent()
-        if FileManager.default.fileExists(atPath: dbURL.path) { NSWorkspace.shared.activateFileViewerSelecting([dbURL]) }
-        else { NSWorkspace.shared.open(FileManager.default.fileExists(atPath: dataDir.path) ? dataDir : dataDir.deletingLastPathComponent()) }
+        if FileManager.default.fileExists(atPath: dbURL.path(percentEncoded: false)) { NSWorkspace.shared.activateFileViewerSelecting([dbURL]) }
+        else { NSWorkspace.shared.open(FileManager.default.fileExists(atPath: dataDir.path(percentEncoded: false)) ? dataDir : dataDir.deletingLastPathComponent()) }
     }
 
     func copyDatabasePathToPasteboard() {

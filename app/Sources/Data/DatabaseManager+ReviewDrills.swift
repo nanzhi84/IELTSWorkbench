@@ -925,7 +925,7 @@ extension DatabaseManager {
             let turn = drill.speakingTurnId.flatMap { turnMetaById[$0] }
             let trimmedAudio = drill.userAudioLocalPath.trimmed
             let existingURL = trimmedAudio.isEmpty ? nil : attachmentStore.existingFileURL(forRelativePath: trimmedAudio)
-            let absPath = trimmedAudio.isEmpty ? nil : (existingURL ?? attachmentStore.resolveAbsoluteURL(forRelativePath: trimmedAudio))?.path
+            let absPath = trimmedAudio.isEmpty ? nil : (existingURL ?? attachmentStore.resolveAbsoluteURL(forRelativePath: trimmedAudio))?.path(percentEncoded: false)
             return drill.withSpeakingContext(ReviewDrillSpeakingContext(
                 speakingTurnPart: turn?.part, examinerQuestion: turn?.examinerQuestion ?? "",
                 modelAnswerText: turn?.modelAnswerText ?? "", originalUserTranscript: turn?.originalUserTranscript ?? "",

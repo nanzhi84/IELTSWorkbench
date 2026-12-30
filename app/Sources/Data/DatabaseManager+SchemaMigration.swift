@@ -8,7 +8,7 @@ extension DatabaseManager {
             if !isInMemoryDatabase {
                 let parentDir = URL(filePath: databasePath, directoryHint: .notDirectory).deletingLastPathComponent()
                 var st = Darwin.stat()
-                if stat(parentDir.path, &st) != 0 {
+                if stat(parentDir.path(percentEncoded: false), &st) != 0 {
                     try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
                 }
             }

@@ -539,7 +539,7 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
             guard let url = link as? URL, url.scheme == Self.timestampLinkScheme else { return false }
             let queryId = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "id" })?.value?.dsNonEmpty
-            guard let blockId = queryId ?? url.host?.removingPercentEncoding,
+            guard let blockId = queryId ?? url.host(percentEncoded: false)?.removingPercentEncoding,
                   let sec = record(forBlockId: blockId)?.timestampSec
             else { return false }
             actions?.onTapTimestamp?(sec)

@@ -172,6 +172,7 @@ public struct AttachmentStore: Sendable {
 
     public let databasePath: String
     private let baseDirectoryURL: URL
+    private let normalizedBaseDirectoryPath: String
     public let attachmentsDirectoryURL: URL
     private let resolvedAttachmentsRootPrefix: String
     public let tempDirectoryURL: URL
@@ -206,7 +207,9 @@ public struct AttachmentStore: Sendable {
         } else {
             Self.defaultDirectoryURL(databasePath: databasePath, environment: environment)
         }
-        self.baseDirectoryURL = attachDir.deletingLastPathComponent()
+        let baseDir = attachDir.deletingLastPathComponent()
+        self.baseDirectoryURL = baseDir
+        self.normalizedBaseDirectoryPath = Self.normalizedPathWithoutTrailingSlash(baseDir.path(percentEncoded: false))
         self.attachmentsDirectoryURL = attachDir
         self.resolvedAttachmentsRootPrefix = Self.canonicalResolvedPath(attachDir)
         self.tempDirectoryURL = attachDir.appending(component: ".tmp", directoryHint: .isDirectory)
@@ -273,8 +276,8 @@ public struct AttachmentStore: Sendable {
         do {
             try fm.createDirectory(at: tempDirectoryURL, withIntermediateDirectories: true)
         } catch {
-            ObsLog.attachments.error("Failed creating attachments temp directory \(tempDirectoryURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            throw AttachmentStoreError.writeFailed(path: tempDirectoryURL.path, underlying: error.localizedDescription)
+            ObsLog.attachments.error("Failed creating attachments temp directory \(tempDirectoryURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw AttachmentStoreError.writeFailed(path: tempDirectoryURL.path(percentEncoded: false), underlying: error.localizedDescription)
         }
         let cleaned = prefix.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
         let safePrefix = cleaned.isEmpty ? "media" : String(cleaned.prefix(24))
@@ -342,8 +345,8 @@ public struct AttachmentStore: Sendable {
             try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         } catch {
             if let tempFileURL { try? fm.removeItem(at: tempFileURL) }
-            ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
+            ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw AttachmentStoreError.writeFailed(path: targetDir.path(percentEncoded: false), underlying: error.localizedDescription)
         }
         return PreparedAttachmentTarget(relPath: relPath, targetDir: targetDir, targetURL: targetURL)
     }
@@ -355,11 +358,11 @@ public struct AttachmentStore: Sendable {
         now: Date,
         fileManager fm: FileManager = .default
     ) throws {
-        if Darwin.utimes(targetURL.path, nil) != 0 {
+        if Darwin.utimes(targetURL.path(percentEncoded: false), nil) != 0 {
             do {
-                try fm.setAttributes([.modificationDate: now], ofItemAtPath: targetURL.path)
+                try fm.setAttributes([.modificationDate: now], ofItemAtPath: targetURL.path(percentEncoded: false))
             } catch {
-                ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
         if let remoteURLKey {
@@ -390,13 +393,13 @@ public struct AttachmentStore: Sendable {
                     fileManager: fm
                 )
             }
-            invalidateCachedImageKeys(forAbsolutePath: target.targetURL.path, relativePath: target.relPath)
+            invalidateCachedImageKeys(forAbsolutePath: target.targetURL.path(percentEncoded: false), relativePath: target.relPath)
             return target.relPath
         } catch {
             try? fm.removeItem(at: tempFileURL)
-            ObsLog.attachments.error("Failed \(failureAction, privacy: .public) \(target.targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed \(failureAction, privacy: .public) \(target.targetURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
             throw (error as? AttachmentStoreError)
-                ?? AttachmentStoreError.writeFailed(path: target.targetURL.path, underlying: error.localizedDescription)
+                ?? AttachmentStoreError.writeFailed(path: target.targetURL.path(percentEncoded: false), underlying: error.localizedDescription)
         }
     }
 
@@ -445,7 +448,7 @@ public struct AttachmentStore: Sendable {
                     try fm.removeItem(at: fileURL)
                     removed += 1
                 } catch {
-                    ObsLog.attachments.warning("Failed removing stale temp file \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    ObsLog.attachments.warning("Failed removing stale temp file \(fileURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
         }
@@ -477,8 +480,8 @@ public struct AttachmentStore: Sendable {
                 totalBytes += Int64(chunk.count)
             }
         } catch {
-            ObsLog.attachments.error("Failed reading source attachment \(sourceURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            throw AttachmentStoreError.writeFailed(path: sourceURL.path, underlying: error.localizedDescription)
+            ObsLog.attachments.error("Failed reading source attachment \(sourceURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw AttachmentStoreError.writeFailed(path: sourceURL.path(percentEncoded: false), underlying: error.localizedDescription)
         }
         guard totalBytes > 0 else { throw AttachmentStoreError.emptyPayload }
         return try persistPayload(
@@ -500,9 +503,9 @@ public struct AttachmentStore: Sendable {
         )
         let now = Date()
 
-        if Self.statStamp(forPath: target.targetURL.path)?.size == expectedSize {
+        if Self.statStamp(forPath: target.targetURL.path(percentEncoded: false))?.size == expectedSize {
             let reused = try withMediaIndexLock(createDirectory: true) { () throws -> Bool in
-                guard Self.statStamp(forPath: target.targetURL.path)?.size == expectedSize else { return false }
+                guard Self.statStamp(forPath: target.targetURL.path(percentEncoded: false))?.size == expectedSize else { return false }
                 try touchAndRecordUnlocked(
                     targetURL: target.targetURL,
                     relPath: target.relPath,
@@ -513,7 +516,7 @@ public struct AttachmentStore: Sendable {
                 return true
             }
             if reused {
-                invalidateCachedImageKeys(forAbsolutePath: target.targetURL.path, relativePath: target.relPath)
+                invalidateCachedImageKeys(forAbsolutePath: target.targetURL.path(percentEncoded: false), relativePath: target.relPath)
                 return target.relPath
             }
         }
@@ -538,19 +541,19 @@ public struct AttachmentStore: Sendable {
                 do {
                     try FileManager.default.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
                 } catch {
-                    ObsLog.attachments.error("Failed creating attachments dir for lock \(attachmentsDirectoryURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                    throw AttachmentStoreError.writeFailed(path: attachmentsDirectoryURL.path, underlying: error.localizedDescription)
+                    ObsLog.attachments.error("Failed creating attachments dir for lock \(attachmentsDirectoryURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    throw AttachmentStoreError.writeFailed(path: attachmentsDirectoryURL.path(percentEncoded: false), underlying: error.localizedDescription)
                 }
             }
-            var fd: Int32 = shared ? Darwin.open(mediaIndexLockURL.path, O_RDONLY | O_CLOEXEC) : -1
+            var fd: Int32 = shared ? Darwin.open(mediaIndexLockURL.path(percentEncoded: false), O_RDONLY | O_CLOEXEC) : -1
             var openErrno: Int32 = fd < 0 ? errno : 0
             if fd < 0 {
-                fd = Darwin.open(mediaIndexLockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o644))
+                fd = Darwin.open(mediaIndexLockURL.path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o644))
                 openErrno = fd < 0 ? errno : 0
             }
             guard fd >= 0 else {
-                ObsLog.attachments.error("Failed opening media index lock \(mediaIndexLockURL.path, privacy: .public): errno=\(openErrno)")
-                throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: openErrno)
+                ObsLog.attachments.error("Failed opening media index lock \(mediaIndexLockURL.path(percentEncoded: false), privacy: .public): errno=\(openErrno)")
+                throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path(percentEncoded: false), errno: openErrno)
             }
             defer {
                 _ = bsdFlock(fd, LOCK_UN)
@@ -561,8 +564,8 @@ public struct AttachmentStore: Sendable {
                 if bsdFlock(fd, lockOp) == 0 { break }
                 let flockErr = errno
                 if flockErr == EINTR { continue }
-                ObsLog.attachments.error("Failed acquiring flock(\(shared ? "SH" : "EX", privacy: .public)) on \(mediaIndexLockURL.path, privacy: .public): errno=\(flockErr)")
-                throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: flockErr)
+                ObsLog.attachments.error("Failed acquiring flock(\(shared ? "SH" : "EX", privacy: .public)) on \(mediaIndexLockURL.path(percentEncoded: false), privacy: .public): errno=\(flockErr)")
+                throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path(percentEncoded: false), errno: flockErr)
             }
             return try body()
         }
@@ -576,11 +579,11 @@ public struct AttachmentStore: Sendable {
     private static func atomicRenameOrReplace(
         _ tempURL: URL, to targetURL: URL, reuseIfSizeMatches expectedSize: Int64? = nil, fileManager fm: FileManager
     ) throws {
-        if let expectedSize, statStamp(forPath: targetURL.path)?.size == expectedSize {
+        if let expectedSize, statStamp(forPath: targetURL.path(percentEncoded: false))?.size == expectedSize {
             try? fm.removeItem(at: tempURL)
             return
         }
-        if Darwin.rename(tempURL.path, targetURL.path) == 0 { return }
+        if Darwin.rename(tempURL.path(percentEncoded: false), targetURL.path(percentEncoded: false)) == 0 { return }
         let renameErr = errno
         if renameErr == EXDEV {
             let stagedURL = targetURL.deletingLastPathComponent()
@@ -606,9 +609,9 @@ public struct AttachmentStore: Sendable {
         } catch let nsError as NSError
             where (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteFileExists.rawValue)
                 || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EEXIST))
-                || fm.fileExists(atPath: targetURL.path)
+                || fm.fileExists(atPath: targetURL.path(percentEncoded: false))
         {
-            if let expectedSize, statStamp(forPath: targetURL.path)?.size == expectedSize {
+            if let expectedSize, statStamp(forPath: targetURL.path(percentEncoded: false))?.size == expectedSize {
                 try? fm.removeItem(at: tempURL)
                 return
             }
@@ -665,7 +668,7 @@ public struct AttachmentStore: Sendable {
 
     public func cachedRelativePath(forRemoteURL urlString: String, now: Date, touchThreshold: TimeInterval = 3600) -> String? {
         guard Self.canonicalRemoteURLKey(urlString) != nil else { return nil }
-        guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return nil }
+        guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path(percentEncoded: false)) else { return nil }
         let keys = Self.remoteURLVariants(for: urlString)
         guard !keys.isEmpty else { return nil }
         let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
@@ -710,7 +713,7 @@ public struct AttachmentStore: Sendable {
     }
 
     public func cachedMediaLastAccessedAt(forRemoteURL urlString: String) -> Date? {
-        guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return nil }
+        guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path(percentEncoded: false)) else { return nil }
         let keys = Self.remoteURLVariants(for: urlString)
         guard !keys.isEmpty else { return nil }
         return (try? withMediaIndexLock(shared: true) { () -> Date? in
@@ -739,7 +742,7 @@ public struct AttachmentStore: Sendable {
     }
 
     public func protectedRelativePaths() -> Set<String> {
-        guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return [] }
+        guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path(percentEncoded: false)) else { return [] }
         do {
             return try withMediaIndexLock(shared: true) { protectedRelativePathsUnlocked().paths }
         } catch {
@@ -757,7 +760,7 @@ public struct AttachmentStore: Sendable {
             index = [:]
         case .corrupted(let reason, let backupPath):
             guard backupPath != nil else {
-                throw AttachmentStoreError.corruptedIndex(path: mediaIndexURL.path, backupPath: nil, underlying: reason)
+                throw AttachmentStoreError.corruptedIndex(path: mediaIndexURL.path(percentEncoded: false), backupPath: nil, underlying: reason)
             }
             index = [:]
         }
@@ -816,7 +819,7 @@ public struct AttachmentStore: Sendable {
 
     private func backupCorruptMediaIndexUnlocked(stamp: MediaIndexStatStamp, isExclusive: Bool, reason: String) -> String? {
         Self.corruptBackupLock.withLock {
-            let path = mediaIndexURL.path
+            let path = mediaIndexURL.path(percentEncoded: false)
             let existingBackup = Self.mediaIndexCacheLock.withLock { $0.backedUpCorruptStamps[path] }
             if let existing = existingBackup, existing.stamp == stamp,
                FileManager.default.fileExists(atPath: existing.backupPath)
@@ -833,7 +836,7 @@ public struct AttachmentStore: Sendable {
             let ts = Int64(Date().timeIntervalSince1970)
             var backupURL = attachmentsDirectoryURL.appending(component: "media_url_index.json.corrupt.\(ts)", directoryHint: .notDirectory)
             let fm = FileManager.default
-            if fm.fileExists(atPath: backupURL.path) {
+            if fm.fileExists(atPath: backupURL.path(percentEncoded: false)) {
                 let suffix = UUID().uuidString.prefix(8).lowercased()
                 backupURL = attachmentsDirectoryURL.appending(component: "media_url_index.json.corrupt.\(ts).\(suffix)", directoryHint: .notDirectory)
             }
@@ -843,13 +846,13 @@ public struct AttachmentStore: Sendable {
                 } else {
                     try fm.copyItem(at: mediaIndexURL, to: backupURL)
                 }
-                let backupPath = backupURL.path
+                let backupPath = backupURL.path(percentEncoded: false)
                 Self.mediaIndexCacheLock.withLock { state in
                     if state.backedUpCorruptStamps.count >= 32 { state.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
                     state.backedUpCorruptStamps[path] = (stamp, backupPath)
                 }
-                ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
-                return backupURL.path
+                ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path(percentEncoded: false), privacy: .public)")
+                return backupURL.path(percentEncoded: false)
             } catch {
                 ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)) AND backup failed: \(error.localizedDescription, privacy: .public)")
                 return nil
@@ -858,7 +861,7 @@ public struct AttachmentStore: Sendable {
     }
 
     private func loadMediaIndexUnlocked(isExclusive: Bool) -> MediaIndexLoadResult {
-        let path = mediaIndexURL.path
+        let path = mediaIndexURL.path(percentEncoded: false)
         var st = Darwin.stat()
         if stat(path, &st) != 0 {
             let err = errno
@@ -913,7 +916,7 @@ public struct AttachmentStore: Sendable {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
             try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
             try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
-            let path = mediaIndexURL.path
+            let path = mediaIndexURL.path(percentEncoded: false)
             if let stamp = Self.statStamp(forPath: path) {
                 Self.storeCachedMediaIndex(index, stamp: stamp, path: path)
             } else {
@@ -921,8 +924,8 @@ public struct AttachmentStore: Sendable {
             }
         } catch {
             try? fm.removeItem(at: tempURL)
-            ObsLog.attachments.error("Failed saving media_url_index.json at \(mediaIndexURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            throw AttachmentStoreError.writeFailed(path: mediaIndexURL.path, underlying: error.localizedDescription)
+            ObsLog.attachments.error("Failed saving media_url_index.json at \(mediaIndexURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw AttachmentStoreError.writeFailed(path: mediaIndexURL.path(percentEncoded: false), underlying: error.localizedDescription)
         }
     }
 
@@ -986,25 +989,39 @@ public struct AttachmentStore: Sendable {
         return trimmed
     }
 
+    private static func normalizedPathWithoutTrailingSlash(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result
+    }
+
     private static func canonicalResolvedPath(_ url: URL) -> String {
         let standardized = url.standardizedFileURL
         let fm = FileManager.default
-        if fm.fileExists(atPath: standardized.path) {
-            return standardized.resolvingSymlinksInPath().path
+        if fm.fileExists(atPath: standardized.path(percentEncoded: false)) {
+            return normalizedPathWithoutTrailingSlash(
+                standardized.resolvingSymlinksInPath().path(percentEncoded: false)
+            )
         }
         var current = standardized
         var trailingComponents: [String] = []
-        while current.path != "/" && !fm.fileExists(atPath: current.path) {
+        while current.path(percentEncoded: false) != "/" && !fm.fileExists(atPath: current.path(percentEncoded: false)) {
             trailingComponents.append(current.lastPathComponent)
             let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { break }
+            if normalizedPathWithoutTrailingSlash(parent.path(percentEncoded: false))
+                == normalizedPathWithoutTrailingSlash(current.path(percentEncoded: false))
+            {
+                break
+            }
             current = parent
         }
         var resolved = current.resolvingSymlinksInPath()
         for component in trailingComponents.reversed() {
             resolved.append(component: component, directoryHint: .inferFromPath)
         }
-        return resolved.standardizedFileURL.path
+        return normalizedPathWithoutTrailingSlash(resolved.standardizedFileURL.path(percentEncoded: false))
     }
 
     private func resolveCanonical(
@@ -1073,7 +1090,7 @@ public struct AttachmentStore: Sendable {
             }
         }
         var canonicalReferenced: Set<String>
-        if Self.mediaIndexFileExists(atPath: mediaIndexURL.path) {
+        if Self.mediaIndexFileExists(atPath: mediaIndexURL.path(percentEncoded: false)) {
             if let rawRemoteURLs = referencedRemoteURLs {
                 var canonicalReferencedRemotes = Set<String>()
                 for rawURL in rawRemoteURLs {
@@ -1175,7 +1192,7 @@ public struct AttachmentStore: Sendable {
             } catch let nsError as NSError where nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoSuchFile.rawValue {
                 continue
             } catch {
-                ObsLog.attachments.warning("Failed listing attachment directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                ObsLog.attachments.warning("Failed listing attachment directory \(dir.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
                 continue
             }
             for fileURL in files {
@@ -1220,15 +1237,15 @@ public struct AttachmentStore: Sendable {
                                 return
                             }
                             if currentProtected.paths.contains(candidate.relativePath) { continue }
-                            if let st = Self.statStamp(forPath: candidate.fileURL.path) {
+                            if let st = Self.statStamp(forPath: candidate.fileURL.path(percentEncoded: false)) {
                                 let age = nowEpoch - (TimeInterval(st.mtimeSec) + TimeInterval(st.mtimeNsec) / 1_000_000_000.0)
                                 if minimumAgeSeconds > 0 ? (age < minimumAgeSeconds) : (age < 0) { continue }
                             }
                             do {
                                 try fm.removeItem(at: candidate.fileURL)
-                                chunkDeleted.append((absPath: candidate.fileURL.path, relativePath: candidate.relativePath))
+                                chunkDeleted.append((absPath: candidate.fileURL.path(percentEncoded: false), relativePath: candidate.relativePath))
                             } catch {
-                                ObsLog.attachments.warning("Failed deleting orphan attachment \(candidate.fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                                ObsLog.attachments.warning("Failed deleting orphan attachment \(candidate.fileURL.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
                             }
                         }
                     }
@@ -1278,7 +1295,7 @@ public struct AttachmentStore: Sendable {
         relativePath: String?
     ) -> UInt64 {
         let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
-        let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
+        let directRelativeKey = relativePath.map { "\(normalizedBaseDirectoryPath)|\($0)" }
         let start = DispatchTime.now().uptimeNanoseconds
         Self.imageKeyLock.withLock { state in
             state.mutationEpochValue &+= 1
@@ -1297,7 +1314,7 @@ public struct AttachmentStore: Sendable {
     public func invalidateCachedImageKeys(forAbsolutePath absPath: String, relativePath: String?) {
         #if canImport(AppKit)
         let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
-        let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
+        let directRelativeKey = relativePath.map { "\(normalizedBaseDirectoryPath)|\($0)" }
         #endif
         Self.imageKeyLock.withLock { state in
             state.mutationEpochValue &+= 1
@@ -1393,7 +1410,7 @@ public struct AttachmentStore: Sendable {
     }
 
     private static func computeAndRecordVersionPrefix(for fileURL: URL, relativeLookupKey: String? = nil) -> String {
-        let rawPath = fileURL.path
+        let rawPath = fileURL.path(percentEncoded: false)
         let canonical = canonicalResolvedPath(fileURL)
         let prefix = statStamp(forPath: canonical).map {
             "\(canonical)|\(Int64($0.mtimeSec) * 1000 + Int64($0.mtimeNsec / 1_000_000))|\($0.size)"
@@ -1435,7 +1452,7 @@ public struct AttachmentStore: Sendable {
     public func cachedImage(forRelativePath relativePath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
         let suffix = Self.pixelSizeSuffix(for: maxPixelSize)
         func lookupRel(_ rel: String) -> NSImage? {
-            let key = "\(baseDirectoryURL.path)|\(rel)"
+            let key = "\(normalizedBaseDirectoryPath)|\(rel)"
             return Self.imageKeyLock.withLock({ $0.relativeVersionCache[key] })
                 .flatMap { Self.imageCache.object(forKey: "\($0)|\(suffix)" as NSString) }
         }
@@ -1448,12 +1465,12 @@ public struct AttachmentStore: Sendable {
     }
 
     public func cachedImage(at fileURL: URL, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        Self.cachedImage(atPath: fileURL.path, maxPixelSize: maxPixelSize)
+        Self.cachedImage(atPath: fileURL.path(percentEncoded: false), maxPixelSize: maxPixelSize)
     }
 
     public func loadImage(forRelativePath relativePath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
         existingFileURL(forRelativePath: relativePath).flatMap {
-            Self.loadImageInternal(at: $0, maxPixelSize: maxPixelSize, relativeLookupKey: "\(baseDirectoryURL.path)|\(relativePath)")
+            Self.loadImageInternal(at: $0, maxPixelSize: maxPixelSize, relativeLookupKey: "\(normalizedBaseDirectoryPath)|\(relativePath)")
         }
     }
 
@@ -1465,7 +1482,7 @@ public struct AttachmentStore: Sendable {
         let prefix = computeAndRecordVersionPrefix(for: fileURL, relativeLookupKey: relativeLookupKey)
         let key = "\(prefix)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
-        guard let bitmap = decodeBitmap(atPath: fileURL.path, maxPixelSize: maxPixelSize) else { return nil }
+        guard let bitmap = decodeBitmap(atPath: fileURL.path(percentEncoded: false), maxPixelSize: maxPixelSize) else { return nil }
         let image = NSImage(cgImage: bitmap.cgImage, size: bitmap.logicalSize)
         imageCache.setObject(image, forKey: key, cost: bitmap.byteCost)
         return image

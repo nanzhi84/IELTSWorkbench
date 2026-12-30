@@ -357,7 +357,7 @@ private func speakingInspectInfo(
         let existing = store.existingFileURL(forRelativePath: local)
         if let url { obj["\(pfx)_url"] = j(url) }
         obj["\(pfx)_local_path"] = j(local)
-        obj["\(pfx)_abs_path"] = jo((existing ?? store.resolveAbsoluteURL(forRelativePath: local))?.path)
+        obj["\(pfx)_abs_path"] = jo((existing ?? store.resolveAbsoluteURL(forRelativePath: local))?.path(percentEncoded: false))
         obj["\(pfx)_exists"] = j(existing != nil)
         obj["\(pfx)_duration_sec"] = jo(dur)
     }
@@ -420,14 +420,14 @@ private func resolveExistingFileURL(
     let expanded = (t as NSString).expandingTildeInPath
     let url = URL(filePath: expanded, directoryHint: .notDirectory).standardizedFileURL
     var isDir: ObjCBool = false
-    guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+    guard fm.fileExists(atPath: url.path(percentEncoded: false), isDirectory: &isDir), !isDir.boolValue else {
         throw CLIError.invalidArgument("\(notFoundPrefix) not found: '\(expanded)'")
     }
     if requireReadableNonEmpty {
-        guard fm.isReadableFile(atPath: url.path) else {
+        guard fm.isReadableFile(atPath: url.path(percentEncoded: false)) else {
             throw CLIError.invalidArgument("\(notFoundPrefix) is not readable: '\(expanded)'")
         }
-        if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value, size <= 0 {
+        if let size = (try? fm.attributesOfItem(atPath: url.path(percentEncoded: false))[.size] as? NSNumber)?.int64Value, size <= 0 {
             throw CLIError.invalidArgument("\(notFoundPrefix) is empty: '\(expanded)'")
         }
     }
@@ -697,7 +697,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     defer { try? fm.removeItem(at: tempDir) }
 
     let envPath = expandOptionalPath(ProcessInfo.processInfo.environment["IELTS_DB_PATH"]).flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
-    let syntheticPath = tempDir.appending(component: "synthetic_stress.db", directoryHint: .notDirectory).path
+    let syntheticPath = tempDir.appending(component: "synthetic_stress.db", directoryHint: .notDirectory).path(percentEncoded: false)
     let targetDbPath = expandOptionalPath(flags.str("db")) ?? envPath ?? syntheticPath
     if targetDbPath == syntheticPath {
         try benchSeedSyntheticSQLiteDatabase(at: targetDbPath, clipCount: 500, logCount: 60, attemptsPerLog: 34)
@@ -752,7 +752,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     let classifyUs = benchMeanMicros(coldRuns) { _ = ErrorClassifier.classifyListening(batch) }
     let classifyOps = Double(batchSize) / max(classifyUs / 1_000_000.0, 1e-9)
 
-    let stressDbPath = tempDir.appending(component: "rw_stress.db", directoryHint: .notDirectory).path
+    let stressDbPath = tempDir.appending(component: "rw_stress.db", directoryHint: .notDirectory).path(percentEncoded: false)
     try benchSeedSyntheticSQLiteDatabase(at: stressDbPath, clipCount: 120, logCount: 12, attemptsPerLog: 20)
     let stressDB = try DatabaseManager(path: stressDbPath), readerCount = 4
     let stats = ConcurrentStressAccumulator(), group = DispatchGroup()
@@ -1753,15 +1753,15 @@ private func shellQuoteIfNeeded(_ value: String) -> String {
 private func resolveDsymDwarfPath(binaryName: String, customDsym: String?) -> (path: String, exists: Bool) {
     if let customDsym {
         let std = URL(filePath: customDsym, directoryHint: .inferFromPath).standardizedFileURL
-        let candidate = (customDsym.contains("/Contents/Resources/DWARF/") || isRegularFile(std.path))
-            ? std.path
-            : std.appending(path: "Contents/Resources/DWARF/\(binaryName)", directoryHint: .notDirectory).path
+        let candidate = (customDsym.contains("/Contents/Resources/DWARF/") || isRegularFile(std.path(percentEncoded: false)))
+            ? std.path(percentEncoded: false)
+            : std.appending(path: "Contents/Resources/DWARF/\(binaryName)", directoryHint: .notDirectory).path(percentEncoded: false)
         return (candidate, isRegularFile(candidate))
     }
     let cwd = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory).standardizedFileURL
     for base in [cwd, cwd.deletingLastPathComponent()] {
         for suffix in ["dist/\(binaryName).app.dSYM", "dist/\(binaryName).dSYM"] {
-            let dwarf = base.appending(path: "\(suffix)/Contents/Resources/DWARF/\(binaryName)", directoryHint: .notDirectory).path
+            let dwarf = base.appending(path: "\(suffix)/Contents/Resources/DWARF/\(binaryName)", directoryHint: .notDirectory).path(percentEncoded: false)
             if isRegularFile(dwarf) { return (dwarf, true) }
         }
     }
@@ -1774,7 +1774,7 @@ private func resolveDsymDwarfPath(binaryName: String, customDsym: String?) -> (p
 private func parseIPSCrashReport(fileURL: URL, fileSize: Int64, customDsym: String?) -> JSONVal {
     let fileName = fileURL.lastPathComponent
     func failEntry(_ message: String) -> JSONVal {
-        ["file_name": j(fileName), "file_path": j(fileURL.path), "file_size_bytes": j(fileSize), "parse_error": j(message)]
+        ["file_name": j(fileName), "file_path": j(fileURL.path(percentEncoded: false)), "file_size_bytes": j(fileSize), "parse_error": j(message)]
     }
     guard let data = try? Data(contentsOf: fileURL), let text = String(data: data, encoding: .utf8) else {
         return failEntry("Unable to read UTF-8 contents of crash report.")
@@ -1840,7 +1840,7 @@ private func parseIPSCrashReport(fileURL: URL, fileSize: Int64, customDsym: Stri
     let dsymInfo = resolveDsymDwarfPath(binaryName: binaryName, customDsym: customDsym)
     let atosCommand = "atos -arch \(arch) -o \(shellQuoteIfNeeded(dsymInfo.path)) -l \(loadAddrHex ?? "<loadAddr>") \(binaryAddresses.isEmpty ? "<addr>" : binaryAddresses.joined(separator: " "))"
     return [
-        "file_name": j(fileName), "file_path": j(fileURL.path), "file_size_bytes": j(fileSize),
+        "file_name": j(fileName), "file_path": j(fileURL.path(percentEncoded: false)), "file_size_bytes": j(fileSize),
         "proc_name": j(procName), "capture_time": j(captureTime), "incident_id": jo(incidentId),
         "app_version": jo(header.nonEmptyStr("app_version")), "build_version": jo(header.nonEmptyStr("build_version")),
         "os_version": jo(header.nonEmptyStr("os_version")), "cpu_type": jo(cpuType), "pid": jo(payload.int("pid")),

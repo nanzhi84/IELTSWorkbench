@@ -102,8 +102,8 @@ public final class LocalAudioPlaybackEngine {
     nonisolated static func finiteNonNegative(_ seconds: Double) -> Double { seconds.isFinite ? max(0, seconds) : 0 }
 
     public nonisolated static func validateLocalFile(_ url: URL?) -> LocalAudioFileValidation {
-        guard let url, url.isFileURL, FileManager.default.fileExists(atPath: url.path) else { return .missing }
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+        guard let url, url.isFileURL, FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return .missing }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false)) else {
             return .unreadable(message: "无法读取本地音频文件")
         }
         let isDir = (attrs[.type] as? FileAttributeType) == .typeDirectory

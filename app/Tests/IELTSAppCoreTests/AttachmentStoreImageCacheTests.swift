@@ -393,5 +393,64 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
             )
         )
     }
+
+    func testDirectoryHintIsDirectoryConfinementAndCacheInvalidation() throws {
+        let fm = FileManager.default
+        let dbURL = tempDir.appending(component: "dir_hint_confinement.db", directoryHint: .notDirectory)
+        let explicitAttachmentsDir = URL(
+            filePath: tempDir.appending(component: "attachments", directoryHint: .isDirectory).path(percentEncoded: false),
+            directoryHint: .isDirectory
+        )
+        try fm.createDirectory(at: explicitAttachmentsDir, withIntermediateDirectories: true)
+        XCTAssertTrue(
+            explicitAttachmentsDir.path(percentEncoded: false).hasSuffix("/"),
+            "Expected directoryHint: .isDirectory URL to preserve trailing slash in path(percentEncoded: false)"
+        )
+
+        let store = AttachmentStore(
+            databasePath: dbURL.path(percentEncoded: false),
+            attachmentsDirectoryURL: explicitAttachmentsDir
+        )
+        let pngData = try makePNGData(seed: 77)
+        let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        XCTAssertFalse(relPath.contains("//"), "Canonical relative path must not contain double slashes")
+
+        let resolvedURL = try XCTUnwrap(store.existingFileURL(forRelativePath: relPath))
+        XCTAssertTrue(fm.fileExists(atPath: resolvedURL.path(percentEncoded: false)))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: resolvedURL.path(percentEncoded: false)))
+
+        XCTAssertNil(store.existingFileURL(forRelativePath: explicitAttachmentsDir.path(percentEncoded: false)))
+        let outsideFile = tempDir.appending(component: "outside.png", directoryHint: .notDirectory)
+        try pngData.write(to: outsideFile, options: [.atomic])
+        XCTAssertNil(store.existingFileURL(forRelativePath: outsideFile.path(percentEncoded: false)))
+        let escapingSymlink = explicitAttachmentsDir.appending(component: "escape.png", directoryHint: .notDirectory)
+        try fm.createSymbolicLink(
+            atPath: escapingSymlink.path(percentEncoded: false),
+            withDestinationPath: outsideFile.path(percentEncoded: false)
+        )
+        XCTAssertNil(store.existingFileURL(forRelativePath: escapingSymlink.path(percentEncoded: false)))
+
+        let aliasRelPath = "data/\(relPath)"
+        XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: 64))
+        XCTAssertNotNil(store.loadImage(forRelativePath: aliasRelPath, maxPixelSize: 64))
+        XCTAssertNotNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: 64))
+        XCTAssertNotNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: 64))
+
+        let warmMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(warmMetrics.relativeVersionCount, 2)
+        XCTAssertEqual(warmMetrics.reverseIndexBucketCount, 1)
+        XCTAssertEqual(warmMetrics.reverseIndexTotalKeyCount, 2)
+
+        store.invalidateCachedImageKeys(
+            forAbsolutePath: resolvedURL.path(percentEncoded: false),
+            relativePath: relPath
+        )
+        XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: 64))
+        XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: 64))
+        let postMetrics = AttachmentStore.imageVersionCacheMetrics()
+        XCTAssertEqual(postMetrics.relativeVersionCount, 0)
+        XCTAssertEqual(postMetrics.reverseIndexBucketCount, 0)
+        XCTAssertEqual(postMetrics.reverseIndexTotalKeyCount, 0)
+    }
 }
 #endif

@@ -114,7 +114,7 @@ public enum KoolearnMediaDownloader {
     }
 
     private static func sanitizedHostAndPath(from url: URL) -> (host: String, path: String) {
-        let hp = sanitizedHostAndPath(fromCleanURL: ObsSanitizer.sanitizeURL(url.absoluteString), fallbackHost: url.host?.webLowerTrimmed ?? "unknown", fallbackPath: url.path)
+        let hp = sanitizedHostAndPath(fromCleanURL: ObsSanitizer.sanitizeURL(url.absoluteString), fallbackHost: url.host(percentEncoded: false)?.webLowerTrimmed ?? "unknown", fallbackPath: url.path(percentEncoded: false))
         return (hp.host.isEmpty ? "unknown" : hp.host, hp.path)
     }
 
@@ -152,11 +152,11 @@ public enum KoolearnMediaDownloader {
     }
 
     public static func isExcludedSpeakingAudioURL(_ url: URL) -> Bool {
-        url.path.lowercased().contains("/yd/imfile/teacher/")
+        url.path(percentEncoded: false).lowercased().contains("/yd/imfile/teacher/")
             || url.absoluteString.lowercased().contains("/yd/imfile/teacher/")
     }
 
-    public static func isAllowedMediaURL(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" && isAllowedHost(url.host) }
+    public static func isAllowedMediaURL(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" && isAllowedHost(url.host(percentEncoded: false)) }
 
     private static func isAllowedCloudStorageHost(_ host: String) -> Bool {
         allowedCloudStorageHosts.contains(host)
@@ -1806,13 +1806,17 @@ public enum KoolearnMediaDownloader {
         url: URL, kind: AttachmentKind, context: DownloadContext, mode: DownloadMode
     ) async throws -> MediaResolveResult {
         guard isAllowedMediaURL(url) else {
-            throw DownloadFailure(error: .hostNotAllowed(url.host ?? url.absoluteString), retries: 0)
+            throw DownloadFailure(error: .hostNotAllowed(url.host(percentEncoded: false) ?? url.absoluteString), retries: 0)
         }
         if kind == .audio && isExcludedSpeakingAudioURL(url) {
-            throw DownloadFailure(error: .excludedMedia(url.path), retries: 0)
+            throw DownloadFailure(error: .excludedMedia(url.path(percentEncoded: false)), retries: 0)
         }
         let canonicalKey = canonicalMediaLookupKey(for: url)
-        let flightKey = "\(context.store.attachmentsDirectoryURL.path)|\(canonicalKey)"
+        var attachmentsPath = context.store.attachmentsDirectoryURL.path(percentEncoded: false)
+        while attachmentsPath.count > 1 && attachmentsPath.hasSuffix("/") {
+            attachmentsPath.removeLast()
+        }
+        let flightKey = "\(attachmentsPath)|\(canonicalKey)"
         if let memoized = resolvedURLCache.get(key: flightKey) {
             if context.store.existingFileURL(forRelativePath: memoized) != nil {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
@@ -1970,8 +1974,8 @@ public enum KoolearnMediaDownloader {
             url: url, initialCookies: context.cookies, mode: mode, initialAttempt: initialAttempt,
             cookieProvider: context.cookieProvider
         ) { activeCookies in
-            guard isAllowedMediaURL(url) else { throw DownloadError.hostNotAllowed(url.host ?? url.absoluteString) }
-            if kind == .audio && isExcludedSpeakingAudioURL(url) { throw DownloadError.excludedMedia(url.path) }
+            guard isAllowedMediaURL(url) else { throw DownloadError.hostNotAllowed(url.host(percentEncoded: false) ?? url.absoluteString) }
+            if kind == .audio && isExcludedSpeakingAudioURL(url) { throw DownloadError.excludedMedia(url.path(percentEncoded: false)) }
             if Task.isCancelled { throw DownloadError.cancelled }
             var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: requestTimeoutSeconds)
             request.httpMethod = "GET"
@@ -2011,7 +2015,7 @@ public enum KoolearnMediaDownloader {
                 )
             } catch {
                 try? FileManager.default.removeItem(at: streamed.tempFileURL)
-                let host = url.host ?? "media"
+                let host = url.host(percentEncoded: false) ?? "media"
                 let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
                 logger.warning("Atomic media commit failed for \(host, privacy: .public): \(desc, privacy: .public)")
                 throw DownloadError.storage(desc)
@@ -2028,9 +2032,9 @@ public enum KoolearnMediaDownloader {
     private static func fetchWebKitCookies() async -> [HTTPCookie] { await WKWebsiteDataStore.default().httpCookieStore.allCookies() }
 
     public static func matchingCookies(for url: URL, from cookies: [HTTPCookie]) -> [HTTPCookie] {
-        guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else { return [] }
+        guard let rawHost = url.host(percentEncoded: false)?.lowercased(), !rawHost.isEmpty else { return [] }
         let isHTTPS = url.scheme?.lowercased() == "https"
-        let requestPath = url.path.isEmpty ? "/" : url.path, now = Date()
+        let requestPath = url.path(percentEncoded: false).isEmpty ? "/" : url.path(percentEncoded: false), now = Date()
         return cookies.filter { cookie in
             if cookie.isSecure && !isHTTPS { return false }
             if let expires = cookie.expiresDate, expires <= now { return false }
@@ -2046,7 +2050,7 @@ public enum KoolearnMediaDownloader {
     public static func resolveReferer(from sourceUrl: String) -> String {
         let trimmed = sourceUrl.webTrimmed
         guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme?.lowercased() == "https",
-              let host = url.host?.webLowerTrimmed, !host.isEmpty,
+              let host = url.host(percentEncoded: false)?.webLowerTrimmed, !host.isEmpty,
               WebSharedJSON.isKoolearnHost(host) else { return "https://liuxue.koolearn.com/" }
         let portSuffix = url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
         return "https://\(host)\(portSuffix)/"
@@ -2179,11 +2183,11 @@ public enum KoolearnMediaDownloader {
             newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
         ) {
             guard let nextURL = request.url, KoolearnMediaDownloader.isAllowedMediaURL(nextURL) else {
-                setFailure(task.taskIdentifier, .hostNotAllowed(request.url?.host ?? "redirect"), overwrite: true)
+                setFailure(task.taskIdentifier, .hostNotAllowed(request.url?.host(percentEncoded: false) ?? "redirect"), overwrite: true)
                 completionHandler(nil); task.cancel(); return
             }
             var sanitized = request
-            if let fromHost = response.url?.host?.lowercased(), let toHost = nextURL.host?.lowercased(), fromHost != toHost {
+            if let fromHost = response.url?.host(percentEncoded: false)?.lowercased(), let toHost = nextURL.host(percentEncoded: false)?.lowercased(), fromHost != toHost {
                 sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
             }
             managerState.withLockUnchecked { $0.states[task.taskIdentifier]?.finalURL = nextURL }
@@ -2207,7 +2211,7 @@ public enum KoolearnMediaDownloader {
                 return fail(.httpStatus(http.statusCode, retryAfter: retryAfter))
             }
             if http.expectedContentLength > Int64(maxBytes) { return fail(.payloadTooLarge(maxBytes)) }
-            guard FileManager.default.createFile(atPath: tempFileURL.path, contents: nil) else {
+            guard FileManager.default.createFile(atPath: tempFileURL.path(percentEncoded: false), contents: nil) else {
                 return fail(.storage("Failed to create temporary media file"))
             }
             guard let handle = try? FileHandle(forWritingTo: tempFileURL) else {

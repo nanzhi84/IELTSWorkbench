@@ -72,8 +72,8 @@ internal enum WebSharedJSON {
 
     static func resolvedKoolearnOriginURL(from sourceUrl: String?) -> URL {
         guard let raw = sourceUrl?.webTrimmed, !raw.isEmpty, let parsed = URL(string: raw),
-              isHTTPURL(parsed), isKoolearnHost(parsed.host),
-              let host = parsed.host?.lowercased() else { return defaultKoolearnOriginURL }
+              isHTTPURL(parsed), isKoolearnHost(parsed.host(percentEncoded: false)),
+              let host = parsed.host(percentEncoded: false)?.lowercased() else { return defaultKoolearnOriginURL }
         return URL(string: "https://\(host)\(parsed.port.map { ":\($0)" } ?? "")/") ?? defaultKoolearnOriginURL
     }
 
@@ -2911,7 +2911,7 @@ public enum KoolearnCaptureParser {
         guard !lower.hasPrefix("data:"), !lower.hasPrefix("blob:"), !lower.hasPrefix("javascript:"),
               !(rejectHash && lower.hasPrefix("#")),
               let url = WebSharedJSON.resolveCandidateURLString(t, sourceUrl: baseURL).flatMap(URL.init(string:)),
-              WebSharedJSON.isHTTPURL(url), let host = url.host, !host.isEmpty else { return nil }
+              WebSharedJSON.isHTTPURL(url), let host = url.host(percentEncoded: false), !host.isEmpty else { return nil }
         return url
     }
 
@@ -2956,7 +2956,7 @@ public enum KoolearnCaptureParser {
                 }
             }
             if skill == .listening && seed.audioUrl.isEmpty && !observedAudioUrls.isEmpty {
-                let mediaHint: (String) -> Int? = { firstCapturedGroup(from: partTokenInMediaURLRegex, in: URL(string: $0)?.path ?? $0).flatMap(Int.init) }
+                let mediaHint: (String) -> Int? = { firstCapturedGroup(from: partTokenInMediaURLRegex, in: URL(string: $0)?.path(percentEncoded: false) ?? $0).flatMap(Int.init) }
                 let picked = parts.count == 1 ? observedAudioUrls[0] : pickByPart(
                     from: observedAudioUrls, used: &usedAudioIdx, part: part, hintOf: mediaHint,
                     positionalFallback: {

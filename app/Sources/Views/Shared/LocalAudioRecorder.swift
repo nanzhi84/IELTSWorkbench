@@ -713,7 +713,7 @@ public final class LocalAudioRecorder: ObservableObject {
 
     public func discardTempFile(_ url: URL) {
         guard url.isFileURL else { return }
-        if FileManager.default.fileExists(atPath: url.path) {
+        if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -1004,7 +1004,7 @@ public final class LocalAudioRecorder: ObservableObject {
     }
 
     private nonisolated static func fileByteSize(at url: URL) -> Int64 {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false)),
               let number = attrs[.size] as? NSNumber else {
             return 0
         }

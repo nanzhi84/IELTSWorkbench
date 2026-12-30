@@ -423,7 +423,7 @@ struct WritingReviewView: View {
         guard let trimmed = rawPath.dsNonEmpty else { return nil }
         let lower = trimmed.lowercased()
         guard !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return nil }
-        return databaseManager.attachmentStore.existingFileURL(forRelativePath: trimmed)?.standardizedFileURL.path
+        return databaseManager.attachmentStore.existingFileURL(forRelativePath: trimmed)?.standardizedFileURL.path(percentEncoded: false)
     }
 }
 

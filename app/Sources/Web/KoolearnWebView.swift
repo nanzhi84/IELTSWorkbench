@@ -859,7 +859,7 @@ public final class KoolearnWebController: ObservableObject {
 
     private static func isMockOrMultiPartPracticeURL(_ url: URL?) -> Bool {
         guard let url else { return false }
-        let path = url.path.lowercased()
+        let path = url.path(percentEncoded: false).lowercased()
         if path.contains("/mock") || path.contains("/newmock") || path.contains("/paper") || path.contains("/analysis/") {
             return true
         }
@@ -1705,7 +1705,7 @@ public final class KoolearnWebController: ObservableObject {
 
     public static func isAutoCaptureResultURL(_ url: URL?) -> Bool {
         guard let url, isAllowedPracticeURL(url) else { return false }
-        let s = url.path.lowercased().split(separator: "/")
+        let s = url.path(percentEncoded: false).lowercased().split(separator: "/")
         guard !s.isEmpty, !(s.count >= 2 && s[0] == "ielts" && ["practice", "my", "user", "account", "history", "record", "records"].contains(s[1])),
               !s.contains("end"), !s.contains("list"), !s.contains("history"), !s.contains("records"),
               !(s.count >= 3 && s[0] == "ielts" && ["mock", "newmock", "paper"].contains(s[1]) && s[2] == "result")
@@ -1773,7 +1773,7 @@ public final class KoolearnWebController: ObservableObject {
     public static func isBridgeRecoveryEligibleURL(_ url: URL?) -> Bool {
         guard let url, isAllowedPracticeURL(url) else { return false }
         if isAutoCaptureResultURL(url) { return true }
-        let s = url.path.lowercased().split(separator: "/")
+        let s = url.path(percentEncoded: false).lowercased().split(separator: "/")
         guard s.count >= 3, s[0] == "ielts",
               !["practice", "my", "user", "account", "history", "record", "records"].contains(s[1]),
               !s.contains("end"), !s.contains("list"), !s.contains("history"), !s.contains("records"),
@@ -1784,7 +1784,7 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private static func inferredPageKind(for url: URL?) -> String {
-        guard let path = url?.path.lowercased() else { return "unknown" }
+        guard let path = url?.path(percentEncoded: false).lowercased() else { return "unknown" }
         if path.contains("/write/report") { return "writing_report" }
         if path.contains("/analysis/write") { return "mock_writing_analysis" }
         if path.contains("/write/") { return path.contains("/answer") ? "writing_submit" : "writing_result" }
@@ -2133,8 +2133,8 @@ public final class KoolearnWebController: ObservableObject {
     nonisolated public static func isAllowedPracticeActivityURL(_ rawURL: String) -> Bool {
         let trimmed = rawURL.webTrimmed
         guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return false }
-        guard url.scheme?.lowercased() == "https", let host = url.host, isAllowedPracticeHost(host) else { return false }
-        return !hasBlockedActivityPath(url.path)
+        guard url.scheme?.lowercased() == "https", let host = url.host(percentEncoded: false), isAllowedPracticeHost(host) else { return false }
+        return !hasBlockedActivityPath(url.path(percentEncoded: false))
     }
 
     nonisolated private static func normalizedActivitySkill(_ raw: String) -> String {
@@ -2542,8 +2542,8 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private static func hostPath(for url: URL?) -> (host: String, path: String, combined: String) {
-        let host = url?.host?.lowercased() ?? ""
-        let path = url?.path ?? ""
+        let host = url?.host(percentEncoded: false)?.lowercased() ?? ""
+        let path = url?.path(percentEncoded: false) ?? ""
         return (host, path, host.isEmpty ? path : "\(host)\(path)")
     }
 
@@ -3863,7 +3863,7 @@ public final class KoolearnWebController: ObservableObject {
                 applyLoginStateSignal(loggedIn: false, confidence: .authoritative, source: "url_change", reason: "logout_url")
             } else if !(wv?.isLoading ?? false) {
                 let sameOrigin = value.map {
-                    Self.isAllowedPracticeURL($0) && previousURL?.host?.lowercased() == $0.host?.lowercased()
+                    Self.isAllowedPracticeURL($0) && previousURL?.host(percentEncoded: false)?.lowercased() == $0.host(percentEncoded: false)?.lowercased()
                 } ?? false
                 if !(sameOrigin && loginAuthConfirmedValue == true) { clearLoginAuthConfirmation() }
             }
@@ -3935,7 +3935,7 @@ public final class KoolearnWebController: ObservableObject {
     private static func clampZoom(_ z: Double) -> Double { z.isFinite ? ((min(max(z, minZoom), maxZoom) * 10.0).rounded() / 10.0) : 1.0 }
 
     nonisolated private static func normalizedLowerPath(of url: URL) -> String {
-        url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        url.path(percentEncoded: false).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     nonisolated private static func sameNormalizedPath(_ lhs: URL, _ rhs: URL) -> Bool {
@@ -3982,7 +3982,7 @@ public final class KoolearnWebController: ObservableObject {
             return !isMainFrame ? .allow : .cancel
         }
         guard scheme == "https" || scheme == "http" else { return .cancel }
-        if isAllowedNavigationHost(url.host) { return .allow }
+        if isAllowedNavigationHost(url.host(percentEncoded: false)) { return .allow }
         if isUserInitiatedLink && scheme == "https" { return .openExternally }
         return .cancel
     }
@@ -4045,16 +4045,16 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     nonisolated internal static func isAllowedPracticeURL(_ url: URL) -> Bool {
-        WebSharedJSON.isHTTPURL(url) && url.host.map(isAllowedPracticeHost) == true
+        WebSharedJSON.isHTTPURL(url) && url.host(percentEncoded: false).map(isAllowedPracticeHost) == true
     }
 
     nonisolated public static func isKoolearnLogoutURL(_ url: URL?) -> Bool {
-        guard let url, WebSharedJSON.isHTTPURL(url), WebSharedJSON.isKoolearnHost(url.host) else { return false }
-        return url.path.lowercased().contains("/logout")
+        guard let url, WebSharedJSON.isHTTPURL(url), WebSharedJSON.isKoolearnHost(url.host(percentEncoded: false)) else { return false }
+        return url.path(percentEncoded: false).lowercased().contains("/logout")
     }
 
     nonisolated private static func inferredTab(for url: URL?) -> KoolearnPracticeTab {
-        guard let path = url?.path.lowercased() else { return .cambridge }
+        guard let path = url?.path(percentEncoded: false).lowercased() else { return .cambridge }
         if path.contains("/ielts/practice/practical") { return .zhenjing }
         return (path.contains("/mock") || path.contains("/newmock") || path.contains("/paper")) ? .mock : .cambridge
     }
@@ -4094,14 +4094,14 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     internal static func shouldRedirectMarketingEntry(url: URL?) -> Bool {
-        guard let url, let host = url.host?.lowercased() else { return false }
+        guard let url, let host = url.host(percentEncoded: false)?.lowercased() else { return false }
         let path = normalizedLowerPath(of: url)
         if host == "ielts.koolearn.com" { return path.isEmpty || path == "index" || path == "index.html" }
         return host == "liuxue.koolearn.com" && (path == "ielts" || path == "ielts/practice")
     }
 
     nonisolated public static func isBlockedAICorrectionURL(_ url: URL?) -> Bool {
-        guard let url, WebSharedJSON.isHTTPURL(url), let host = url.host, isAllowedPracticeHost(host) else { return false }
+        guard let url, WebSharedJSON.isHTTPURL(url), let host = url.host(percentEncoded: false), isAllowedPracticeHost(host) else { return false }
         let path = normalizedLowerPath(of: url)
         return path == "ielts/write/score"
             || path.hasPrefix("ielts/write/score/")
