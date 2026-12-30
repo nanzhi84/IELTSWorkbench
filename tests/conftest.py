@@ -844,49 +844,7 @@ def _mask_quoted_span(source: str, start: int, end: int, *, quote: str = '"', cl
     return quote + masked[1:]
 
 
-def strip_swift_comments(source: str) -> str:
-    """Strip Swift // line comments and nested /* ... */ block comments while preserving string literals."""
-    out: list[str] = []
-    i = 0
-    n = len(source)
-    while i < n:
-        ch = source[i]
-        if source.startswith("//", i):
-            nl = source.find("\n", i)
-            if nl == -1:
-                break
-            out.append("\n")
-            i = nl + 1
-            continue
-        if source.startswith("/*", i):
-            end = skip_swift_block_comment(source, i)
-            out.append("\n" * source.count("\n", i, end) + " ")
-            i = end
-            continue
-        if ch == "#":
-            hash_end = i
-            while hash_end < n and source[hash_end] == "#":
-                hash_end += 1
-            if hash_end < n and source[hash_end] == '"':
-                end = skip_swift_raw_string(source, i, hash_end - i)
-                out.append(source[i:end])
-                i = end
-                continue
-            out.append(source[i:hash_end])
-            i = hash_end
-            continue
-        if ch == '"':
-            end = skip_swift_regular_string(source, i)
-            out.append(source[i:end])
-            i = end
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def strip_swift_comments_and_strings(source: str) -> str:
-    """Mask Swift comments and string literals with spaces while preserving length, newlines, and quote boundaries."""
+def _strip_swift_source(source: str, *, mask: bool) -> str:
     out: list[str] = []
     i = 0
     n = len(source)
@@ -895,11 +853,15 @@ def strip_swift_comments_and_strings(source: str) -> str:
         if source.startswith("//", i):
             nl = source.find("\n", i)
             end = n if nl == -1 else nl
-            out.append(" " * (end - i))
+            if mask:
+                out.append(" " * (end - i))
             i = end
         elif source.startswith("/*", i):
             end = skip_swift_block_comment(source, i)
-            out.append(_mask_preserving_newlines(source[i:end]))
+            if mask:
+                out.append(_mask_preserving_newlines(source[i:end]))
+            else:
+                out.append("\n" * source.count("\n", i, end) + " ")
             i = end
         elif ch == "#":
             hash_end = i
@@ -907,15 +869,66 @@ def strip_swift_comments_and_strings(source: str) -> str:
                 hash_end += 1
             if hash_end < n and source[hash_end] == '"':
                 end, closed = _scan_swift_raw_string(source, i, hash_end - i)
-                out.append(_mask_quoted_span(source, i, end, closed=closed))
+                out.append(_mask_quoted_span(source, i, end, closed=closed) if mask else source[i:end])
                 i = end
             else:
                 out.append(source[i:hash_end])
                 i = hash_end
         elif ch == '"':
-            end, closed = _scan_swift_regular_string(source, i, stop_at_newline=True)
-            out.append(_mask_quoted_span(source, i, end, closed=closed))
+            end, closed = _scan_swift_regular_string(source, i, stop_at_newline=mask)
+            out.append(_mask_quoted_span(source, i, end, closed=closed) if mask else source[i:end])
             i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def strip_swift_comments(source: str) -> str:
+    """Strip Swift // line comments and nested /* ... */ block comments while preserving string literals."""
+    return _strip_swift_source(source, mask=False)
+
+
+def strip_swift_comments_and_strings(source: str) -> str:
+    """Mask Swift comments and string literals with spaces while preserving length, newlines, and quote boundaries."""
+    return _strip_swift_source(source, mask=True)
+
+
+def _mask_non_nested_comments(
+    source: str,
+    *,
+    preserve_url_slashes: bool = False,
+    quote_chars: str = "",
+) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith("/*", i):
+            close = source.find("*/", i + 2)
+            end = n if close == -1 else close + 2
+            out.append(_mask_preserving_newlines(source[i:end]))
+            i = end
+        elif source.startswith("//", i) and (not preserve_url_slashes or i == 0 or source[i - 1] != ":"):
+            nl = source.find("\n", i)
+            end = n if nl == -1 else nl
+            out.append(" " * (end - i))
+            i = end
+        elif quote_chars and ch in quote_chars:
+            j = i + 1
+            closed = False
+            while j < n:
+                if source[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif source[j] == ch:
+                    j += 1
+                    closed = True
+                    break
+                else:
+                    j += 1
+            out.append(_mask_quoted_span(source, i, j, quote=ch, closed=closed))
+            i = j
         else:
             out.append(ch)
             i += 1
@@ -924,60 +937,9 @@ def strip_swift_comments_and_strings(source: str) -> str:
 
 def strip_css_and_swift_comments(source: str) -> str:
     """Mask non-nested /* ... */ comments and non-URL // comments with spaces while preserving newlines."""
-    out: list[str] = []
-    i = 0
-    n = len(source)
-    while i < n:
-        ch = source[i]
-        if source.startswith("/*", i):
-            close = source.find("*/", i + 2)
-            end = n if close == -1 else close + 2
-            out.append(_mask_preserving_newlines(source[i:end]))
-            i = end
-        elif source.startswith("//", i) and (i == 0 or source[i - 1] != ":"):
-            nl = source.find("\n", i)
-            end = n if nl == -1 else nl
-            out.append(" " * (end - i))
-            i = end
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    return _mask_non_nested_comments(source, preserve_url_slashes=True)
 
 
 def strip_js_comments_and_strings(source: str) -> str:
     """Mask JS // and non-nested /* ... */ comments and quoted/template literals while preserving offsets."""
-    out: list[str] = []
-    i = 0
-    n = len(source)
-    while i < n:
-        ch = source[i]
-        if source.startswith("//", i):
-            nl = source.find("\n", i)
-            end = n if nl == -1 else nl
-            out.append(" " * (end - i))
-            i = end
-        elif source.startswith("/*", i):
-            close = source.find("*/", i + 2)
-            end = n if close == -1 else close + 2
-            out.append(_mask_preserving_newlines(source[i:end]))
-            i = end
-        elif ch in {"'", '"', "`"}:
-            q = ch
-            j = i + 1
-            closed = False
-            while j < n:
-                if source[j] == "\\" and j + 1 < n:
-                    j += 2
-                elif source[j] == q:
-                    j += 1
-                    closed = True
-                    break
-                else:
-                    j += 1
-            out.append(_mask_quoted_span(source, i, j, quote=q, closed=closed))
-            i = j
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    return _mask_non_nested_comments(source, quote_chars="'\"`")

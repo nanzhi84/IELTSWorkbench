@@ -2160,7 +2160,7 @@ public final class KoolearnWebController: ObservableObject {
         switch raw.webLowerTrimmed {
         case "play": return .play
         case "pause": return .pause
-        case "seeking", "seeked", "seek": return .seek
+        case "seeked", "seek": return .seek
         case "ratechange", "rate_change": return .rateChange
         case "ended", "complete": return .complete
         default: return nil
@@ -2464,11 +2464,32 @@ public final class KoolearnWebController: ObservableObject {
                 let endSec = WebSharedJSON.doubleValue(payload["end_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
                 let durationSec = WebSharedJSON.doubleValue(payload["duration_sec"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
                 let rate = WebSharedJSON.doubleValue(payload["playback_rate"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+                let fromRate = WebSharedJSON.doubleValue(payload["from_rate"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+                let wasPlaying = WebSharedJSON.boolValue(payload["was_playing"])
+                let spanStartSec = WebSharedJSON.doubleValue(payload["span_start_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                let spanEndSec = WebSharedJSON.doubleValue(payload["span_end_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                let spanRate = WebSharedJSON.doubleValue(payload["span_rate"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+                let deltaSec: Double? = {
+                    if let explicit = WebSharedJSON.doubleValue(payload["delta_sec"]), explicit.isFinite {
+                        return (explicit * 1000.0).rounded() / 1000.0
+                    }
+                    if let startSec, let endSec {
+                        return ((endSec - startSec) * 1000.0).rounded() / 1000.0
+                    }
+                    return nil
+                }()
                 let srcHash = ObsSanitizer.capLearningContent(((payload["src_hash"] as? String)?.webTrimmed ?? ""), maxLength: 64)
                 let numericEntityId = Int64(entityIdRaw) ?? 0
                 if !srcHash.isEmpty { meta["src_hash"] = srcHash }
                 if !rawAction.isEmpty { meta["web_action"] = rawAction }
-                let endReason = (mappedAction == .pause || mappedAction == .complete || mappedAction == .seek) ? rawAction : ""
+                let endReason: String = switch mappedAction {
+                case .pause, .complete:
+                    rawAction
+                case .seek, .rateChange:
+                    (wasPlaying == true) ? rawAction : ""
+                default:
+                    ""
+                }
 
                 recorder.recordAudioEvent(
                     action: mappedAction,
@@ -2481,21 +2502,45 @@ public final class KoolearnWebController: ObservableObject {
                     trackKind: "web_audio",
                     fromSec: startSec,
                     toSec: endSec,
+                    deltaSec: deltaSec,
                     trackDurationSec: durationSec,
+                    fromRate: fromRate,
                     toRate: rate,
+                    wasPlaying: wasPlaying,
                     trigger: rawAction,
                     endReason: endReason,
                     meta: meta,
                     ts: ts
                 )
-                if let startSec, let endSec, endSec > startSec {
+                let resolvedSpan: (start: Double, end: Double, rate: Double)? = {
+                    switch mappedAction {
+                    case .pause, .complete:
+                        guard wasPlaying != false else { return nil }
+                        let s = spanStartSec ?? startSec
+                        let e = spanEndSec ?? endSec
+                        guard let s, let e, e > s else { return nil }
+                        return (s, e, spanRate ?? rate ?? 1.0)
+                    case .rateChange:
+                        guard wasPlaying == true else { return nil }
+                        let s = spanStartSec ?? startSec
+                        let e = spanEndSec ?? endSec
+                        guard let s, let e, e > s else { return nil }
+                        return (s, e, spanRate ?? fromRate ?? rate ?? 1.0)
+                    case .seek:
+                        guard wasPlaying != false, let s = spanStartSec, let e = spanEndSec, e > s else { return nil }
+                        return (s, e, spanRate ?? fromRate ?? rate ?? 1.0)
+                    default:
+                        return nil
+                    }
+                }()
+                if let resolvedSpan {
                     _ = recorder.recordAudioSpan(ObsAudioPlaySpanDraft(
                         ts: ts ?? "",
                         logId: 0,
                         partIndex: 0,
-                        startSec: startSec,
-                        endSec: endSec,
-                        playbackRate: rate ?? 1.0,
+                        startSec: resolvedSpan.start,
+                        endSec: resolvedSpan.end,
+                        playbackRate: resolvedSpan.rate,
                         trigger: "web:\(rawAction)",
                         skill: skill,
                         entityType: "koolearn_web",

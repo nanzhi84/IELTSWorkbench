@@ -269,6 +269,15 @@ extension DatabaseManager {
         """
     }
 
+    internal static func objectiveCoveredPartsMaskSQL(column: String) -> String {
+        """
+        COALESCE(MAX(CASE WHEN \(column) = 1 THEN 1 ELSE 0 END)
+               + MAX(CASE WHEN \(column) = 2 THEN 2 ELSE 0 END)
+               + MAX(CASE WHEN \(column) = 3 THEN 4 ELSE 0 END)
+               + MAX(CASE WHEN \(column) = 4 THEN 8 ELSE 0 END), 0)
+        """
+    }
+
     private func ensureV13SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
         var addedAnyColumn = false
         let v13Columns: [(name: String, def: String)] = [
@@ -394,11 +403,8 @@ extension DatabaseManager {
             """
             SELECT pl.id, pl.skill, pl.practiced_date, pl.test_name, pl.band_score,
                    (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id),
-                   COALESCE((SELECT MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)
-                                  + MAX(CASE WHEN qi.part = 2 THEN 2 ELSE 0 END)
-                                  + MAX(CASE WHEN qi.part = 3 THEN 4 ELSE 0 END)
-                                  + MAX(CASE WHEN qi.part = 4 THEN 8 ELSE 0 END)
-                             FROM question_items qi WHERE qi.log_id = pl.id), 0),
+                   (SELECT \(Self.objectiveCoveredPartsMaskSQL(column: "qi.part"))
+                    FROM question_items qi WHERE qi.log_id = pl.id),
                    (SELECT COUNT(*) FROM practice_materials pm WHERE pm.log_id = pl.id),
                    CASE WHEN EXISTS(SELECT 1 FROM question_items qi WHERE qi.log_id = pl.id
                                     AND (TRIM(qi.agy_error_type) != '' OR TRIM(qi.agy_diagnosis) != ''
