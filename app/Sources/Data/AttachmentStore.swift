@@ -953,35 +953,19 @@ public struct AttachmentStore: Sendable {
 
     public static func canonicalRemoteURLKey(_ raw: String) -> String? {
         guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return nil }
-        if var comps = URLComponents(string: trimmed) {
-            comps.fragment = nil
-            if let scheme = comps.scheme?.lowercased() {
-                comps.scheme = scheme
-                if (scheme == "https" && comps.port == 443) || (scheme == "http" && comps.port == 80) { comps.port = nil }
+        if let normalized = DataDomainUtil.canonicalizeURL(
+            trimmed,
+            shouldDropAllQuery: { path in
+                let lowerPath = path.lowercased()
+                return staticMediaExtensions.contains { lowerPath.hasSuffix($0) }
+                    || DataDomainUtil.firstMatch(ieltsRecordTokenRegex, in: lowerPath) != nil
+            },
+            shouldDropQueryKey: { key in
+                key.hasPrefix("x-amz-") || key.hasPrefix("x-oss-") || key.hasPrefix("utm_")
+                    || volatileSignedQueryKeys.contains(key)
             }
-            comps.host = comps.host?.lowercased()
-            var path = comps.path
-            while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
-            comps.path = path
-            let lowerPath = path.lowercased()
-            let hasStaticMediaExt = staticMediaExtensions.contains { lowerPath.hasSuffix($0) }
-            let hasRecordToken = DataDomainUtil.firstMatch(ieltsRecordTokenRegex, in: lowerPath) != nil
-            if hasStaticMediaExt || hasRecordToken {
-                comps.queryItems = nil
-                comps.query = nil
-            } else if let items = comps.queryItems, !items.isEmpty {
-                let kept: [URLQueryItem] = items.compactMap { item in
-                    let k = item.name.trimmed.lowercased()
-                    guard !k.isEmpty, !k.hasPrefix("x-amz-"), !k.hasPrefix("x-oss-"), !k.hasPrefix("utm_"),
-                          !volatileSignedQueryKeys.contains(k)
-                    else { return nil }
-                    return URLQueryItem(name: k, value: item.value?.trimmed)
-                }.sorted { lhs, rhs in
-                    lhs.name != rhs.name ? lhs.name < rhs.name : (lhs.value ?? "") < (rhs.value ?? "")
-                }
-                comps.queryItems = kept.isEmpty ? nil : kept
-            }
-            if let normalized = comps.string, !normalized.isEmpty { return normalized }
+        ), !normalized.isEmpty {
+            return normalized
         }
         return trimmed
     }

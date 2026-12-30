@@ -2883,4 +2883,72 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertGreaterThan(postSLO.obs_row_ratio, 0)
         }
     }
+
+    func testCanonicalSourceURLNormalizationAndEdgeCases() {
+        let normHost: (String) -> String = { $0 == "ielts.koolearn.com" ? "liuxue.koolearn.com" : $0 }
+
+        // Default ports, scheme/host/path lowercasing, duplicate slashes, trailing slash, fragment, query filtering & sorting.
+        let httpsURL = CaptureCanonicalIdentity.canonicalSourceURL(
+            "  HTTPS://IELTS.Koolearn.COM:443//IELTS///Listen/Result///?z=2&a=%20b%20&a=a&utm_source=ad&spm=1&_t=2&fbclid=9#frag  ",
+            normalizeHost: normHost
+        )
+        XCTAssertEqual(httpsURL, "https://liuxue.koolearn.com/ielts/listen/result?a=a&a=b&z=2")
+
+        let httpURL = CaptureCanonicalIdentity.canonicalSourceURL(
+            "HTTP://Example.COM:80//Path/To/Page/?from=nav&id=42#top"
+        )
+        XCTAssertEqual(httpURL, "http://example.com/path/to/page?id=42")
+
+        // Non-default port is preserved and root path keeps single slash.
+        XCTAssertEqual(
+            CaptureCanonicalIdentity.canonicalSourceURL("https://example.com:8443///?utm_medium=email"),
+            "https://example.com:8443/"
+        )
+
+        // Empty, whitespace, fragment-only, and unparseable URL fallbacks.
+        XCTAssertEqual(CaptureCanonicalIdentity.canonicalSourceURL(""), "")
+        XCTAssertEqual(CaptureCanonicalIdentity.canonicalSourceURL("   \n\t  "), "")
+        XCTAssertEqual(CaptureCanonicalIdentity.canonicalSourceURL("#frag"), "")
+        XCTAssertEqual(CaptureCanonicalIdentity.canonicalSourceURL("  HTTP://[::1  "), "http://[::1")
+    }
+
+    func testCanonicalRemoteURLKeyNormalizationAndEdgeCases() {
+        // Default ports, duplicate slashes, preserved path case and trailing slash, query filtering & sorting.
+        XCTAssertEqual(
+            AttachmentStore.canonicalRemoteURLKey(
+                "  HTTPS://CDN.Example.COM:443//Media///Path/Item/?z=2&a=%20b%20&a=a&x-amz-signature=abc&x-oss-expires=123&utm_campaign=x&token=tok#frag  "
+            ),
+            "https://cdn.example.com/Media/Path/Item/?a=a&a=b&z=2"
+        )
+        XCTAssertEqual(
+            AttachmentStore.canonicalRemoteURLKey("HTTP://CDN.Example.COM:80//API/Item?sig=deadbeef&id=9"),
+            "http://cdn.example.com/API/Item?id=9"
+        )
+        XCTAssertEqual(
+            AttachmentStore.canonicalRemoteURLKey("https://cdn.example.com:8443/API/Item?id=9"),
+            "https://cdn.example.com:8443/API/Item?id=9"
+        )
+
+        // Static media extensions drop all query parameters without leaving a trailing '?'.
+        XCTAssertEqual(
+            AttachmentStore.canonicalRemoteURLKey("https://chuguo-cos.koocdn.com//Audio/C19_T3_P1.MP3?id=keep&sign=drop#frag"),
+            "https://chuguo-cos.koocdn.com/Audio/C19_T3_P1.MP3"
+        )
+        XCTAssertEqual(
+            AttachmentStore.canonicalRemoteURLKey("https://chuguo-cos.koocdn.com/img/chart_1.png?"),
+            "https://chuguo-cos.koocdn.com/img/chart_1.png"
+        )
+
+        // ieltsrecord_<10+ digits> token drops all query parameters without leaving a trailing '?'.
+        XCTAssertEqual(
+            AttachmentStore.canonicalRemoteURLKey("https://cdn.example.com/files/ieltsRecord_1234567890?keep=1&expires=999"),
+            "https://cdn.example.com/files/ieltsRecord_1234567890"
+        )
+
+        // Empty, whitespace, fragment-only, and unparseable URL fallbacks.
+        XCTAssertNil(AttachmentStore.canonicalRemoteURLKey(""))
+        XCTAssertNil(AttachmentStore.canonicalRemoteURLKey("   \n\t  "))
+        XCTAssertEqual(AttachmentStore.canonicalRemoteURLKey("#frag"), "#frag")
+        XCTAssertEqual(AttachmentStore.canonicalRemoteURLKey("  HTTP://[::1  "), "HTTP://[::1")
+    }
 }
