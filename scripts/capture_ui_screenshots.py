@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import zlib
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -28,6 +29,7 @@ from _common import (
     StaleBinaryError,
     check_binary_freshness,
     collect_git_metadata,
+    compile_window_probe,
     resolve_app_binary as _common_resolve_app_binary,
     strip_stale_app_env,
     write_window_probe_script,
@@ -196,7 +198,10 @@ def _decode_png_stddev_pure_python(raw: bytes) -> float:
 
     bpp = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
     row_bytes = width * bpp
-    decompressed = zlib.decompress(b"".join(idat_parts))
+    try:
+        decompressed = zlib.decompress(b"".join(idat_parts))
+    except zlib.error as exc:
+        raise ValueError(f"Corrupt PNG IDAT stream: {exc}") from exc
     expected_len = height * (1 + row_bytes)
     if len(decompressed) < expected_len:
         raise ValueError(f"Truncated PNG IDAT data ({len(decompressed)} < {expected_len})")
@@ -253,6 +258,77 @@ def compute_png_pixel_stddev(path: Path) -> float:
                 if std is not None:
                     return round(std, 3)
     return round(_decode_png_stddev_pure_python(path.read_bytes()), 3)
+
+def compute_png_pixel_stddevs_batch(
+    paths: Sequence[Path],
+    *,
+    dimensions: dict[Path, tuple[int, int]] | None = None,
+) -> tuple[dict[Path, float], dict[Path, str]]:
+    results: dict[Path, float] = {}
+    errors: dict[Path, str] = {}
+    large_paths: list[Path] = []
+    fallback_paths: list[Path] = []
+    can_use_sips = sys.platform == "darwin" and Path("/usr/bin/sips").is_file()
+
+    for path in paths:
+        try:
+            width, height = dimensions[path] if (dimensions and path in dimensions) else parse_png_dimensions(path)
+        except ValueError as exc:
+            errors[path] = str(exc)
+            continue
+        if width * height > 65536 and can_use_sips:
+            large_paths.append(path)
+        else:
+            fallback_paths.append(path)
+
+    if large_paths:
+        with tempfile.TemporaryDirectory(prefix="ielts_png_var_") as td:
+            td_path = Path(td)
+            seen_stems: set[str] = set()
+            batch_candidates: list[Path] = []
+            for path in large_paths:
+                if path.stem not in seen_stems:
+                    seen_stems.add(path.stem)
+                    batch_candidates.append(path)
+            if len(batch_candidates) == 1:
+                only = batch_candidates[0]
+                sips_cmd = [
+                    "/usr/bin/sips", "-z", "64", "64", "-s", "format", "bmp",
+                    str(only), "--out", str(td_path / f"{only.stem}.bmp"),
+                ]
+            else:
+                sips_cmd = [
+                    "/usr/bin/sips", "-z", "64", "64", "-s", "format", "bmp",
+                    *(str(p) for p in batch_candidates),
+                    "--out", str(td_path),
+                ]
+            try:
+                res = subprocess.run(
+                    sips_cmd,
+                    capture_output=True, text=True,
+                    timeout=max(15, 5 * len(batch_candidates)),
+                )
+            except (OSError, subprocess.SubprocessError):
+                res = None
+            if res is not None and res.returncode == 0:
+                for path in batch_candidates:
+                    bmp_out = td_path / f"{path.stem}.bmp"
+                    if bmp_out.is_file():
+                        std = _decode_bmp_stddev(bmp_out.read_bytes())
+                        if std is not None:
+                            results[path] = round(std, 3)
+
+        for path in large_paths:
+            if path not in results:
+                fallback_paths.append(path)
+
+    for path in fallback_paths:
+        try:
+            results[path] = round(_decode_png_stddev_pure_python(path.read_bytes()), 3)
+        except ValueError as exc:
+            errors[path] = str(exc)
+
+    return results, errors
 
 def check_png_blank_frame(path: Path, *, min_stddev: float = DEFAULT_MIN_PIXEL_STDDEV) -> tuple[bool, float]:
     stddev = compute_png_pixel_stddev(path)
@@ -438,7 +514,19 @@ def _classify_screencapture_failure(stderr_text: str, *, screen_capture_access: 
         return ERR_PERMISSION_DENIED
     return ERR_SCREENCAPTURE_FAILED
 
-def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]:
+def _prepare_window_probe_cmd(work_dir: Path) -> list[str]:
+    swiftc_bin = Path("/usr/bin/swiftc")
+    if swiftc_bin.is_file() and os.access(swiftc_bin, os.X_OK):
+        try:
+            probe_bin = compile_window_probe(work_dir, filename="window_probe", timeout=30.0)
+            if probe_bin is not None:
+                return [str(probe_bin)]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    probe_script = write_window_probe_script(work_dir)
+    return ["/usr/bin/swift", str(probe_script)]
+
+def preflight_live_capture(probe_cmd: Sequence[str], temp_dir: Path) -> dict[str, Any]:
     result: dict[str, Any] = {
         "checked": True,
         "ok": False,
@@ -460,7 +548,7 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
 
     try:
         res = subprocess.run(
-            ["/usr/bin/swift", str(probe_script), "--preflight"],
+            [*probe_cmd, "--preflight"],
             capture_output=True, text=True, timeout=15,
         )
     except Exception as exc:
@@ -546,8 +634,8 @@ def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]
     result["screencapture_probe_ok"] = True
     return result
 
-def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> dict[str, Any]:
-    cmd = ["/usr/bin/swift", str(probe_script), str(pid), *(["--activate"] if activate else [])]
+def _probe_windows(probe_cmd: Sequence[str], pid: int, *, activate: bool = False) -> dict[str, Any]:
+    cmd = [*probe_cmd, str(pid), *(["--activate"] if activate else [])]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
     if res.returncode != 0:
         return {"screen_capture_access": False, "windows": [], "stderr": res.stderr.strip()}
@@ -557,23 +645,50 @@ def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> d
         return {"screen_capture_access": False, "windows": [], "raw": res.stdout.strip()}
 
 def _wait_for_app_windows(
-    probe_script: Path,
+    probe_cmd: Sequence[str],
     proc: subprocess.Popen[str],
     *,
     timeout_sec: float = 12.0,
 ) -> tuple[bool, list[dict[str, Any]]]:
-    deadline = time.monotonic() + timeout_sec
-    last_access = False
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return last_access, []
-        info = _probe_windows(probe_script, proc.pid)
-        last_access = bool(info.get("screen_capture_access", False))
-        windows = info.get("windows", [])
-        if any(w.get("w", 0) >= 600 and w.get("h", 0) >= 400 for w in windows):
-            return last_access, windows
-        time.sleep(0.25)
-    return last_access, []
+    if proc.poll() is not None:
+        return False, []
+    timeout_ms = max(100, int(timeout_sec * 1000))
+    cmd = [*probe_cmd, "wait", str(proc.pid), str(timeout_ms)]
+    try:
+        wait_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False, []
+
+    deadline = time.monotonic() + timeout_sec + 3.0
+    try:
+        while True:
+            if proc.poll() is not None:
+                return False, []
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                wait_proc.wait(timeout=min(0.05, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if wait_proc.poll() is None:
+            wait_proc.terminate()
+            try:
+                wait_proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                wait_proc.kill()
+                wait_proc.wait(timeout=2.0)
+
+    if proc.poll() is not None:
+        return False, []
+    info = _probe_windows(probe_cmd, proc.pid)
+    has_access = bool(info.get("screen_capture_access", False))
+    windows = info.get("windows", [])
+    if any(w.get("w", 0) >= 600 and w.get("h", 0) >= 400 for w in windows):
+        return has_access, windows
+    return has_access, []
 
 def run_batch_capture(
     *,
@@ -619,26 +734,44 @@ def run_batch_capture(
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
     err_tail = (proc.stderr or proc.stdout or "").strip()[-300:]
-    records: list[CaptureRecord] = []
+    existing_dims: dict[Path, tuple[int, int]] = {}
+    existing_bytes: dict[Path, int] = {}
+    invalid_errors: dict[Path, str] = {}
+    valid_paths: list[Path] = []
     for scene in scenes:
         png_path = subdir / f"{scene}.png"
         if png_path.is_file() and png_path.stat().st_size > 1024:
+            existing_bytes[png_path] = png_path.stat().st_size
             try:
-                pw, ph = parse_png_dimensions(png_path)
-                is_blank, stddev = check_png_blank_frame(png_path)
-                if is_blank:
-                    records.append(
-                        _rec(
-                            scene, ERR_BLANK_FRAME, elapsed_ms,
-                            pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size,
-                            pixel_stddev=stddev, error_category=ERR_BLANK_FRAME,
-                            error=f"[{ERR_BLANK_FRAME}] Captured PNG appears blank/solid (pixel_stddev={stddev:.3f} < {DEFAULT_MIN_PIXEL_STDDEV}).",
-                        )
-                    )
-                else:
-                    records.append(_rec(scene, "ok", elapsed_ms, pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size, pixel_stddev=stddev))
+                existing_dims[png_path] = parse_png_dimensions(png_path)
+                valid_paths.append(png_path)
             except ValueError as exc:
-                records.append(_rec(scene, "error", elapsed_ms, error=str(exc), error_category="invalid_png"))
+                invalid_errors[png_path] = str(exc)
+
+    stddevs, decode_errors = compute_png_pixel_stddevs_batch(valid_paths, dimensions=existing_dims)
+    invalid_errors.update(decode_errors)
+
+    records: list[CaptureRecord] = []
+    for scene in scenes:
+        png_path = subdir / f"{scene}.png"
+        if png_path in existing_bytes:
+            if png_path in invalid_errors:
+                records.append(_rec(scene, "error", elapsed_ms, error=invalid_errors[png_path], error_category="invalid_png"))
+                continue
+            pw, ph = existing_dims[png_path]
+            stddev = stddevs[png_path]
+            file_bytes = existing_bytes[png_path]
+            if stddev < DEFAULT_MIN_PIXEL_STDDEV:
+                records.append(
+                    _rec(
+                        scene, ERR_BLANK_FRAME, elapsed_ms,
+                        pixel_width=pw, pixel_height=ph, file_bytes=file_bytes,
+                        pixel_stddev=stddev, error_category=ERR_BLANK_FRAME,
+                        error=f"[{ERR_BLANK_FRAME}] Captured PNG appears blank/solid (pixel_stddev={stddev:.3f} < {DEFAULT_MIN_PIXEL_STDDEV}).",
+                    )
+                )
+            else:
+                records.append(_rec(scene, "ok", elapsed_ms, pixel_width=pw, pixel_height=ph, file_bytes=file_bytes, pixel_stddev=stddev))
         else:
             msg = f"Expected PNG not produced by batch run (exit={proc.returncode})." + (f" Output: {err_tail}" if err_tail else "")
             records.append(_rec(scene, "missing", elapsed_ms, error=msg.strip(), error_category="missing"))
@@ -653,7 +786,7 @@ def run_live_scene_capture(
     size: str,
     scene: str,
     capture_fixture: Path,
-    probe_script: Path,
+    probe_cmd: Sequence[str],
     settle_sec: float,
 ) -> CaptureRecord:
     subdir.mkdir(parents=True, exist_ok=True)
@@ -670,7 +803,7 @@ def run_live_scene_capture(
 
     proc = subprocess.Popen([str(binary_path)], env=env, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        has_access, windows = _wait_for_app_windows(probe_script, proc, timeout_sec=12.0)
+        has_access, windows = _wait_for_app_windows(probe_cmd, proc, timeout_sec=12.0)
         if not windows:
             if not has_access and proc.poll() is None:
                 return _rec(
@@ -692,11 +825,11 @@ def run_live_scene_capture(
 
         time.sleep(max(0.2, settle_sec))
         use_rect = scene in MULTI_WINDOW_SCENES
-        probe_after = _probe_windows(probe_script, proc.pid, activate=use_rect)
+        probe_after = _probe_windows(probe_cmd, proc.pid, activate=use_rect)
         live_windows = probe_after.get("windows", []) or windows
         if use_rect:
             time.sleep(0.25)
-            probe_after = _probe_windows(probe_script, proc.pid, activate=False)
+            probe_after = _probe_windows(probe_cmd, proc.pid, activate=False)
             live_windows = probe_after.get("windows", []) or live_windows
 
         if not live_windows:
@@ -866,12 +999,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        probe_script = write_window_probe_script(temp_root)
-
+        probe_cmd: list[str] | None = None
         live_preflight: dict[str, Any] | None = None
         if live_scenes:
+            probe_cmd = _prepare_window_probe_cmd(temp_root)
             print("==> Running pre-flight screen capture availability probe for live scenes...")
-            live_preflight = preflight_live_capture(probe_script, temp_root)
+            live_preflight = preflight_live_capture(probe_cmd, temp_root)
             if live_preflight["ok"]:
                 print(
                     f"    preflight [ok] screen_capture_access={live_preflight['screen_capture_access']} "
@@ -923,13 +1056,14 @@ def main(argv: list[str] | None = None) -> int:
                             )
                         ])
                         continue
+                    assert probe_cmd is not None
                     settle = args.practice_settle if live_scene == "practice" else args.live_settle
                     print(f"    live  ({live_scene}, settle={settle:.1f}s)...")
                     _log_records([
                         run_live_scene_capture(
                             binary_path=binary_path, db_path=temp_db, subdir=subdir,
                             appearance=appearance, size=size, scene=live_scene,
-                            capture_fixture=capture_fixture, probe_script=probe_script, settle_sec=settle,
+                            capture_fixture=capture_fixture, probe_cmd=probe_cmd, settle_sec=settle,
                         )
                     ])
 
