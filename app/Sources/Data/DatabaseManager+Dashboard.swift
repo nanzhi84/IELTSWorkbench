@@ -200,7 +200,6 @@ extension DatabaseManager {
             if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = settings }
             cache.officialBandRecords = officialRecords
             cache.dashboardDiagnostics = snapshot.diagnostics
-            cache.pendingRawCaptureCount = snapshot.pendingCaptureCount
         }
     }
 
@@ -779,7 +778,6 @@ extension DatabaseManager {
                     if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = payload.settings }
                     cache.officialBandRecords = payload.records
                     cache.dashboardDiagnostics = payload.snapshot.diagnostics
-                    cache.pendingRawCaptureCount = payload.snapshot.pendingCaptureCount
                 }
             }
             if canCacheClip && serialCachedClipLoop == nil {

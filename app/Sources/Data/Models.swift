@@ -559,16 +559,6 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-public struct RawCapture: Codable, Identifiable, Hashable, Sendable {
-    public let id: Int64
-    public let sourceUrl: String
-    public let pageTitle: String
-    public let skillHint: String
-    public let payloadJson: String
-    public let status: RawCaptureStatus
-    public let createdAt: String
-}
-
 public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
     public let practicedDate: String
