@@ -246,4 +246,49 @@ final class ScrollReadingFocusCoordinatorTests: XCTestCase {
         XCTAssertTrue(liveA.isRevealed)
         XCTAssertFalse(liveB.isRevealed)
     }
+
+    @MainActor
+    func testPaneHoverStateNotifiesOnlyPaneHoverObserversWithoutCoarseOrRowWakeups() {
+        let harness = CoordinatorTestHarness(rowCount: 16, scrollSubscriberCount: 4)
+        let coordinator = harness.coordinator
+        var paneHoverNotifications = 0
+        var cancellables: Set<AnyCancellable> = []
+
+        coordinator.paneHoverState.objectWillChange
+            .sink { _ in paneHoverNotifications += 1 }
+            .store(in: &cancellables)
+
+        XCTAssertFalse(coordinator.isPaneHovered)
+        XCTAssertFalse(coordinator.paneHoverState.isHovered)
+
+        // Hovering pane notifies only paneHoverState observers.
+        coordinator.paneHoverState.setHovered(true)
+        XCTAssertTrue(coordinator.isPaneHovered)
+        XCTAssertTrue(coordinator.paneHoverState.isHovered)
+        XCTAssertEqual(paneHoverNotifications, 1)
+        XCTAssertEqual(harness.coarseBroadcastCount, 0)
+        XCTAssertEqual(harness.scrollNotificationCount, 0)
+        XCTAssertEqual(harness.rowNotifications.values.reduce(0, +), 0)
+
+        // Redundant hover write emits zero notifications.
+        coordinator.paneHoverState.setHovered(true)
+        XCTAssertEqual(paneHoverNotifications, 1)
+
+        // Resetting scroll/row focus does not disturb pane hover state or emit spurious notifications.
+        coordinator.reset()
+        XCTAssertTrue(coordinator.isPaneHovered)
+        XCTAssertEqual(paneHoverNotifications, 1)
+
+        // Leaving pane notifies only paneHoverState observers.
+        coordinator.paneHoverState.setHovered(false)
+        XCTAssertFalse(coordinator.isPaneHovered)
+        XCTAssertEqual(paneHoverNotifications, 2)
+        XCTAssertEqual(harness.coarseBroadcastCount, 0)
+        XCTAssertEqual(harness.scrollNotificationCount, 0)
+        XCTAssertEqual(harness.rowNotifications.values.reduce(0, +), 0)
+
+        // Redundant clear emits zero notifications.
+        coordinator.paneHoverState.setHovered(false)
+        XCTAssertEqual(paneHoverNotifications, 2)
+    }
 }

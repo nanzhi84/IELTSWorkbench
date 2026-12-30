@@ -351,6 +351,47 @@ public enum DataDomainUtil {
         return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
 
+    static func canonicalizeURL(
+        _ trimmed: String,
+        normalizeHost: ((String) -> String)? = nil,
+        lowercasePath: Bool = false,
+        trimTrailingSlash: Bool = false,
+        shouldDropAllQuery: ((String) -> Bool)? = nil,
+        shouldDropQueryKey: ((String) -> Bool)? = nil
+    ) -> String? {
+        guard var comps = URLComponents(string: trimmed) else { return nil }
+        comps.fragment = nil
+        if let scheme = comps.scheme?.lowercased() {
+            comps.scheme = scheme
+            if (scheme == "https" && comps.port == 443) || (scheme == "http" && comps.port == 80) {
+                comps.port = nil
+            }
+        }
+        if let rawHost = comps.host?.lowercased(), !rawHost.isEmpty {
+            comps.host = normalizeHost?(rawHost) ?? rawHost
+        }
+        var path = lowercasePath ? comps.path.lowercased() : comps.path
+        while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
+        if trimTrailingSlash {
+            while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        }
+        comps.path = path
+        if shouldDropAllQuery?(path) == true {
+            comps.queryItems = nil
+            comps.query = nil
+        } else if let items = comps.queryItems, !items.isEmpty {
+            let kept: [URLQueryItem] = items.compactMap { item in
+                let key = item.name.trimmed.lowercased()
+                guard !key.isEmpty, !(shouldDropQueryKey?(key) ?? false) else { return nil }
+                return URLQueryItem(name: key, value: item.value?.trimmed)
+            }.sorted { lhs, rhs in
+                lhs.name != rhs.name ? lhs.name < rhs.name : (lhs.value ?? "") < (rhs.value ?? "")
+            }
+            comps.queryItems = kept.isEmpty ? nil : kept
+        }
+        return comps.string
+    }
+
     static func isLocalCachedPath(_ raw: String, in store: AttachmentStore?) -> Bool {
         guard let t = nonEmpty(raw), !isRemoteURL(t) else { return false }
         return store.map { $0.existingFileURL(forRelativePath: t) != nil } ?? true

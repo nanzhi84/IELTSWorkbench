@@ -777,9 +777,8 @@ import IELTSData
 struct RawSnapshotStatusHarness {{
     static func main() throws {{
         let db = try DatabaseManager(path: {json.dumps(str(db_path))})
-        let p0 = try db.countPendingRawCaptures()
         let d0 = (try db.fetchDashboardSnapshot()).pendingCaptureCount
-        precondition(p0 == 0 && d0 == 0)
+        precondition(d0 == 0)
         let epochBefore = db.currentMutationEpoch
 
         let failedId = try db.saveRawSnapshot(
@@ -791,9 +790,8 @@ struct RawSnapshotStatusHarness {{
                 status: .failed
             )
         )
-        let p1 = try db.countPendingRawCaptures()
         let d1 = (try db.fetchDashboardSnapshot()).pendingCaptureCount
-        precondition(failedId > 0 && db.currentMutationEpoch == epochBefore && p1 == 0 && d1 == 0)
+        precondition(failedId > 0 && db.currentMutationEpoch == epochBefore && d1 == 0)
 
         let parsedId = try db.saveRawSnapshot(
             RawSnapshotDraft(
@@ -804,9 +802,8 @@ struct RawSnapshotStatusHarness {{
                 status: .parsed
             )
         )
-        let p2 = try db.countPendingRawCaptures()
         let d2 = (try db.fetchDashboardSnapshot()).pendingCaptureCount
-        precondition(parsedId > failedId && db.currentMutationEpoch == epochBefore && p2 == 0 && d2 == 0)
+        precondition(parsedId > failedId && db.currentMutationEpoch == epochBefore && d2 == 0)
 
         let pendingId = try db.saveRawSnapshot(
             RawSnapshotDraft(
@@ -817,14 +814,15 @@ struct RawSnapshotStatusHarness {{
                 status: .pending
             )
         )
-        let p3 = try db.countPendingRawCaptures()
         let d3 = (try db.fetchDashboardSnapshot()).pendingCaptureCount
-        precondition(pendingId > parsedId && db.currentMutationEpoch > epochBefore && p3 == 1 && d3 == 1)
+        precondition(pendingId > parsedId && db.currentMutationEpoch > epochBefore && d3 == 1)
 
-        let byId = Dictionary(uniqueKeysWithValues: (try db.fetchRawCaptures()).map {{ ($0.id, $0) }})
-        precondition(byId[failedId]?.status == .failed)
-        precondition(byId[parsedId]?.status == .parsed)
-        precondition(byId[pendingId]?.status == .pending)
+        let failedCapture = try db.fetchRawCapture(id: failedId)
+        let parsedCapture = try db.fetchRawCapture(id: parsedId)
+        let pendingCapture = try db.fetchRawCapture(id: pendingId)
+        precondition(failedCapture?.status == RawCaptureStatus.failed.rawValue)
+        precondition(parsedCapture?.status == RawCaptureStatus.parsed.rawValue)
+        precondition(pendingCapture?.status == RawCaptureStatus.pending.rawValue)
         print("OK")
     }}
 }}

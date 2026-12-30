@@ -248,4 +248,269 @@ final class ClippedTextMatcherTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - Exact-Phrase Index Parity Tests
+
+    private func referenceContainsExactPhrase(_ phrase: String, in clippedTexts: [String]) -> Bool {
+        let needle = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return false }
+        return clippedTexts.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+    }
+
+    func testExactPhraseLookupHandlesShortClipsUntrimmedEntriesAndPunctuation() {
+        let clips = [
+            "a",
+            "to",
+            "in",
+            "→",
+            "£1",
+            "  untrimmed  ",
+            "trimmed",
+            "don\u{2019}t",
+            "同义替换",
+            "",
+        ]
+        let matcher = ClippedTextMatcher(clippedTexts: clips)
+        let clipState = ReviewClipState(texts: clips)
+
+        // 1-character and 2-character ASCII clips are filtered out of highlight entries,
+        // but must remain present in the exact-phrase index.
+        XCTAssertTrue(matcher.containsExactPhrase("A"))
+        XCTAssertTrue(matcher.containsExactPhrase("TO"))
+        XCTAssertTrue(matcher.containsExactPhrase("  in  "))
+        XCTAssertTrue(matcher.containsExactPhrase("→"))
+        XCTAssertTrue(matcher.containsExactPhrase("£1"))
+
+        // Untrimmed stored clips must NOT match trimmed queries (exact caseInsensitiveCompare parity).
+        XCTAssertFalse(matcher.containsExactPhrase("untrimmed"))
+        XCTAssertFalse(matcher.containsExactPhrase("  untrimmed  "))
+        // Trimmed stored clips DO match queries with surrounding whitespace because queries are trimmed.
+        XCTAssertTrue(matcher.containsExactPhrase("  TRIMMED\n"))
+
+        // Punctuation must not be normalized for exact-phrase matching.
+        XCTAssertTrue(matcher.containsExactPhrase("DON\u{2019}T"))
+        XCTAssertFalse(matcher.containsExactPhrase("don't"))
+
+        // Empty / whitespace queries always return false.
+        XCTAssertFalse(matcher.containsExactPhrase(""))
+        XCTAssertFalse(matcher.containsExactPhrase("   \n\t "))
+
+        let queries = [
+            "a", "A", "to", "TO", "in", "IN", "b", "of",
+            "→", "£1", "untrimmed", "  untrimmed  ", "trimmed", "  TRIMMED  ",
+            "don\u{2019}t", "DON\u{2019}T", "don't", "同义替换", "", "   ",
+        ]
+        for query in queries {
+            let expected = referenceContainsExactPhrase(query, in: clips)
+            XCTAssertEqual(matcher.containsExactPhrase(query), expected, "ClippedTextMatcher parity mismatch for query: \(query)")
+            XCTAssertEqual(clipState.contains(query), expected, "ReviewClipState parity mismatch for query: \(query)")
+        }
+    }
+
+    func testExactPhraseLookupUnicodeFoldingParity() {
+        let clipSets: [(label: String, clips: [String], queries: [String])] = [
+            (
+                label: "foldable clips with ASCII and Unicode queries",
+                clips: ["ß", "caf\u{00E9}", "Σ", "na\u{00EF}ve", "sustainable"],
+                queries: [
+                    "ß", "SS", "ss", "Ss",
+                    "caf\u{00E9}", "CAF\u{00C9}", "cafe\u{0301}", "CAFE\u{0301}", "cafe",
+                    "Σ", "σ", "ς",
+                    "na\u{00EF}ve", "NA\u{00CF}VE", "naive",
+                    "SUSTAINABLE", "  caf\u{00E9}  ",
+                ]
+            ),
+            (
+                label: "ASCII clips with foldable Unicode queries",
+                clips: ["SS", "cafe", "k"],
+                queries: ["ß", "ss", "SS", "caf\u{00E9}", "cafe\u{0301}", "CAFE", "\u{212A}", "K"]
+            ),
+            (
+                label: "decomposed and final sigma clips",
+                clips: ["cafe\u{0301}", "ς"],
+                queries: ["caf\u{00E9}", "CAF\u{00C9}", "cafe\u{0301}", "Σ", "σ", "ς"]
+            ),
+        ]
+
+        for (label, clips, queries) in clipSets {
+            let matcher = ClippedTextMatcher(clippedTexts: clips)
+            let clipState = ReviewClipState(texts: clips)
+            for query in queries {
+                let expected = referenceContainsExactPhrase(query, in: clips)
+                XCTAssertEqual(
+                    matcher.containsExactPhrase(query),
+                    expected,
+                    "ClippedTextMatcher Unicode parity mismatch (\(label)) for query: \(query)"
+                )
+                XCTAssertEqual(
+                    clipState.contains(query),
+                    expected,
+                    "ReviewClipState Unicode parity mismatch (\(label)) for query: \(query)"
+                )
+            }
+        }
+
+        // Canonical equivalence between precomposed and decomposed accented Latin must match.
+        let precomposedMatcher = ClippedTextMatcher(clippedTexts: ["caf\u{00E9}"])
+        XCTAssertTrue(precomposedMatcher.containsExactPhrase("cafe\u{0301}"))
+        XCTAssertTrue(precomposedMatcher.containsExactPhrase("CAFE\u{0301}"))
+
+        let decomposedMatcher = ClippedTextMatcher(clippedTexts: ["cafe\u{0301}"])
+        XCTAssertTrue(decomposedMatcher.containsExactPhrase("caf\u{00E9}"))
+        XCTAssertTrue(decomposedMatcher.containsExactPhrase("CAF\u{00C9}"))
+    }
+
+    func testReviewClipStateIndexStaysSynchronizedAcrossAllMutations() {
+        var state = ReviewClipState(texts: ["initial phrase", "a", "caf\u{00E9}"])
+        XCTAssertTrue(state.contains("INITIAL PHRASE"))
+        XCTAssertTrue(state.contains("A"))
+        XCTAssertTrue(state.contains("cafe\u{0301}"))
+        XCTAssertFalse(state.contains("missing"))
+
+        // Direct texts assignment and mutation must keep the index in sync.
+        state.texts = ["direct assign", "to"]
+        XCTAssertTrue(state.contains("DIRECT ASSIGN"))
+        XCTAssertTrue(state.contains("TO"))
+        XCTAssertFalse(state.contains("initial phrase"))
+
+        state.texts.append("appended item")
+        XCTAssertTrue(state.contains("APPENDED ITEM"))
+
+        // Optimistic add + rollback.
+        let addToken = state.applyOptimistic("  optimistic add  ")
+        XCTAssertTrue(state.contains("OPTIMISTIC ADD"))
+        state.rollback("optimistic add", token: addToken)
+        XCTAssertFalse(state.contains("optimistic add"))
+
+        // Optimistic add + confirm + replace preserving optimistic entries.
+        let t1 = state.applyOptimistic("pending clip")
+        XCTAssertTrue(state.contains("PENDING CLIP"))
+        state.replace(with: ["loaded clip"])
+        XCTAssertTrue(state.contains("LOADED CLIP"))
+        XCTAssertTrue(state.contains("PENDING CLIP"))
+        XCTAssertFalse(state.contains("direct assign"))
+        state.confirm("pending clip", token: t1)
+        XCTAssertTrue(state.contains("pending clip"))
+
+        // Optimistic removal + rollbackRemoval + confirmRemoval.
+        let remToken1 = state.applyOptimisticRemoval("loaded clip")
+        XCTAssertFalse(state.contains("loaded clip"))
+        state.replace(with: ["loaded clip", "second clip"])
+        XCTAssertFalse(state.contains("loaded clip"))
+        XCTAssertTrue(state.contains("SECOND CLIP"))
+        state.rollbackRemoval("loaded clip", token: remToken1)
+        XCTAssertTrue(state.contains("LOADED CLIP"))
+
+        let remToken2 = state.applyOptimisticRemoval("second clip")
+        XCTAssertFalse(state.contains("second clip"))
+        state.confirmRemoval("second clip", token: remToken2)
+        XCTAssertFalse(state.contains("second clip"))
+
+        // Confirm adding a phrase that was not optimistically staged.
+        state.confirm("confirmed directly")
+        XCTAssertTrue(state.contains("CONFIRMED DIRECTLY"))
+
+        // Reset with clearTexts: false keeps texts; clearTexts: true clears texts and index.
+        state.reset(clearTexts: false)
+        XCTAssertTrue(state.contains("CONFIRMED DIRECTLY"))
+        state.reset(clearTexts: true)
+        XCTAssertFalse(state.contains("CONFIRMED DIRECTLY"))
+        XCTAssertFalse(state.contains("loaded clip"))
+        XCTAssertTrue(state.texts.isEmpty)
+    }
+
+    func testExactPhraseLookupBenchmarkScalesConstantlyAcross50To2000Clips() {
+        let clipCounts = [50, 500, 2_000]
+        let queryCount = 100
+        let iterations = 4
+        let clock = ContinuousClock()
+        let seconds: (Duration) -> Double = {
+            Double($0.components.seconds) + Double($0.components.attoseconds) * 1e-18
+        }
+
+        var linearTimings: [Int: Double] = [:]
+        var matcherTimings: [Int: Double] = [:]
+        var stateTimings: [Int: Double] = [:]
+
+        for count in clipCounts {
+            let clips = (0..<count).map { "academic_collocation_phrase_\($0)" }
+            let matcher = ClippedTextMatcher(clippedTexts: clips)
+            let clipState = ReviewClipState(texts: clips)
+
+            let queries: [String] = (0..<queryCount).map { i in
+                if i % 2 == 0 {
+                    let target = (i * (count / max(1, queryCount / 2))) % count
+                    return "  ACADEMIC_COLLOCATION_PHRASE_\(target)  "
+                }
+                return "unmatched_candidate_phrase_\(i)"
+            }
+
+            // Warm up and verify exact hit count parity.
+            let warmupLinear = queries.reduce(0) { $0 + (referenceContainsExactPhrase($1, in: clips) ? 1 : 0) }
+            let warmupMatcher = queries.reduce(0) { $0 + (matcher.containsExactPhrase($1) ? 1 : 0) }
+            let warmupState = queries.reduce(0) { $0 + (clipState.contains($1) ? 1 : 0) }
+            XCTAssertEqual(warmupMatcher, warmupLinear, "Warmup matcher hit mismatch at \(count) clips")
+            XCTAssertEqual(warmupState, warmupLinear, "Warmup ReviewClipState hit mismatch at \(count) clips")
+            XCTAssertEqual(warmupLinear, queryCount / 2)
+
+            let linearStart = clock.now
+            var linearHits = 0
+            for _ in 0..<iterations {
+                for query in queries {
+                    if referenceContainsExactPhrase(query, in: clips) { linearHits += 1 }
+                }
+            }
+            let linearElapsed = max(1e-6, seconds(linearStart.duration(to: clock.now)))
+
+            let matcherStart = clock.now
+            var matcherHits = 0
+            for _ in 0..<iterations {
+                for query in queries {
+                    if matcher.containsExactPhrase(query) { matcherHits += 1 }
+                }
+            }
+            let matcherElapsed = max(1e-6, seconds(matcherStart.duration(to: clock.now)))
+
+            let stateStart = clock.now
+            var stateHits = 0
+            for _ in 0..<iterations {
+                for query in queries {
+                    if clipState.contains(query) { stateHits += 1 }
+                }
+            }
+            let stateElapsed = max(1e-6, seconds(stateStart.duration(to: clock.now)))
+
+            XCTAssertEqual(matcherHits, linearHits)
+            XCTAssertEqual(stateHits, linearHits)
+
+            linearTimings[count] = linearElapsed
+            matcherTimings[count] = matcherElapsed
+            stateTimings[count] = stateElapsed
+        }
+
+        let linear2000 = linearTimings[2_000]!
+        let matcher2000 = matcherTimings[2_000]!
+        let state2000 = stateTimings[2_000]!
+
+        XCTAssertLessThan(
+            matcher2000,
+            linear2000 * 0.25,
+            String(
+                format: "Expected ClippedTextMatcher.containsExactPhrase (%.3f ms) to beat linear scan (%.3f ms) at 2,000 clips (speedup=%.2fx)",
+                matcher2000 * 1000.0,
+                linear2000 * 1000.0,
+                linear2000 / matcher2000
+            )
+        )
+        XCTAssertLessThan(
+            state2000,
+            linear2000 * 0.25,
+            String(
+                format: "Expected ReviewClipState.contains (%.3f ms) to beat linear scan (%.3f ms) at 2,000 clips (speedup=%.2fx)",
+                state2000 * 1000.0,
+                linear2000 * 1000.0,
+                linear2000 / state2000
+            )
+        )
+    }
 }

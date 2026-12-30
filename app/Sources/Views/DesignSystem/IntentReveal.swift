@@ -211,6 +211,19 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
     }
 
     @MainActor
+    public final class PaneHoverState: ObservableObject {
+        public fileprivate(set) var isHovered = false
+
+        fileprivate init() {}
+
+        public func setHovered(_ next: Bool) {
+            guard isHovered != next else { return }
+            objectWillChange.send()
+            isHovered = next
+        }
+    }
+
+    @MainActor
     public final class RowRevealState: ObservableObject {
         public fileprivate(set) var isRevealed: Bool
 
@@ -231,7 +244,9 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
     }
 
     public let scrollState = ScrollActivityState()
+    public let paneHoverState = PaneHoverState()
     public var isScrolling: Bool { scrollState.isScrolling }
+    public var isPaneHovered: Bool { paneHoverState.isHovered }
     private var readingFocusRowId: AnyHashable?
     private var _hoveredRowId: AnyHashable?
     private var _activeRowId: AnyHashable?

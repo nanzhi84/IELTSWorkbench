@@ -1338,29 +1338,161 @@ main().catch((err) => {
             actions=[
                 {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "play", "currentTime": 0, "playbackRate": 1.0},
                 {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "ratechange", "currentTime": 12.5, "playbackRate": 1.25},
+                {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "timeupdate", "currentTime": 20.0, "playbackRate": 1.25},
                 {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "seeking", "currentTime": 45.0, "playbackRate": 1.25},
                 {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "seeked", "currentTime": 45.0, "playbackRate": 1.25},
                 {"type": "dispatchMediaEvent", "selector": "#listenAudio", "event": "pause", "currentTime": 68.5, "playbackRate": 1.25},
                 # Detached new window.Audio() instance
                 {"type": "newAudio", "name": "promptAudio", "url": "https://chuguo-cos.koocdn.com/ielts/q1.mp3", "duration": 18.0},
                 {"type": "dispatchMediaEvent", "audioName": "promptAudio", "event": "play", "currentTime": 0},
+                {"type": "dispatchMediaEvent", "audioName": "promptAudio", "event": "timeupdate", "currentTime": 9.0},
                 {"type": "dispatchMediaEvent", "audioName": "promptAudio", "event": "ended", "currentTime": 18.0},
                 {"type": "advance", "ms": 2000},
             ],
         )
         audio_events = _events_of_kind(out, "web_audio")
-        assert [e["payload"]["action"] for e in audio_events] == ["play", "ratechange", "seeking", "seeked", "pause", "play", "ended"]
+        assert [e["payload"]["action"] for e in audio_events] == ["play", "ratechange", "seeked", "pause", "play", "ended"]
+        # Ratechange closes prior span (0 -> 12.5) with prior rate 1.0 before switching to 1.25
+        rate_payload = audio_events[1]["payload"]
+        assert rate_payload["from_rate"] == 1.0
+        assert rate_payload["playback_rate"] == 1.25
+        assert rate_payload["was_playing"] is True
+        assert rate_payload["span_start_sec"] == 0
+        assert rate_payload["span_end_sec"] == 12.5
+        assert rate_payload["span_rate"] == 1.0
+        # Seeked emits one event (20.0 -> 45.0) with pre-seek played span (12.5 -> 20.0 at 1.25x)
+        seek_payload = audio_events[2]["payload"]
+        assert seek_payload["start_sec"] == 20.0
+        assert seek_payload["end_sec"] == 45.0
+        assert seek_payload["was_playing"] is True
+        assert seek_payload["span_start_sec"] == 12.5
+        assert seek_payload["span_end_sec"] == 20.0
+        assert seek_payload["span_rate"] == 1.25
         # Pause span reflects post-seek play start (45.0) -> pause (68.5)
-        assert audio_events[4]["payload"]["start_sec"] == 45.0
-        assert audio_events[4]["payload"]["end_sec"] == 68.5
-        assert audio_events[4]["payload"]["duration_sec"] == 320
-        assert audio_events[4]["payload"]["playback_rate"] == 1.25
-        assert len(audio_events[4]["payload"]["src_hash"]) == 16
+        assert audio_events[3]["payload"]["start_sec"] == 45.0
+        assert audio_events[3]["payload"]["end_sec"] == 68.5
+        assert audio_events[3]["payload"]["duration_sec"] == 320
+        assert audio_events[3]["payload"]["playback_rate"] == 1.25
+        assert audio_events[3]["payload"]["was_playing"] is True
+        assert len(audio_events[3]["payload"]["src_hash"]) == 16
         # Detached audio ended span 0 -> 18
-        assert audio_events[6]["target"]["tag"] == "audio"
-        assert audio_events[6]["payload"]["start_sec"] == 0
-        assert audio_events[6]["payload"]["end_sec"] == 18.0
+        assert audio_events[5]["target"]["tag"] == "audio"
+        assert audio_events[5]["payload"]["start_sec"] == 0
+        assert audio_events[5]["payload"]["end_sec"] == 18.0
+        assert audio_events[5]["payload"]["was_playing"] is True
         assert "SIGNED_SECRET" not in json.dumps(audio_events)
+
+    def test_web_audio_timeupdate_seeks_rapid_scrub_and_ratechange_attached_and_detached(self) -> None:
+        html = (
+            "<html><body>"
+            '<audio id="domAudio" src="https://chuguo-cos.koocdn.com/ielts/dom.mp3" data-duration="240"></audio>'
+            "</body></html>"
+        )
+        for mode in ("attached", "detached"):
+            target_kwargs: dict[str, Any] = (
+                {"selector": "#domAudio"} if mode == "attached" else {"audioName": "detachedAudio"}
+            )
+            setup_actions: list[dict[str, Any]] = (
+                []
+                if mode == "attached"
+                else [{"type": "newAudio", "name": "detachedAudio", "url": "https://chuguo-cos.koocdn.com/ielts/det.mp3", "duration": 240.0}]
+            )
+            actions: list[dict[str, Any]] = [
+                *setup_actions,
+                # 1) timeupdate alone updates only in-memory state: zero IPC posts, zero queued events, zero timers
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "timeupdate", "currentTime": 10.0, "playbackRate": 1.0},
+                {"type": "advance", "ms": 2000},
+                {"type": "checkpoint", "name": "after_timeupdate_only"},
+                # 2) Forward seek while paused (10 -> 40): 1 seeked event, was_playing=False, no span_*
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeking", "currentTime": 40.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeked", "currentTime": 40.0, "playbackRate": 1.0},
+                # 3) Forward seek while playing (0 -> 10 played, jump 10 -> 40)
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "play", "currentTime": 0.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "timeupdate", "currentTime": 10.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeking", "currentTime": 40.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeked", "currentTime": 40.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "pause", "currentTime": 55.0, "playbackRate": 1.0},
+                # 4) Backward seek while playing (10 -> 25 played, jump 25 -> 12)
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "play", "currentTime": 10.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "timeupdate", "currentTime": 25.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeking", "currentTime": 12.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeked", "currentTime": 12.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "pause", "currentTime": 20.0, "playbackRate": 1.0},
+                # 5) Rapid scrub (multiple seeking + mid-scrub timeupdate -> 1 seeked using initial pre-scrub 8 -> 42)
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "play", "currentTime": 0.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "timeupdate", "currentTime": 8.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeking", "currentTime": 15.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "timeupdate", "currentTime": 15.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeking", "currentTime": 28.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeking", "currentTime": 42.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "seeked", "currentTime": 42.0, "playbackRate": 1.0},
+                # 6) Ratechange while playing (42 -> 50 at 1.0x, then 1.5x to 60) and while paused (1.5x -> 0.75x)
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "timeupdate", "currentTime": 50.0, "playbackRate": 1.0},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "ratechange", "currentTime": 50.0, "playbackRate": 1.5},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "pause", "currentTime": 60.0, "playbackRate": 1.5},
+                {"type": "dispatchMediaEvent", **target_kwargs, "event": "ratechange", "currentTime": 60.0, "playbackRate": 0.75},
+                {"type": "advance", "ms": 2000},
+            ]
+            out = _run_activity(
+                page_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=9002",
+                html=html,
+                actions=actions,
+            )
+            assert out["uncaughtErrors"] == [], mode
+            assert out["checkpoints"]["after_timeupdate_only"]["practiceActivityPostCount"] == 0, mode
+            assert out["checkpoints"]["after_timeupdate_only"]["practiceActivityEventCount"] == 0, mode
+
+            audio_events = _events_of_kind(out, "web_audio")
+            actions_emitted = [e["payload"]["action"] for e in audio_events]
+            assert "timeupdate" not in actions_emitted, mode
+            assert "seeking" not in actions_emitted, mode
+            assert actions_emitted == [
+                "seeked",
+                "play", "seeked", "pause",
+                "play", "seeked", "pause",
+                "play", "seeked",
+                "ratechange", "pause", "ratechange",
+            ], mode
+
+            # Paused forward seek (10 -> 40)
+            paused_seek = audio_events[0]["payload"]
+            assert paused_seek["start_sec"] == 10.0 and paused_seek["end_sec"] == 40.0, mode
+            assert paused_seek["was_playing"] is False, mode
+            assert "span_start_sec" not in paused_seek and "span_end_sec" not in paused_seek and "span_rate" not in paused_seek, mode
+
+            # Playing forward seek (0 -> 10 played, jump 10 -> 40), then pause 40 -> 55
+            play_fwd_seek = audio_events[2]["payload"]
+            assert play_fwd_seek["start_sec"] == 10.0 and play_fwd_seek["end_sec"] == 40.0, mode
+            assert play_fwd_seek["was_playing"] is True, mode
+            assert play_fwd_seek["span_start_sec"] == 0.0 and play_fwd_seek["span_end_sec"] == 10.0 and play_fwd_seek["span_rate"] == 1.0, mode
+            assert audio_events[3]["payload"]["start_sec"] == 40.0 and audio_events[3]["payload"]["end_sec"] == 55.0, mode
+
+            # Playing backward seek (10 -> 25 played, jump 25 -> 12), then pause 12 -> 20
+            play_bwd_seek = audio_events[5]["payload"]
+            assert play_bwd_seek["start_sec"] == 25.0 and play_bwd_seek["end_sec"] == 12.0, mode
+            assert play_bwd_seek["was_playing"] is True, mode
+            assert play_bwd_seek["span_start_sec"] == 10.0 and play_bwd_seek["span_end_sec"] == 25.0 and play_bwd_seek["span_rate"] == 1.0, mode
+            assert audio_events[6]["payload"]["start_sec"] == 12.0 and audio_events[6]["payload"]["end_sec"] == 20.0, mode
+
+            # Rapid scrub (0 -> 8 played, 3x seeking -> seeked at 42)
+            rapid_seek = audio_events[8]["payload"]
+            assert rapid_seek["start_sec"] == 8.0 and rapid_seek["end_sec"] == 42.0, mode
+            assert rapid_seek["was_playing"] is True, mode
+            assert rapid_seek["span_start_sec"] == 0.0 and rapid_seek["span_end_sec"] == 8.0 and rapid_seek["span_rate"] == 1.0, mode
+
+            # Ratechange while playing (42 -> 50 at prior rate 1.0, switching to 1.5), then pause 50 -> 60 at 1.5
+            rc_play = audio_events[9]["payload"]
+            assert rc_play["from_rate"] == 1.0 and rc_play["playback_rate"] == 1.5, mode
+            assert rc_play["was_playing"] is True, mode
+            assert rc_play["span_start_sec"] == 42.0 and rc_play["span_end_sec"] == 50.0 and rc_play["span_rate"] == 1.0, mode
+            assert audio_events[10]["payload"]["start_sec"] == 50.0 and audio_events[10]["payload"]["end_sec"] == 60.0, mode
+            assert audio_events[10]["payload"]["playback_rate"] == 1.5, mode
+
+            # Ratechange while paused (1.5 -> 0.75): no span_*
+            rc_paused = audio_events[11]["payload"]
+            assert rc_paused["from_rate"] == 1.5 and rc_paused["playback_rate"] == 0.75, mode
+            assert rc_paused["was_playing"] is False, mode
+            assert "span_start_sec" not in rc_paused and "span_end_sec" not in rc_paused and "span_rate" not in rc_paused, mode
 
     def test_web_route_preserves_query_params_strips_sensitive_and_flushes_pending_drafts(self) -> None:
         html = '<html><body><input id="titleNum1" type="text" /></body></html>'
