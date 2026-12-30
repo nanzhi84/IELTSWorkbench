@@ -1082,13 +1082,17 @@ extension View {
             .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    func reviewPaneHover(isSurfaceActive: Bool, isHovered: Binding<Bool>) -> some View {
+    @MainActor
+    func reviewPaneHover(isSurfaceActive: Bool, hoverState: ScrollReadingFocusCoordinator.PaneHoverState) -> some View {
         onHover { hovering in
-            let next = isSurfaceActive && hovering
-            if isHovered.wrappedValue != next { isHovered.wrappedValue = next }
+            hoverState.setHovered(isSurfaceActive && hovering)
         }
-        .onChange(of: isSurfaceActive) { _, active in if !active && isHovered.wrappedValue { isHovered.wrappedValue = false } }
-        .onDisappear { if isHovered.wrappedValue { isHovered.wrappedValue = false } }
+        .onChange(of: isSurfaceActive) { _, active in
+            if !active { hoverState.setHovered(false) }
+        }
+        .onDisappear {
+            hoverState.setHovered(false)
+        }
     }
 }
 
@@ -1098,6 +1102,7 @@ struct SubjectivePaneVersion: Hashable {
     let sourceTest, sourceUrl: String
     let clippedMatcherId: ObjectIdentifier
     let isActive: Bool
+    var contentRevision: UInt64 = 0
     var tag = 0, isLoading = false, statusRaw = ""
     var selectedItemId: Int64?
     var scrollToken: UUID?

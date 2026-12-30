@@ -399,6 +399,47 @@ class TestStage3ViewsStaticContracts:
         ):
             assert "sortedByKeyIfNeeded(" in _read(VIEWS_DIR / rel)[1], f"{rel} missing sortedByKeyIfNeeded("
 
+    def test_review_pane_hover_isolation_and_o1_writing_cache_keys_contracts(self) -> None:
+        _, intent_code = _read(VIEWS_DIR / "DesignSystem" / "IntentReveal.swift")
+        assert "public final class PaneHoverState: ObservableObject" in intent_code
+        assert "public let paneHoverState = PaneHoverState()" in intent_code
+
+        _, helpers_code = _read(VIEWS_DIR / "Review" / "ReviewHelpers.swift")
+        assert "func reviewPaneHover(isSurfaceActive: Bool, hoverState: ScrollReadingFocusCoordinator.PaneHoverState)" in helpers_code
+        assert "reviewPaneHover(isSurfaceActive: Bool, isHovered: Binding<Bool>)" not in helpers_code
+
+        for rel, leaf_tok in (
+            ("Review/Writing/WritingDraftPaperView.swift", "private struct WritingCollapseAllButton: View"),
+            ("Review/Speaking/SpeakingUserAttemptPaneView.swift", "private struct SpeakingCollapseAllButton: View"),
+            ("Review/Speaking/SpeakingModelAndDiagnosisPaneView.swift", "@ObservedObject var paneHoverState: ScrollReadingFocusCoordinator.PaneHoverState"),
+        ):
+            _, code = _read(VIEWS_DIR / rel)
+            assert "@State private var isPaneHovered" not in code, f"{rel} must not hold pane-level @State isPaneHovered"
+            assert ".reviewPaneHover(isSurfaceActive: isSurfaceActive, hoverState: readingFocusCoordinator.paneHoverState)" in code
+            assert leaf_tok in code, f"{rel} missing hover observer leaf {leaf_tok}"
+
+        _, draft_code = _read(VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift")
+        draft_key = extract_brace_block(
+            draft_code,
+            re.search(r"\bprivate\s+struct\s+CacheKey\s*:\s*Hashable\s*\{", draft_code).end() - 1,
+        )
+        assert "let submissionId: Int64" in draft_key
+        assert "let contentRevision: UInt64" in draft_key
+        assert "WritingSentenceReview" not in draft_key
+
+        _, bench_code = _read(VIEWS_DIR / "Review" / "Writing" / "WritingBenchmarkPaperView.swift")
+        bench_key = extract_brace_block(
+            bench_code,
+            re.search(r"\bprivate\s+struct\s+CacheKey\s*:\s*Hashable\s*\{", bench_code).end() - 1,
+        )
+        assert "let submissionId: Int64" in bench_key
+        assert "let contentRevision: UInt64" in bench_key
+        assert "WritingReviewPayload" not in bench_key
+
+        _, writing_review_code = _read(VIEWS_DIR / "Review" / "WritingReviewView.swift")
+        assert "contentRevision: nextContentRevision()" in writing_review_code
+        assert "initPayloadCache.getOrInsert(SubmissionCacheSignature(submission))" in writing_review_code
+
     def test_stage2_review_and_shared_observability_wiring_contracts(self) -> None:
         checks = {
             "Review/ReviewView.swift": (
