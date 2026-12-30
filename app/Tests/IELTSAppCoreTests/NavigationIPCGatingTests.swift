@@ -1,6 +1,7 @@
 import Foundation
 import WebKit
 import XCTest
+import IELTSData
 import IELTSWeb
 
 @MainActor
@@ -350,5 +351,113 @@ final class NavigationIPCGatingTests: XCTestCase {
 
         let nonPiggybackedAwaiting = KoolearnWebController.loginStateCheckDelays(awaitingLogin: true, afterPiggyback: false)
         XCTAssertEqual(nonPiggybackedAwaiting, [.zero, .milliseconds(600), .milliseconds(1200), .milliseconds(1700)])
+    }
+
+    @MainActor
+    func testInstallUserScriptsAndGetOrCreateWebViewDoNotBlockOnCaptureBridgeDiskIO() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let testBridgeSource = "window.__testAsyncBridgeLoaded = true;"
+        KoolearnWebController.resetCaptureBridgeCacheForTesting {
+            _ = gate.wait(timeout: .now() + .seconds(2))
+            return testBridgeSource
+        }
+        defer {
+            gate.signal()
+            KoolearnWebController.resetCaptureBridgeCacheForTesting()
+        }
+
+        let controller = makeController(pureMode: true)
+        let allowedURL = URL(string: "https://liuxue.koolearn.com/ielts/read/answer/?id=9901")!
+        let mockWebView = MockNavigationWebView(url: allowedURL)
+        mockWebView.stubIsLoading = false
+
+        var evaluatedScripts: [String] = []
+        controller.jsEvaluatorForTesting = { script, _ in
+            evaluatedScripts.append(script)
+            return ("ok", nil)
+        }
+
+        let createElapsed = ContinuousClock().measure {
+            _ = controller.getOrCreateWebViewForTesting()
+        }
+        XCTAssertLessThan(
+            createElapsed,
+            .milliseconds(150),
+            "getOrCreateWebView must not block @MainActor on capture bridge disk I/O"
+        )
+
+        let installElapsed = ContinuousClock().measure {
+            controller.installUserScriptsForTesting(
+                on: mockWebView.configuration.userContentController,
+                pureModeEnabled: true,
+                webView: mockWebView
+            )
+        }
+        XCTAssertLessThan(
+            installElapsed,
+            .milliseconds(150),
+            "installUserScripts must not block @MainActor on capture bridge disk I/O"
+        )
+        XCTAssertEqual(
+            mockWebView.configuration.userContentController.userScripts.count,
+            2,
+            "KoolearnPurifier user scripts must be attached immediately while bridge script loads"
+        )
+
+        gate.signal()
+
+        let attachedAndInjected = await IELTSTestSupport.waitUntil {
+            mockWebView.configuration.userContentController.userScripts.count == 3
+                && evaluatedScripts.contains { $0.contains(testBridgeSource) }
+        }
+        XCTAssertTrue(
+            attachedAndInjected,
+            "Bridge user script should attach and late-inject onto an already-loaded allowed practice URL"
+        )
+    }
+
+    @MainActor
+    func testMissingCaptureBridgeOnDiskRecordsHealthEventOnceAfterAsyncLoad() async throws {
+        KoolearnWebController.resetCaptureBridgeCacheForTesting { nil }
+        defer { KoolearnWebController.resetCaptureBridgeCacheForTesting() }
+
+        let tempDir = try makeTempDirectory(prefix: "missing-capture-bridge")
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "missing_bridge",
+            sessionId: "sess-missing-bridge"
+        )
+        let controller = makeController(pureMode: true)
+        controller.observabilityRecorder = recorder
+
+        let webView = MockNavigationWebView(url: URL(string: "https://liuxue.koolearn.com/ielts/read/1001.html")!)
+        controller.installUserScriptsForTesting(
+            on: webView.configuration.userContentController,
+            pureModeEnabled: true,
+            webView: webView
+        )
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var recorded = false
+        while ContinuousClock.now < deadline {
+            _ = await recorder.flushNow()
+            let events = (try? db.fetchObservabilityEvents(eventType: "web_health", limit: 20)) ?? []
+            if events.contains(where: { $0.entity_id == "capture_bridge_missing_on_disk" }) {
+                recorded = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15), clock: .suspending)
+        }
+        XCTAssertTrue(recorded, "Missing capture bridge on disk should record capture_bridge_missing_on_disk")
+
+        // Subsequent installUserScripts must not duplicate capture_bridge_missing_on_disk.
+        controller.installUserScriptsForTesting(
+            on: webView.configuration.userContentController,
+            pureModeEnabled: false,
+            webView: webView
+        )
+        _ = await recorder.flushNow()
+        let events = try db.fetchObservabilityEvents(eventType: "web_health", limit: 20)
+            .filter { $0.entity_id == "capture_bridge_missing_on_disk" }
+        XCTAssertEqual(events.count, 1, "capture_bridge_missing_on_disk must be recorded only once")
     }
 }

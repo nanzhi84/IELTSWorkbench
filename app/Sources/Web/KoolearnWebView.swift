@@ -223,23 +223,26 @@ public final class KoolearnWebController: ObservableObject {
 
     private enum ManagedTaskSlot: Hashable {
         case surfaceLeaveTrim, loginState, awaitingLoginReset, cookieRecheck
-        case visibilityHide, processRecovery
+        case visibilityHide, processRecovery, captureBridgeLoad
     }
 
     nonisolated internal static let desktopSafariUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
         + "(KHTML, like Gecko) Version/17.6 Safari/605.1.15"
-    private static let logger = ObsLog.logger(category: "KoolearnWebController")
+    private nonisolated static let logger = ObsLog.logger(category: "KoolearnWebController")
     private static let processCrashBackoffMs: [Int] = [250, 1000, 2500]
     private static let explicitFingerprintRegex =
         try? NSRegularExpression(pattern: #""source_fingerprint"\s*:\s*("(?:[^"\\]|\\.)*")"#)
     private static let explicitAttemptGroupRegex =
         try? NSRegularExpression(pattern: #""attempt_group_id"\s*:\s*("(?:[^"\\]|\\.)*")"#)
-    private static let cachedCaptureBridgeSource: String? = loadCaptureBridgeSourceFromDisk()
-    private static let lateCaptureBridgeScript: String? = cachedCaptureBridgeSource.map { $0 + "\n;\"ok\";" }
-    private static let cachedCaptureBridgeUserScript: WKUserScript? = cachedCaptureBridgeSource.map {
-        WKUserScript(source: $0, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-    }
+    private static var cachedCaptureBridgeSource: String?
+    private static var cachedLateCaptureBridgeScript: String?
+    private static var cachedCaptureBridgeUserScript: WKUserScript?
+    private static var didAttemptDiskCaptureBridgeLoad = false
+    private static var captureBridgeDiskLoadTask: Task<String?, Never>?
+    private static var captureBridgeLoadToken: UInt64 = 0
+    private nonisolated static let captureBridgeDiskLoaderOverrideForTesting =
+        OSAllocatedUnfairLock<(@Sendable () -> String?)?>(initialState: nil)
     private static var registeredGeistWebFontBase64: String?
     private static var cachedDiskGeistWebFontBase64: String?
     private static var cachedGeistWebFontScriptSource: String?
@@ -454,6 +457,9 @@ public final class KoolearnWebController: ObservableObject {
     private var marketingRedirectTimestamps: [Date] = [], contentProcessCrashTimestamps: [Date] = []
     private var activeAutoCaptureParseTasks: [String: Task<Void, Never>] = [:]
     private var activeAutoCaptureParseMeta: [String: ActiveAutoCaptureRunMeta] = [:]
+    private var pendingAutoCaptureEncodeTasks: [UUID: Task<Void, Never>] = [:]
+    private var latestCommittedAutoCaptureGenerationByKey: [String: UInt64] = [:]
+    private var didRecordCaptureBridgeMissingOnDisk = false
     private var recentAutoCaptureByCanonicalKey: [String: RecentAutoCaptureReceipt] = [:], recentAutoCaptureOrder: [String] = []
     private var lastAutoCapturePayloadForFailure: (routeKey: String, fingerprint: String, payload: CachedAutoCapturePayload)?
     public var onAutoCaptureWorkerMetricsForTesting: ((AutoCaptureWorkerThreadMetrics) -> Void)?
@@ -484,6 +490,7 @@ public final class KoolearnWebController: ObservableObject {
             self.activeTab = tab
             self.pendingURL = tab.url
         }
+        Self.startCaptureBridgeDiskLoadTaskIfNeeded()
     }
 
     deinit { teardownBox.cleanUpOnDealloc() }
@@ -904,10 +911,12 @@ public final class KoolearnWebController: ObservableObject {
             guard (now - self.lastSurfaceLeaveMemoryTrimUptime) >= 15.0 else { return }
             self.lastSurfaceLeaveMemoryTrimUptime = now
             let activeURL = webView.url ?? self.currentURL
+            let hasActiveAutoCapture = !self.activeAutoCaptureParseTasks.isEmpty
+                || !self.pendingAutoCaptureEncodeTasks.isEmpty
             let preserveMockBridgeCaches = Self.isMockOrMultiPartPracticeURL(activeURL)
-                || !self.activeAutoCaptureParseTasks.isEmpty
+                || hasActiveAutoCapture
             let trigger = Self.surfaceLeaveTelemetryTrigger(
-                for: activeURL, hasActiveAutoCaptureParseTasks: !self.activeAutoCaptureParseTasks.isEmpty
+                for: activeURL, hasActiveAutoCaptureParseTasks: hasActiveAutoCapture
             )
             if !preserveMockBridgeCaches { KoolearnMediaDownloader.clearResolvedURLCache() }
             let script = preserveMockBridgeCaches ? Self.prunePurifierOnlyCachesScript : Self.pruneTransientJSCachesScript
@@ -1138,7 +1147,6 @@ public final class KoolearnWebController: ObservableObject {
             WebViewTeardownBox.detachHandlers(from: wv, messageNames: ScriptMessageName.allNames, cookieObserver: cookieObserver)
             wv.controller = nil
         }
-        practiceActivityQueue.sync {}
         webView = nil
         navigationBridge = nil
         cookieObserver = nil
@@ -1428,7 +1436,8 @@ public final class KoolearnWebController: ObservableObject {
     private func injectLateCaptureBridge(
         in webView: WKWebView, caller: String, prefix: String, url: URL?, withTimeout: Bool
     ) async -> (injected: Bool, errorDetail: String?) {
-        guard let injectScript = Self.lateCaptureBridgeScript else {
+        _ = await Self.loadCaptureBridgeSourceIfNeeded()
+        guard let injectScript = Self.cachedLateCaptureBridgeScript else {
             Self.logger.warning("\(caller, privacy: .public) late capture bridge skipped: source missing on disk")
             recordWebHealthEvent(
                 entityType: "script", entityId: "late_bridge_source_missing", url: url,
@@ -1497,7 +1506,7 @@ public final class KoolearnWebController: ObservableObject {
                     in: webView, caller: "manual_capture", prefix: "manual_", url: activeURL, withTimeout: true
                 )
                 lateErr = late.errorDetail
-                if Self.lateCaptureBridgeScript != nil {
+                if Self.cachedLateCaptureBridgeScript != nil {
                     jsonString = try await evaluateStringResultWithTimeout(webView: webView, script: evalScript)
                 }
             }
@@ -2104,12 +2113,16 @@ public final class KoolearnWebController: ObservableObject {
 
     public func receivePracticeActivityMessage(_ body: Any) { handlePracticeActivityMessage(body) }
 
-    public func drainPracticeActivityQueueForTesting() async {
+    public nonisolated func drainPracticeActivityQueue() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             practiceActivityQueue.async {
                 continuation.resume()
             }
         }
+    }
+
+    public func drainPracticeActivityQueueForTesting() async {
+        await drainPracticeActivityQueue()
     }
 
     nonisolated private static let blockedActivityPathTokens: [String] = [
@@ -2826,6 +2839,12 @@ public final class KoolearnWebController: ObservableObject {
         for key in Array(activeAutoCaptureParseTasks.keys) {
             cancelAutoCaptureParseTask(forKey: key, notifyIncomplete: notifyIncomplete, reason: reason)
         }
+        for (id, task) in pendingAutoCaptureEncodeTasks {
+            task.cancel()
+            teardownBox.removeTask(id: id)
+        }
+        pendingAutoCaptureEncodeTasks.removeAll()
+        latestCommittedAutoCaptureGenerationByKey.removeAll()
     }
 
     private func parseAutoCaptureFailureEvent(from body: Any) -> AutoCaptureFailureEvent? {
@@ -2955,16 +2974,6 @@ public final class KoolearnWebController: ObservableObject {
         let rawGroup = ((dict["bridge_telemetry"] as? [String: Any])?["attempt_group_id"] as? String)?.webTrimmed
             ?? (dict["attempt_group_id"] as? String)?.webTrimmed
         let attemptGroupID = (rawGroup?.isEmpty == false) ? rawGroup : nil
-        guard JSONSerialization.isValidJSONObject(dict) else {
-            recordAutoCaptureDecodeFailure(
-                runId: runId, sourceUrl: sourceUrl,
-                code: "ipc_invalid_json_object",
-                detail: "Auto-capture bridge dictionary is not a valid JSON object.",
-                fp: fp, attemptGroupID: attemptGroupID,
-                raw: #"{"error":"invalid_json_object"}"#
-            )
-            return nil
-        }
         return PreparedAutoCaptureMessage(
             payload: .dictionary(SendableAutoCaptureDictionary(value: dict)),
             estimatedBytes: 0,
@@ -2974,30 +2983,31 @@ public final class KoolearnWebController: ObservableObject {
         )
     }
 
-    nonisolated private static func encodeAndParseAutoCapturePayload(
-        _ payload: AutoCaptureMessagePayload,
-        observabilityRecorder: ObservabilityRecorder?,
-        trace: ObsTraceContext?,
-        runId: String
-    ) -> AutoCaptureWorkerResult? {
+    private enum AutoCaptureEncodeResult: Sendable {
+        case encoded(payloadData: Data, encodedOffMainThread: Bool)
+        case failed(code: String, detail: String, raw: String?, encodedOffMainThread: Bool)
+    }
+
+    nonisolated private static func encodeAutoCapturePayload(
+        _ payload: AutoCaptureMessagePayload
+    ) -> AutoCaptureEncodeResult? {
         guard !Task.isCancelled else { return nil }
         let encodedOffMainThread = !Thread.isMainThread
-        let payloadData: Data
         switch payload {
         case .jsonString(let str):
             guard let data = str.data(using: .utf8) else {
-                return .encodeFailed(
+                return .failed(
                     code: "ipc_invalid_utf8_string",
                     detail: "Auto-capture bridge string could not be encoded as UTF-8.",
                     raw: nil,
                     encodedOffMainThread: encodedOffMainThread
                 )
             }
-            payloadData = data
+            return .encoded(payloadData: data, encodedOffMainThread: encodedOffMainThread)
         case .dictionary(let box):
             let dict = box.value
             guard JSONSerialization.isValidJSONObject(dict) else {
-                return .encodeFailed(
+                return .failed(
                     code: "ipc_invalid_json_object",
                     detail: "Auto-capture bridge dictionary is not a valid JSON object.",
                     raw: #"{"error":"invalid_json_object"}"#,
@@ -3005,9 +3015,10 @@ public final class KoolearnWebController: ObservableObject {
                 )
             }
             do {
-                payloadData = try JSONSerialization.data(withJSONObject: dict)
+                let data = try JSONSerialization.data(withJSONObject: dict)
+                return .encoded(payloadData: data, encodedOffMainThread: encodedOffMainThread)
             } catch {
-                return .encodeFailed(
+                return .failed(
                     code: "ipc_envelope_serialization_failed",
                     detail: "Auto-capture bridge JSON serialization failed: \(error.localizedDescription)",
                     raw: #"{"error":"ipc_serialization_failed"}"#,
@@ -3015,6 +3026,15 @@ public final class KoolearnWebController: ObservableObject {
                 )
             }
         }
+    }
+
+    nonisolated private static func parseAutoCapturePayloadData(
+        _ payloadData: Data,
+        encodedOffMainThread: Bool,
+        observabilityRecorder: ObservabilityRecorder?,
+        trace: ObsTraceContext?,
+        runId: String
+    ) -> AutoCaptureWorkerResult? {
         guard !Task.isCancelled else { return nil }
         let auditedOffMainThread = !Thread.isMainThread
         let parseResult = KoolearnCaptureParser.parseWithDiagnostics(
@@ -3027,6 +3047,105 @@ public final class KoolearnWebController: ObservableObject {
             encodedOffMainThread: encodedOffMainThread,
             auditedOffMainThread: auditedOffMainThread
         )
+    }
+
+    nonisolated private static func encodeAndParseAutoCapturePayload(
+        _ payload: AutoCaptureMessagePayload,
+        observabilityRecorder: ObservabilityRecorder?,
+        trace: ObsTraceContext?,
+        runId: String
+    ) -> AutoCaptureWorkerResult? {
+        guard let encoded = encodeAutoCapturePayload(payload) else { return nil }
+        switch encoded {
+        case .failed(let code, let detail, let raw, let encodedOffMainThread):
+            return .encodeFailed(
+                code: code, detail: detail, raw: raw, encodedOffMainThread: encodedOffMainThread
+            )
+        case .encoded(let payloadData, let encodedOffMainThread):
+            return parseAutoCapturePayloadData(
+                payloadData,
+                encodedOffMainThread: encodedOffMainThread,
+                observabilityRecorder: observabilityRecorder,
+                trace: trace,
+                runId: runId
+            )
+        }
+    }
+
+    private func finishAutoCaptureWorkerTask(
+        taskId: UUID,
+        taskKey: String,
+        generation: UInt64,
+        runId: String,
+        fallbackSourceUrl: String,
+        currentRouteKey: String,
+        explicitFingerprint: String,
+        explicitAttemptGroupID: String?,
+        provisionalAttemptGroupID: String?,
+        estimatedBytes: Int,
+        cachedForFailure: CachedAutoCapturePayload,
+        traceSpan: ObsActiveSpan?,
+        workerResult: AutoCaptureWorkerResult?
+    ) {
+        teardownBox.removeTask(id: taskId)
+        let isCurrent = (activeAutoCaptureParseMeta[taskKey]?.generation == generation)
+        let activeMeta: ActiveAutoCaptureRunMeta? = isCurrent ? {
+            activeAutoCaptureParseTasks.removeValue(forKey: taskKey)
+            return activeAutoCaptureParseMeta.removeValue(forKey: taskKey)
+        }() : nil
+        let parsedOuter: String
+        if case .parsed(_, let parseResult, _, _) = workerResult {
+            parsedOuter = parseResult.outerFingerprint
+        } else {
+            parsedOuter = ""
+        }
+        let resolvedOuterFp = parsedOuter.isEmpty ? explicitFingerprint : parsedOuter
+        if Task.isCancelled || !isCurrent {
+            if isCurrent {
+                if let activeMeta { recordCancelledCaptureRun(meta: activeMeta, reason: "cancelled") }
+                notifyIncompleteIfNeeded(resolvedOuterFp)
+            }
+            return
+        }
+        let effectiveSpan = activeMeta?.traceSpan ?? traceSpan
+        guard let workerResult else {
+            _ = effectiveSpan?.end(status: .error, attributes: ["error_code": "parse_worker_empty_result"])
+            let traceMetaJSON = effectiveSpan.flatMap { ObsCompactJSON.encodeDictionary($0.context.metaFields()) }
+            let fallbackRawData = cachedForFailure.data
+            recordFailureRun(
+                runId: runId, sourceUrl: fallbackSourceUrl, fp: resolvedOuterFp, outcome: .parseError,
+                payloadBytes: fallbackRawData?.count ?? estimatedBytes, code: "parse_worker_empty_result",
+                detail: "Auto-capture parse worker returned no result.", metaJSON: traceMetaJSON,
+                rawData: fallbackRawData, dedupKey: "parse|\(currentRouteKey)|\(resolvedOuterFp)|empty",
+                attemptGroupID: provisionalAttemptGroupID
+            )
+            return notifyIncompleteIfNeeded(resolvedOuterFp)
+        }
+        switch workerResult {
+        case .encodeFailed(let code, let detail, let raw, let encodedOffMainThread):
+            onAutoCaptureWorkerMetricsForTesting?(AutoCaptureWorkerThreadMetrics(
+                encodedOffMainThread: encodedOffMainThread,
+                auditedOffMainThread: false,
+                usedPrecomputedIdentity: false,
+                usedPrecomputedAudit: false
+            ))
+            recordAutoCaptureDecodeFailure(
+                runId: runId, sourceUrl: fallbackSourceUrl, code: code, detail: detail,
+                fp: explicitFingerprint, attemptGroupID: explicitAttemptGroupID, raw: raw
+            )
+            _ = effectiveSpan?.end(status: .error, attributes: ["error_code": "ipc_decode_failed"])
+        case .parsed(let payloadData, let parseResult, let encodedOffMainThread, let auditedOffMainThread):
+            onAutoCaptureWorkerMetricsForTesting?(AutoCaptureWorkerThreadMetrics(
+                encodedOffMainThread: encodedOffMainThread,
+                auditedOffMainThread: auditedOffMainThread,
+                usedPrecomputedIdentity: parseResult.canonicalIdentity != nil,
+                usedPrecomputedAudit: parseResult.qualityAudit != nil
+            ))
+            completeAutoCaptureParse(
+                parseResult: parseResult, runId: runId, fallbackSourceUrl: fallbackSourceUrl,
+                resolvedOuterFp: resolvedOuterFp, payloadData: payloadData, traceSpan: effectiveSpan
+            )
+        }
     }
 
     private func handleAutoCaptureMessage(_ body: Any) {
@@ -3045,18 +3164,97 @@ public final class KoolearnWebController: ObservableObject {
         let explicitAttemptGroupID = prepared.attemptGroupID
         let currentRouteKey = Self.canonicalPrefetchRouteKey(for: currentURL)
         let provisionalAttemptGroupID = resolveAttemptGroupID(explicit: explicitAttemptGroupID, for: currentURL)
-        lastAutoCapturePayloadForFailure = (currentRouteKey, explicitFingerprint, prepared.cachedForFailure)
         autoCaptureParseGeneration &+= 1
         let generation = autoCaptureParseGeneration
         let taskKey = Self.preParseTaskKey(forExplicitFingerprint: explicitFingerprint, generation: generation)
+        let recorder = observabilityRecorder
+        let traceCtx = traceSpan?.context
+        let workerPayload = prepared.payload
+
+        if case .dictionary = workerPayload {
+            let encodeTaskId = UUID()
+            let encodeTask = Task { [weak self] in
+                let encodeResult: AutoCaptureEncodeResult? = await Task.detached(priority: .userInitiated) {
+                    Self.encodeAutoCapturePayload(workerPayload)
+                }.value
+                guard let self else { return }
+                self.pendingAutoCaptureEncodeTasks.removeValue(forKey: encodeTaskId)
+                self.teardownBox.removeTask(id: encodeTaskId)
+                if Task.isCancelled {
+                    _ = traceSpan?.end(status: .cancelled, attributes: ["reason": "cancelled"])
+                    return
+                }
+                guard let encodeResult else {
+                    _ = traceSpan?.end(status: .error, attributes: ["error_code": "parse_worker_empty_result"])
+                    return
+                }
+                switch encodeResult {
+                case .failed(let code, let detail, let raw, let encodedOffMainThread):
+                    self.onAutoCaptureWorkerMetricsForTesting?(AutoCaptureWorkerThreadMetrics(
+                        encodedOffMainThread: encodedOffMainThread,
+                        auditedOffMainThread: false,
+                        usedPrecomputedIdentity: false,
+                        usedPrecomputedAudit: false
+                    ))
+                    self.recordAutoCaptureDecodeFailure(
+                        runId: runId, sourceUrl: fallbackSourceUrl, code: code, detail: detail,
+                        fp: explicitFingerprint, attemptGroupID: explicitAttemptGroupID, raw: raw
+                    )
+                    _ = traceSpan?.end(status: .error, attributes: ["error_code": "ipc_decode_failed"])
+                case .encoded(let payloadData, let encodedOffMainThread):
+                    if let latestCommitted = self.latestCommittedAutoCaptureGenerationByKey[taskKey],
+                       latestCommitted > generation {
+                        let supersededMeta: ActiveAutoCaptureRunMeta = (
+                            generation, runId, fallbackSourceUrl, explicitFingerprint, payloadData.count, "auto_capture",
+                            provisionalAttemptGroupID, traceSpan
+                        )
+                        self.recordCancelledCaptureRun(meta: supersededMeta, reason: "superseded_by_newer_payload")
+                        return
+                    }
+                    self.latestCommittedAutoCaptureGenerationByKey[taskKey] = generation
+                    self.lastAutoCapturePayloadForFailure = (currentRouteKey, explicitFingerprint, .data(payloadData))
+                    self.cancelAutoCaptureParseTask(forKey: taskKey, notifyIncomplete: false, reason: "superseded_by_newer_payload")
+                    self.activeAutoCaptureParseMeta[taskKey] = (
+                        generation, runId, fallbackSourceUrl, explicitFingerprint, payloadData.count, "auto_capture",
+                        provisionalAttemptGroupID, traceSpan
+                    )
+                    let parseTaskId = UUID()
+                    let parseTask = Task { [weak self] in
+                        let workerResult: AutoCaptureWorkerResult? = await Task.detached(priority: .userInitiated) {
+                            Self.parseAutoCapturePayloadData(
+                                payloadData,
+                                encodedOffMainThread: encodedOffMainThread,
+                                observabilityRecorder: recorder,
+                                trace: traceCtx,
+                                runId: runId
+                            )
+                        }.value
+                        guard let self else { return }
+                        self.finishAutoCaptureWorkerTask(
+                            taskId: parseTaskId, taskKey: taskKey, generation: generation,
+                            runId: runId, fallbackSourceUrl: fallbackSourceUrl, currentRouteKey: currentRouteKey,
+                            explicitFingerprint: explicitFingerprint, explicitAttemptGroupID: explicitAttemptGroupID,
+                            provisionalAttemptGroupID: provisionalAttemptGroupID,
+                            estimatedBytes: payloadData.count, cachedForFailure: .data(payloadData),
+                            traceSpan: traceSpan, workerResult: workerResult
+                        )
+                    }
+                    self.activeAutoCaptureParseTasks[taskKey] = parseTask
+                    self.teardownBox.insertTask(parseTask, id: parseTaskId)
+                }
+            }
+            pendingAutoCaptureEncodeTasks[encodeTaskId] = encodeTask
+            teardownBox.insertTask(encodeTask, id: encodeTaskId)
+            return
+        }
+
+        latestCommittedAutoCaptureGenerationByKey[taskKey] = generation
+        lastAutoCapturePayloadForFailure = (currentRouteKey, explicitFingerprint, prepared.cachedForFailure)
         cancelAutoCaptureParseTask(forKey: taskKey, notifyIncomplete: false, reason: "superseded_by_newer_payload")
         activeAutoCaptureParseMeta[taskKey] = (
             generation, runId, fallbackSourceUrl, explicitFingerprint, prepared.estimatedBytes, "auto_capture",
             provisionalAttemptGroupID, traceSpan
         )
-        let recorder = observabilityRecorder
-        let traceCtx = traceSpan?.context
-        let workerPayload = prepared.payload
         let taskId = UUID()
         let task = Task { [weak self] in
             let workerResult: AutoCaptureWorkerResult? = await Task.detached(priority: .userInitiated) {
@@ -3065,65 +3263,14 @@ public final class KoolearnWebController: ObservableObject {
                 )
             }.value
             guard let self else { return }
-            self.teardownBox.removeTask(id: taskId)
-            let isCurrent = (self.activeAutoCaptureParseMeta[taskKey]?.generation == generation)
-            let activeMeta: ActiveAutoCaptureRunMeta? = isCurrent ? {
-                self.activeAutoCaptureParseTasks.removeValue(forKey: taskKey)
-                return self.activeAutoCaptureParseMeta.removeValue(forKey: taskKey)
-            }() : nil
-            let parsedOuter: String
-            if case .parsed(_, let parseResult, _, _) = workerResult {
-                parsedOuter = parseResult.outerFingerprint
-            } else {
-                parsedOuter = ""
-            }
-            let resolvedOuterFp = parsedOuter.isEmpty ? explicitFingerprint : parsedOuter
-            if Task.isCancelled || !isCurrent {
-                if isCurrent {
-                    if let activeMeta { self.recordCancelledCaptureRun(meta: activeMeta, reason: "cancelled") }
-                    self.notifyIncompleteIfNeeded(resolvedOuterFp)
-                }
-                return
-            }
-            let effectiveSpan = activeMeta?.traceSpan ?? traceSpan
-            guard let workerResult else {
-                _ = effectiveSpan?.end(status: .error, attributes: ["error_code": "parse_worker_empty_result"])
-                let traceMetaJSON = effectiveSpan.flatMap { ObsCompactJSON.encodeDictionary($0.context.metaFields()) }
-                let fallbackRawData = prepared.cachedForFailure.data
-                self.recordFailureRun(
-                    runId: runId, sourceUrl: fallbackSourceUrl, fp: resolvedOuterFp, outcome: .parseError,
-                    payloadBytes: fallbackRawData?.count ?? prepared.estimatedBytes, code: "parse_worker_empty_result",
-                    detail: "Auto-capture parse worker returned no result.", metaJSON: traceMetaJSON,
-                    rawData: fallbackRawData, dedupKey: "parse|\(currentRouteKey)|\(resolvedOuterFp)|empty",
-                    attemptGroupID: provisionalAttemptGroupID
-                )
-                return self.notifyIncompleteIfNeeded(resolvedOuterFp)
-            }
-            switch workerResult {
-            case .encodeFailed(let code, let detail, let raw, let encodedOffMainThread):
-                self.onAutoCaptureWorkerMetricsForTesting?(AutoCaptureWorkerThreadMetrics(
-                    encodedOffMainThread: encodedOffMainThread,
-                    auditedOffMainThread: false,
-                    usedPrecomputedIdentity: false,
-                    usedPrecomputedAudit: false
-                ))
-                self.recordAutoCaptureDecodeFailure(
-                    runId: runId, sourceUrl: fallbackSourceUrl, code: code, detail: detail,
-                    fp: explicitFingerprint, attemptGroupID: explicitAttemptGroupID, raw: raw
-                )
-                _ = effectiveSpan?.end(status: .error, attributes: ["error_code": "ipc_decode_failed"])
-            case .parsed(let payloadData, let parseResult, let encodedOffMainThread, let auditedOffMainThread):
-                self.onAutoCaptureWorkerMetricsForTesting?(AutoCaptureWorkerThreadMetrics(
-                    encodedOffMainThread: encodedOffMainThread,
-                    auditedOffMainThread: auditedOffMainThread,
-                    usedPrecomputedIdentity: parseResult.canonicalIdentity != nil,
-                    usedPrecomputedAudit: parseResult.qualityAudit != nil
-                ))
-                self.completeAutoCaptureParse(
-                    parseResult: parseResult, runId: runId, fallbackSourceUrl: fallbackSourceUrl,
-                    resolvedOuterFp: resolvedOuterFp, payloadData: payloadData, traceSpan: effectiveSpan
-                )
-            }
+            self.finishAutoCaptureWorkerTask(
+                taskId: taskId, taskKey: taskKey, generation: generation,
+                runId: runId, fallbackSourceUrl: fallbackSourceUrl, currentRouteKey: currentRouteKey,
+                explicitFingerprint: explicitFingerprint, explicitAttemptGroupID: explicitAttemptGroupID,
+                provisionalAttemptGroupID: provisionalAttemptGroupID,
+                estimatedBytes: prepared.estimatedBytes, cachedForFailure: prepared.cachedForFailure,
+                traceSpan: traceSpan, workerResult: workerResult
+            )
         }
         activeAutoCaptureParseTasks[taskKey] = task
         teardownBox.insertTask(task, id: taskId)
@@ -3532,8 +3679,25 @@ public final class KoolearnWebController: ObservableObject {
         applyPureModeToWebView(enabled, in: webView)
     }
 
-    public func installUserScriptsForTesting(on ucc: WKUserContentController, pureModeEnabled: Bool) {
-        installUserScripts(on: ucc, pureModeEnabled: pureModeEnabled)
+    public func installUserScriptsForTesting(
+        on ucc: WKUserContentController, pureModeEnabled: Bool, webView: WKWebView? = nil
+    ) {
+        installUserScripts(on: ucc, pureModeEnabled: pureModeEnabled, targetWebView: webView)
+    }
+
+    public func getOrCreateWebViewForTesting() -> WKWebView {
+        getOrCreateWebView()
+    }
+
+    public static func resetCaptureBridgeCacheForTesting(loader: (@Sendable () -> String?)? = nil) {
+        captureBridgeDiskLoaderOverrideForTesting.withLock { $0 = loader }
+        captureBridgeLoadToken &+= 1
+        captureBridgeDiskLoadTask?.cancel()
+        captureBridgeDiskLoadTask = nil
+        cachedCaptureBridgeSource = nil
+        cachedLateCaptureBridgeScript = nil
+        cachedCaptureBridgeUserScript = nil
+        didAttemptDiskCaptureBridgeLoad = false
     }
 
     public func handleNavigationCommittedForTesting(in webView: WKWebView) {
@@ -3815,18 +3979,94 @@ public final class KoolearnWebController: ObservableObject {
         return (settled, Self.sanitizedAuthReason(rawReason))
     }
 
-    private func installUserScripts(on ucc: WKUserContentController, pureModeEnabled: Bool) {
+    @discardableResult
+    private static func startCaptureBridgeDiskLoadTaskIfNeeded() -> Task<String?, Never>? {
+        guard !didAttemptDiskCaptureBridgeLoad else { return nil }
+        if let existing = captureBridgeDiskLoadTask { return existing }
+        let task = Task.detached(priority: .utility) {
+            if let override = Self.captureBridgeDiskLoaderOverrideForTesting.withLock({ $0 }) {
+                return override()
+            }
+            return Self.loadCaptureBridgeSourceFromDisk()
+        }
+        captureBridgeDiskLoadTask = task
+        return task
+    }
+
+    private static func loadCaptureBridgeSourceIfNeeded() async -> String? {
+        if didAttemptDiskCaptureBridgeLoad { return cachedCaptureBridgeSource }
+        let token = captureBridgeLoadToken
+        guard let loadTask = startCaptureBridgeDiskLoadTaskIfNeeded() else {
+            return cachedCaptureBridgeSource
+        }
+        let loaded = await loadTask.value
+        if captureBridgeLoadToken == token {
+            captureBridgeDiskLoadTask = nil
+            if !didAttemptDiskCaptureBridgeLoad {
+                didAttemptDiskCaptureBridgeLoad = true
+                cachedCaptureBridgeSource = loaded
+                cachedLateCaptureBridgeScript = loaded.map { $0 + "\n;\"ok\";" }
+                cachedCaptureBridgeUserScript = loaded.map {
+                    WKUserScript(source: $0, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+                }
+            }
+        }
+        return cachedCaptureBridgeSource
+    }
+
+    private func recordCaptureBridgeMissingOnDiskOnce() {
+        guard !didRecordCaptureBridgeMissingOnDisk else { return }
+        didRecordCaptureBridgeMissingOnDisk = true
+        Self.logger.warning("Capture bridge user script unavailable on disk during installUserScripts")
+        recordWebHealthEvent(
+            entityType: "script", entityId: "capture_bridge_missing_on_disk",
+            meta: ["event": "capture_bridge_load_failed"]
+        )
+    }
+
+    private func scheduleCaptureBridgeAttachmentAfterDiskLoad(
+        for ucc: WKUserContentController, targetWebView: WKWebView?
+    ) {
+        scheduleManagedTask(.captureBridgeLoad) { [weak self, weak ucc, weak targetWebView] in
+            _ = await Self.loadCaptureBridgeSourceIfNeeded()
+            guard !Task.isCancelled, let self else { return }
+            guard let bridgeScript = Self.cachedCaptureBridgeUserScript else {
+                self.recordCaptureBridgeMissingOnDiskOnce()
+                return
+            }
+            guard let ucc else { return }
+            let existingScripts = ucc.userScripts
+            if !existingScripts.contains(where: { $0 === bridgeScript }) {
+                ucc.removeAllUserScripts()
+                ucc.addUserScript(bridgeScript)
+                for script in existingScripts {
+                    ucc.addUserScript(script)
+                }
+            }
+            let activeWebView = targetWebView ?? self.webView
+            guard let wv = activeWebView,
+                  wv.configuration.userContentController === ucc,
+                  let activeURL = wv.url,
+                  Self.isAllowedPracticeURL(activeURL),
+                  !wv.isLoading || self.didCommitCurrentNavigation else { return }
+            _ = await self.injectLateCaptureBridge(
+                in: wv, caller: "async_bridge_load", prefix: "", url: activeURL, withTimeout: false
+            )
+        }
+    }
+
+    private func installUserScripts(
+        on ucc: WKUserContentController, pureModeEnabled: Bool, targetWebView: WKWebView? = nil
+    ) {
         if lastInstalledPureMode == pureModeEnabled && !ucc.userScripts.isEmpty { return }
         lastInstalledPureMode = pureModeEnabled
         ucc.removeAllUserScripts()
         if let bridgeScript = Self.cachedCaptureBridgeUserScript {
             ucc.addUserScript(bridgeScript)
+        } else if Self.didAttemptDiskCaptureBridgeLoad {
+            recordCaptureBridgeMissingOnDiskOnce()
         } else {
-            Self.logger.warning("Capture bridge user script unavailable on disk during installUserScripts")
-            recordWebHealthEvent(
-                entityType: "script", entityId: "capture_bridge_missing_on_disk",
-                meta: ["event": "capture_bridge_load_failed"]
-            )
+            scheduleCaptureBridgeAttachmentAfterDiskLoad(for: ucc, targetWebView: targetWebView)
         }
         ucc.addUserScript(KoolearnPurifier.makeStyleUserScript(initiallyEnabled: pureModeEnabled))
         ucc.addUserScript(KoolearnPurifier.makeObserverUserScript(initiallyEnabled: pureModeEnabled))
@@ -4173,7 +4413,7 @@ public final class KoolearnWebController: ObservableObject {
             .base64EncodedString()
     }
 
-    private static func loadCaptureBridgeSourceFromDisk() -> String? {
+    private nonisolated static func loadCaptureBridgeSourceFromDisk() -> String? {
         let bundles = [
             Bundle.module, Bundle.main,
             Bundle.main.resourceURL.flatMap { Bundle(url: $0.appending(component: "IELTSWorkbench_IELTSWeb.bundle", directoryHint: .isDirectory)) },

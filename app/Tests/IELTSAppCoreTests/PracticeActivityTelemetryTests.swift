@@ -835,7 +835,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     }
 
     @MainActor
-    func testTearDownSynchronouslyDrainsPendingPracticeActivityBeforeTerminationFlush() throws {
+    func testAsyncDrainFlushesPendingPracticeActivityBeforeTerminationAndTearDownDoesNotBlockMainActor() async throws {
         let (controller, db, recorder, _) = try IELTSTestSupport.makeControllerAndDB(in: tempDir, name: "teardown_drain", userDefaults: testDefaults)
         let batchEvents: [[String: Any]] = (1...12).map { idx in
             makeEvent(
@@ -849,13 +849,45 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         }
         controller.receivePracticeActivityMessage(try makeEnvelopeJSONString(events: batchEvents))
 
-        controller.tearDown()
-        recorder.flushSynchronouslyForTermination()
+        await controller.drainPracticeActivityQueue()
+        _ = await recorder.flushNow()
 
         let clicks = try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 50)
         XCTAssertEqual(clicks.count, 12)
         let orderedControlIDs = clicks.sorted { $0.id < $1.id }.map(\.control_id)
         XCTAssertEqual(orderedControlIDs, (1...12).map { "teardown_\($0)" })
+
+        // Verify tearDown() does not stall @MainActor behind an in-flight practiceActivityQueue batch.
+        let workerStarted = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let releaseWorker = DispatchSemaphore(value: 0)
+        defer { releaseWorker.signal() }
+        controller.onPracticeActivityBatchProcessedForTesting = { _ in
+            workerStarted.withLock { $0 = true }
+            _ = releaseWorker.wait(timeout: .now() + .seconds(2))
+        }
+        controller.receivePracticeActivityMessage(try makeEnvelopeJSONString(events: [
+            makeEvent(
+                tsMs: 1_796_700_600_999,
+                kind: "web_click",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+                skill: "reading",
+                entityId: "4220",
+                target: ["tag": "button", "id": "teardown_nonblocking"]
+            )
+        ]))
+        let started = await IELTSTestSupport.waitUntil { workerStarted.withLock { $0 } }
+        XCTAssertTrue(started, "Background practiceActivityQueue worker should start processing")
+
+        let tearDownElapsed = ContinuousClock().measure {
+            controller.tearDown()
+        }
+        XCTAssertLessThan(
+            tearDownElapsed,
+            .milliseconds(150),
+            "tearDown() must not synchronously block @MainActor waiting on practiceActivityQueue"
+        )
+        releaseWorker.signal()
+        await controller.drainPracticeActivityQueue()
     }
 
     func testFetchObservabilitySummaryNormalizesDrillSpansAndExcludesWebAndLegacySliceHeat() throws {

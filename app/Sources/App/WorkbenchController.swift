@@ -256,6 +256,7 @@ public final class WorkbenchController: ObservableObject {
         let dbPath: String
         let isBatch: Bool
         let endState: OSAllocatedUnfairLock<Bool>
+        let webController: KoolearnWebController
     }
 
     private struct EnvReader {
@@ -644,7 +645,7 @@ public final class WorkbenchController: ObservableObject {
     private func makeTerminationSnapshot() -> TerminationSnapshot {
         TerminationSnapshot(
             recorder: observabilityRecorder, db: databaseManager, dbPath: databasePath,
-            isBatch: isCaptureBatchMode, endState: sessionEndState
+            isBatch: isCaptureBatchMode, endState: sessionEndState, webController: webController
         )
     }
 
@@ -688,6 +689,7 @@ public final class WorkbenchController: ObservableObject {
         if let snap = terminationSnapshotBox.withLock({ $0 }) { state = snap }
         else { state = await MainActor.run { self.makeTerminationSnapshot() } }
         guard !state.isBatch, let recorder = state.recorder else { return }
+        await state.webController.drainPracticeActivityQueue()
         await recorder.recordSelfHealthIfNeeded()
         recorder.recordPerfSamples(
             Self.collectRuntimePerfDrafts(checkpoint: "app_terminate", sessionId: recorder.sessionId, databasePath: state.dbPath)

@@ -170,7 +170,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         XCTAssertEqual(metrics?.auditedOffMainThread, true)
         XCTAssertEqual(metrics?.usedPrecomputedAudit, true)
 
-        // Invalid fallback dictionaries must be rejected synchronously before overwriting failure cache
+        // Invalid fallback dictionaries must be rejected off @MainActor without overwriting failure cache
         // or cancelling an in-flight parse for the same source_fingerprint.
         let tempDir = try makeTempDirectory(prefix: "auto-capture-invalid-dict")
         let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path)
@@ -181,20 +181,25 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         let validEnvelope = sampleObjectiveEnvelope(resultId: 88403)
         var completedDraft: CaptureDraft?
-        var completedMetrics: KoolearnWebController.AutoCaptureWorkerThreadMetrics?
-        controller.onAutoCaptureWorkerMetricsForTesting = { completedMetrics = $0 }
+        var observedMetrics: [KoolearnWebController.AutoCaptureWorkerThreadMetrics] = []
+        controller.onAutoCaptureWorkerMetricsForTesting = { observedMetrics.append($0) }
         controller.onAutoCaptureDetectedWithContext = { draft, _, _ in completedDraft = draft }
         controller.receiveAutoCaptureMessage(validEnvelope)
         controller.receiveAutoCaptureMessage(["source_fingerprint": "koolearn:listening:result:88403", "bad": Date()])
-        let validStillCompleted = await IELTSTestSupport.waitUntil { completedDraft != nil && completedMetrics != nil }
-        XCTAssertTrue(validStillCompleted, "Invalid fallback dict must not cancel in-flight parse of the same taskKey")
+        let bothCompleted = await IELTSTestSupport.waitUntil {
+            completedDraft != nil
+                && observedMetrics.count >= 2
+                && recorder.recentErrorEvents(limit: 10).contains { $0.code == "ipc_invalid_json_object" }
+        }
+        XCTAssertTrue(bothCompleted, "Invalid fallback dict must be rejected off @MainActor without cancelling in-flight parse")
         XCTAssertTrue(
-            recorder.recentErrorEvents(limit: 10).contains { $0.code == "ipc_invalid_json_object" },
-            "Invalid fallback dict must synchronously record ipc_invalid_json_object failure"
+            observedMetrics.contains { $0.encodedOffMainThread && !$0.auditedOffMainThread },
+            "Invalid fallback dict must be validated and rejected off @MainActor"
         )
-        XCTAssertEqual(completedMetrics?.encodedOffMainThread, true)
-        XCTAssertEqual(completedMetrics?.auditedOffMainThread, true)
-        XCTAssertEqual(completedMetrics?.usedPrecomputedAudit, true)
+        XCTAssertTrue(
+            observedMetrics.contains { $0.encodedOffMainThread && $0.auditedOffMainThread && $0.usedPrecomputedAudit },
+            "Valid in-flight dict must still complete encoding and auditing off @MainActor"
+        )
     }
 
     private func makeListeningDraft(
