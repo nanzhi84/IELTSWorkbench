@@ -901,12 +901,20 @@ class TestSpeakingBatchAudioIngestCLI:
 
         t1 = time.perf_counter()
         for q_wav, u_wav, q_url, u_url in wavs:
-            _cli(["attachment-import"], serial_db, {"kind": "audio", "source_file": str(q_wav), "remote_url": q_url})
-            _cli(["attachment-import"], serial_db, {"kind": "audio", "source_file": str(u_wav), "remote_url": u_url})
+            _cli(
+                ["attachment-index"],
+                serial_db,
+                {"action": "save-file", "kind": "audio", "source_path": str(q_wav), "remote_url": q_url},
+            )
+            _cli(
+                ["attachment-index"],
+                serial_db,
+                {"action": "save-file", "kind": "audio", "source_path": str(u_wav), "remote_url": u_url},
+            )
         serial_sec = time.perf_counter() - t1
 
         assert batch_sec < serial_sec, (
             f"Expected batched 15-turn speaking-import ({batch_sec:.3f}s) to beat "
-            f"30 serial attachment-import writes ({serial_sec:.3f}s)"
+            f"30 serial attachment-index save-file writes ({serial_sec:.3f}s)"
         )
 
