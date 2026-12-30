@@ -1613,7 +1613,7 @@ extension DatabaseManager {
 
     public func updateQuestionErrorType(questionId: Int64, errorType: String?) throws {
         let normalized = errorType?.trimmed ?? ""
-        try performConditionalWrite(invalidating: [.questionItems, .dashboard], invalidateAttachments: true) { conn in
+        try performConditionalWrite(invalidating: [.questionItems, .dashboard], invalidateAttachments: false) { conn in
             try conn.exec("UPDATE question_items SET agy_error_type = ?1 WHERE id = ?2 AND agy_error_type != ?1;", normalized, questionId)
             return ((), sqlite3_changes(conn.handle) > 0)
         }

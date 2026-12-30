@@ -923,6 +923,7 @@ public final class DatabaseManager: @unchecked Sendable {
     internal static let autoVacuumIncrementalPragmaSQL = "PRAGMA auto_vacuum = INCREMENTAL;"
 
     public var currentMutationEpoch: UInt64 { cacheLock.withLock { mutationEpoch } }
+    public var currentAttachmentWriteEpoch: UInt64 { cacheLock.withLock { attachmentWriteEpoch } }
 
     public func runtimeMetrics() -> DatabaseRuntimeMetrics {
         runtimeMetricsLock.withLock { state in
