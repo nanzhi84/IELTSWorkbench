@@ -233,6 +233,64 @@ internal enum ReviewParagraphStyleCache {
     }
 }
 
+internal struct ExactClipPhraseIndex: Sendable {
+    static let empty = ExactClipPhraseIndex()
+
+    private var fastLowerSet: Set<String>
+    private var unicodeFallback: [String]
+
+    init() {
+        self.fastLowerSet = []
+        self.unicodeFallback = []
+    }
+
+    init(texts: [String]) {
+        var fast = Set<String>()
+        fast.reserveCapacity(texts.count)
+        var fallback: [String] = []
+        for raw in texts {
+            guard !raw.isEmpty else { continue }
+            if let key = Self.fastLowerKey(for: raw) {
+                fast.insert(key)
+            } else {
+                fallback.append(raw)
+            }
+        }
+        self.fastLowerSet = fast
+        self.unicodeFallback = fallback
+    }
+
+    mutating func insert(_ raw: String) {
+        guard !raw.isEmpty else { return }
+        if let key = Self.fastLowerKey(for: raw) {
+            fastLowerSet.insert(key)
+        } else {
+            unicodeFallback.append(raw)
+        }
+    }
+
+    func contains(_ phrase: String) -> Bool {
+        guard let needle = phrase.dsNonEmpty else { return false }
+        if fastLowerSet.isEmpty && unicodeFallback.isEmpty { return false }
+        if let key = Self.fastLowerKey(for: needle) {
+            if fastLowerSet.contains(key) { return true }
+            if unicodeFallback.isEmpty { return false }
+            return unicodeFallback.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+        }
+        if unicodeFallback.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }) {
+            return true
+        }
+        return fastLowerSet.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+    }
+
+    private static func fastLowerKey(for raw: String) -> String? {
+        guard let scanned = ClippedTextMatcher.scanUTF16Lower(raw, allowNonFoldingBMP: true) else {
+            return nil
+        }
+        return String(utf16CodeUnits: scanned.units, count: scanned.units.count)
+    }
+}
+
 public final class ClippedTextMatcher: @unchecked Sendable {
     public struct CompiledNeedle: Sendable {
         public let rawTrimmed: String
@@ -321,8 +379,10 @@ public final class ClippedTextMatcher: @unchecked Sendable {
     public var isEmpty: Bool { entries.isEmpty }
     private let minASCIILen: Int
     private let hasUnicode: Bool
+    private let exactPhraseIndex: ExactClipPhraseIndex
 
     public init(clippedTexts: [String]) {
+        self.exactPhraseIndex = ExactClipPhraseIndex(texts: clippedTexts)
         var compiled: [CompiledNeedle] = []
         compiled.reserveCapacity(clippedTexts.count)
         var seen = Set<String>()
@@ -390,6 +450,10 @@ public final class ClippedTextMatcher: @unchecked Sendable {
 
     public static func shared(for clippedTexts: [String]) -> ClippedTextMatcher {
         clippedTexts.isEmpty ? .empty : ClippedTextMatcherCache.shared.matcher(for: clippedTexts)
+    }
+
+    public func containsExactPhrase(_ phrase: String) -> Bool {
+        exactPhraseIndex.contains(phrase)
     }
 
     public struct PreparedHaystack: Sendable {
@@ -734,8 +798,7 @@ public struct ReviewQuestionClipContext {
     }
 
     public func isPhraseClipped(_ phrase: String) -> Bool {
-        guard let needle = phrase.dsNonEmpty else { return false }
-        return clippedTexts.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+        clippedMatcher.containsExactPhrase(phrase)
     }
 }
 
