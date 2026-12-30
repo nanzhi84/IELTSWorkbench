@@ -150,6 +150,335 @@ final class SystemHardeningTests: XCTestCase {
         futureDB.close()
     }
 
+    func testAgyLintSinglePassJSONValidationAcrossAllPayloadTables() throws {
+        let dbURL = tempDir.appending(component: "agy_lint_single_pass_json.db", directoryHint: .notDirectory)
+        let db = try DatabaseManager(path: dbURL.path)
+
+        // Seed valid baseline rows across all 5 JSON-object payload tables plus default "[]" arrays.
+        IELTSTestSupport.executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
+            VALUES (1, '2026-12-01', 'reading', '剑18 Test 1', 32, 7.5);
+
+            INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
+            VALUES (1, 1, 'Passage 1', '[{"id":"p1","label":"A","text":"Urban transit evidence."}]');
+
+            INSERT INTO question_items (id, log_id, q_num, part, correct_answer, is_correct, is_guessed, options_json, evidence_anchor_json)
+            VALUES
+              (1, 1, 1, 1, 'A', 1, 0, '[]', '{"version":1,"block_id":"p1","evidence_quote":"Urban transit evidence.","audio_start_sec":1.0,"audio_end_sec":5.0}'),
+              (2, 1, 2, 1, 'B', 1, 0, '', '{}');
+
+            INSERT INTO writing_submissions (
+                id, practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
+                word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json
+            ) VALUES (
+                1, '2026-12-01', 'task2', '剑18 Test 1 Task 2', 'Prompt text', '[]', 'Technology reshapes daily life.',
+                5, 600, 'graded', 7.0, 7, 7, 7, 7,
+                '{"schema_version":1,"executive_diagnosis":"Solid structure.","criteria":[{"code":"TR","score":7,"summary":"Good"}],"sentences":[{"index":1,"paragraph_index":1,"original":"Technology reshapes daily life.","band7_rewrite":"Technology profoundly reshapes daily life."}]}'
+            );
+
+            INSERT INTO speaking_sessions (
+                id, practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json
+            ) VALUES (
+                1, '2026-12-01', 'City Transport', 'graded', 7.0, 7, 7, 7, 7,
+                '{"schema_version":1,"executive_diagnosis":"Clear delivery.","criteria":[{"code":"FC","score":7,"summary":"Fluent"}]}'
+            );
+
+            INSERT INTO speaking_turns (
+                id, session_id, part, turn_order, examiner_question, user_transcript, analysis_json, model_answer_text
+            ) VALUES (
+                1, 1, 1, 1, 'Do you like travelling?', 'I think it is very good.',
+                '{"schema_version":1,"estimated_band":7.0,"summary":"Natural phrasing.","inline_annotations":[{"original_slice":"very good","category":"lexical","suggestion":"compelling","note":"Upgrade"}],"model_answer_highlights":["broaden my horizons"],"clippable_phrases":[{"phrase":"broaden my horizons","context":"Travel helps broaden my horizons.","meaning_hint":"开阔眼界"}]}',
+                'Travel helps broaden my horizons.'
+            );
+
+            INSERT INTO review_drills (
+                id, skill, writing_submission_id, payload_json, review_status
+            ) VALUES (
+                1, 'writing', 1,
+                '{"schema_version":1,"template":"Urban planning should {{1}} public transit.","blanks":[{"index":1,"answer":"prioritize","accepted_answers":["prioritize"],"cue":"动词"}],"stimulus":{"kind":"transfer_prompt","instruction":"Fill in the blank"}}',
+                'pending'
+            );
+
+            INSERT INTO review_drills (
+                id, skill, speaking_session_id, speaking_turn_id, payload_json, review_status
+            ) VALUES (
+                2, 'speaking', 1, 1,
+                '{"schema_version":1,"semantic_points_zh":["强调公共交通的环保优势","对比私家车造成的拥堵"]}',
+                'pending'
+            );
+            """
+        )
+
+        let cleanReport = try db.runAgyLint()
+        XCTAssertTrue(cleanReport.ok, "Valid payloads across all tables must pass: \(cleanReport.issues)")
+        XCTAssertEqual(cleanReport.error_count, 0)
+        XCTAssertEqual(cleanReport.warning_count, 0)
+
+        // Inject malformed payloads (syntax error, wrong root type, empty/schema failure) across all five tables.
+        IELTSTestSupport.executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            INSERT INTO question_items (id, log_id, q_num, part, correct_answer, is_correct, is_guessed, options_json, evidence_anchor_json)
+            VALUES
+              (10, 1, 10, 1, 'A', 1, 0, '{not-array}', '{bad-json'),
+              (11, 1, 11, 1, 'A', 1, 0, '[]', '["wrong-root"]'),
+              (12, 1, 12, 1, 'A', 1, 0, '[]', '{"unknown_only":1}');
+
+            INSERT INTO writing_submissions (
+                id, practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
+                word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json
+            ) VALUES
+              (10, '2026-12-02', 'task2', 'T', 'P', '[123]', 'Essay.', 1, 60, 'graded', 7.0, 7, 7, 7, 7, '{bad-json'),
+              (11, '2026-12-03', 'task2', 'T', 'P', '[]', 'Essay.', 1, 60, 'graded', 7.0, 7, 7, 7, 7, '[1,2]'),
+              (12, '2026-12-04', 'task2', 'T', 'P', '[]', 'Essay.', 1, 60, 'graded', 7.0, 7, 7, 7, 7, '{"schema_version":0}');
+
+            INSERT INTO speaking_sessions (
+                id, practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json
+            ) VALUES
+              (10, '2026-12-02', 'Topic', 'graded', 7.0, 7, 7, 7, 7, '{bad-json'),
+              (11, '2026-12-03', 'Topic', 'graded', 7.0, 7, 7, 7, 7, '123'),
+              (12, '2026-12-04', 'Topic', 'graded', 7.0, 7, 7, 7, 7, '{"schema_version":0}');
+
+            INSERT INTO speaking_turns (
+                id, session_id, part, turn_order, examiner_question, user_transcript, analysis_json, model_answer_text
+            ) VALUES
+              (10, 1, 1, 2, 'Q', 'T', '{bad-json', 'M'),
+              (11, 1, 1, 3, 'Q', 'T', '["wrong-root"]', 'M'),
+              (12, 1, 1, 4, 'Q', 'T', '{"schema_version":0}', 'M');
+
+            INSERT INTO review_drills (id, skill, writing_submission_id, payload_json, review_status)
+            VALUES
+              (10, 'writing', 1, '', 'pending'),
+              (11, 'writing', 1, '{bad-json', 'pending'),
+              (12, 'writing', 1, '["wrong-root"]', 'pending'),
+              (13, 'writing', 1, '{"schema_version":0}', 'pending');
+
+            INSERT INTO review_drills (id, skill, speaking_session_id, speaking_turn_id, payload_json, review_status)
+            VALUES
+              (14, 'speaking', 1, NULL, '{"schema_version":1,"semantic_points_zh":["有效中文要点"]}', 'pending');
+
+            PRAGMA ignore_check_constraints = ON;
+            INSERT INTO review_drills (id, skill, writing_submission_id, payload_json, review_status)
+            VALUES
+              (15, 'invalid_skill', 1, '{bad-json', 'pending'),
+              (16, 'writing', 1, '[1,2]', 'invalid_status');
+            PRAGMA ignore_check_constraints = OFF;
+            """
+        )
+
+        let badReport = try db.runAgyLint()
+        XCTAssertFalse(badReport.ok)
+
+        func issueCodes(table: String, rowId: Int64, field: String) -> [String] {
+            badReport.issues
+                .filter { $0.table == table && $0.row_id == rowId && $0.field == field }
+                .map(\.code)
+        }
+
+        // question_items: options_json + evidence_anchor_json
+        XCTAssertEqual(issueCodes(table: "question_items", rowId: 10, field: "options_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "question_items", rowId: 10, field: "evidence_anchor_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "question_items", rowId: 11, field: "evidence_anchor_json"), ["expected_json_object"])
+        XCTAssertEqual(issueCodes(table: "question_items", rowId: 12, field: "evidence_anchor_json"), ["empty_anchor_payload"])
+
+        // writing_submissions: image_paths_json + review_json
+        XCTAssertEqual(issueCodes(table: "writing_submissions", rowId: 10, field: "image_paths_json"), ["invalid_element_type"])
+        XCTAssertEqual(issueCodes(table: "writing_submissions", rowId: 10, field: "review_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "writing_submissions", rowId: 11, field: "review_json"), ["expected_json_object"])
+        XCTAssertEqual(issueCodes(table: "writing_submissions", rowId: 12, field: "review_json"), ["invalid_schema"])
+
+        // speaking_sessions: review_json
+        XCTAssertEqual(issueCodes(table: "speaking_sessions", rowId: 10, field: "review_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "speaking_sessions", rowId: 11, field: "review_json"), ["expected_json_object"])
+        XCTAssertEqual(issueCodes(table: "speaking_sessions", rowId: 12, field: "review_json"), ["invalid_schema"])
+
+        // speaking_turns: analysis_json
+        XCTAssertEqual(issueCodes(table: "speaking_turns", rowId: 10, field: "analysis_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "speaking_turns", rowId: 11, field: "analysis_json"), ["expected_json_object"])
+        XCTAssertEqual(issueCodes(table: "speaking_turns", rowId: 12, field: "analysis_json"), ["invalid_schema"])
+
+        // review_drills: empty, syntax, wrong root, schema alignment, missing speaking_turn_id, and invalid enum still checks JSON
+        XCTAssertEqual(issueCodes(table: "review_drills", rowId: 10, field: "payload_json"), ["empty_payload"])
+        XCTAssertEqual(issueCodes(table: "review_drills", rowId: 11, field: "payload_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "review_drills", rowId: 12, field: "payload_json"), ["expected_json_object"])
+        XCTAssertTrue(issueCodes(table: "review_drills", rowId: 13, field: "payload_json").contains("alignment_error"))
+        let missingTurnMessages = badReport.issues
+            .filter { $0.table == "review_drills" && $0.row_id == 14 && $0.field == "payload_json" }
+            .map(\.message)
+        XCTAssertTrue(missingTurnMessages.contains { $0.contains("speaking_turn_id is required for spoken_retell drills") })
+        XCTAssertEqual(issueCodes(table: "review_drills", rowId: 15, field: "payload_json"), ["invalid_json"])
+        XCTAssertEqual(issueCodes(table: "review_drills", rowId: 16, field: "payload_json"), ["expected_json_object"])
+    }
+
+    func testAgyLintLazyPracticeMaterialsAnchorValidation() throws {
+        let dbURL = tempDir.appending(component: "agy_lint_lazy_materials.db", directoryHint: .notDirectory)
+        let db = try DatabaseManager(path: dbURL.path)
+
+        IELTSTestSupport.executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
+            VALUES
+              (1, '2026-12-01', 'reading', '剑18 Test 1', 35, 8.0),
+              (2, '2026-12-02', 'reading', '剑18 Test 2', 33, 7.5);
+
+            INSERT INTO practice_materials (log_id, part, title, content_blocks_json)
+            VALUES
+              (1, 1, 'Referenced Material', '[{"id":"p1","label":"A","text":"Block A text"},{"id":"p2","label":"B","text":"Block B text"}]'),
+              (1, 2, 'Empty Blocks Material', '[]'),
+              (2, 1, 'Unreferenced Material', '[{"id":"unused","label":"U","text":"Never queried"}]');
+
+            INSERT INTO question_items (id, log_id, q_num, part, correct_answer, is_correct, evidence_anchor_json)
+            VALUES
+              (1, 1, 1, 1, 'A', 1, '{"block_id":"p1","evidence_quote":"Block A text"}'),
+              (2, 1, 2, 1, 'B', 1, '{"block_id":"B","evidence_quote":"Block B text"}'),
+              (3, 1, 3, 1, 'C', 0, '{"block_id":"missing_block","evidence_quote":"Missing"}'),
+              (4, 1, 4, 2, 'D', 1, '{"block_id":"any_block","evidence_quote":"Empty blocks skipped"}'),
+              (5, 1, 5, 3, 'E', 1, '{"block_id":"no_material_row","evidence_quote":"No material row"}'),
+              (6, 1, 6, 3, 'F', 1, '{"block_id":"no_material_row_cached","evidence_quote":"Hits nil cache"}');
+            """
+        )
+
+        let report = try db.runAgyLint()
+        XCTAssertTrue(report.ok, "Anchor block mismatch is a warning, not an error: \(report.issues)")
+        XCTAssertEqual(report.error_count, 0)
+        XCTAssertEqual(report.warning_count, 1)
+        let warning = try XCTUnwrap(report.issues.first)
+        XCTAssertEqual(warning.severity, "warning")
+        XCTAssertEqual(warning.table, "question_items")
+        XCTAssertEqual(warning.row_id, 3)
+        XCTAssertEqual(warning.code, "anchor_block_not_found")
+    }
+
+    func testAgyLintQueryPlansAvoidTempBTreeAndUseMaterialIndex() throws {
+        let dbURL = tempDir.appending(component: "agy_lint_query_plans.db", directoryHint: .notDirectory)
+        _ = try DatabaseManager(path: dbURL.path)
+
+        var seedSQL = "BEGIN;\n"
+        seedSQL += "INSERT INTO practice_logs (id, practiced_date, skill, test_name) VALUES (1, '2026-12-01', 'reading', '剑18 Test 1');\n"
+        seedSQL += "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) VALUES (1, 1, 'P1', '[{\"id\":\"p1\",\"text\":\"Body\"}]');\n"
+        for i in 1...40 {
+            let day = String(format: "%02d", (i % 28) + 1)
+            seedSQL += """
+            INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status)
+            VALUES ('2026-12-\(day)', 'task2', 'T\(i)', 'Prompt \(i)', 'Essay \(i).', 250, 1200, 'submitted');
+            INSERT INTO speaking_sessions (practiced_date, topic_title, status)
+            VALUES ('2026-12-\(day)', 'Topic \(i)', 'recorded');
+            """
+        }
+        seedSQL += "COMMIT;\nANALYZE;\n"
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: seedSQL)
+
+        let writingPlan = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: """
+            EXPLAIN QUERY PLAN
+            SELECT id, practiced_date, task_type, image_paths_json, essay_text, word_count,
+                   duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score,
+                   review_json, attempt_status
+            FROM writing_submissions NOT INDEXED ORDER BY id ASC;
+            """
+        ) { $0.string(3) }
+        XCTAssertFalse(writingPlan.isEmpty)
+        XCTAssertFalse(
+            writingPlan.contains { $0.uppercased().contains("TEMP B-TREE") },
+            "writing_submissions scan must avoid TEMP B-TREE sort: \(writingPlan)"
+        )
+
+        let speakingPlan = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: """
+            EXPLAIN QUERY PLAN
+            SELECT id, practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score,
+                   review_json, attempt_status
+            FROM speaking_sessions NOT INDEXED ORDER BY id ASC;
+            """
+        ) { $0.string(3) }
+        XCTAssertFalse(speakingPlan.isEmpty)
+        XCTAssertFalse(
+            speakingPlan.contains { $0.uppercased().contains("TEMP B-TREE") },
+            "speaking_sessions scan must avoid TEMP B-TREE sort: \(speakingPlan)"
+        )
+
+        let materialPlan = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: "EXPLAIN QUERY PLAN SELECT content_blocks_json FROM practice_materials WHERE log_id = 1 AND part = 1;"
+        ) { $0.string(3) }
+        XCTAssertTrue(
+            materialPlan.contains { $0.uppercased().contains("USING INDEX") },
+            "practice_materials lookup must use UNIQUE(log_id, part) index: \(materialPlan)"
+        )
+    }
+
+    func testAgyLintSyntheticPopulationRuntimeMeasurement() throws {
+        let dbURL = tempDir.appending(component: "agy_lint_runtime_bench.db", directoryHint: .notDirectory)
+        let db = try DatabaseManager(path: dbURL.path)
+
+        var seedSQL = "BEGIN;\n"
+        for i in 1...10 {
+            seedSQL += "INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score) VALUES (\(i), '2026-12-01', 'reading', 'Bench Log \(i)', 34, 7.5);\n"
+            for part in 1...3 {
+                seedSQL += "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) VALUES (\(i), \(part), 'Part \(part)', '[{\"id\":\"b1\",\"label\":\"A\",\"text\":\"Paragraph text for log \(i) part \(part).\"}]');\n"
+            }
+            for q in 1...20 {
+                let anchor = q == 1 ? "{\"version\":1,\"block_id\":\"b1\",\"evidence_quote\":\"Paragraph text\"}" : "{}"
+                seedSQL += "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct, is_guessed, options_json, evidence_anchor_json) VALUES (\(i), \(q), 1, 'A', 1, 0, '[]', '\(anchor)');\n"
+            }
+        }
+        let longPrompt = String(repeating: "Prompt context text. ", count: 40)
+        for i in 1...25 {
+            seedSQL += """
+            INSERT INTO writing_submissions (
+                id, practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
+                word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json
+            ) VALUES (
+                \(i), '2026-12-01', 'task2', 'Bench Writing \(i)', '\(longPrompt)', '[]', 'Technology reshapes daily life.',
+                5, 600, 'graded', 7.0, 7, 7, 7, 7,
+                '{"schema_version":1,"executive_diagnosis":"Solid structure.","criteria":[{"code":"TR","score":7,"summary":"Good"}],"sentences":[{"index":1,"paragraph_index":1,"original":"Technology reshapes daily life.","band7_rewrite":"Technology profoundly reshapes daily life."}]}'
+            );
+            INSERT INTO speaking_sessions (
+                id, practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json
+            ) VALUES (
+                \(i), '2026-12-01', 'Bench Speaking \(i)', 'graded', 7.0, 7, 7, 7, 7,
+                '{"schema_version":1,"executive_diagnosis":"Clear delivery.","criteria":[{"code":"FC","score":7,"summary":"Fluent"}]}'
+            );
+            INSERT INTO speaking_turns (
+                id, session_id, part, turn_order, examiner_question, user_transcript, analysis_json, model_answer_text
+            ) VALUES (
+                \(i), \(i), 1, 1, 'Question \(i)', 'I think it is very good.',
+                '{"schema_version":1,"estimated_band":7.0,"summary":"Natural phrasing.","inline_annotations":[{"original_slice":"very good","category":"lexical","suggestion":"compelling","note":"Upgrade"}],"model_answer_highlights":["broaden my horizons"],"clippable_phrases":[{"phrase":"broaden my horizons","context":"Travel helps broaden my horizons.","meaning_hint":"开阔眼界"}]}',
+                'Travel helps broaden my horizons.'
+            );
+            INSERT INTO review_drills (
+                skill, writing_submission_id, payload_json, review_status
+            ) VALUES (
+                'writing', \(i),
+                '{"schema_version":1,"template":"Urban planning should {{1}} public transit.","blanks":[{"index":1,"answer":"prioritize","accepted_answers":["prioritize"],"cue":"动词"}],"stimulus":{"kind":"transfer_prompt","instruction":"Fill in the blank"}}',
+                'pending'
+            );
+            """
+        }
+        seedSQL += "COMMIT;\nANALYZE;\n"
+        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: seedSQL)
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let report = try db.runAgyLint()
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+
+        XCTAssertTrue(report.ok, "Synthetic populated DB must pass agy-lint: \(report.issues)")
+        XCTAssertEqual(report.error_count, 0)
+        XCTAssertEqual(report.warning_count, 0)
+        XCTAssertEqual(report.rows_scanned["practice_logs"], 10)
+        XCTAssertEqual(report.rows_scanned["question_items"], 200)
+        XCTAssertEqual(report.rows_scanned["writing_submissions"], 25)
+        XCTAssertEqual(report.rows_scanned["speaking_sessions"], 25)
+        XCTAssertEqual(report.rows_scanned["speaking_turns"], 25)
+        XCTAssertEqual(report.rows_scanned["review_drills"], 25)
+        XCTAssertLessThan(elapsedMs, 5000.0, "runAgyLint took unexpectedly long: \(elapsedMs)ms")
+    }
+
     func testObservabilityRecorderSingleEntryRingBufferAndCap() throws {
         let dbURL = tempDir.appending(component: "obs_ring_test.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)
