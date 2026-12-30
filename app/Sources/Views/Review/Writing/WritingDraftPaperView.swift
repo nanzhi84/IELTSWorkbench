@@ -4,6 +4,7 @@ import SwiftUI
 struct WritingDraftPaperView: View, Equatable {
     let submission: WritingSubmission
     let dataEpoch: UInt64
+    let contentRevision: UInt64
     let review: WritingReviewPayload?
     let fallbackEssayBlocks: [SourceTextBlock]
     let hasPromptOrChart: Bool
@@ -20,7 +21,8 @@ struct WritingDraftPaperView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
             && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.taskType == rhs.submission.taskType
-            && lhs.dataEpoch == rhs.dataEpoch && lhs.review == rhs.review
+            && lhs.dataEpoch == rhs.dataEpoch && lhs.contentRevision == rhs.contentRevision
+            && (lhs.review == nil) == (rhs.review == nil)
             && lhs.fallbackEssayBlocks == rhs.fallbackEssayBlocks && lhs.hasPromptOrChart == rhs.hasPromptOrChart
             && lhs.promptPopoverStore === rhs.promptPopoverStore && lhs.expansionStore === rhs.expansionStore
             && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
@@ -31,7 +33,6 @@ struct WritingDraftPaperView: View, Equatable {
     @StateObject private var readingFocusCoordinatorBox = UnobservedBox(ScrollReadingFocusCoordinator())
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var hasUserScrolled = false
-    @State private var isPaneHovered = false
 
     private var readingFocusCoordinator: ScrollReadingFocusCoordinator { readingFocusCoordinatorBox.value }
 
@@ -52,7 +53,7 @@ struct WritingDraftPaperView: View, Equatable {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.canvas)
-        .reviewPaneHover(isSurfaceActive: isSurfaceActive, isHovered: $isPaneHovered)
+        .reviewPaneHover(isSurfaceActive: isSurfaceActive, hoverState: readingFocusCoordinator.paneHoverState)
         .onChange(of: submission.id) { _, _ in resetScrollFocus() }
         .onDisappear { resetScrollFocus() }
     }
@@ -63,7 +64,9 @@ struct WritingDraftPaperView: View, Equatable {
     }
 
     private var structuredSentenceStream: some View {
-        let prepared = WritingDraftSentenceCache.prepared(for: submission.id, review: review)
+        let prepared = WritingDraftSentenceCache.prepared(
+            for: submission.id, contentRevision: contentRevision, review: review
+        )
         let clipSourceKey = WritingSentenceClipSourceKey(
             submissionId: submission.id,
             sourceTest: ReviewRecordHierarchy.writingClipSourceTest(for: submission),
@@ -72,8 +75,6 @@ struct WritingDraftPaperView: View, Equatable {
         let scope = AnyHashable(submission.id)
         let defaultIndex = review?.firstExpandableSentenceIndex
         let expandedIndices = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex)
-        let isCollapseAllVisible = !expandedIndices.isEmpty
-            && (isPaneHovered || expandedIndices.count > 1)
 
         return ReviewSentenceScrollPane(
             coordinateSpaceName: Self.scrollViewportSpace, coordinator: readingFocusCoordinator,
@@ -83,7 +84,7 @@ struct WritingDraftPaperView: View, Equatable {
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 draftHeaderRow(
-                    showCollapseAllSlot: true, isCollapseAllVisible: isCollapseAllVisible,
+                    showCollapseAllSlot: true, expandedCount: expandedIndices.count,
                     scope: scope, defaultIndex: defaultIndex
                 )
                 .padding(.bottom, DS.Space.s6)
@@ -119,7 +120,7 @@ struct WritingDraftPaperView: View, Equatable {
     }
 
     private func draftHeaderRow(
-        showCollapseAllSlot: Bool, isCollapseAllVisible: Bool = false,
+        showCollapseAllSlot: Bool, expandedCount: Int = 0,
         scope: AnyHashable = AnyHashable(Int64(0)), defaultIndex: Int? = nil
     ) -> some View {
         HStack(alignment: .center, spacing: DS.Space.s2) {
@@ -127,17 +128,19 @@ struct WritingDraftPaperView: View, Equatable {
             if hasPromptOrChart {
                 WritingPromptTriggerButton(
                     store: promptPopoverStore, scrollState: readingFocusCoordinator.scrollState,
-                    isPaneHovered: isPaneHovered, onTogglePrompt: onTogglePrompt
+                    paneHoverState: readingFocusCoordinator.paneHoverState, onTogglePrompt: onTogglePrompt
                 )
             }
             Spacer(minLength: DS.Space.s2)
             if showCollapseAllSlot {
-                DSTextButton("收起全部", muted: true, flushRail: .trailing, tooltip: "收起全部") {
+                WritingCollapseAllButton(
+                    paneHoverState: readingFocusCoordinator.paneHoverState,
+                    readingFocusCoordinator: readingFocusCoordinator,
+                    expandedCount: expandedCount
+                ) {
                     onDismissOverlaysForToggle()
                     expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex)
                 }
-                .fixedSize()
-                .intentReveal(isVisible: isCollapseAllVisible, suppressedBy: readingFocusCoordinator, fadeOutDelay: 0.0)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -166,11 +169,12 @@ struct WritingDraftPaperView: View, Equatable {
     private struct WritingPromptTriggerButton: View {
         @ObservedObject var store: WritingPromptPopoverStore
         @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
-        let isPaneHovered: Bool
+        @ObservedObject var paneHoverState: ScrollReadingFocusCoordinator.PaneHoverState
         let onTogglePrompt: () -> Void
 
         var body: some View {
             let isScrolling = scrollState.isScrolling
+            let isPaneHovered = paneHoverState.isHovered
             DSTextButton(
                 "原题",
                 icon: .textalignLeft, muted: true, isActive: store.isPromptPresented,
@@ -180,9 +184,23 @@ struct WritingDraftPaperView: View, Equatable {
             .intentReveal(isVisible: store.isPromptPresented || (isPaneHovered && !isScrolling))
         }
     }
+
+    private struct WritingCollapseAllButton: View {
+        @ObservedObject var paneHoverState: ScrollReadingFocusCoordinator.PaneHoverState
+        let readingFocusCoordinator: ScrollReadingFocusCoordinator
+        let expandedCount: Int
+        let onCollapseAll: () -> Void
+
+        var body: some View {
+            let isCollapseAllVisible = expandedCount > 0 && (paneHoverState.isHovered || expandedCount > 1)
+            DSTextButton("收起全部", muted: true, flushRail: .trailing, tooltip: "收起全部", action: onCollapseAll)
+                .fixedSize()
+                .intentReveal(isVisible: isCollapseAllVisible, suppressedBy: readingFocusCoordinator, fadeOutDelay: 0.0)
+        }
+    }
 }
 
-private enum WritingDraftSentenceCache {
+internal enum WritingDraftSentenceCache {
     struct PreparedSentenceRow {
         let sentence: WritingSentenceReview
         let display: PreparedSentenceDisplay
@@ -200,14 +218,14 @@ private enum WritingDraftSentenceCache {
 
     private struct CacheKey: Hashable {
         let submissionId: Int64
-        let sentences: [WritingSentenceReview]
+        let contentRevision: UInt64
     }
 
     private static let cache = BoundedValueCache<CacheKey, PreparedData>(countLimit: 4)
 
-    static func prepared(for submissionId: Int64, review: WritingReviewPayload?) -> PreparedData {
+    static func prepared(for submissionId: Int64, contentRevision: UInt64, review: WritingReviewPayload?) -> PreparedData {
         guard let review, !review.sentences.isEmpty else { return .empty }
-        return cache.getOrInsert(CacheKey(submissionId: submissionId, sentences: review.sentences)) {
+        return cache.getOrInsert(CacheKey(submissionId: submissionId, contentRevision: contentRevision)) {
             let rows = Dictionary(uniqueKeysWithValues: review.sentences.map { sentence -> (Int, PreparedSentenceRow) in
                 let diff = ReviewInlineDiffBuilder.nsInlineDiff(original: sentence.original, fixes: sentence.inlineFixes)
                 let targets = sentence.clippablePhrases.compactMap { item -> ReviewClippableTarget? in
