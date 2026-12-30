@@ -235,7 +235,6 @@ internal enum ReviewParagraphStyleCache {
 
 public final class ClippedTextMatcher: @unchecked Sendable {
     public struct CompiledNeedle: Sendable {
-        public let rawTrimmed: String
         public let normalized: String
         public let normalizedTokens: [String]
         public let asciiLower: [UInt16]?
@@ -246,17 +245,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         let firstUnit: UInt16
         let checkLeading: Bool
         let checkTrailing: Bool
-        let hasWhitespace: Bool
-    }
-
-    public struct BlockMatch: Equatable, Sendable {
-        public let blockIndex: Int
-        public let range: NSRange
-
-        public init(blockIndex: Int, range: NSRange) {
-            self.blockIndex = blockIndex
-            self.range = range
-        }
+        public let hasWhitespace: Bool
     }
 
     public static let empty = ClippedTextMatcher(clippedTexts: [])
@@ -376,7 +365,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
             }
 
             compiled.append(CompiledNeedle(
-                rawTrimmed: trimmed, normalized: normalized, normalizedTokens: normalizedTokens,
+                normalized: normalized, normalizedTokens: normalizedTokens,
                 asciiLower: ascii?.units, asciiLowerTokens: asciiTokens,
                 requiredMask: ascii?.mask ?? 0, nonWhitespaceMask: nonWhitespaceMask,
                 minFlexibleLength: minFlexibleLength, firstUnit: ascii?.units.first ?? 0,
@@ -418,51 +407,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         return ranges
     }
 
-    public func flexibleWhitespaceMatchedRanges(in text: String, maxMatchesPerNeedle: Int = 3) -> [NSRange] {
-        guard !entries.isEmpty, !text.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
-        let haystack = PreparedHaystack(text)
-        guard haystack.utf16Length > 0 else { return [] }
-        var ranges: [NSRange] = []
-        var localMatches: [NSRange] = []
-        localMatches.reserveCapacity(maxMatchesPerNeedle)
-        for entry in entries {
-            localMatches.removeAll(keepingCapacity: true)
-            appendMatches(for: entry, in: haystack, maxMatches: maxMatchesPerNeedle, into: &localMatches)
-            if !localMatches.isEmpty {
-                ranges.append(contentsOf: localMatches)
-            } else if entry.hasWhitespace {
-                appendFlexibleWhitespaceMatches(for: entry, in: haystack, maxMatches: maxMatchesPerNeedle, into: &localMatches)
-                if !localMatches.isEmpty { ranges.append(contentsOf: localMatches) }
-            }
-        }
-        return ranges
-    }
-
-    public func matchedRangesAcrossBlocks(_ blocks: [String], maxMatchesPerNeedle: Int = 3) -> [BlockMatch] {
-        guard !entries.isEmpty, !blocks.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
-        let haystacks = blocks.map(PreparedHaystack.init)
-        var results: [BlockMatch] = []
-        var localMatches: [NSRange] = []
-        localMatches.reserveCapacity(maxMatchesPerNeedle)
-        for entry in entries {
-            var entryHits = 0
-            for (blockIndex, haystack) in haystacks.enumerated() where entryHits < maxMatchesPerNeedle {
-                localMatches.removeAll(keepingCapacity: true)
-                let remaining = maxMatchesPerNeedle - entryHits
-                appendMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
-                if localMatches.isEmpty && entry.hasWhitespace {
-                    appendFlexibleWhitespaceMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
-                }
-                for range in localMatches {
-                    results.append(BlockMatch(blockIndex: blockIndex, range: range))
-                    entryHits += 1
-                }
-            }
-        }
-        return results
-    }
-
-    internal func appendMatches(
+    public func appendMatches(
         for entry: CompiledNeedle, in haystack: PreparedHaystack, maxMatches: Int, into outRanges: inout [NSRange]
     ) {
         guard maxMatches > 0, haystack.utf16Length > 0 else { return }
@@ -479,7 +424,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         }
     }
 
-    internal func appendFlexibleWhitespaceMatches(
+    public func appendFlexibleWhitespaceMatches(
         for entry: CompiledNeedle, in haystack: PreparedHaystack, maxMatches: Int, into outRanges: inout [NSRange]
     ) {
         guard maxMatches > 0, haystack.utf16Length > 0, entry.normalizedTokens.count >= 2 else { return }
