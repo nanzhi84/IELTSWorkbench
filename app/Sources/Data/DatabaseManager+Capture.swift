@@ -906,12 +906,36 @@ extension DatabaseManager {
     }
 
     @discardableResult
-    public func saveCaptureDraft(_ draft: CaptureDraft, allowClearGuessed: Bool = false) throws -> Int64 {
+    public func saveCaptureDraft(
+        _ draft: CaptureDraft,
+        allowClearGuessed: Bool = false,
+        manualErrorOverrides: [Int: String] = [:]
+    ) throws -> Int64 {
         switch draft {
-        case .objectiveTest(let objective): return try saveObjectiveTestCapture(objective, allowClearGuessed: allowClearGuessed)
+        case .objectiveTest(let objective):
+            return try saveObjectiveTestCapture(
+                objective,
+                allowClearGuessed: allowClearGuessed,
+                manualErrorOverrides: manualErrorOverrides
+            )
         case .writing(let writing): return try saveWritingCapture(writing)
         case .speaking(let speaking): return try saveSpeakingCapture(speaking)
         case .snapshot(let snapshot): return try saveRawSnapshot(snapshot)
+        }
+    }
+
+    private static let updateQuestionErrorTypeByQNumSQL = """
+    UPDATE question_items SET agy_error_type = ?1 WHERE log_id = ?2 AND q_num = ?3 AND agy_error_type != ?1;
+    """
+
+    internal func applyQuestionErrorTypesUnlocked(
+        logId: Int64,
+        errorTypesByQNum: [Int: String],
+        on conn: SQLiteConnection
+    ) throws {
+        guard !errorTypesByQNum.isEmpty else { return }
+        try conn.execBatch(Self.updateQuestionErrorTypeByQNumSQL, items: errorTypesByQNum) { stmt, entry in
+            bindParams(stmt, entry.value.trimmed, logId, entry.key)
         }
     }
 
@@ -983,7 +1007,11 @@ extension DatabaseManager {
     }
 
     @discardableResult
-    private func saveObjectiveTestCapture(_ draft: CapturedObjectiveTestDraft, allowClearGuessed: Bool = false) throws -> Int64 {
+    private func saveObjectiveTestCapture(
+        _ draft: CapturedObjectiveTestDraft,
+        allowClearGuessed: Bool = false,
+        manualErrorOverrides: [Int: String] = [:]
+    ) throws -> Int64 {
         guard draft.skill == .listening || draft.skill == .reading else {
             throw DatabaseError.invalidData("Objective test capture only supports listening or reading.")
         }
@@ -1026,6 +1054,7 @@ extension DatabaseManager {
                         logId: existing.logId, draft: draft, preparedItems: preparedItems, totalQuestions: totalQuestions,
                         persistedBandScore: persistedBand, allowClearGuessed: allowClearGuessed, on: conn
                     )
+                    try applyQuestionErrorTypesUnlocked(logId: existing.logId, errorTypesByQNum: manualErrorOverrides, on: conn)
                     return existing.logId
                 }
             }
@@ -1054,6 +1083,7 @@ extension DatabaseManager {
             )
             let logId = sqlite3_last_insert_rowid(conn.handle)
             try conn.execBatch(Self.insertQuestionItemSQL, items: preparedItems) { bindQuestionItemInsert($0, logId: logId, item: $1) }
+            try applyQuestionErrorTypesUnlocked(logId: logId, errorTypesByQNum: manualErrorOverrides, on: conn)
             try upsertPracticeMaterialsUnlocked(logId: logId, materials: draft.materials, on: conn)
             return logId
         }
