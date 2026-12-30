@@ -6,14 +6,14 @@ import QuartzCore
 import SwiftUI
 
 struct MainWindowView: View {
-    @ObservedObject var controller: WorkbenchController
+    let controller: WorkbenchController
     @State private var mountedTabs: Set<SidebarTab>
     @State private var captureCoordinator = WorkbenchCaptureCoordinator()
     @Namespace private var sidebarNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(controller: WorkbenchController) {
-        self._controller = ObservedObject(wrappedValue: controller)
+        self.controller = controller
         self._mountedTabs = State(initialValue: [controller.selectedTab])
     }
 
@@ -156,7 +156,7 @@ private extension View {
 }
 
 private struct WorkbenchDiagnosticsSheetHost: View {
-    @ObservedObject var sheetStore: WorkbenchValueStore<Bool>
+    let sheetStore: WorkbenchValueStore<Bool>
     let controller: WorkbenchController
 
     var body: some View {
@@ -169,7 +169,7 @@ private struct WorkbenchDiagnosticsSheetHost: View {
 }
 
 private struct WorkbenchRefreshHairlineOverlay: View {
-    @ObservedObject var refreshingStore: WorkbenchValueStore<Bool>
+    let refreshingStore: WorkbenchValueStore<Bool>
 
     var body: some View {
         DSIndeterminateHairline(isActive: refreshingStore.value)
@@ -233,7 +233,7 @@ private struct DatabaseInitErrorView: View {
 }
 
 private struct WorkbenchToastOverlay: View {
-    @ObservedObject var toastStore: WorkbenchToastStore
+    let toastStore: WorkbenchToastStore
     let onDismiss: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -274,7 +274,7 @@ private struct WorkbenchToastOverlay: View {
 }
 
 private struct PracticeSidebarIndicatorDot: View {
-    @ObservedObject var badgeStore: WorkbenchValueStore<Int>
+    let badgeStore: WorkbenchValueStore<Int>
 
     var body: some View {
         if badgeStore.value > 0 {
@@ -294,7 +294,7 @@ private struct PracticeSidebarIndicatorDot: View {
 }
 
 private struct DashboardTabHost: View {
-    @ObservedObject var dashboardStore: WorkbenchDashboardStore
+    let dashboardStore: WorkbenchDashboardStore
     let controller: WorkbenchController
 
     var body: some View {
@@ -312,8 +312,8 @@ private struct DashboardTabHost: View {
 
 private struct PracticeTabHost: View {
     let controller: WorkbenchController
-    @ObservedObject var practiceStore: WorkbenchValueStore<CaptureDraft?>
-    @ObservedObject var badgeStore: WorkbenchValueStore<Int>
+    let practiceStore: WorkbenchValueStore<CaptureDraft?>
+    let badgeStore: WorkbenchValueStore<Int>
     let databaseManager: DatabaseManager
     let isActive: Bool
 
@@ -332,7 +332,7 @@ private struct PracticeTabHost: View {
 
 private struct ReviewTabHost: View {
     let controller: WorkbenchController
-    @ObservedObject var reviewStore: WorkbenchReviewStore
+    let reviewStore: WorkbenchReviewStore
     let databaseManager: DatabaseManager
     let isActive: Bool
 
@@ -360,7 +360,7 @@ private struct ReviewTabHost: View {
 
 private struct ClipsTabHost: View {
     let controller: WorkbenchController
-    @ObservedObject var clipsStore: WorkbenchClipsStore
+    let clipsStore: WorkbenchClipsStore
     let databaseManager: DatabaseManager
     let isActive: Bool
 

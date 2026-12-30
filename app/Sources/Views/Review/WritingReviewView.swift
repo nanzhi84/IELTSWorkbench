@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import Observation
 import SwiftUI
 
 struct WritingReviewView: View {
@@ -32,8 +33,8 @@ struct WritingReviewView: View {
     var onClipRemoved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
-    @StateObject private var promptPopoverBox = UnobservedBox(WritingPromptPopoverStore())
-    @StateObject private var expansionBox = UnobservedBox(ReviewSentenceExpansionStore())
+    @State private var promptPopoverStore = WritingPromptPopoverStore()
+    @State private var expansionStore = ReviewSentenceExpansionStore()
     @StateObject private var fallbackSurfaceController = SourceTextSurfaceController()
     @StateObject private var fallbackClearGuard = UnobservedBox(false)
     @StateObject private var clipHost = ReviewMultiPaneClipCoordinator<ClipPane>(paneBoxes: [
@@ -45,8 +46,6 @@ struct WritingReviewView: View {
     @State private var derivedDataEpoch: UInt64 = 1
     @State private var clipState = ReviewClipState()
 
-    private var promptPopoverStore: WritingPromptPopoverStore { promptPopoverBox.value }
-    private var expansionStore: ReviewSentenceExpansionStore { expansionBox.value }
     private var isPromptPresented: Bool { promptPopoverStore.isPromptPresented }
 
     private static func resolvePayload(
@@ -427,13 +426,14 @@ struct WritingReviewView: View {
     }
 }
 
+@Observable
 @MainActor
-final class WritingPromptPopoverStore: ObservableObject {
-    @Published private(set) var isPromptPresented = false
-    @Published private(set) var resolvedChartPaths: [String] = []
-    @Published private(set) var isResolvingCharts = false
-    private var lastReportedUngradedId: Int64?
-    private var lastReportedMissingChartId: Int64?
+final class WritingPromptPopoverStore {
+    private(set) var isPromptPresented = false
+    private(set) var resolvedChartPaths: [String] = []
+    private(set) var isResolvingCharts = false
+    @ObservationIgnored private var lastReportedUngradedId: Int64?
+    @ObservationIgnored private var lastReportedMissingChartId: Int64?
 
     func setPromptPresented(_ presented: Bool) { if isPromptPresented != presented { isPromptPresented = presented } }
     func resetCharts(isResolving: Bool = false) { setChartState(resolvedPaths: [], isResolving: isResolving) }
@@ -468,7 +468,7 @@ final class WritingPromptPopoverStore: ObservableObject {
 }
 
 private struct WritingPromptPopoverLeaf<Content: View>: View {
-    @ObservedObject var store: WritingPromptPopoverStore
+    let store: WritingPromptPopoverStore
     let content: (_ resolvedChartPaths: [String], _ isResolvingCharts: Bool) -> Content
 
     var body: some View {

@@ -8,7 +8,7 @@ struct WritingDraftPaperView: View, Equatable {
     let fallbackEssayBlocks: [SourceTextBlock]
     let hasPromptOrChart: Bool
     let promptPopoverStore: WritingPromptPopoverStore
-    @ObservedObject var expansionStore: ReviewSentenceExpansionStore
+    let expansionStore: ReviewSentenceExpansionStore
     let clipContext: ClippableTextContext
     let fallbackSurfaceController: SourceTextSurfaceController
     let onTogglePrompt: () -> Void
@@ -164,7 +164,7 @@ struct WritingDraftPaperView: View, Equatable {
     }
 
     private struct WritingPromptTriggerButton: View {
-        @ObservedObject var store: WritingPromptPopoverStore
+        let store: WritingPromptPopoverStore
         @ObservedObject var scrollState: ScrollReadingFocusCoordinator.ScrollActivityState
         let isPaneHovered: Bool
         let onTogglePrompt: () -> Void
