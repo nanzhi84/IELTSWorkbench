@@ -24,8 +24,9 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
     @Environment(\.observabilityRecorder) private var envRecorder
     @Environment(\.obsScreen) private var obsScreen
     @Environment(\.obsEntityContext) private var obsEntityContext
-    @State private var hoveredRowId: Int?
+    @StateObject private var hoverStoreBox = UnobservedBox(ComparisonRowHoverStore())
 
+    private var hoverStore: ComparisonRowHoverStore { hoverStoreBox.value }
     private var hasAccessory: Bool { Accessory.self != EmptyView.self }
 
     public static func == (lhs: ReviewComparisonTable, rhs: ReviewComparisonTable) -> Bool {
@@ -47,12 +48,18 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
             }
         }
         .reviewLeadingFill()
-        .onChange(of: isSurfaceActive) { _, active in if !active { hoveredRowId = nil } }
+        .onChange(of: isSurfaceActive) { _, active in if !active { hoverStore.clearAll() } }
+        .onChange(of: rows) { _, nextRows in hoverStore.prune(keeping: Set(nextRows.map(\.id))) }
     }
 
     private var tableGrid: some View {
-        ParaphraseTableLayout(
-            showsHeader: showsHeader, leftTexts: rows.map(\.left),
+        let store = hoverStore
+        return ParaphraseTableLayout(
+            showsHeader: showsHeader,
+            headerLeft: leftHeader,
+            headerRight: rightHeader,
+            leftTexts: rows.map(\.left),
+            rightTexts: rows.map(\.right),
             columnGap: DS.Space.s4, accessoryGap: DS.Space.s2,
             minLeft: showsHeader ? DS.Space.s12 : DS.Space.s4,
             accessoryWidth: hasAccessory ? DS.Space.iconFlushSlotWidth : 0, stackedBreakpoint: 320
@@ -66,8 +73,7 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
                 headerLabel(rightHeader)
             }
             ForEach(rows) { row in
-                let isRowHovered = isSurfaceActive && hoveredRowId == row.id
-                let isAccentActive = onTapRow != nil && isRowHovered
+                let rowHoverState = store.state(for: row.id)
                 let tapAction = onTapRow.map { h in
                     {
                         let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
@@ -94,21 +100,39 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
                 } else {
                     Color.clear.allowsHitTesting(false)
                 }
-                cellView(
+                makeComparisonCellView(
                     text: row.left, isStrong: false, isAccentActive: false,
-                    menuTitle: leftMenuTitle, tapAction: tapAction, tooltip: rowTooltip
+                    menuTitle: leftMenuTitle, clip: clip, tapAction: tapAction, tooltip: rowTooltip
                 )
-                Reicon(.arrowRight5, size: .inline, color: isAccentActive ? DS.Color.accent : DS.Color.inkSecondary)
-                    .frame(width: DS.Space.s4, height: DS.Font.lh20).allowsHitTesting(false)
-                cellView(
-                    text: row.right, isStrong: true, isAccentActive: isAccentActive,
-                    menuTitle: rightMenuTitle, tapAction: tapAction, tooltip: rowTooltip
-                )
-                if hasAccessory {
-                    accessory(row, isRowHovered).frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .trailing)
+                if onTapRow != nil {
+                    ComparisonRowArrowLeaf(hoverState: rowHoverState, isSurfaceActive: isSurfaceActive)
+                } else {
+                    Reicon(.arrowRight5, size: .inline, color: DS.Color.inkSecondary)
+                        .frame(width: DS.Space.s4, height: DS.Font.lh20).allowsHitTesting(false)
                 }
-                ComparisonRowHoverTracker(showsPointingHand: onTapRow != nil, isEnabled: isSurfaceActive) { hovering in
-                    if hovering { hoveredRowId = row.id } else if hoveredRowId == row.id { hoveredRowId = nil }
+                if let tapAction {
+                    ComparisonRowRightCellLeaf(
+                        hoverState: rowHoverState, isSurfaceActive: isSurfaceActive,
+                        text: row.right, menuTitle: rightMenuTitle, clip: clip, tapAction: tapAction, tooltip: rowTooltip
+                    )
+                } else {
+                    makeComparisonCellView(
+                        text: row.right, isStrong: true, isAccentActive: false,
+                        menuTitle: rightMenuTitle, clip: clip, tapAction: nil, tooltip: rowTooltip
+                    )
+                }
+                if hasAccessory {
+                    ComparisonRowAccessoryLeaf(
+                        hoverState: rowHoverState, isSurfaceActive: isSurfaceActive,
+                        row: row, accessory: accessory
+                    )
+                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .trailing)
+                }
+                ComparisonRowHoverTracker(
+                    showsPointingHand: onTapRow != nil,
+                    isEnabled: isSurfaceActive && (onTapRow != nil || hasAccessory)
+                ) { hovering in
+                    store.setHovered(hovering, for: row.id)
                 }
             }
         }
@@ -119,33 +143,132 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
         Text(text).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
             .frame(minHeight: DS.Font.lh20, alignment: .leading)
     }
+}
 
-    private func cellView(
-        text: String, isStrong: Bool, isAccentActive: Bool, menuTitle: String, tapAction: (() -> Void)?, tooltip: String?
-    ) -> some View {
-        let mark: DS.TextMark? = (isStrong && isAccentActive) ? .paraphrase(active: true) : nil
-        return Group {
-            if let tapAction {
-                let attrs = (mark?.nsAttributes() ?? [:]).merging([
-                    .font: isStrong ? DS.Font.nsBodyStrong : DS.Font.nsBody,
-                    .foregroundColor: isStrong ? (isAccentActive ? DS.Color.nsAccent : DS.Color.nsInk) : DS.Color.nsInkSecondary,
-                    .paragraphStyle: ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline),
-                    .cursor: NSCursor.pointingHand,
-                ]) { existing, _ in existing }
-                ClippableText(
-                    attributed: NSAttributedString(string: text, attributes: attrs),
-                    contentKey: AnyHashable("\(isStrong ? 1 : 0)|\(isAccentActive ? 1 : 0)|\(text)"),
-                    menuTitle: menuTitle, clip: clip, onTap: tapAction
-                )
-            } else {
-                ClippableText(
-                    text, style: isStrong ? .bodyStrong : .body, tone: isStrong ? (isAccentActive ? .accent : .ink) : .secondary,
-                    mark: mark, menuTitle: menuTitle, clip: clip, onTap: nil
-                )
+@MainActor
+public final class ComparisonRowHoverState: ObservableObject {
+    public private(set) var isHovered = false
+
+    public func setHovered(_ next: Bool) {
+        guard isHovered != next else { return }
+        objectWillChange.send()
+        isHovered = next
+    }
+}
+
+@MainActor
+public final class ComparisonRowHoverStore {
+    private var states: [Int: ComparisonRowHoverState] = [:]
+    private var activeRowId: Int?
+
+    public init() {}
+
+    public var trackedRowCount: Int { states.count }
+
+    public func state(for rowId: Int) -> ComparisonRowHoverState {
+        if let existing = states[rowId] { return existing }
+        let created = ComparisonRowHoverState()
+        states[rowId] = created
+        return created
+    }
+
+    public func setHovered(_ hovering: Bool, for rowId: Int) {
+        if hovering {
+            if let previous = activeRowId, previous != rowId {
+                states[previous]?.setHovered(false)
+            }
+            activeRowId = rowId
+            state(for: rowId).setHovered(true)
+        } else {
+            states[rowId]?.setHovered(false)
+            if activeRowId == rowId {
+                activeRowId = nil
             }
         }
-        .dsOptionalHelp(tooltip)
     }
+
+    public func clearAll() {
+        activeRowId = nil
+        for state in states.values where state.isHovered {
+            state.setHovered(false)
+        }
+    }
+
+    public func prune(keeping validRowIds: Set<Int>) {
+        if let active = activeRowId, !validRowIds.contains(active) {
+            activeRowId = nil
+        }
+        states = states.filter { validRowIds.contains($0.key) }
+    }
+}
+
+private struct ComparisonRowArrowLeaf: View {
+    @ObservedObject var hoverState: ComparisonRowHoverState
+    let isSurfaceActive: Bool
+
+    var body: some View {
+        let isAccentActive = isSurfaceActive && hoverState.isHovered
+        Reicon(.arrowRight5, size: .inline, color: isAccentActive ? DS.Color.accent : DS.Color.inkSecondary)
+            .frame(width: DS.Space.s4, height: DS.Font.lh20).allowsHitTesting(false)
+    }
+}
+
+private struct ComparisonRowRightCellLeaf: View {
+    @ObservedObject var hoverState: ComparisonRowHoverState
+    let isSurfaceActive: Bool
+    let text: String
+    let menuTitle: String
+    let clip: ClippableTextContext
+    let tapAction: () -> Void
+    let tooltip: String?
+
+    var body: some View {
+        makeComparisonCellView(
+            text: text, isStrong: true, isAccentActive: isSurfaceActive && hoverState.isHovered,
+            menuTitle: menuTitle, clip: clip, tapAction: tapAction, tooltip: tooltip
+        )
+    }
+}
+
+private struct ComparisonRowAccessoryLeaf<Accessory: View>: View {
+    @ObservedObject var hoverState: ComparisonRowHoverState
+    let isSurfaceActive: Bool
+    let row: ReviewComparisonRow
+    let accessory: (ReviewComparisonRow, Bool) -> Accessory
+
+    var body: some View {
+        accessory(row, isSurfaceActive && hoverState.isHovered)
+    }
+}
+
+private func makeComparisonCellView(
+    text: String, isStrong: Bool, isAccentActive: Bool, menuTitle: String,
+    clip: ClippableTextContext, tapAction: (() -> Void)?, tooltip: String?
+) -> some View {
+    let mark: DS.TextMark? = (isStrong && isAccentActive) ? .paraphrase(active: true) : nil
+    return Group {
+        if let tapAction {
+            ClippableText(
+                contentKey: AnyHashable("\(isStrong ? 1 : 0)|\(isAccentActive ? 1 : 0)|\(text)"),
+                lazyAttributed: {
+                    let attrs = (mark?.nsAttributes() ?? [:]).merging([
+                        .font: isStrong ? DS.Font.nsBodyStrong : DS.Font.nsBody,
+                        .foregroundColor: isStrong ? (isAccentActive ? DS.Color.nsAccent : DS.Color.nsInk) : DS.Color.nsInkSecondary,
+                        .paragraphStyle: ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline),
+                        .cursor: NSCursor.pointingHand,
+                    ]) { existing, _ in existing }
+                    return NSAttributedString(string: text, attributes: attrs)
+                },
+                menuTitle: menuTitle, clip: clip, onTap: tapAction
+            )
+        } else {
+            ClippableText(
+                text, style: isStrong ? .bodyStrong : .body, tone: isStrong ? (isAccentActive ? .accent : .ink) : .secondary,
+                mark: mark, menuTitle: menuTitle, clip: clip, onTap: nil
+            )
+        }
+    }
+    .dsOptionalHelp(tooltip)
 }
 
 private enum ComparisonLeftTextMeasurer {
@@ -207,14 +330,55 @@ private enum ComparisonLeftTextMeasurer {
     }
 }
 
-struct ParaphraseTableLayout: Layout {
-    let showsHeader: Bool
-    let leftTexts: [String]
-    let columnGap: CGFloat
-    let accessoryGap: CGFloat
-    let minLeft: CGFloat
-    let accessoryWidth: CGFloat
-    let stackedBreakpoint: CGFloat
+public struct ParaphraseTableLayout: Layout {
+    fileprivate struct StructuralSignature: Equatable {
+        let showsHeader: Bool
+        let headerLeft: String
+        let headerRight: String
+        let leftTexts: [String]
+        let rightTexts: [String]
+        let columnGap: CGFloat
+        let accessoryGap: CGFloat
+        let minLeft: CGFloat
+        let accessoryWidth: CGFloat
+        let stackedBreakpoint: CGFloat
+        let subviewCount: Int
+    }
+
+    public let showsHeader: Bool
+    public var headerLeft: String
+    public var headerRight: String
+    public let leftTexts: [String]
+    public var rightTexts: [String]
+    public let columnGap: CGFloat
+    public let accessoryGap: CGFloat
+    public let minLeft: CGFloat
+    public let accessoryWidth: CGFloat
+    public let stackedBreakpoint: CGFloat
+
+    public init(
+        showsHeader: Bool,
+        headerLeft: String = "",
+        headerRight: String = "",
+        leftTexts: [String],
+        rightTexts: [String] = [],
+        columnGap: CGFloat,
+        accessoryGap: CGFloat,
+        minLeft: CGFloat,
+        accessoryWidth: CGFloat,
+        stackedBreakpoint: CGFloat
+    ) {
+        self.showsHeader = showsHeader
+        self.headerLeft = headerLeft
+        self.headerRight = headerRight
+        self.leftTexts = leftTexts
+        self.rightTexts = rightTexts
+        self.columnGap = columnGap
+        self.accessoryGap = accessoryGap
+        self.minLeft = minLeft
+        self.accessoryWidth = accessoryWidth
+        self.stackedBreakpoint = stackedBreakpoint
+    }
 
     private let arrowWidth = DS.Space.s4
     private var headerCount: Int { showsHeader ? 3 : 0 }
@@ -222,7 +386,7 @@ struct ParaphraseTableLayout: Layout {
     private var trackerOffset: Int { hasAccessory ? 5 : 4 }
     private var dataStride: Int { trackerOffset + 1 }
 
-    struct RowMetrics {
+    fileprivate struct RowMetrics {
         let height: CGFloat
         let left: CGSize
         let arrow: CGSize
@@ -230,21 +394,45 @@ struct ParaphraseTableLayout: Layout {
         let acc: CGSize
     }
 
-    struct Cache {
-        var width: CGFloat = -1
-        var isStacked = false
-        var leftWidth: CGFloat = 0
-        var rightWidth: CGFloat = 0
-        var stackedHeaderLeftW: CGFloat = 0
-        var headerLeft = CGSize.zero
-        var headerRight = CGSize.zero
-        var headerHeight: CGFloat = 0
-        var rows: [RowMetrics] = []
-        var totalHeight: CGFloat = 0
+    public struct Cache {
+        fileprivate var signature: StructuralSignature?
+        fileprivate var width: CGFloat = -1
+        public fileprivate(set) var isStacked = false
+        fileprivate var leftWidth: CGFloat = 0
+        fileprivate var rightWidth: CGFloat = 0
+        fileprivate var stackedHeaderLeftW: CGFloat = 0
+        fileprivate var headerLeft = CGSize.zero
+        fileprivate var headerRight = CGSize.zero
+        fileprivate var headerHeight: CGFloat = 0
+        fileprivate var rows: [RowMetrics] = []
+        fileprivate var totalHeight: CGFloat = 0
+        public fileprivate(set) var measureCount = 0
     }
 
-    func makeCache(subviews: Subviews) -> Cache { Cache() }
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+    private func currentSignature(subviewCount: Int) -> StructuralSignature {
+        StructuralSignature(
+            showsHeader: showsHeader,
+            headerLeft: showsHeader ? headerLeft : "",
+            headerRight: showsHeader ? headerRight : "",
+            leftTexts: leftTexts,
+            rightTexts: rightTexts,
+            columnGap: columnGap,
+            accessoryGap: accessoryGap,
+            minLeft: minLeft,
+            accessoryWidth: accessoryWidth,
+            stackedBreakpoint: stackedBreakpoint,
+            subviewCount: subviewCount
+        )
+    }
+
+    public func makeCache(subviews: Subviews) -> Cache {
+        Cache(signature: currentSignature(subviewCount: subviews.count))
+    }
+
+    public func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        let nextSignature = currentSignature(subviewCount: subviews.count)
+        guard cache.signature != nextSignature else { return }
+        cache.signature = nextSignature
         cache.width = -1
         cache.rows.removeAll(keepingCapacity: true)
     }
@@ -255,7 +443,7 @@ struct ParaphraseTableLayout: Layout {
 
     private static func measure(_ s: LayoutSubview, _ w: CGFloat) -> CGSize { s.sizeThatFits(.init(width: w, height: nil)) }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard subviews.count >= headerCount else { return .zero }
         let raw = proposal.width ?? 360
         let width = max(0, raw.isFinite ? raw : 360)
@@ -264,7 +452,7 @@ struct ParaphraseTableLayout: Layout {
         return CGSize(width: width, height: cache.totalHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count >= headerCount, bounds.width > 0 else { return }
         ensureMeasured(availableWidth: bounds.width, subviews: subviews, cache: &cache)
         let dataCount = cache.rows.count
@@ -309,7 +497,8 @@ struct ParaphraseTableLayout: Layout {
     }
 
     private func ensureMeasured(availableWidth: CGFloat, subviews: Subviews, cache: inout Cache) {
-        if abs(cache.width - availableWidth) < 0.001 { return }
+        let nextSignature = currentSignature(subviewCount: subviews.count)
+        if cache.signature == nextSignature, abs(cache.width - availableWidth) < 0.001 { return }
         let dataCount = max(0, (subviews.count - headerCount) / dataStride)
         let isStacked = availableWidth < stackedBreakpoint
         let accessorySlot = hasAccessory ? (accessoryWidth + accessoryGap) : 0
@@ -388,9 +577,11 @@ struct ParaphraseTableLayout: Layout {
             y += rowH + (rowIdx + 1 < dataCount ? DS.Space.s2 : 0)
         }
         cache = Cache(
+            signature: nextSignature,
             width: availableWidth, isStacked: isStacked, leftWidth: leftWidth, rightWidth: rightWidth,
             stackedHeaderLeftW: stackedHeaderLeftW, headerLeft: headerLeft, headerRight: headerRight,
-            headerHeight: headerHeight, rows: rows, totalHeight: y
+            headerHeight: headerHeight, rows: rows, totalHeight: y,
+            measureCount: cache.measureCount + 1
         )
     }
 }
@@ -398,7 +589,7 @@ struct ParaphraseTableLayout: Layout {
 private struct ComparisonRowHoverTracker: NSViewRepresentable {
     let showsPointingHand: Bool
     let isEnabled: Bool
-    let onHoverChanged: (Bool) -> Void
+    let onHoverChanged: @MainActor (Bool) -> Void
 
     func makeNSView(context: Context) -> ComparisonRowHoverNSView {
         let v = ComparisonRowHoverNSView()
@@ -419,7 +610,7 @@ private struct ComparisonRowHoverTracker: NSViewRepresentable {
 private final class ComparisonRowHoverNSView: NSView {
     var showsPointingHand = false
     var isTrackingEnabled = true
-    var onHoverChanged: ((Bool) -> Void)?
+    var onHoverChanged: (@MainActor (Bool) -> Void)?
     private var trackingArea: NSTrackingArea?
     private var isPointerInside = false
     private var hasPushedCursor = false
@@ -427,7 +618,7 @@ private final class ComparisonRowHoverNSView: NSView {
     deinit { if let area = trackingArea { removeTrackingArea(area) } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func configure(showsPointingHand: Bool, isEnabled: Bool, onHoverChanged: @escaping (Bool) -> Void) {
+    func configure(showsPointingHand: Bool, isEnabled: Bool, onHoverChanged: @escaping @MainActor (Bool) -> Void) {
         let cursorChanged = self.showsPointingHand != showsPointingHand
         let enabledChanged = self.isTrackingEnabled != isEnabled
         self.showsPointingHand = showsPointingHand

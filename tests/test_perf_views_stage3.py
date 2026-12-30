@@ -99,7 +99,36 @@ class TestStage3ViewsStaticContracts:
         assert cols_match is not None
         cols_body = extract_brace_block(table_code, cols_match.end() - 1)
         assert "func makeCache(" in cols_body and "func updateCache(" in cols_body
+        assert "struct StructuralSignature: Equatable" in cols_body
+        assert "guard cache.signature != nextSignature else { return }" in cols_body
         assert re.search(r"\bstruct\s+ReviewComparisonTable\b[^\{]*:\s*View\s*,\s*Equatable\b", table_code)
+        assert "@State private var hoveredRowId" not in table_code
+        for token in (
+            "class ComparisonRowHoverState: ObservableObject",
+            "class ComparisonRowHoverStore",
+            "private struct ComparisonRowArrowLeaf: View",
+            "private struct ComparisonRowRightCellLeaf: View",
+            "private struct ComparisonRowAccessoryLeaf<Accessory: View>: View",
+            "hoverStore.clearAll()",
+            "lazyAttributed:",
+        ):
+            assert token in table_code
+
+        _, fix_list_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewSentenceFixList.swift")
+        fix_layout_match = re.search(r"\bstruct\s+ReviewFixRowLayout\s*:\s*Layout\s*\{", fix_list_code)
+        assert fix_layout_match is not None
+        fix_layout_body = extract_brace_block(fix_list_code, fix_layout_match.end() - 1)
+        assert "struct StructuralSignature: Equatable" in fix_layout_body
+        assert "guard cache.signature != nextSignature else { return }" in fix_layout_body
+        assert "@State private var hoveredItemId" not in fix_list_code
+        assert "private struct ReviewSentenceFixRowView: View" in fix_list_code
+        assert "if showsClip {" in fix_list_code
+
+        _, clippable_code = _read(VIEWS_DIR / "Shared" / "Text" / "ClippableText.swift")
+        assert re.search(
+            r"lazyAttributed:\s*@escaping\s*\(\)\s*->\s*NSAttributedString[\s\S]*?onTap:\s*\(\(\)\s*->\s*Void\)\?\s*=\s*nil",
+            clippable_code,
+        )
 
         _, pool_code = _read(VIEWS_DIR / "Review" / "Components" / "SharedOptionPoolView.swift")
         assert "public struct SharedOptionPoolView: View, Equatable" in pool_code
