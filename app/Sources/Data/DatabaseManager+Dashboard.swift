@@ -1496,7 +1496,7 @@ extension DatabaseManager {
            (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id) AS total_questions,
            pl.capture_fingerprint, pl.source_url,
            pl.canonical_test_key, pl.canonical_unit_key, pl.source_entity_id, pl.attempt_status,
-           (SELECT \(Self.objectiveCoveredPartsMaskSQL(column: "qi.part"))
+           (SELECT \(DatabaseManager.objectiveCoveredPartsMaskSQL(column: "qi.part"))
             FROM question_items qi WHERE qi.log_id = pl.id) AS covered_parts_mask
     FROM practice_logs pl
     """

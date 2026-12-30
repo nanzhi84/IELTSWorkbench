@@ -159,7 +159,7 @@ class TestReviewSummaryStaticRegressions:
             assert mig_raw.count(obj_inline_mask_token) == 0
             assert cap_raw.count(obj_inline_mask_token) == 0
         assert mig_raw.count(r"MAX(CASE WHEN \(column) = 1 THEN 1 ELSE 0 END)") == 1
-        assert dash_raw.count('Self.objectiveCoveredPartsMaskSQL(column: "qi.part")') == 1
+        assert dash_raw.count('DatabaseManager.objectiveCoveredPartsMaskSQL(column: "qi.part")') == 1
         assert mig_raw.count('Self.objectiveCoveredPartsMaskSQL(column: "qi.part")') == 1
         assert cap_raw.count('Self.objectiveCoveredPartsMaskSQL(column: "part")') == 1
 
