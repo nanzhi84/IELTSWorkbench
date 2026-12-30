@@ -231,10 +231,8 @@ public final class KoolearnWebController: ObservableObject {
         + "(KHTML, like Gecko) Version/17.6 Safari/605.1.15"
     private static let logger = ObsLog.logger(category: "KoolearnWebController")
     private static let processCrashBackoffMs: [Int] = [250, 1000, 2500]
-    private static let explicitFingerprintRegex =
-        try? NSRegularExpression(pattern: #""source_fingerprint"\s*:\s*("(?:[^"\\]|\\.)*")"#)
-    private static let explicitAttemptGroupRegex =
-        try? NSRegularExpression(pattern: #""attempt_group_id"\s*:\s*("(?:[^"\\]|\\.)*")"#)
+    private static let explicitFingerprintRegex = #/"source_fingerprint"\s*:\s*("(?:[^"\\]|\\.)*")/#
+    private static let explicitAttemptGroupRegex = #/"attempt_group_id"\s*:\s*("(?:[^"\\]|\\.)*")/#
     private static let cachedCaptureBridgeSource: String? = loadCaptureBridgeSourceFromDisk()
     private static let lateCaptureBridgeScript: String? = cachedCaptureBridgeSource.map { $0 + "\n;\"ok\";" }
     private static let cachedCaptureBridgeUserScript: WKUserScript? = cachedCaptureBridgeSource.map {
@@ -2851,12 +2849,12 @@ public final class KoolearnWebController: ObservableObject {
         )
     }
 
-    private static func extractQuotedJSONString(using regex: NSRegularExpression?, from jsonString: String, maxPrefix: Int = 512) -> String {
+    private static func extractQuotedJSONString(
+        using regex: Regex<(Substring, Substring)>, from jsonString: String, maxPrefix: Int = 512
+    ) -> String {
         let prefix = String(jsonString.prefix(maxPrefix))
-        guard let regex,
-              let match = regex.firstMatch(in: prefix, range: NSRange(prefix.startIndex..., in: prefix)),
-              match.numberOfRanges >= 2, let range = Range(match.range(at: 1), in: prefix) else { return "" }
-        let quoted = String(prefix[range])
+        guard let match = prefix.firstMatch(of: regex) else { return "" }
+        let quoted = String(match.output.1)
         if let data = quoted.data(using: .utf8),
            let decoded = try? WebSharedJSON.decoder.decode(String.self, from: data) {
             return decoded.webTrimmed

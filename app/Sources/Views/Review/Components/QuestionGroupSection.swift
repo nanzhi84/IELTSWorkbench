@@ -127,8 +127,7 @@ private enum QuestionGroupSheetCache {
         )
         return itemMetaCache.getOrInsert(key) {
             let stem = ReviewFormatting.stripTrailingBlankUnderscores(resolvedRawStem)
-            let range = NSRange(stem.startIndex..., in: stem)
-            let hasInlineBlank = ReviewFormatting.inlineBlankRegex?.firstMatch(in: stem, range: range) != nil
+            let hasInlineBlank = stem.firstMatch(of: ReviewFormatting.inlineBlankRegex) != nil
             let blank = hasInlineBlank ? CachedBlankLine(
                 text: stem,
                 blankQNums: QuestionGroupSection.blankQuestionNumbers(in: stem, validQuestionNumbers: validQuestionNumbers),
@@ -136,7 +135,7 @@ private enum QuestionGroupSheetCache {
             ) : nil
             return CachedQuestionSheetItem(
                 stem: stem, decodedOptions: item.decodedOptions,
-                startsWithOwnBlank: hasInlineBlank && QuestionGroupSection.startsWithOwnBlank(in: stem, range: range, qNum: item.qNum),
+                startsWithOwnBlank: hasInlineBlank && QuestionGroupSection.startsWithOwnBlank(in: stem, qNum: item.qNum),
                 blank: blank
             )
         }
@@ -158,7 +157,7 @@ public struct QuestionGroupSection: View, Equatable {
     private var visibleQuestions: [QuestionItem] { groupModel.visibleQuestions }
     private var clipContext: ReviewQuestionClipContext { context.clipContext }
 
-    private static let leadingBlankRegex = try? NSRegularExpression(pattern: #"^\s*(\d{1,2})\s*_{2,}"#)
+    private static let leadingBlankRegex = #/^\s*(\d{1,2})\s*_{2,}/#
 
     public static func == (lhs: QuestionGroupSection, rhs: QuestionGroupSection) -> Bool {
         lhs.groupModel == rhs.groupModel && lhs.showPartPrefix == rhs.showPartPrefix
@@ -518,18 +517,15 @@ public struct QuestionGroupSection: View, Equatable {
             ?? QuestionPromptClue.extract(qNum: item.qNum, questionText: item.questionText)
     }
 
-    fileprivate static func startsWithOwnBlank(in text: String, range: NSRange, qNum: Int) -> Bool {
-        guard let match = leadingBlankRegex?.firstMatch(in: text, range: range),
-              match.numberOfRanges >= 2, let numRange = Range(match.range(at: 1), in: text) else { return false }
-        return Int(text[numRange]) == qNum
+    fileprivate static func startsWithOwnBlank(in text: String, qNum: Int) -> Bool {
+        guard let match = text.firstMatch(of: leadingBlankRegex) else { return false }
+        return Int(match.output.1) == qNum
     }
 
     fileprivate static func blankQuestionNumbers(in lineText: String, validQuestionNumbers: Set<Int>) -> [Int] {
-        guard let regex = ReviewFormatting.inlineBlankRegex else { return [] }
         var seen = Set<Int>()
-        return regex.matches(in: lineText, range: NSRange(lineText.startIndex..., in: lineText)).compactMap { match in
-            guard match.numberOfRanges >= 2, let range = Range(match.range(at: 1), in: lineText),
-                  let qNum = Int(lineText[range]), validQuestionNumbers.contains(qNum), seen.insert(qNum).inserted else { return nil }
+        return lineText.matches(of: ReviewFormatting.inlineBlankRegex).compactMap { match in
+            guard let qNum = Int(match.output.1), validQuestionNumbers.contains(qNum), seen.insert(qNum).inserted else { return nil }
             return qNum
         }
     }

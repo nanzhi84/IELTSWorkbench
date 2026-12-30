@@ -60,18 +60,13 @@ public struct SharedOptionPoolView: View, Equatable {
         }
     }
 
-    private static let listTitleRegex = try? NSRegularExpression(
-        pattern: #"\blist\s+of\s+([A-Za-z][A-Za-z\s'\-]{0,28}?)"#
-            + #"(?=\s+(?:below|above|given|in|from|on|to|next|with|who|which|that)\b|[,.;:()\n]|$)"#,
-        options: [.caseInsensitive]
-    )
+    private static let listTitleRegex = #/\blist\s+of\s+([A-Za-z][A-Za-z\s'\-]{0,28}?)(?=\s+(?:below|above|given|in|from|on|to|next|with|who|which|that)\b|[,.;:()\n]|$)/#.ignoresCase()
 
     private static func extractListTitle(from instruction: String) -> String? {
         guard instruction.localizedCaseInsensitiveContains("list"),
-              let match = listTitleRegex?.firstMatch(in: instruction, range: NSRange(instruction.startIndex..., in: instruction)),
-              match.numberOfRanges >= 2, let range = Range(match.range(at: 1), in: instruction)
+              let match = instruction.firstMatch(of: listTitleRegex)
         else { return nil }
-        let words = instruction[range].trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = match.output.1.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ".:,-"))
             .split(whereSeparator: \.isWhitespace).map { $0.lowercased() }
         guard !words.isEmpty, words.count <= 4 else { return nil }

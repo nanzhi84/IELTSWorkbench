@@ -2,26 +2,19 @@ import AppKit
 
 enum DiagnosisFormatter {
     private static let maxHeadlineLength = 40
-    private static let answerEchoRegex = try? NSRegularExpression(pattern: #"[ \t]*[（(]答案([^）)]*)[）)]"#)
-    private static let leadingAnswerEchoRegex = try? NSRegularExpression(pattern: #"^答案[：: \t]*([^。]{1,40})。[ \t]*"#)
-
-    private static func captureRanges(_ m: NSTextCheckingResult, in s: String) -> (Range<String.Index>, Range<String.Index>)? {
-        guard m.numberOfRanges >= 2, let full = Range(m.range, in: s), let inner = Range(m.range(at: 1), in: s) else { return nil }
-        return (full, inner)
-    }
+    private static let answerEchoRegex = #/[ \t]*[（(]答案([^）)]*)[）)]/#
+    private static let leadingAnswerEchoRegex = #/^答案[：: \t]*([^。]{1,40})。[ \t]*/#
 
     private static func stripAnswerEcho(from diagnosis: String, correctAnswer: String) -> String {
         var result = diagnosis.dsTrimmed
         let variants = normalizedAnswerVariants(from: correctAnswer)
         guard !result.isEmpty, !variants.isEmpty else { return result }
-        if let m = leadingAnswerEchoRegex?.firstMatch(in: result, range: NSRange(result.startIndex..., in: result)),
-           let (full, inner) = captureRanges(m, in: result) {
-            let remainder = String(result[full.upperBound...]).dsTrimmed
-            if !remainder.isEmpty && isPureAnswerEcho(String(result[inner]), answerVariants: variants) { result = remainder }
+        if let m = result.firstMatch(of: leadingAnswerEchoRegex) {
+            let remainder = String(result[m.range.upperBound...]).dsTrimmed
+            if !remainder.isEmpty && isPureAnswerEcho(String(m.output.1), answerVariants: variants) { result = remainder }
         }
-        for m in (answerEchoRegex?.matches(in: result, range: NSRange(result.startIndex..., in: result)) ?? []).reversed() {
-            if let (full, inner) = captureRanges(m, in: result),
-               parentheticalContainsAnswer(String(result[inner]), answerVariants: variants) { result.removeSubrange(full) }
+        for m in result.matches(of: answerEchoRegex).reversed() {
+            if parentheticalContainsAnswer(String(m.output.1), answerVariants: variants) { result.removeSubrange(m.range) }
         }
         return result.dsTrimmed
     }

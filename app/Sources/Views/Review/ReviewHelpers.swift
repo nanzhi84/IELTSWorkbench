@@ -1295,37 +1295,26 @@ enum ReviewFormatting {
         let legend: [LegendRow]
     }
 
-    private static let trailingBlankUnderscoreRegex = try? NSRegularExpression(pattern: #"\s*_{2,}\s*$"#)
-    private static let listOfHeadingsPoolRegex = try? NSRegularExpression(
-        pattern: #"\bList\s+of\s+Headings\s+i\b"#, options: [.caseInsensitive]
-    )
-    private static let leadingQuestionsPrefixRegex = try? NSRegularExpression(
-        pattern: #"^Questions?\s+\d+(?:\s*(?:[-–—]|\band\b)\s*\d+)?\s*[\.:]?\s*"#, options: [.caseInsensitive]
-    )
-    private static let rubricSentenceGapRegex = try? NSRegularExpression(pattern: #"(?<=[.?!])\s+(?=[A-Z])"#)
+    private static let trailingBlankUnderscoreRegex = #/\s*_{2,}\s*$/#
+    private static let listOfHeadingsPoolRegex = #/\bList\s+of\s+Headings\s+i\b/#.ignoresCase()
+    private static let leadingQuestionsPrefixRegex = #/^Questions?\s+\d+(?:\s*(?:[-–—]|\band\b)\s*\d+)?\s*[\.:]?\s*/#.ignoresCase()
+    private static let rubricSentenceGapRegex = #/(?<=[.?!])\s+(?=[A-Z])/#
     private static let rubricOptionListRegex = try? NSRegularExpression(
         pattern: #"(?<![A-Za-z])[A-H](?:,\s*[A-H])*(?:\s+or\s+[A-H])(?![A-Za-z])"#
     )
     private static let rubricOptionLetterRegex = try? NSRegularExpression(pattern: #"\b[A-H]\b"#)
-    static let inlineBlankRegex = try? NSRegularExpression(pattern: #"(?<!\d)(\d{1,2})\s*_{2,}"#)
+    static let inlineBlankRegex = #/(?<!\d)(\d{1,2})\s*_{2,}/#
 
-    private static let rubricRangeRegexes: [(NSRegularExpression, String)] = {
-        [
-            (#"\b(\d{1,2})-(\d{1,2})\b"#, "$1–$2"),
-            (#"(?<![A-Za-z])([A-Z])-([A-Z])(?![A-Za-z])"#, "$1–$2"),
-            (#"\b(i)-([ivx]+)\b"#, "$1–$2"),
-        ].compactMap { p, t in (try? NSRegularExpression(pattern: p)).map { ($0, t) } }
-    }()
+    private static let rubricRangeRegexes: [Regex<(Substring, Substring, Substring)>] = [
+        #/\b(\d{1,2})-(\d{1,2})\b/#,
+        #/(?<![A-Za-z])([A-Z])-([A-Z])(?![A-Za-z])/#,
+        #/\b(i)-([ivx]+)\b/#,
+    ]
 
-    private static let tfngMarkerTriples: [(String, String, String, NSRegularExpression, NSRegularExpression, NSRegularExpression)] = {
-        [("TRUE", "FALSE", "NOT GIVEN"), ("YES", "NO", "NOT GIVEN")].compactMap { a, b, c in
-            guard let r1 = try? NSRegularExpression(pattern: #"\b"# + a + #"\s+(?=if\s+)"#),
-                  let r2 = try? NSRegularExpression(pattern: #"\b"# + b + #"\s+(?=if\s+)"#),
-                  let r3 = try? NSRegularExpression(pattern: #"\b"# + c + #"\s+(?=if\s+)"#)
-            else { return nil }
-            return (a, b, c, r1, r2, r3)
-        }
-    }()
+    private static let tfngMarkerTriples: [(String, String, String, Regex<Substring>, Regex<Substring>, Regex<Substring>)] = [
+        ("TRUE", "FALSE", "NOT GIVEN", #/\bTRUE\s+(?=if\s+)/#, #/\bFALSE\s+(?=if\s+)/#, #/\bNOT GIVEN\s+(?=if\s+)/#),
+        ("YES", "NO", "NOT GIVEN", #/\bYES\s+(?=if\s+)/#, #/\bNO\s+(?=if\s+)/#, #/\bNOT GIVEN\s+(?=if\s+)/#),
+    ]
 
     private static let rubricBoldRegexes: [NSRegularExpression] = {
         [
@@ -1341,12 +1330,8 @@ enum ReviewFormatting {
         NSRange(range ?? s.startIndex..<s.endIndex, in: s)
     }
 
-    private static func replace(_ s: String, regex: NSRegularExpression?, with template: String) -> String {
-        regex?.stringByReplacingMatches(in: s, range: nsRange(s), withTemplate: template) ?? s
-    }
-
     static func stripTrailingBlankUnderscores(_ raw: String) -> String {
-        replace(raw, regex: trailingBlankUnderscoreRegex, with: "")
+        raw.replacing(trailingBlankUnderscoreRegex, with: "")
             .replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",").dsTrimmed
     }
 
@@ -1354,26 +1339,26 @@ enum ReviewFormatting {
         var text = rawInstruction.collapsedReviewWhitespace.dsTrimmed
         if (text.isEmpty || text.lowercased().hasSuffix("from the")), let fallback = fallbackQuestionText {
             let collapsed = fallback.collapsedReviewWhitespace
-            let poolRange = listOfHeadingsPoolRegex?.firstMatch(in: collapsed, range: nsRange(collapsed))
-                .flatMap { Range($0.range, in: collapsed) }
+            let poolRange = collapsed.firstMatch(of: listOfHeadingsPoolRegex)?.range
                 ?? collapsed.range(of: "List of Headings", options: [.caseInsensitive, .backwards])
             if let r = poolRange, let cand = String(collapsed[..<r.lowerBound]).dsNonEmpty, cand.count > text.count { text = cand }
         }
-        text = replace(text, regex: leadingQuestionsPrefixRegex, with: "")
+        text = text.replacing(leadingQuestionsPrefixRegex, with: "")
         for p in [",", ".", "?", ":", ";"] { text = text.replacingOccurrences(of: " \(p)", with: p) }
-        for (regex, template) in rubricRangeRegexes { text = replace(text, regex: regex, with: template) }
+        for regex in rubricRangeRegexes { text = text.replacing(regex) { "\($0.output.1)–\($0.output.2)" } }
         return text.dsTrimmed
     }
 
     static func splitRubricParagraphs(_ rubric: String) -> [String] {
         guard let trimmed = rubric.dsNonEmpty else { return [] }
-        guard let ms = rubricSentenceGapRegex?.matches(in: trimmed, range: nsRange(trimmed)), !ms.isEmpty else { return [trimmed] }
+        let ms = trimmed.matches(of: rubricSentenceGapRegex)
+        guard !ms.isEmpty else { return [trimmed] }
         let abbrevs = ["e.g.", "i.e.", "mr.", "mrs.", "ms.", "dr.", "st.", "no."]
         var segments: [String] = []
         var start = trimmed.startIndex
         for match in ms {
-            guard let gap = Range(match.range, in: trimmed),
-                  !abbrevs.contains(where: trimmed[start..<gap.lowerBound].lowercased().hasSuffix) else { continue }
+            let gap = match.range
+            guard !abbrevs.contains(where: trimmed[start..<gap.lowerBound].lowercased().hasSuffix) else { continue }
             if let piece = String(trimmed[start..<gap.lowerBound]).dsNonEmpty { segments.append(piece) }
             start = gap.upperBound
         }
@@ -1384,8 +1369,8 @@ enum ReviewFormatting {
     static func parseTFNGRubric(_ rubric: String) -> TFNGRubricParts? {
         guard !rubric.isEmpty, rubric.count <= 4000 else { return nil }
         let end = rubric.endIndex
-        func find(_ r: NSRegularExpression, from lo: String.Index) -> Range<String.Index>? {
-            r.firstMatch(in: rubric, range: nsRange(rubric, range: lo..<end)).flatMap { Range($0.range, in: rubric) }
+        func find(_ r: Regex<Substring>, from lo: String.Index) -> Range<String.Index>? {
+            rubric[lo...].firstMatch(of: r)?.range
         }
         for (first, second, third, r1, r2, r3) in tfngMarkerTriples {
             guard let s1 = find(r1, from: rubric.startIndex), let s2 = find(r2, from: s1.upperBound),
@@ -1425,7 +1410,8 @@ enum ReviewFormatting {
     ) -> NSAttributedString {
         let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
         let baseAttrs: [NSAttributedString.Key: Any] = [.font: baseFont, .foregroundColor: baseColor, .paragraphStyle: paragraph]
-        guard let matches = inlineBlankRegex?.matches(in: lineText, range: nsRange(lineText)), !matches.isEmpty else {
+        let matches = lineText.matches(of: inlineBlankRegex)
+        guard !matches.isEmpty else {
             return NSAttributedString(string: lineText, attributes: baseAttrs)
         }
         let result = NSMutableAttributedString()
@@ -1436,8 +1422,8 @@ enum ReviewFormatting {
         }
         var cursor = lineText.startIndex
         for match in matches {
-            guard match.numberOfRanges >= 2, let fullRange = Range(match.range, in: lineText),
-                  let numRange = Range(match.range(at: 1), in: lineText), let qNum = Int(lineText[numRange]) else { continue }
+            guard let qNum = Int(match.output.1) else { continue }
+            let fullRange = match.range
             if cursor < fullRange.lowerBound { append(String(lineText[cursor..<fullRange.lowerBound])) }
             if validQuestionNumbers.contains(qNum) {
                 let sel = selectedQNum == qNum
@@ -1455,11 +1441,9 @@ enum ReviewFormatting {
 
 enum QuestionPromptClue {
     private static let snippetTrimChars = CharacterSet(charactersIn: " ·•-–—:;")
-    private static let blankRegex = try? NSRegularExpression(pattern: #"(?:^|\b)(\d{1,2})\s*_{2,}"#)
-    private static let numberedRegex = try? NSRegularExpression(pattern: #"(?:^|\s)(\d{1,2})\s+(?=[A-Za-z0-9"'“‘(])"#)
-    private static let rubricEndRegex = try? NSRegularExpression(
-        pattern: #"(?:answer\s+sheet\.|for\s+each\s+answer\.|following\s+statements[^.\n]{0,160}\.)"#, options: [.caseInsensitive]
-    )
+    private static let blankRegex = #/(?:^|\b)(\d{1,2})\s*_{2,}/#
+    private static let numberedRegex = #/(?:^|\s)(\d{1,2})\s+(?=[A-Za-z0-9"'“‘(])/#
+    private static let rubricEndRegex = #/(?:answer\s+sheet\.|for\s+each\s+answer\.|following\s+statements[^.\n]{0,160}\.)/#.ignoresCase()
 
     static func extract(qNum: Int, questionText: String) -> String {
         let cleaned = questionText.collapsedReviewWhitespace
@@ -1469,16 +1453,10 @@ enum QuestionPromptClue {
         return (lower.hasPrefix("questions ") && lower.contains("write your answers")) ? "" : cleaned.truncatedReviewText(maxChars: 140)
     }
 
-    private static func matchQNum(_ match: NSTextCheckingResult, in text: String) -> Int? {
-        match.numberOfRanges >= 2 ? Range(match.range(at: 1), in: text).flatMap { Int(text[$0]) } : nil
-    }
-
     private static func extractBlankSnippet(for qNum: Int, from text: String) -> String? {
-        guard let match = blankRegex?.matches(in: text, range: NSRange(text.startIndex..., in: text))
-                  .first(where: { matchQNum($0, in: text) == qNum }),
-              let blankRange = Range(match.range, in: text) else { return nil }
-        var startIdx = rubricEndRegex?.matches(in: text, range: NSRange(text.startIndex..<blankRange.lowerBound, in: text))
-            .last.flatMap { Range($0.range, in: text)?.upperBound } ?? text.startIndex
+        guard let match = text.matches(of: blankRegex).first(where: { Int($0.output.1) == qNum }) else { return nil }
+        let blankRange = match.range
+        var startIdx = text[..<blankRange.lowerBound].matches(of: rubricEndRegex).last?.range.upperBound ?? text.startIndex
         var idx = startIdx
         while idx < blankRange.lowerBound {
             let next = text.index(after: idx)
@@ -1502,12 +1480,12 @@ enum QuestionPromptClue {
     }
 
     private static func extractNumberedStatement(for qNum: Int, from text: String) -> String? {
-        guard let matches = numberedRegex?.matches(in: text, range: NSRange(text.startIndex..., in: text)),
-              let chosen = matches.last(where: { matchQNum($0, in: text) == qNum }),
-              let matchRange = Range(chosen.range, in: text) else { return nil }
+        let matches = text.matches(of: numberedRegex)
+        guard let chosen = matches.last(where: { Int($0.output.1) == qNum }) else { return nil }
+        let matchRange = chosen.range
         let nextEnd = matches.first { m in
-            Range(m.range, in: text).map { $0.lowerBound >= matchRange.upperBound && matchQNum(m, in: text) == qNum + 1 } ?? false
-        }.flatMap { Range($0.range, in: text)?.lowerBound } ?? text.endIndex
+            m.range.lowerBound >= matchRange.upperBound && Int(m.output.1) == qNum + 1
+        }?.range.lowerBound ?? text.endIndex
         let normalized = String(text[matchRange.upperBound..<nextEnd]).collapsedReviewWhitespace
         return normalized.count >= 6 ? normalized.truncatedReviewText(maxChars: 150) : nil
     }
