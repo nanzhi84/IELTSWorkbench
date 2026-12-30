@@ -639,3 +639,274 @@ class TestSpeakingUpgradeCleanContract:
         assert "clipHost.toggleDirectPhrase(" in review_src
         assert "deleteScope: .source(skill: .speaking, sourceTest: sessionTitle)" in review_src
         assert "onClipRemoved: onClipRemoved" in review_src
+
+
+class TestSpeakingBatchAudioIngestContract:
+    def test_batch_audio_ingest_and_single_index_commit_contracts(self) -> None:
+        store_src = (APP_SOURCES / "Data" / "AttachmentStore.swift").read_text(encoding="utf-8")
+        cli_src = (APP_SOURCES / "CoreCLI" / "main.swift").read_text(encoding="utf-8")
+
+        assert "public func recordCachedMediaBatch(" in store_src
+        save_idx_start = store_src.index("private func saveMediaIndexUnlocked(")
+        save_idx_end = store_src.index("private static let staticMediaExtensions:", save_idx_start)
+        save_idx_body = store_src[save_idx_start:save_idx_end]
+        assert ".write(to: tempURL)" in save_idx_body
+        assert "options: [.atomic]" not in save_idx_body
+
+        probe_start = cli_src.index("private func probeLocalAudioDurationSeconds(")
+        probe_end = cli_src.index("private func resolveExistingFileURL(", probe_start)
+        probe_body = cli_src[probe_start:probe_end]
+        assert ") async -> Double?" in probe_body
+        assert "withTaskGroup(of: Double?.self)" in probe_body
+        assert "Task.sleep(for: timeout, clock: .suspending)" in probe_body
+        assert "runAsyncSync(" not in probe_body
+
+        ingestor_start = cli_src.index("private struct AudioIngestor {")
+        ingestor_end = cli_src.index("private func writeClipListResultJSON(", ingestor_start)
+        ingestor_body = cli_src[ingestor_start:ingestor_end]
+        assert "withThrowingTaskGroup(of: UniqueAudioOutcome.self)" in ingestor_body
+        assert "store.saveAttachment(" in ingestor_body
+        assert "store.recordCachedMediaBatch(" in ingestor_body
+        assert "saveAndRecordCachedMedia" not in ingestor_body
+        assert "saveFileToStore(" not in ingestor_body
+
+
+@pytest.mark.requires_macos
+class TestSpeakingBatchAudioIngestCLI:
+    def test_speaking_import_15_turn_batch_ingest_dedup_order_and_single_index_commit(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "batch_import_15.db"
+        attach_dir = tmp_path / "attachments"
+        attach_dir.mkdir(parents=True, exist_ok=True)
+        index_path = attach_dir / "media_url_index.json"
+
+        # Pre-populate media_url_index.json to simulate an existing populated cache.
+        existing_index = {
+            f"https://example.invalid/speaking/existing_{idx}.mp3": {
+                "path": f"attachments/audio/existing_{idx:04d}.mp3",
+                "last_accessed_at": 1_750_000_000,
+            }
+            for idx in range(250)
+        }
+        index_path.write_text(json.dumps(existing_index, sort_keys=True), encoding="utf-8")
+
+        shared_prompt_wav = write_test_wav(tmp_path / "shared_prompt.wav", 0.6, seed=101)
+        questions: list[dict[str, Any]] = []
+        expected_remote_urls: list[str] = []
+        for idx in range(1, 16):
+            # Reuse the same prompt WAV on turns 1 and 2 to verify batch deduplication.
+            if idx in (1, 2):
+                q_wav = shared_prompt_wav
+            else:
+                q_wav = write_test_wav(tmp_path / f"q_{idx:02d}.wav", 0.4 + 0.02 * idx, seed=100 + idx)
+            u_wav = write_test_wav(tmp_path / f"u_{idx:02d}.wav", 0.8 + 0.03 * idx, seed=200 + idx)
+            q_url = f"https://example.invalid/speaking/import15/q_{idx:02d}.wav"
+            u_url = f"https://example.invalid/speaking/import15/u_{idx:02d}.wav"
+            expected_remote_urls.extend([q_url, u_url])
+            item: dict[str, Any] = {
+                "part": 1 if idx <= 5 else (2 if idx == 6 else 3),
+                "turn_order": idx,
+                "source_question_key": f"batch15__{idx:02d}",
+                "examiner_question": f"Batch question {idx}?",
+                "question_audio_url": q_url,
+                "question_audio_source_file": str(q_wav),
+                "user_audio_url": u_url,
+                "user_audio_source_file": str(u_wav),
+            }
+            # Turn 1 provides explicit duration while turn 2 omits it on the same shared file.
+            if idx == 1:
+                item["question_audio_duration_sec"] = 9.25
+            questions.append(item)
+
+        res = _imp(db_path, {
+            "source_site": "koolearn",
+            "topic_title": "Batch 15-Turn Speaking Import",
+            "part_scope": "full_mock",
+            "practiced_date": "2026-12-30",
+            "capture_fingerprint": "koolearn:speaking:batch15:2026-12-30",
+            "questions": questions,
+        })
+        assert res["turn_count"] == 15
+        assert res["recorded_turn_count"] == 15
+        assert len(res["ingested_audio_paths"]) == 30
+
+        inspected = _inspect(db_path, "--id", str(res["id"]))
+        turns = inspected["turns"]
+        assert len(turns) == 15
+        expected_order: list[str] = []
+        for turn in turns:
+            expected_order.append(turn["question_audio_local_path"])
+            expected_order.append(turn["user_audio_local_path"])
+            assert turn["question_audio_exists"] is True
+            assert turn["user_audio_exists"] is True
+            assert isinstance(turn["question_audio_duration_sec"], (int, float)) and turn["question_audio_duration_sec"] > 0
+            assert isinstance(turn["user_audio_duration_sec"], (int, float)) and turn["user_audio_duration_sec"] > 0
+
+        assert res["ingested_audio_paths"] == expected_order
+        assert turns[0]["question_audio_local_path"] == turns[1]["question_audio_local_path"]
+        assert turns[0]["question_audio_duration_sec"] == pytest.approx(9.25, abs=0.01)
+        assert turns[1]["question_audio_duration_sec"] == pytest.approx(0.6, abs=0.08)
+
+        updated_index = json.loads(index_path.read_text(encoding="utf-8"))
+        assert len(updated_index) == 250 + 30
+        for url in expected_remote_urls:
+            assert url in updated_index
+
+        leftover_tmps = [p for p in attach_dir.rglob("*.tmp")]
+        assert leftover_tmps == []
+
+    def test_speaking_review_update_15_turn_45_files_order_and_preflight_guard(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "batch_review_45.db"
+        attach_dir = tmp_path / "attachments"
+        attach_dir.mkdir(parents=True, exist_ok=True)
+        index_path = attach_dir / "media_url_index.json"
+
+        existing_index = {
+            f"https://example.invalid/speaking/review_seed_{idx}.mp3": {
+                "path": f"attachments/audio/review_seed_{idx:04d}.mp3",
+                "last_accessed_at": 1_750_000_000,
+            }
+            for idx in range(250)
+        }
+        index_bytes = json.dumps(existing_index, sort_keys=True).encode("utf-8")
+        index_path.write_bytes(index_bytes)
+
+        sid = _imp(db_path, {
+            "source_site": "koolearn",
+            "topic_title": "Batch 15-Turn Speaking Review Update",
+            "part_scope": "full_mock",
+            "practiced_date": "2026-12-30",
+            "capture_fingerprint": "koolearn:speaking:review45:2026-12-30",
+            "questions": [
+                {
+                    "part": 1 if idx <= 5 else (2 if idx == 6 else 3),
+                    "turn_order": idx,
+                    "source_question_key": f"rev45__{idx:02d}",
+                    "examiner_question": f"Review question {idx}?",
+                }
+                for idx in range(1, 16)
+            ],
+        })["id"]
+
+        turn_payloads: list[dict[str, Any]] = []
+        expected_remote_urls: list[str] = []
+        for idx in range(1, 16):
+            q_wav = write_test_wav(tmp_path / f"rq_{idx:02d}.wav", 0.4, seed=300 + idx)
+            u_wav = write_test_wav(tmp_path / f"ru_{idx:02d}.wav", 0.7, seed=400 + idx)
+            m_wav = write_test_wav(tmp_path / f"rm_{idx:02d}.wav", 0.9, seed=500 + idx)
+            q_url = f"https://example.invalid/speaking/review45/q_{idx:02d}.wav"
+            u_url = f"https://example.invalid/speaking/review45/u_{idx:02d}.wav"
+            expected_remote_urls.extend([q_url, u_url])
+            turn_payloads.append({
+                "source_question_key": f"rev45__{idx:02d}",
+                "question_audio_url": q_url,
+                "question_audio_source_file": str(q_wav),
+                "user_audio_url": u_url,
+                "user_audio_source_file": str(u_wav),
+                "model_answer_audio_source_file": str(m_wav),
+                "user_transcript": f"User answer {idx}.",
+                "model_answer_text": f"Model answer {idx}.",
+            })
+
+        # Preflight failure on turn 15 must leave audio dir empty and media_url_index.json untouched.
+        bad_turns = [dict(t) for t in turn_payloads]
+        bad_turns[-1]["model_answer_audio_source_file"] = str(tmp_path / "missing_turn15_model.wav")
+        index_inode_before = os.stat(index_path).st_ino
+        err = _cli_fail(["speaking-review-update", "--db", str(db_path), "--id", str(sid)], db_path, {"turns": bad_turns})
+        assert "not found" in err
+        audio_dir = attach_dir / "audio"
+        assert not audio_dir.exists() or list(audio_dir.iterdir()) == []
+        assert os.stat(index_path).st_ino == index_inode_before
+        assert index_path.read_bytes() == index_bytes
+
+        # Valid 45-file update succeeds with deterministic turn-and-slot ordering.
+        upd = _upd(db_path, sid, {"turns": turn_payloads}, strict=False)
+        assert upd["updated"] is True
+        assert upd["turns_updated"] == 15
+        assert len(upd["ingested_audio_paths"]) == 45
+
+        inspected = _inspect(db_path, "--id", str(sid))
+        expected_order: list[str] = []
+        for turn in inspected["turns"]:
+            expected_order.extend([
+                turn["question_audio_local_path"],
+                turn["user_audio_local_path"],
+                turn["model_answer_audio_local_path"],
+            ])
+            assert turn["question_audio_exists"] is True
+            assert turn["user_audio_exists"] is True
+            assert turn["model_answer_audio_exists"] is True
+
+        assert upd["ingested_audio_paths"] == expected_order
+        updated_index = json.loads(index_path.read_text(encoding="utf-8"))
+        assert len(updated_index) == 250 + 30
+        for url in expected_remote_urls:
+            assert url in updated_index
+        assert [p for p in attach_dir.rglob("*.tmp")] == []
+
+    def test_speaking_batch_import_benchmark_on_populated_index(self, tmp_path: Path) -> None:
+        batch_dir = tmp_path / "batch_run"
+        serial_dir = tmp_path / "serial_run"
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        serial_dir.mkdir(parents=True, exist_ok=True)
+        batch_db = batch_dir / "bench.db"
+        serial_db = serial_dir / "bench.db"
+
+        seed_index = {
+            f"https://example.invalid/speaking/bench_seed_{idx}.mp3": {
+                "path": f"attachments/audio/bench_seed_{idx:04d}.mp3",
+                "last_accessed_at": 1_750_000_000,
+            }
+            for idx in range(500)
+        }
+        seed_json = json.dumps(seed_index, sort_keys=True)
+        for root in (batch_dir, serial_dir):
+            adir = root / "attachments"
+            adir.mkdir(parents=True, exist_ok=True)
+            (adir / "media_url_index.json").write_text(seed_json, encoding="utf-8")
+
+        wavs: list[tuple[Path, Path, str, str]] = []
+        questions: list[dict[str, Any]] = []
+        for idx in range(1, 16):
+            q_wav = write_test_wav(tmp_path / f"bq_{idx:02d}.wav", 0.5, seed=600 + idx)
+            u_wav = write_test_wav(tmp_path / f"bu_{idx:02d}.wav", 0.8, seed=700 + idx)
+            q_url = f"https://example.invalid/speaking/bench/q_{idx:02d}.wav"
+            u_url = f"https://example.invalid/speaking/bench/u_{idx:02d}.wav"
+            wavs.append((q_wav, u_wav, q_url, u_url))
+            questions.append({
+                "part": 1 if idx <= 5 else (2 if idx == 6 else 3),
+                "turn_order": idx,
+                "source_question_key": f"bench15__{idx:02d}",
+                "examiner_question": f"Bench question {idx}?",
+                "question_audio_url": q_url,
+                "question_audio_source_file": str(q_wav),
+                "user_audio_url": u_url,
+                "user_audio_source_file": str(u_wav),
+            })
+
+        t0 = time.perf_counter()
+        batch_res = _imp(batch_db, {
+            "source_site": "koolearn",
+            "topic_title": "Bench 15-Turn Import",
+            "part_scope": "full_mock",
+            "practiced_date": "2026-12-30",
+            "capture_fingerprint": "koolearn:speaking:bench15:2026-12-30",
+            "questions": questions,
+        })
+        batch_sec = time.perf_counter() - t0
+        assert len(batch_res["ingested_audio_paths"]) == 30
+
+        t1 = time.perf_counter()
+        for q_wav, u_wav, q_url, u_url in wavs:
+            _cli(["attachment-import"], serial_db, {"kind": "audio", "source_file": str(q_wav), "remote_url": q_url})
+            _cli(["attachment-import"], serial_db, {"kind": "audio", "source_file": str(u_wav), "remote_url": u_url})
+        serial_sec = time.perf_counter() - t1
+
+        assert batch_sec < serial_sec, (
+            f"Expected batched 15-turn speaking-import ({batch_sec:.3f}s) to beat "
+            f"30 serial attachment-import writes ({serial_sec:.3f}s)"
+        )
+

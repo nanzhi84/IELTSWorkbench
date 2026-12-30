@@ -738,6 +738,23 @@ public struct AttachmentStore: Sendable {
         }
     }
 
+    public func recordCachedMediaBatch(
+        _ entries: [(remoteURL: String, relativePath: String)],
+        now: Date = Date()
+    ) throws {
+        guard !entries.isEmpty else { return }
+        let normalized: [(key: String, canonical: String)] = try entries.map { entry in
+            let key = try requireRemoteKey(entry.remoteURL)
+            guard let canonical = resolveCanonical(for: entry.relativePath)?.canonicalRelative else {
+                throw AttachmentStoreError.invalidPath(entry.relativePath)
+            }
+            return (key: key, canonical: canonical)
+        }
+        try withMediaIndexLock(createDirectory: true) {
+            try recordCachedMediaBatchUnlocked(normalized, now: now)
+        }
+    }
+
     public func protectedRelativePaths() -> Set<String> {
         guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return [] }
         do {
@@ -749,7 +766,16 @@ public struct AttachmentStore: Sendable {
     }
 
     private func recordCachedMediaUnlocked(key: String, canonicalRelativePath canonical: String, now: Date = Date()) throws {
+        try recordCachedMediaBatchUnlocked([(key: key, canonical: canonical)], now: now)
+    }
+
+    private func recordCachedMediaBatchUnlocked(
+        _ entries: [(key: String, canonical: String)],
+        now: Date = Date()
+    ) throws {
+        guard !entries.isEmpty else { return }
         var index: [String: MediaIndexEntry]
+        var indexWasCorruptedAndReset = false
         switch loadMediaIndexUnlocked(isExclusive: true) {
         case .loaded(let existing):
             index = existing
@@ -760,15 +786,22 @@ public struct AttachmentStore: Sendable {
                 throw AttachmentStoreError.corruptedIndex(path: mediaIndexURL.path, backupPath: nil, underlying: reason)
             }
             index = [:]
+            indexWasCorruptedAndReset = true
         }
         let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
-        if let existing = index[key], existing.path == canonical,
-           existing.lastAccessedAt > 0, abs(nowEpoch - existing.lastAccessedAt) < 3600
-        {
-            return
+        var mutated = indexWasCorruptedAndReset
+        for entry in entries {
+            if let existing = index[entry.key], existing.path == entry.canonical,
+               existing.lastAccessedAt > 0, abs(nowEpoch - existing.lastAccessedAt) < 3600
+            {
+                continue
+            }
+            index[entry.key] = MediaIndexEntry(path: entry.canonical, lastAccessedAt: nowEpoch)
+            mutated = true
         }
-        index[key] = MediaIndexEntry(path: canonical, lastAccessedAt: nowEpoch)
-        try saveMediaIndexUnlocked(index)
+        if mutated {
+            try saveMediaIndexUnlocked(index)
+        }
     }
 
     private func protectedRelativePathsUnlocked(resolvedRootPrefix: String? = nil) -> (paths: Set<String>, indexCorrupted: Bool) {
@@ -911,7 +944,7 @@ public struct AttachmentStore: Sendable {
         let tempURL = attachmentsDirectoryURL.appending(component: ".media_url_index-\(UUID().uuidString).tmp", directoryHint: .notDirectory)
         do {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
-            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
+            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL)
             try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
             let path = mediaIndexURL.path
             if let stamp = Self.statStamp(forPath: path) {
