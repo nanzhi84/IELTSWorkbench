@@ -272,7 +272,7 @@ enum IELTSTestSupport {
         flushIntervalSeconds: TimeInterval = 60.0
     ) throws -> (db: DatabaseManager, dbURL: URL, recorder: ObservabilityRecorder) {
         let dbURL = directory.appending(component: "\(name).db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db,
             sessionId: sessionId,
@@ -289,11 +289,11 @@ enum IELTSTestSupport {
         userDefaults: UserDefaults
     ) throws -> (controller: KoolearnWebController, db: DatabaseManager, recorder: ObservabilityRecorder, dbPath: String) {
         let dbURL = directory.appending(component: "\(name).db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(database: db, sessionId: "test-session-\(name)")
         let controller = KoolearnWebController(userDefaults: userDefaults)
         controller.observabilityRecorder = recorder
-        return (controller, db, recorder, dbURL.path)
+        return (controller, db, recorder, dbURL.path(percentEncoded: false))
     }
 
     static func decodeMetaDict(_ raw: String?) -> [String: Any] {

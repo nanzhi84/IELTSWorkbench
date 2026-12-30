@@ -319,7 +319,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
 
         _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
 
-        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path(percentEncoded: false), sessionId: sessionId)
         XCTAssertEqual(spans.count, 2, "Micro-play (<0.05s) must be filtered while both lifecycle spans persist")
 
         let first = spans[0]
@@ -438,7 +438,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(playingSeek.trigger, "keyboard_seek")
         XCTAssertEqual(playingSeek.end_reason, "seek")
 
-        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path(percentEncoded: false), sessionId: sessionId)
         XCTAssertEqual(spans.count, 1)
         XCTAssertEqual(spans[0].startSec, 25.5, accuracy: 0.001)
         XCTAssertEqual(spans[0].endSec, 40.0, accuracy: 0.001)
@@ -589,7 +589,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(completeEvent.end_reason, "complete")
         XCTAssertTrue(completeEvent.meta_json?.contains("\"coverage_ratio\":\"0.9500\"") == true)
 
-        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path(percentEncoded: false), sessionId: sessionId)
         XCTAssertEqual(spans.count, 3)
 
         XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
@@ -657,7 +657,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
         XCTAssertEqual(events[2].was_playing, true)
         XCTAssertEqual(events[6].was_playing, true)
 
-        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path(percentEncoded: false), sessionId: sessionId)
         XCTAssertEqual(spans.count, 2, "Only the two pre-scrub spans should persist with no dangling spans")
         XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
         XCTAssertEqual(spans[0].endSec, 15.0, accuracy: 0.001)
@@ -697,7 +697,7 @@ final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
 
         _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
 
-        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path, sessionId: sessionId)
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbURL.path(percentEncoded: false), sessionId: sessionId)
         XCTAssertEqual(spans.count, 2)
 
         XCTAssertEqual(spans[0].logId, 42)

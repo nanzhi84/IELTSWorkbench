@@ -28,10 +28,10 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testDatabaseInitRejectsFutureSchemaWithoutMutationAndRecoversOnRetry() async throws {
         let dbURL = tempDir.appending(component: "future_schema.db", directoryHint: .notDirectory)
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "CREATE TABLE sentinel (id INTEGER PRIMARY KEY); PRAGMA user_version = 9999;", createIfMissing: true)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: "CREATE TABLE sentinel (id INTEGER PRIMARY KEY); PRAGMA user_version = 9999;", createIfMissing: true)
         let beforeBytes = try Data(contentsOf: dbURL)
 
-        XCTAssertThrowsError(try DatabaseManager(path: dbURL.path)) { error in
+        XCTAssertThrowsError(try DatabaseManager(path: dbURL.path(percentEncoded: false))) { error in
             guard case DatabaseError.unsupportedFutureSchema(let found, let supported) = error else {
                 return XCTFail("Expected unsupportedFutureSchema, got \(error)")
             }
@@ -40,7 +40,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: dbURL), beforeBytes, "Future-schema DB bytes must never be mutated")
 
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         let failedLoaded = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.dbInitError != nil }
@@ -63,10 +63,10 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testDatabaseInitRejectsUnsupportedLegacySchemaWithoutMutation() async throws {
         let dbURL = tempDir.appending(component: "legacy_schema.db", directoryHint: .notDirectory)
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "CREATE TABLE legacy_t (id INTEGER PRIMARY KEY); PRAGMA user_version = 1000;", createIfMissing: true)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: "CREATE TABLE legacy_t (id INTEGER PRIMARY KEY); PRAGMA user_version = 1000;", createIfMissing: true)
         let beforeBytes = try Data(contentsOf: dbURL)
 
-        XCTAssertThrowsError(try DatabaseManager(path: dbURL.path)) { error in
+        XCTAssertThrowsError(try DatabaseManager(path: dbURL.path(percentEncoded: false))) { error in
             guard case DatabaseError.unsupportedLegacySchema(let found, let minimum) = error else {
                 return XCTFail("Expected unsupportedLegacySchema, got \(error)")
             }
@@ -75,7 +75,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: dbURL), beforeBytes, "Unsupported legacy DB bytes must never be mutated")
 
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         let settled = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.dbInitError != nil }
@@ -88,7 +88,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     func testWarmResumeIgnoresLocalMutationsAndDetectsExternalSQLiteWrites() async throws {
         let dbURL = tempDir.appending(component: "warm_resume.db", directoryHint: .notDirectory)
         let controller = WorkbenchController(
-            environment: makeCleanEnvironment(dbPath: dbURL.path, extra: ["IELTS_INITIAL_TAB": "clips"])
+            environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false), extra: ["IELTS_INITIAL_TAB": "clips"])
         )
         defer { controller.shutdownForTermination() }
 
@@ -120,7 +120,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         for _ in 0..<40 {
             _ = await recorder.flushNow()
             warmRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT meta_json FROM obs_perf_samples WHERE metric_name = 'warm_resume_ms' ORDER BY id ASC;"
             )
             if !warmRows.isEmpty { break }
@@ -132,7 +132,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         // External write via a separate SQLite connection bumps PRAGMA data_version (ext: changes).
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "INSERT OR REPLACE INTO settings (key, value) VALUES ('external_sync_test', '1');",
             createIfMissing: true
         )
@@ -146,7 +146,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         for _ in 0..<40 {
             _ = await recorder.flushNow()
             warmRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT meta_json FROM obs_perf_samples WHERE metric_name = 'warm_resume_ms' ORDER BY id ASC;"
             )
             if warmRows.count >= 2 { break }
@@ -159,7 +159,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testTabSwitchTelemetryConsolidatesScreenImpressionsWithoutDuplicates() async throws {
         let dbURL = tempDir.appending(component: "tab_switch.db", directoryHint: .notDirectory)
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
@@ -168,7 +168,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         _ = await recorder.flushNow()
 
         let initialImpressions = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT entity_id FROM obs_ui_events WHERE event_type = 'screen_impression';"
         )
         XCTAssertTrue(initialImpressions.isEmpty, "Launch must not emit dwell-less duplicate screen_impression")
@@ -183,7 +183,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         for _ in 0..<50 {
             _ = await recorder.flushNow()
             tabSwitchRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms, meta_json FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
             )
             if tabSwitchRows.count >= 3 { break }
@@ -193,7 +193,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertEqual(tabSwitchRows.count, 3)
 
         let impressionRows = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
         )
         XCTAssertEqual(impressionRows.map { $0[0] ?? "" }, ["dashboard", "review", "clips"], "Each visited tab must emit exactly 1 screen_impression on leave")
@@ -202,13 +202,13 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         }
 
         let funnelRows = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT meta_json FROM obs_ui_events WHERE event_type = 'funnel_transition' ORDER BY id ASC;"
         )
         XCTAssertEqual(funnelRows.count, 2, "Only core study transitions (dashboard->review, review->clips) should emit funnel_transition; settings must not pollute study funnel")
 
         let navLatencyRows = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT value FROM obs_perf_samples WHERE metric_name = 'nav_switch_ms';"
         )
         XCTAssertEqual(navLatencyRows.count, 3)
@@ -217,7 +217,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testHandleMemoryPressurePurgesCachesAndSweepsStaleTempFiles() async throws {
         let dbURL = tempDir.appending(component: "mem_pressure.db", directoryHint: .notDirectory)
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
@@ -230,7 +230,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         try Data("stale".utf8).write(to: staleTmp)
         try Data("fresh".utf8).write(to: freshTmp)
         let oldDate = Date().addingTimeInterval(-7200)
-        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleTmp.path)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleTmp.path(percentEncoded: false))
 
         let purgeBox = OSAllocatedUnfairLock(initialState: 0)
         ViewsMemoryCacheRegistry.shared.registerPurgeHandler {
@@ -239,20 +239,20 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         controller.handleMemoryPressure()
 
-        let swept = await IELTSTestSupport.waitUntil { !FileManager.default.fileExists(atPath: staleTmp.path) }
+        let swept = await IELTSTestSupport.waitUntil { !FileManager.default.fileExists(atPath: staleTmp.path(percentEncoded: false)) }
         XCTAssertTrue(swept, "handleMemoryPressure must asynchronously sweep stale .tmp attachment files")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: freshTmp.path), "Fresh .tmp file must not be deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshTmp.path(percentEncoded: false)), "Fresh .tmp file must not be deleted")
         XCTAssertGreaterThanOrEqual(purgeBox.withLock { $0 }, 1, "ViewsMemoryCacheRegistry purge handlers must be invoked")
 
         _ = await recorder.flushNow()
         let purgeEvents = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT event_type FROM obs_ui_events WHERE event_type = 'memory_purge';"
         )
         XCTAssertGreaterThanOrEqual(purgeEvents.count, 1)
 
         let purgeSamples = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT metric_name FROM obs_perf_samples WHERE metric_name = 'purge_reclaimed_bytes';"
         )
         XCTAssertGreaterThanOrEqual(purgeSamples.count, 1)
@@ -261,14 +261,14 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testShutdownForTerminationIsIdempotent() async throws {
         let dbURL = tempDir.appending(component: "shutdown_idempotent.db", directoryHint: .notDirectory)
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
 
         let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
         XCTAssertTrue(ready)
 
         // Wait for async recordSessionStart to land before termination closes the session.
         let sessionStarted = await IELTSTestSupport.waitUntil {
-            let rows = (try? self.queryRows(at: dbURL.path, sql: "SELECT session_id FROM obs_sessions;")) ?? []
+            let rows = (try? self.queryRows(at: dbURL.path(percentEncoded: false), sql: "SELECT session_id FROM obs_sessions;")) ?? []
             return !rows.isEmpty
         }
         XCTAssertTrue(sessionStarted)
@@ -277,19 +277,19 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         controller.shutdownForTermination()
         controller.shutdownForTermination()
 
-        let sessions = try queryRows(at: dbURL.path, sql: "SELECT session_id, ended_at FROM obs_sessions;")
+        let sessions = try queryRows(at: dbURL.path(percentEncoded: false), sql: "SELECT session_id, ended_at FROM obs_sessions;")
         XCTAssertEqual(sessions.count, 1)
         XCTAssertNotNil(sessions[0][1], "shutdownForTermination must stamp obs_sessions.ended_at")
         XCTAssertFalse((sessions[0][1] ?? "").isEmpty)
 
         let termSwitches = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT id FROM obs_ui_events WHERE event_type = 'tab_switch' AND meta_json LIKE '%app_terminate%';"
         )
         XCTAssertEqual(termSwitches.count, 1, "Repeated shutdownForTermination calls must not duplicate app_terminate tab_switch")
 
         let termImpressions = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT id FROM obs_ui_events WHERE event_type = 'screen_impression' AND meta_json LIKE '%app_terminate%';"
         )
         XCTAssertEqual(termImpressions.count, 1, "Repeated shutdownForTermination calls must not duplicate app_terminate screen_impression")
@@ -298,7 +298,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testRecentDiagnosticErrorsSingleEntryCleanlinessWithoutPrefixHack() async throws {
         let dbURL = tempDir.appending(component: "diag_errors.db", directoryHint: .notDirectory)
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
@@ -318,7 +318,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testSelectTabMenuShortcutAndPreDBEarlyClickBuffer() async throws {
         let dbURL = tempDir.appending(component: "early_clicks_and_shortcuts.db", directoryHint: .notDirectory)
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         // Emit a click before async DB open completes — must be buffered and replayed once DB is ready!
@@ -352,7 +352,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
     @MainActor
     func testResignActiveWALCheckpointFailureLogsAndRecordsRecentError() async throws {
         let dbURL = tempDir.appending(component: "resign_wal_fail.db", directoryHint: .notDirectory)
-        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)))
         defer { controller.shutdownForTermination() }
 
         let ready = await IELTSTestSupport.waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
@@ -362,7 +362,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
 
         // Close database handles so checkpointWALPassive() fails deterministically, and grow -wal past the 2 MiB threshold.
         db.close()
-        let walURL = URL(filePath: dbURL.path + "-wal", directoryHint: .notDirectory)
+        let walURL = URL(filePath: dbURL.path(percentEncoded: false) + "-wal", directoryHint: .notDirectory)
         try Data(repeating: 0, count: 2_200_000).write(to: walURL)
 
         controller.handleAppWillResignActive()
@@ -385,7 +385,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let dbURL = tempDir.appending(component: "dwell_hidden_activation.db", directoryHint: .notDirectory)
         var now: TimeInterval = 100.0
         let controller = WorkbenchController(
-            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)),
             uptimeProvider: { now }
         )
         defer { controller.shutdownForTermination() }
@@ -419,11 +419,11 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         for _ in 0..<50 {
             _ = await recorder.flushNow()
             tabSwitchRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
             )
             impressionRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
             )
             if tabSwitchRows.count >= 1 && impressionRows.count >= 1 { break }
@@ -448,7 +448,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let dbURL = tempDir.appending(component: "dwell_hidden_menu_shortcut.db", directoryHint: .notDirectory)
         var now: TimeInterval = 200.0
         let controller = WorkbenchController(
-            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)),
             uptimeProvider: { now }
         )
         defer { controller.shutdownForTermination() }
@@ -480,11 +480,11 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         for _ in 0..<50 {
             _ = await recorder.flushNow()
             tabSwitchRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
             )
             impressionRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
             )
             if tabSwitchRows.count >= 3 && impressionRows.count >= 3 { break }
@@ -513,7 +513,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let dbURL = tempDir.appending(component: "dwell_resign_unhide_terminate.db", directoryHint: .notDirectory)
         var now: TimeInterval = 300.0
         let controller = WorkbenchController(
-            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)),
             uptimeProvider: { now }
         )
         defer { controller.shutdownForTermination() }
@@ -546,7 +546,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         controller.shutdownForTermination()
 
         let termSwitches = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' AND meta_json LIKE '%app_terminate%';"
         )
         XCTAssertEqual(termSwitches.count, 1)
@@ -554,7 +554,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertEqual(termSwitches[0][1], "3250")
 
         let termImpressions = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' AND meta_json LIKE '%app_terminate%';"
         )
         XCTAssertEqual(termImpressions.count, 1)
@@ -572,7 +572,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         let dbURL = tempDir.appending(component: "dwell_sync_observed_activity.db", directoryHint: .notDirectory)
         var now: TimeInterval = 400.0
         let controller = WorkbenchController(
-            environment: makeCleanEnvironment(dbPath: dbURL.path),
+            environment: makeCleanEnvironment(dbPath: dbURL.path(percentEncoded: false)),
             uptimeProvider: { now },
             initialAppActive: false
         )
@@ -615,11 +615,11 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         for _ in 0..<50 {
             _ = await recorder.flushNow()
             tabSwitchRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'tab_switch' ORDER BY id ASC;"
             )
             impressionRows = try queryRows(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT entity_id, duration_ms FROM obs_ui_events WHERE event_type = 'screen_impression' ORDER BY id ASC;"
             )
             if tabSwitchRows.count >= 2 && impressionRows.count >= 2 { break }
@@ -640,13 +640,13 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertEqual(didResignActiveCount, 0, "syncObservedAppActivity(false) must not duplicate willResignActive bridge notifications")
 
         let becomeActiveFocusRows = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT id FROM obs_ui_events WHERE event_type = 'window_focus' AND meta_json LIKE '%become_active%';"
         )
         XCTAssertEqual(becomeActiveFocusRows.count, 0, "syncObservedAppActivity must not emit become_active window_focus telemetry")
 
         let warmResumeRows = try queryRows(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT id FROM obs_perf_samples WHERE metric_name = 'warm_resume_ms';"
         )
         XCTAssertEqual(warmResumeRows.count, 0, "syncObservedAppActivity must not trigger warm_resume_ms perf samples")

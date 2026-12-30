@@ -1685,4 +1685,228 @@ class TestSharedLexicalScanners:
         assert "const s = '    '; const d = \"    \";" in masked
 
 
+_NON_URL_PATH_RECEIVERS = frozenset({
+    "self",
+    "comps",
+    "ca",
+    "cb",
+    "cookie",
+    "lhs",
+    "rhs",
+    "block",
+    "stored",
+    "existing",
+    "entry",
+    "active",
+    "dsymInfo",
+    "hp",
+    "outcome",
+    "resolved",
+    "target",
+    "res",
+})
+
+_NON_URL_HOST_RECEIVERS = frozenset({
+    "self",
+    "comps",
+    "origin",
+    "securityOrigin",
+    "primary",
+    "secondary",
+    "hp",
+    "item",
+})
+
+_LEGACY_URL_PROPERTY_RE = re.compile(r"([A-Za-z0-9_$]+|\)|\])\s*(\??)\.(path|host)\b(?!\s*\()")
+_STANDALONE_DOT_PATH_RE = re.compile(r"^\s*\.path\s*$")
+
+
+def _mask_swift_strings_preserving_interpolations(source: str) -> str:
+    """Strip Swift comments and non-interpolated string text while preserving \\(...) expressions and line numbers."""
+    no_comments = strip_swift_comments(source)
+    out: list[str] = []
+    i = 0
+    n = len(no_comments)
+    while i < n:
+        ch = no_comments[i]
+        if ch == "#":
+            hash_end = i
+            while hash_end < n and no_comments[hash_end] == "#":
+                hash_end += 1
+            if hash_end < n and no_comments[hash_end] == '"':
+                end = skip_swift_raw_string(no_comments, i, hash_end - i)
+                out.append("".join("\n" if c == "\n" else " " for c in no_comments[i:end]))
+                i = end
+                continue
+            out.append(no_comments[i:hash_end])
+            i = hash_end
+            continue
+        if ch == '"':
+            if no_comments.startswith('"""', i):
+                end = skip_swift_regular_string(no_comments, i)
+                body = no_comments[i + 3 : max(i + 3, end - 3)]
+                out.append("   ")
+                _append_masked_string_body(body, out)
+                out.append("   " if end - i >= 6 else "")
+                i = end
+                continue
+            end = skip_swift_regular_string(no_comments, i)
+            body = no_comments[i + 1 : max(i + 1, end - 1)]
+            out.append(" ")
+            _append_masked_string_body(body, out)
+            out.append(" " if end - i >= 2 else "")
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _append_masked_string_body(body: str, out: list[str]) -> None:
+    """Mask literal text inside a Swift string while keeping \\(...) interpolation expressions intact."""
+    j = 0
+    m = len(body)
+    while j < m:
+        if body[j] == "\\" and j + 1 < m:
+            if body[j + 1] == "(":
+                out.append("  ")
+                j += 2
+                depth = 1
+                while j < m and depth > 0:
+                    c = body[j]
+                    if c == "(":
+                        depth += 1
+                        out.append(c)
+                        j += 1
+                    elif c == ")":
+                        depth -= 1
+                        out.append(" " if depth == 0 else c)
+                        j += 1
+                    elif c == '"':
+                        nested_end = skip_swift_regular_string(body, j)
+                        out.append("".join("\n" if nc == "\n" else " " for nc in body[j:nested_end]))
+                        j = nested_end
+                    else:
+                        out.append(c)
+                        j += 1
+                continue
+            out.append("  ")
+            j += 2
+            continue
+        out.append("\n" if body[j] == "\n" else " ")
+        j += 1
+
+
+def _find_legacy_url_property_violations(repo_root: Path) -> list[str]:
+    violations: list[str] = []
+    for rel_dir in ("app/Sources", "app/Tests"):
+        base_dir = repo_root / rel_dir
+        if not base_dir.is_dir():
+            continue
+        for swift_file in sorted(base_dir.rglob("*.swift")):
+            raw = swift_file.read_text(encoding="utf-8")
+            masked = _mask_swift_strings_preserving_interpolations(raw)
+            raw_lines = raw.splitlines()
+            masked_lines = masked.splitlines()
+            for line_no, mline in enumerate(masked_lines, start=1):
+                raw_line = raw_lines[line_no - 1].strip() if line_no <= len(raw_lines) else ""
+                if _STANDALONE_DOT_PATH_RE.match(mline):
+                    violations.append(f"{swift_file.relative_to(repo_root)}:{line_no} [.path]: {raw_line}")
+                    continue
+                for match in _LEGACY_URL_PROPERTY_RE.finditer(mline):
+                    recv, prop = match.group(1), match.group(3)
+                    before = mline[: match.start()]
+                    if recv == ")" and prop == "host" and "sanitizedHostAndPath(" in before:
+                        continue
+                    if prop == "path":
+                        if recv in _NON_URL_PATH_RECEIVERS:
+                            continue
+                        if recv == "$0" and "CookieIdentity(" in mline:
+                            continue
+                    else:
+                        if recv in _NON_URL_HOST_RECEIVERS:
+                            continue
+                    violations.append(f"{swift_file.relative_to(repo_root)}:{line_no} [.{prop}]: {raw_line}")
+    return violations
+
+
+class TestLegacyURLPropertyHygiene:
+    def test_swift_sources_and_tests_forbid_legacy_url_path_and_host(self) -> None:
+        violations = _find_legacy_url_property_violations(REPO_ROOT)
+        assert not violations, (
+            "Found legacy URL.path or URL.host property call(s); "
+            "use path(percentEncoded: false) or host(percentEncoded: false) instead:\n"
+            + "\n".join(violations)
+        )
+
+    def test_legacy_url_property_detector_catches_regressions_and_allows_non_url_receivers(
+        self, tmp_path: Path
+    ) -> None:
+        src_dir = tmp_path / "app" / "Sources" / "Sample"
+        test_dir = tmp_path / "app" / "Tests" / "SampleTests"
+        src_dir.mkdir(parents=True)
+        test_dir.mkdir(parents=True)
+
+        (src_dir / "Clean.swift").write_text(
+            """import Foundation
+
+struct Entry {
+    let path: String
+    let host: String
+    init(path: String, host: String) {
+        self.path = path
+        self.host = host
+    }
+}
+
+func ok(url: URL, comps: URLComponents, cookie: HTTPCookie, origin: AnyObject, block: AnyObject) {
+    // Legacy url.path and url.host in comments are ignored
+    let literal = "url.path and url.host inside string literal are ignored"
+    _ = literal
+    _ = url.path(percentEncoded: false)
+    _ = url.host(percentEncoded: false)
+    _ = comps.path
+    _ = comps.host
+    _ = cookie.path
+    _ = origin.host
+    _ = block.path
+}
+""",
+            encoding="utf-8",
+        )
+        assert _find_legacy_url_property_violations(tmp_path) == []
+
+        (src_dir / "Legacy.swift").write_text(
+            """import Foundation
+
+func bad(url: URL, optURL: URL?, tempDir: URL) {
+    _ = url.path
+    _ = optURL?.host
+    _ = URL(string: "https://example.com")?.path
+    let key = "\\(tempDir.path)|file"
+    _ = key
+}
+""",
+            encoding="utf-8",
+        )
+        (test_dir / "LegacyTests.swift").write_text(
+            """import Foundation
+
+func badTest(dbURL: URL) {
+    _ = dbURL.standardizedFileURL.path
+}
+""",
+            encoding="utf-8",
+        )
+
+        violations = _find_legacy_url_property_violations(tmp_path)
+        assert len(violations) == 5, violations
+        assert any("Legacy.swift:4 [.path]" in v for v in violations), violations
+        assert any("Legacy.swift:5 [.host]" in v for v in violations), violations
+        assert any("Legacy.swift:6 [.path]" in v for v in violations), violations
+        assert any("Legacy.swift:7 [.path]" in v for v in violations), violations
+        assert any("LegacyTests.swift:4 [.path]" in v for v in violations), violations
+
+
+
 

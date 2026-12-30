@@ -29,7 +29,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
 
     func testStartupCrashErrorsBufferedAndReplayedOnAttachWithBound() throws {
         let dbURL = tempDir.appending(component: "mk_errors.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db,
             sessionId: "sess-mk-errors",
@@ -65,7 +65,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
 
     func testPendingDraftEvictionEmitsDropCountSampleOnAttach() async throws {
         let dbURL = tempDir.appending(component: "mk_draft_eviction.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "sess-mk-evict"
         let recorder = ObservabilityRecorder(
             database: db,
@@ -91,7 +91,7 @@ final class MetricKitAndRuntimeProbeTests: XCTestCase {
         subscriber.attachRecorder(recorder)
         _ = await recorder.flushNow()
 
-        let rows = try fetchPerfSamples(at: dbURL.path, sessionId: sessionId)
+        let rows = try fetchPerfSamples(at: dbURL.path(percentEncoded: false), sessionId: sessionId)
         let peakRows = rows.filter { $0.metric == ObsPerfMetricName.metrickitPeakFootprintBytes }
         let dropRows = rows.filter { $0.metric == ObsPerfMetricName.metrickitPendingDraftsDropped }
 

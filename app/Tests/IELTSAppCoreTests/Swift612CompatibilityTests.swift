@@ -79,7 +79,7 @@ final class Swift612CompatibilityTests: XCTestCase {
 
     func testQuestionGroupsRichnessPreservesRicherGroupsAndUpgradesWhenRicher() throws {
         let dbURL = tempDir.appending(component: "question_groups_richness.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let richGroup = QuestionGroup(
             groupIndex: 1,

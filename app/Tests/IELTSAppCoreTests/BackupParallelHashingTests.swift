@@ -22,7 +22,7 @@ final class BackupParallelHashingTests: XCTestCase {
 
     func testCreateBackupSnapshotReleasesReadPoolBeforeManifestHashing() throws {
         let dbURL = tempDir.appending(component: "read_pool_release.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         for idx in 0..<4 {
@@ -98,7 +98,7 @@ final class BackupParallelHashingTests: XCTestCase {
 
     func testBuildAttachmentsManifestHashesConcurrentlyAndMatchesSingleThreadedDigests() throws {
         let dbURL = tempDir.appending(component: "parallel_hash.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         var expectedByRelPath: [String: (size: Int64, sha256: String)] = [:]
@@ -126,8 +126,8 @@ final class BackupParallelHashingTests: XCTestCase {
 
         let manifest = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:00Z",
-            databasePath: dbURL.path,
-            backupPath: tempDir.appending(path: "backups/test.db", directoryHint: .notDirectory).path,
+            databasePath: dbURL.path(percentEncoded: false),
+            backupPath: tempDir.appending(path: "backups/test.db", directoryHint: .notDirectory).path(percentEncoded: false),
             dbParentURL: dbParentURL,
             attachmentsRootURL: db.attachmentStore.attachmentsDirectoryURL,
             maxWorkers: targetParallel,
@@ -182,7 +182,7 @@ final class BackupParallelHashingTests: XCTestCase {
 
     func testBuildAttachmentsManifestCollectsErrorsDeterministicallyUnderParallelHashing() throws {
         let dbURL = tempDir.appending(component: "parallel_errors.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         let attachmentsRoot = db.attachmentStore.attachmentsDirectoryURL
@@ -200,8 +200,8 @@ final class BackupParallelHashingTests: XCTestCase {
 
         let manifest = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:00Z",
-            databasePath: dbURL.path,
-            backupPath: tempDir.appending(path: "backups/err.db", directoryHint: .notDirectory).path,
+            databasePath: dbURL.path(percentEncoded: false),
+            backupPath: tempDir.appending(path: "backups/err.db", directoryHint: .notDirectory).path(percentEncoded: false),
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot,
             maxWorkers: 4,
@@ -279,7 +279,7 @@ final class BackupParallelHashingTests: XCTestCase {
         var expectedDigests: [String: String] = [:]
 
         do {
-            let db = try DatabaseManager(path: dbURL.path)
+            let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
             defer { db.close() }
             for idx in 0..<6 {
                 let data = Data("pre-migration-payload-\(idx)-\(String(repeating: "x", count: 4096))".utf8)
@@ -289,8 +289,8 @@ final class BackupParallelHashingTests: XCTestCase {
         }
 
         DatabaseManager.clearAttachmentHashCacheForTesting()
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
-        let migrated = try DatabaseManager(path: dbURL.path)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: "PRAGMA user_version = 1200;")
+        let migrated = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { migrated.close() }
 
         let health = try migrated.fetchDatabaseHealth()
@@ -301,7 +301,7 @@ final class BackupParallelHashingTests: XCTestCase {
         let preV15 = files.filter { $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db" }
         XCTAssertEqual(preV15.count, 1)
 
-        let backupPath = preV15[0].path
+        let backupPath = preV15[0].path(percentEncoded: false)
         let manifestPath = DatabaseManager.attachmentsManifestPath(forBackup: backupPath)
         XCTAssertTrue(FileManager.default.fileExists(atPath: manifestPath))
 
@@ -323,7 +323,7 @@ final class BackupParallelHashingTests: XCTestCase {
 
     func testBuildAttachmentsManifestFstatBindingAndConcurrentReplaceAvoidsStaleCachePoisoning() throws {
         let dbURL = tempDir.appending(component: "fstat_toctou.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         let attachmentsRoot = db.attachmentStore.attachmentsDirectoryURL
@@ -340,8 +340,8 @@ final class BackupParallelHashingTests: XCTestCase {
         DatabaseManager.clearAttachmentHashCacheForTesting()
         let first = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:00Z",
-            databasePath: dbURL.path,
-            backupPath: tempDir.appending(path: "backups/f1.db", directoryHint: .notDirectory).path,
+            databasePath: dbURL.path(percentEncoded: false),
+            backupPath: tempDir.appending(path: "backups/f1.db", directoryHint: .notDirectory).path(percentEncoded: false),
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot
         )
@@ -355,8 +355,8 @@ final class BackupParallelHashingTests: XCTestCase {
         DatabaseManager.clearAttachmentHashCacheForTesting()
         let replaced = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:01Z",
-            databasePath: dbURL.path,
-            backupPath: tempDir.appending(path: "backups/f2.db", directoryHint: .notDirectory).path,
+            databasePath: dbURL.path(percentEncoded: false),
+            backupPath: tempDir.appending(path: "backups/f2.db", directoryHint: .notDirectory).path(percentEncoded: false),
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot,
             maxWorkers: 2,
@@ -378,8 +378,8 @@ final class BackupParallelHashingTests: XCTestCase {
         try v3.write(to: targetURL, options: [.atomic])
         let third = DatabaseManager.buildAttachmentsManifest(
             createdAt: "2026-12-25T00:00:02Z",
-            databasePath: dbURL.path,
-            backupPath: tempDir.appending(path: "backups/f3.db", directoryHint: .notDirectory).path,
+            databasePath: dbURL.path(percentEncoded: false),
+            backupPath: tempDir.appending(path: "backups/f3.db", directoryHint: .notDirectory).path(percentEncoded: false),
             dbParentURL: dbParentURL,
             attachmentsRootURL: attachmentsRoot
         )

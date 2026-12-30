@@ -173,7 +173,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
         // Invalid fallback dictionaries must be rejected synchronously before overwriting failure cache
         // or cancelling an in-flight parse for the same source_fingerprint.
         let tempDir = try makeTempDirectory(prefix: "auto-capture-invalid-dict")
-        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-invalid-dict", flushBatchSize: 100, flushIntervalSeconds: 60.0
         )
@@ -239,7 +239,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         let tempDir = try makeTempDirectory(prefix: "coord-richness-offload")
 
-        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         let audioRel = try db.attachmentStore.saveAttachment(
             data: Data("ID3\u{03}\u{00}\u{00}audio".utf8), kind: .audio, preferredExtension: "mp3"
         )
@@ -309,7 +309,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         let tempDir = try makeTempDirectory(prefix: "coord-save-single-eval")
 
-        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         let audioRel = try db.attachmentStore.saveAttachment(
             data: Data("ID3\u{03}\u{00}\u{00}audio".utf8), kind: .audio, preferredExtension: "mp3"
         )
@@ -383,7 +383,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         let tempDir = try makeTempDirectory(prefix: "coord-richness-cancel")
 
-        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         var presented: [(UUID, CaptureDraft, CaptureRunContext?)] = []
         let coord = PracticeAutoCaptureCoordinator()
         coord.configure(
@@ -430,7 +430,7 @@ final class AutoCapturePipelineOffloadTests: XCTestCase {
 
         let tempDir = try makeTempDirectory(prefix: "coord-speaking-30turns")
 
-        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let db = try DatabaseManager(path: tempDir.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         var questions: [CapturedSpeakingQuestionDraft] = []
         questions.reserveCapacity(30)
         for i in 1...30 {

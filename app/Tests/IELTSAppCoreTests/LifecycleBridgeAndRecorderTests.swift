@@ -183,7 +183,7 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
             name: "spoken_bg",
             sessionId: sessionId
         )
-        seedSpeakingVerificationDrill(dbPath: dbURL.path)
+        seedSpeakingVerificationDrill(dbPath: dbURL.path(percentEncoded: false))
 
         // Register concurrent observers before and after model creation to exercise bridge ordering.
         var preOrderEvents: [String] = []
@@ -279,7 +279,7 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
             name: "spoken_triggers",
             sessionId: sessionId
         )
-        seedSpeakingVerificationDrill(dbPath: dbURL.path)
+        seedSpeakingVerificationDrill(dbPath: dbURL.path(percentEncoded: false))
 
         let model = ReviewVerificationSessionModel(
             databaseManager: db,

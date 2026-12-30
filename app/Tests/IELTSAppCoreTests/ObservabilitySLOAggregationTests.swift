@@ -18,7 +18,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
 
     func testSQLiteWALHealthUsesPersistedSlowQueriesAndBusyRetriesOnReadOnlyDB() throws {
         let dbURL = tempDir.appending(component: "persisted_sqlite_health.db", directoryHint: .notDirectory)
-        let writer = try DatabaseManager(path: dbURL.path)
+        let writer = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let ts = ObsTimestamp.nowISO8601()
         _ = try writer.insertObservabilityBatch(ObsBatch(perfSamples: [
             ObsPerfSampleDraft(
@@ -39,7 +39,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
             ),
         ]))
 
-        let reader = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let reader = try DatabaseManager(path: dbURL.path(percentEncoded: false), readOnly: true)
         let rt = reader.runtimeMetrics()
         XCTAssertEqual(rt.busy_retry_count, 0)
         XCTAssertEqual(rt.slow_query_count, 0)
@@ -53,7 +53,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
 
     func testSQLiteWALHealthDetectsSlowQueryOnlyAndBusyRetryOnlyOnReadOnlyDB() throws {
         let slowOnlyURL = tempDir.appending(component: "slow_only.db", directoryHint: .notDirectory)
-        let slowWriter = try DatabaseManager(path: slowOnlyURL.path)
+        let slowWriter = try DatabaseManager(path: slowOnlyURL.path(percentEncoded: false))
         let ts = ObsTimestamp.nowISO8601()
         _ = try slowWriter.insertObservabilityBatch(ObsBatch(perfSamples: [
             ObsPerfSampleDraft(
@@ -61,7 +61,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
                 metricName: ObsPerfMetricName.slowQueryMs, value: 130.0, unit: "ms"
             ),
         ]))
-        let slowReader = try DatabaseManager(path: slowOnlyURL.path, readOnly: true)
+        let slowReader = try DatabaseManager(path: slowOnlyURL.path(percentEncoded: false), readOnly: true)
         let slowSLO = try slowReader.fetchSLOReport(sinceTS: nil)
         let slowWal = try XCTUnwrap(slowSLO.checks.first { $0.id == "sqlite_wal_health" })
         XCTAssertEqual(slowWal.status, .warning)
@@ -69,14 +69,14 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
         XCTAssertFalse(slowWal.observed_summary.contains("busy 重试"), slowWal.observed_summary)
 
         let busyOnlyURL = tempDir.appending(component: "busy_only.db", directoryHint: .notDirectory)
-        let busyWriter = try DatabaseManager(path: busyOnlyURL.path)
+        let busyWriter = try DatabaseManager(path: busyOnlyURL.path(percentEncoded: false))
         _ = try busyWriter.insertObservabilityBatch(ObsBatch(perfSamples: [
             ObsPerfSampleDraft(
                 sessionId: "sess-busy", ts: ts, sampleKind: .database,
                 metricName: ObsPerfMetricName.dbBusyRetries, value: 2.0, unit: "count"
             ),
         ]))
-        let busyReader = try DatabaseManager(path: busyOnlyURL.path, readOnly: true)
+        let busyReader = try DatabaseManager(path: busyOnlyURL.path(percentEncoded: false), readOnly: true)
         let busySLO = try busyReader.fetchSLOReport(sinceTS: nil)
         let busyWal = try XCTUnwrap(busySLO.checks.first { $0.id == "sqlite_wal_health" })
         XCTAssertEqual(busyWal.status, .warning)
@@ -122,7 +122,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
         XCTAssertTrue(foreignSessionSLO.cache_hit_rates.isEmpty, "Unexpected live leak: \(foreignSessionSLO.cache_hit_rates)")
 
         // 4. Read-only DB excludes live ObsQueryRuntimeTracker stats.
-        let readOnlyDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let readOnlyDB = try DatabaseManager(path: dbURL.path(percentEncoded: false), readOnly: true)
         let readOnlySLO = try readOnlyDB.fetchSLOReport(sinceTS: nil)
         XCTAssertNil(readOnlySLO.cache_hit_rates["prepared_statement_hit_rate"])
         XCTAssertNil(readOnlySLO.cache_hit_rates[ObsPerfMetricName.mediaCacheHitRate])
@@ -132,7 +132,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
     func testRecorderSelfHealthExactSumAtHighSampleCountAndBackpressureSampleCount() throws {
         // 1. 1500 samples per metric: 500x1.0 + 1000x2.0 = 2500.0 (avg = 1.6666..., rounded avg = 1.667; 1.667 * 1500 = 2500.5 -> 2501 if reconstructed).
         let highCountURL = tempDir.appending(component: "self_health_high_count.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: highCountURL.path)
+        let db = try DatabaseManager(path: highCountURL.path(percentEncoded: false))
         let ts = ObsTimestamp.nowISO8601()
         var samples: [ObsPerfSampleDraft] = []
         samples.reserveCapacity(4500)
@@ -164,7 +164,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
 
         // 2. Backpressure-only DB reports warning status and non-zero sample_count.
         let bpOnlyURL = tempDir.appending(component: "self_health_bp_only.db", directoryHint: .notDirectory)
-        let bpDB = try DatabaseManager(path: bpOnlyURL.path)
+        let bpDB = try DatabaseManager(path: bpOnlyURL.path(percentEncoded: false))
         _ = try bpDB.insertObservabilityBatch(ObsBatch(perfSamples: [
             ObsPerfSampleDraft(sessionId: "sess-bp", ts: ts, sampleKind: .stability, metricName: ObsPerfMetricName.obsBackpressureCount, value: 1.0, unit: "count"),
             ObsPerfSampleDraft(sessionId: "sess-bp", ts: ts, sampleKind: .stability, metricName: ObsPerfMetricName.obsBackpressureCount, value: 2.0, unit: "count"),
@@ -201,7 +201,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
 
     func testSummarySpeakingAudioTakesCountRespectsTimeWindowAndSessionFilters() throws {
         let dbURL = tempDir.appending(component: "speaking_takes_filter.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let t1 = Date(timeIntervalSince1970: 1_770_000_000)
         let t2 = t1.addingTimeInterval(120)
@@ -216,7 +216,7 @@ final class ObservabilitySLOAggregationTests: XCTestCase {
         let t3ISO = ObsTimestamp.formatISO8601(t3)
 
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO speaking_audio_takes (
                 created_at, obs_session_id, speaking_session_id, speaking_turn_id,

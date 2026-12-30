@@ -35,7 +35,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
     @MainActor
     private func makeHarness(dbName: String) throws -> FailureTestHarness {
         let dbURL = tempDir.appending(component: dbName, directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(database: db)
         let box = SelectionClipHostBox()
         box.controller.observabilityRecorder = recorder
@@ -54,7 +54,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
             SELECT RAISE(ABORT, '\(escaped)');
         END;
         """
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: sql, file: file, line: line)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: sql, file: file, line: line)
     }
 
     @MainActor
@@ -92,7 +92,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         _ = await harness.recorder.flushNow()
-        let events = try fetchUIEvents(at: harness.dbURL.path, file: file, line: line)
+        let events = try fetchUIEvents(at: harness.dbURL.path(percentEncoded: false), file: file, line: line)
 
         let optimistic = try XCTUnwrap(
             events.first(where: { $0.eventType == "optimistic_update" && $0.entityId == entityId }),
@@ -125,7 +125,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         _ = await harness.recorder.flushNow()
-        let events = try fetchUIEvents(at: harness.dbURL.path, file: file, line: line)
+        let events = try fetchUIEvents(at: harness.dbURL.path(percentEncoded: false), file: file, line: line)
         let uiErrors = events.filter { $0.eventType == "ui_error" }
         XCTAssertEqual(
             uiErrors.count, 1,
@@ -307,11 +307,11 @@ final class SelectionClipHostControllerTests: XCTestCase {
     @MainActor
     func testMutationFailureStillRunsCallbacksAndTelemetryAfterControllerDeallocates() async throws {
         let dbURL = tempDir.appending(component: "dealloc_failure.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(database: db)
 
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             CREATE TRIGGER fail_study_clip_insert_dealloc
             BEFORE INSERT ON study_clips
@@ -349,7 +349,7 @@ final class SelectionClipHostControllerTests: XCTestCase {
         XCTAssertTrue(errorMessage?.contains("simulated dealloc save failure") == true)
 
         _ = await recorder.flushNow()
-        let events = try fetchUIEvents(at: dbURL.path)
+        let events = try fetchUIEvents(at: dbURL.path(percentEncoded: false))
         XCTAssertTrue(events.contains(where: { $0.eventType == "optimistic_update" && $0.entityId == "clip_save_failed" }))
         XCTAssertTrue(events.contains(where: { $0.eventType == "ui_error" && $0.entityId == "clip_save_failed" }))
     }

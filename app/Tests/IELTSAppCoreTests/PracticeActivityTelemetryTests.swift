@@ -873,7 +873,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         ]
         """
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
             VALUES (101, '2026-12-26', 'listening', 'Cambridge 18 Test 1', 35, 8.0);
@@ -955,7 +955,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
         let dbURL = dbDir.appending(component: "ielts.db", directoryHint: .notDirectory)
         do {
-            let initial = try DatabaseManager(path: dbURL.path)
+            let initial = try DatabaseManager(path: dbURL.path(percentEncoded: false))
             initial.close()
         }
 
@@ -967,7 +967,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         """
         // Construct a real v1400 DB (user_version=1400, schema_version='14.0', NO coord_space column).
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
             VALUES (201, '2026-12-25', 'listening', 'Cambridge 17 Test 2', 32, 7.5);
@@ -988,7 +988,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
 
         // Re-opening upgrades the v1400 DB to v1500, creating a pre-v1500 backup BEFORE adding coord_space.
         do {
-            let upgradedDB = try DatabaseManager(path: dbURL.path)
+            let upgradedDB = try DatabaseManager(path: dbURL.path(percentEncoded: false))
             defer { upgradedDB.close() }
 
             let health = try upgradedDB.fetchDatabaseHealth()
@@ -1013,21 +1013,21 @@ final class PracticeActivityTelemetryTests: XCTestCase {
             $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db"
         }
         XCTAssertEqual(preV15Backups.count, 1, "Expected 1 pre-v1500 backup snapshot before v1400->v1500 migration")
-        let backupVerify = try DatabaseManager.verifyBackupSnapshot(at: preV15Backups[0].path)
+        let backupVerify = try DatabaseManager.verifyBackupSnapshot(at: preV15Backups[0].path(percentEncoded: false))
         XCTAssertTrue(backupVerify.ok, "Pre-v1500 backup verification failed: \(backupVerify.errors)")
         XCTAssertEqual(backupVerify.user_version, 1400)
         XCTAssertEqual(backupVerify.schema_version, "14.0")
 
         // Opening a second time verifies migration idempotency preserves the normalized row's absolute tag
         // and creates no extra pre-v1500 backup.
-        let reopenedDB = try DatabaseManager(path: dbURL.path)
+        let reopenedDB = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { reopenedDB.close() }
         let backupFilesAfterReopen = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("pre-v1500-") && $0.pathExtension == "db" }
         XCTAssertEqual(backupFilesAfterReopen.count, 1)
 
         let coordSpaces = IELTSTestSupport.querySQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT entity_id, track_kind, coord_space FROM obs_audio_play_spans ORDER BY id ASC;"
         ) { row in
             "\(row.int64(0))|\(row.string(1))|\(row.string(2))"
@@ -1055,7 +1055,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
     func testReadOnlySummaryOnUnmigratedV1400DatabaseSucceedsWithoutCoordSpaceColumn() throws {
         let dbURL = tempDir.appending(component: "readonly_v1400_no_coord_space.db", directoryHint: .notDirectory)
         do {
-            let initial = try DatabaseManager(path: dbURL.path)
+            let initial = try DatabaseManager(path: dbURL.path(percentEncoded: false))
             initial.close()
         }
 
@@ -1066,7 +1066,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         ]
         """
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
             VALUES (301, '2026-12-24', 'listening', 'Cambridge 18 Test 3', 34, 7.5);
@@ -1086,7 +1086,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         )
 
         // Open strictly read-only against the un-migrated v1400 DB (no coord_space column).
-        let readOnlyDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        let readOnlyDB = try DatabaseManager(path: dbURL.path(percentEncoded: false), readOnly: true)
         defer { readOnlyDB.close() }
 
         let summary = try readOnlyDB.fetchObservabilitySummary(sessionID: "sess-ro-v14")
@@ -1106,9 +1106,9 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(heat.total_overlap_sec, 10.0, accuracy: 0.001)
 
         // Confirm the read-only open left user_version at 1400 and did NOT add coord_space.
-        let columnsAfter = IELTSTestSupport.querySQL(at: dbURL.path, sql: "PRAGMA table_info(obs_audio_play_spans);") { $0.string(1) }
+        let columnsAfter = IELTSTestSupport.querySQL(at: dbURL.path(percentEncoded: false), sql: "PRAGMA table_info(obs_audio_play_spans);") { $0.string(1) }
         XCTAssertFalse(columnsAfter.contains("coord_space"))
-        let uvAfter = IELTSTestSupport.querySQL(at: dbURL.path, sql: "PRAGMA user_version;") { $0.int64(0) }.first
+        let uvAfter = IELTSTestSupport.querySQL(at: dbURL.path(percentEncoded: false), sql: "PRAGMA user_version;") { $0.int64(0) }.first
         XCTAssertEqual(uvAfter, 1400)
     }
 }

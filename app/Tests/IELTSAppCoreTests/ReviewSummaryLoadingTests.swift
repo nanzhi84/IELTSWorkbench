@@ -13,13 +13,13 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     func testWritingAndSpeakingSummaryQueriesMatchFullRecordsAndInvalidateOnWrite() throws {
         let dbURL = tempDir.appending(component: "summary_parity.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let longPrompt = "   \n\t  Some people believe that governments should invest more in public transport than in building new roads for private cars."
         let longEssay = String(repeating: "Public transportation reduces urban congestion and carbon emissions significantly. ", count: 25)
         let richReview = #"{"overall_comment":"Clear thesis and strong cohesion.","sentences":[]}"#
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             INSERT INTO writing_submissions (
                 practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                 word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score,
@@ -92,8 +92,8 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     func testNextPendingReviewRecordSkipsAllCorrectAndFinishedSets() throws {
         let dbURL = tempDir.appending(component: "next_pending_review.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score) VALUES
             (1, '2026-12-05', 'listening', '剑16 Test 1 Part 1', 1),
             (2, '2026-12-19', 'listening', '剑16 Test 3 Part 1', 1),
@@ -110,7 +110,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         XCTAssertEqual(try db.fetchNextPendingReviewRecordId(skill: .listening), 2)
         XCTAssertNil(try db.fetchNextPendingReviewRecordId(skill: .reading))
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             INSERT INTO review_drills (skill, log_id, review_status) VALUES ('listening', 2, 'passed');
             """)
         XCTAssertNil(try db.fetchNextPendingReviewRecordId(skill: .listening))
@@ -255,10 +255,10 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     func testPromptSnippetPreservedAndWhitespaceCollapsedForGenericTestNameWithCambridgeCanonicalKey() throws {
         let dbURL = tempDir.appending(component: "prompt_snippet_cambridge_generic.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let formattedPrompt = "   \n\t  Topic:\n\n          Some   people    believe\t\tthat cities should prioritize rail transit over highways in modern economies."
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             INSERT INTO writing_submissions (
                 practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                 word_count, duration_sec, status, review_json, capture_fingerprint, source_url,
@@ -347,7 +347,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     @MainActor
     func testTelemetryCoordinatorColdAndCachedNavigationAndSLOCacheHitRates() async throws {
         let dbURL = tempDir.appending(component: "telemetry_cold_cached.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "review-telemetry-cold-cached"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
 
@@ -452,7 +452,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     @MainActor
     func testTelemetryCoordinatorSupersededAndCancelledNavigation() async throws {
         let dbURL = tempDir.appending(component: "telemetry_superseded.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "review-telemetry-superseded"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
 
@@ -500,7 +500,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     @MainActor
     func testTelemetryCoordinatorFailuresMissingRecordsAndRetries() async throws {
         let dbURL = tempDir.appending(component: "telemetry_errors_retries.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "review-telemetry-errors-retries"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
 
@@ -584,7 +584,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
     @MainActor
     func testTelemetryCoordinatorDeferredTokenCompletionAndStaleTokenSuppression() async throws {
         let dbURL = tempDir.appending(component: "telemetry_deferred_token.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "review-telemetry-deferred-token"
         let recorder = ObservabilityRecorder(database: db, sessionId: sessionId)
 
@@ -646,13 +646,13 @@ final class ReviewSummaryLoadingTests: XCTestCase {
 
     func testInspectReviewDrillsLazyProjectionParityAndEdgeCases() throws {
         let dbURL = tempDir.appending(component: "inspect_drills_lazy.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let essay = "Public transportation funding is rising very fast in modern cities today. Many citizens rely on buses."
         let richReview = #"{"overall_comment":"Detailed feedback."}"#
         let richAnalysis = #"{"fluency":"Good pacing."}"#
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             INSERT INTO writing_submissions (
                 id, practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                 word_count, duration_sec, status, review_json, attempt_status
@@ -707,7 +707,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         let spokenPayload1 = #"{"schema_version":1,"semantic_points_zh":["说明偏好独自专注学习"]}"#
         let spokenPayload2 = #"{"schema_version":1,"semantic_points_zh":["描述大学图书馆顶楼安静氛围"]}"#
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             INSERT INTO review_drills (
                 id, skill, writing_submission_id, sort_order, payload_json, explanation, review_status
             ) VALUES
@@ -729,7 +729,7 @@ final class ReviewSummaryLoadingTests: XCTestCase {
         XCTAssertTrue(noSubmittedYet.items.isEmpty)
 
         // Mark drill 301 as submitted and verify submittedOnly: false vs submittedOnly: true
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
             UPDATE review_drills
             SET review_status = 'submitted',
                 user_audio_local_path = 'attachments/audio/submitted_301.m4a',

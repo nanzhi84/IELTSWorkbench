@@ -71,14 +71,14 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
     func testWarmCacheHitsAndPostWriteAndOrphanPruneInvalidation() throws {
         let dbURL = tempDir.appending(component: "image_cache_invalidation.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let pngData = try makePNGData(seed: 42)
         let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
         let aliasRelPath = "data/\(relPath)"
         let absURL = try XCTUnwrap(store.resolveAbsoluteURL(forRelativePath: relPath))
 
         // Cold cache before first load
-        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path(percentEncoded: false), maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
 
@@ -87,7 +87,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         XCTAssertNotNil(store.loadImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
 
         // Warm cache hits succeed for absolute, canonical relative, and alias relative paths
-        XCTAssertNotNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(AttachmentStore.cachedImage(atPath: absURL.path(percentEncoded: false), maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNotNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNotNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
 
@@ -100,7 +100,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         let epochBeforeWrite = AttachmentStore.currentMutationEpoch
         _ = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
         XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeWrite)
-        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path(percentEncoded: false), maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
 
@@ -112,18 +112,18 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         // Re-warm cache, then delete via orphan prune and verify invalidation
         XCTAssertNotNil(store.loadImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNotNil(store.loadImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
-        XCTAssertNotNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNotNil(AttachmentStore.cachedImage(atPath: absURL.path(percentEncoded: false), maxPixelSize: ReviewImageTileLoader.tileMaxPx))
 
         let now = Date()
         try FileManager.default.setAttributes(
             [.modificationDate: now.addingTimeInterval(-7200)],
-            ofItemAtPath: absURL.path
+            ofItemAtPath: absURL.path(percentEncoded: false)
         )
         let epochBeforePrune = AttachmentStore.currentMutationEpoch
         let pruned = store.pruneOrphanAttachments(referencedPaths: [], minimumAgeSeconds: 60, now: now)
         XCTAssertEqual(pruned, 1)
         XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforePrune)
-        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
+        XCTAssertNil(AttachmentStore.cachedImage(atPath: absURL.path(percentEncoded: false), maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNil(store.cachedImage(forRelativePath: relPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
         XCTAssertNil(store.cachedImage(forRelativePath: aliasRelPath, maxPixelSize: ReviewImageTileLoader.tileMaxPx))
 
@@ -135,7 +135,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
     func testReverseIndexCleanupAt512EntryCapAndPurge() throws {
         let dbURL = tempDir.appending(component: "image_cache_cap.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let pngData = try makePNGData(seed: 7)
         let fm = FileManager.default
         let imagesDir = store.attachmentsDirectoryURL.appending(component: "images", directoryHint: .isDirectory)
@@ -175,7 +175,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         XCTAssertEqual(postResetMetrics.reverseIndexTotalKeyCount, 1)
 
         // Invalidating the surviving overflow entry clears the reverse index completely
-        store.invalidateCachedImageKeys(forAbsolutePath: overflowURL.path, relativePath: overflowRelPath)
+        store.invalidateCachedImageKeys(forAbsolutePath: overflowURL.path(percentEncoded: false), relativePath: overflowRelPath)
         let postInvalidateMetrics = AttachmentStore.imageVersionCacheMetrics()
         XCTAssertEqual(postInvalidateMetrics.relativeVersionCount, 0)
         XCTAssertEqual(postInvalidateMetrics.reverseIndexBucketCount, 0)
@@ -202,7 +202,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         for idx in 0..<511 {
             let fileURL = imagesDir.appending(component: String(format: "b_%04d.png", idx), directoryHint: .notDirectory)
             try pngData.write(to: fileURL, options: [.atomic])
-            XCTAssertNotNil(AttachmentStore.loadImage(atPath: fileURL.path, maxPixelSize: 32))
+            XCTAssertNotNil(AttachmentStore.loadImage(atPath: fileURL.path(percentEncoded: false), maxPixelSize: 32))
         }
         XCTAssertEqual(AttachmentStore.imageVersionCacheMetrics().pathVersionCount, 511)
 
@@ -212,16 +212,16 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         try pngData.write(to: targetURL, options: [.atomic])
         let symlinkURL = imagesDir.appending(component: "alias_512.png", directoryHint: .notDirectory)
         try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: targetURL)
-        XCTAssertNotEqual(symlinkURL.path, targetURL.path)
+        XCTAssertNotEqual(symlinkURL.path(percentEncoded: false), targetURL.path(percentEncoded: false))
 
-        XCTAssertNotNil(AttachmentStore.loadImage(atPath: symlinkURL.path, maxPixelSize: 32))
+        XCTAssertNotNil(AttachmentStore.loadImage(atPath: symlinkURL.path(percentEncoded: false), maxPixelSize: 32))
         XCTAssertEqual(AttachmentStore.imageVersionCacheMetrics().pathVersionCount, 2)
         XCTAssertNotNil(
-            AttachmentStore.cachedImage(atPath: symlinkURL.path, maxPixelSize: 32),
+            AttachmentStore.cachedImage(atPath: symlinkURL.path(percentEncoded: false), maxPixelSize: 32),
             "rawPath must not be self-evicted when inserting (rawPath, canonical) pair at count 511"
         )
         XCTAssertNotNil(
-            AttachmentStore.cachedImage(atPath: targetURL.path, maxPixelSize: 32),
+            AttachmentStore.cachedImage(atPath: targetURL.path(percentEncoded: false), maxPixelSize: 32),
             "canonical path must also remain cached"
         )
     }
@@ -229,7 +229,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
     @MainActor
     func testReviewImageTileSkipsDetachedRevalidationOnWarmHitsAndReloadsOnRetryOrInvalidation() async throws {
         let dbURL = tempDir.appending(component: "review_tile_warm_hit.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let pngData = try makePNGData(seed: 99)
         let relPath = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
         let absURL = try XCTUnwrap(store.resolveAbsoluteURL(forRelativePath: relPath))
@@ -241,7 +241,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
         // 1. Cold miss spawns exactly 1 detached load and populates warm cache
         let coldRes = await ReviewImageTileLoader.resolveImageLoad(
-            targetPath: absURL.path,
+            targetPath: absURL.path(percentEncoded: false),
             currentLoadedPath: nil,
             currentLoadedImage: nil,
             reloadNonce: 0,
@@ -257,7 +257,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         let warmIterations = 50
         for _ in 0..<warmIterations {
             let warmRes = await ReviewImageTileLoader.resolveImageLoad(
-                targetPath: absURL.path,
+                targetPath: absURL.path(percentEncoded: false),
                 currentLoadedPath: nil,
                 currentLoadedImage: nil,
                 reloadNonce: 0,
@@ -273,8 +273,8 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
         // 3. Explicit retry (reloadNonce > 0) still runs detached load even if warm
         let retryRes = await ReviewImageTileLoader.resolveImageLoad(
-            targetPath: absURL.path,
-            currentLoadedPath: absURL.path,
+            targetPath: absURL.path(percentEncoded: false),
+            currentLoadedPath: absURL.path(percentEncoded: false),
             currentLoadedImage: coldRes.image,
             reloadNonce: 1,
             onDetachedLoadAttempt: countDetached
@@ -287,7 +287,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
         // 4. After AttachmentStore invalidation, warm hit misses and spawns 1 detached reload
         _ = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
         let postInvalidationRes = await ReviewImageTileLoader.resolveImageLoad(
-            targetPath: absURL.path,
+            targetPath: absURL.path(percentEncoded: false),
             currentLoadedPath: nil,
             currentLoadedImage: nil,
             reloadNonce: 0,
@@ -309,7 +309,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
     func testInvalidateCachedImageKeysLockHoldTimeBenchmark() throws {
         let dbURL = tempDir.appending(component: "invalidate_lock_bench.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let pngData = try makePNGData(seed: 123)
         let fm = FileManager.default
         let imagesDir = store.attachmentsDirectoryURL.appending(component: "images", directoryHint: .isDirectory)
@@ -328,7 +328,7 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
             if idx < aliasProbeCount {
                 XCTAssertNotNil(store.loadImage(forRelativePath: "data/\(relPath)", maxPixelSize: 64))
             }
-            targetFiles.append((absPath: fileURL.path, relPath: relPath))
+            targetFiles.append((absPath: fileURL.path(percentEncoded: false), relPath: relPath))
         }
         let preMetrics = AttachmentStore.imageVersionCacheMetrics()
         XCTAssertEqual(preMetrics.relativeVersionCount, entryCount + aliasProbeCount)
@@ -337,11 +337,15 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
 
         // Measure pre-change baseline: holding lock across symlink resolution + O(N) dictionary filter
         let iterations = 120
+        var tempDirKey = tempDir.path(percentEncoded: false)
+        while tempDirKey.count > 1 && tempDirKey.hasSuffix("/") {
+            tempDirKey.removeLast()
+        }
         var baselineCache: [String: String] = [:]
         baselineCache.reserveCapacity(entryCount)
         for entry in targetFiles {
-            let canonical = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL.resolvingSymlinksInPath().path
-            baselineCache["\(tempDir.path)|\(entry.relPath)"] = "\(canonical)|1700000000000|64"
+            let canonical = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
+            baselineCache["\(tempDirKey)|\(entry.relPath)"] = "\(canonical)|1700000000000|64"
         }
         let baselineLock = NSLock()
         var baselineLockHoldNs: UInt64 = 0
@@ -350,10 +354,10 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
             let start = DispatchTime.now().uptimeNanoseconds
             baselineLock.withLock {
                 let url = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL
-                _ = fm.fileExists(atPath: url.path)
-                let canonical = url.resolvingSymlinksInPath().path
+                _ = fm.fileExists(atPath: url.path(percentEncoded: false))
+                let canonical = url.resolvingSymlinksInPath().path(percentEncoded: false)
                 let prefix = canonical + "|"
-                baselineCache.removeValue(forKey: "\(tempDir.path)|\(entry.relPath)")
+                baselineCache.removeValue(forKey: "\(tempDirKey)|\(entry.relPath)")
                 baselineCache = baselineCache.filter { !$0.value.hasPrefix(prefix) }
             }
             let end = DispatchTime.now().uptimeNanoseconds

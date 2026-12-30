@@ -60,7 +60,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
     func testConsolidationSummaryParityAcrossStatesAndFilters() throws {
         let dbURL = tempDir.appending(component: "parity.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let cal = Calendar.current
         let now = makeLocalDate(year: 2026, month: 4, day: 20, hour: 12, calendar: cal)
@@ -116,7 +116,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
             """)
         }
         sqlParts.append("COMMIT;")
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: sqlParts.joined(separator: "\n"))
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: sqlParts.joined(separator: "\n"))
 
         let filters: [(String, ClipNavigationFilter)] = [
             ("all", .all),
@@ -163,9 +163,9 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
     func testConsolidationSummaryNonGregorianCalendarAndDayBoundary() throws {
         let dbURL = tempDir.appending(component: "calendar_fallback.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
         BEGIN IMMEDIATE;
         INSERT INTO study_clips (
             selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,
@@ -212,7 +212,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
     func testConsolidationSummary5000ClipBenchmarkComparison() throws {
         let dbURL = tempDir.appending(component: "benchmark_5000.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let totalSeeded = 5_000
         let skills = ["reading", "listening", "writing", "speaking"]
@@ -255,7 +255,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
             """)
         }
         sqlLines.append("COMMIT;")
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: sqlLines.joined(separator: "\n"))
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: sqlLines.joined(separator: "\n"))
 
         struct PathMetrics {
             let elapsedMs: Double
@@ -297,12 +297,12 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(reloadAfter.metrics.sqlQueries, 1)
 
         // 2. Empty-scope library count path (after cache invalidation via a no-op write or fresh DB)
-        let freshDB = try DatabaseManager(path: dbURL.path)
+        let freshDB = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let emptyCountBefore = try measurePath { () -> (Int, Int) in
             let clips = try freshDB.fetchClipsForConsolidation(filter: .all)
             return (clips.count, clips.count)
         }
-        let freshDB2 = try DatabaseManager(path: dbURL.path)
+        let freshDB2 = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let emptyCountAfter = try measurePath { () -> (Int, Int) in
             let count = try freshDB2.countClipsForConsolidation(filter: .all)
             return (count, 0)
@@ -382,9 +382,9 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
     func testFetchClippedTextsSourcesOrderDedupCacheAndIndexPlan() throws {
         let dbURL = tempDir.appending(component: "clipped_texts.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
         BEGIN IMMEDIATE;
         INSERT INTO study_clips (
             selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,
@@ -439,7 +439,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
         // EXPLAIN QUERY PLAN uses idx_clips_skill_source_date without full-table scan or TEMP B-TREE for 1-source queries
         let singlePlan = explainQueryPlan(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT selected_text FROM study_clips WHERE skill = ? AND source_test IN (?) ORDER BY created_at DESC, id DESC;",
             params: ["reading", "剑18 Test 1"]
         )
@@ -448,7 +448,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
         XCTAssertFalse(singlePlan.contains { $0.uppercased().contains("TEMP B-TREE") }, "Unexpected TEMP B-TREE in plan: \(singlePlan)")
 
         let dualPlan = explainQueryPlan(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT selected_text FROM study_clips WHERE skill = ? AND source_test IN (?, ?) ORDER BY created_at DESC, id DESC;",
             params: ["reading", "剑18 Test 1", "剑18 Test 1 Passage 1"]
         )
@@ -458,7 +458,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
 
     func testConsolidationSummaryReadCacheHitsInvalidationDayRolloverAndCustomCalendarBypass() throws {
         let dbURL = tempDir.appending(component: "summary_cache.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         var localCal = Calendar(identifier: .gregorian)
         localCal.timeZone = .current
@@ -476,7 +476,7 @@ final class StudyClipConsolidationSummaryTests: XCTestCase {
         fmt.dateFormat = "yyyy-MM-dd"
         let yesterdayStr = fmt.string(from: yesterday)
 
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: """
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: """
         BEGIN IMMEDIATE;
         INSERT INTO study_clips (
             id, selected_text, context_sentence, highlight_start, highlight_end, skill, source_test,

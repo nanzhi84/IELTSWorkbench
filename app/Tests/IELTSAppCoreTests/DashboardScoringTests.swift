@@ -195,11 +195,11 @@ final class DashboardScoringTests: XCTestCase {
 
     func testDatabaseSnapshotIntegrationAndCacheInvalidationOnFourthSkillCompletion() throws {
         let dbURL = tempDir.appending(component: "dashboard_scoring_e2e.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         // Seed 3 skills on 剑16 Test 1 + Reading on 剑16 Test 2 (incomplete 4-skill set -> overall must be nil)
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO practice_logs (practiced_date, skill, test_name, band_score)
             VALUES
@@ -225,7 +225,7 @@ final class DashboardScoringTests: XCTestCase {
 
         // Complete the 4th skill (Speaking) for 剑16 Test 1 via external write -> cache refreshes and overall computes 5.5
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO speaking_sessions (
                 practiced_date, topic_title, part_scope, status, band_overall,

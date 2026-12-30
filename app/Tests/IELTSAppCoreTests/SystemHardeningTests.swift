@@ -17,7 +17,7 @@ final class SystemHardeningTests: XCTestCase {
     func testPreV13AutoBackupAttachmentsManifestAndVerifyBackupSnapshot() throws {
         let dbURL = tempDir.appending(component: "upgrade_test.db", directoryHint: .notDirectory)
         do {
-            let db = try DatabaseManager(path: dbURL.path)
+            let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
             _ = try db.attachmentStore.saveAttachment(
                 data: Data("sample-audio-bytes-for-manifest".utf8),
                 kind: .audio,
@@ -41,8 +41,8 @@ final class SystemHardeningTests: XCTestCase {
         }
 
         // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1500 auto-backup.
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
-        let migrated = try DatabaseManager(path: dbURL.path)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: "PRAGMA user_version = 1200;")
+        let migrated = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let health = try migrated.fetchDatabaseHealth()
         XCTAssertEqual(health.user_version, 1500)
@@ -54,7 +54,7 @@ final class SystemHardeningTests: XCTestCase {
         }
         XCTAssertEqual(preV15Backups.count, 1, "Expected 1 automatic pre-v1500 backup before migration")
 
-        let preV15BackupPath = preV15Backups[0].path
+        let preV15BackupPath = preV15Backups[0].path(percentEncoded: false)
         let preV15ManifestPath = DatabaseManager.attachmentsManifestPath(forBackup: preV15BackupPath)
         XCTAssertTrue(FileManager.default.fileExists(atPath: preV15ManifestPath))
 
@@ -67,7 +67,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testAgyLintValidVsInvalidJSONAndScoreBounds() throws {
         let dbURL = tempDir.appending(component: "agy_lint_test.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let cleanReport = try db.runAgyLint()
         XCTAssertTrue(cleanReport.ok, "Empty fresh DB must pass agy-lint: \(cleanReport.issues)")
@@ -75,7 +75,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // Inject invalid JSON and out-of-bounds band score into writing_submissions.
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             INSERT INTO writing_submissions (
                 practiced_date, task_type, test_name, prompt_text, essay_text, word_count,
@@ -99,16 +99,16 @@ final class SystemHardeningTests: XCTestCase {
         let dbURL = tempDir.appending(component: "agy_lint_schema_mismatch.db", directoryHint: .notDirectory)
         let currentUserVersion: Int64
         do {
-            let db = try DatabaseManager(path: dbURL.path)
+            let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
             currentUserVersion = try db.fetchDatabaseHealth().user_version
         }
 
         let outdatedVersion = currentUserVersion - 100
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = \(outdatedVersion);")
-        let outdatedDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: "PRAGMA user_version = \(outdatedVersion);")
+        let outdatedDB = try DatabaseManager(path: dbURL.path(percentEncoded: false), readOnly: true)
         let outdatedReport = try outdatedDB.runAgyLint()
         XCTAssertFalse(outdatedReport.ok)
-        XCTAssertEqual(outdatedReport.database_path, dbURL.path)
+        XCTAssertEqual(outdatedReport.database_path, dbURL.path(percentEncoded: false))
         XCTAssertEqual(outdatedReport.error_count, 1)
         XCTAssertEqual(outdatedReport.warning_count, 0)
         XCTAssertEqual(outdatedReport.rows_scanned.values.reduce(0, +), 0)
@@ -127,11 +127,11 @@ final class SystemHardeningTests: XCTestCase {
         outdatedDB.close()
 
         let futureVersion = currentUserVersion + 100
-        IELTSTestSupport.executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = \(futureVersion);")
-        let futureDB = try DatabaseManager(path: dbURL.path, readOnly: true)
+        IELTSTestSupport.executeRawSQL(at: dbURL.path(percentEncoded: false), sql: "PRAGMA user_version = \(futureVersion);")
+        let futureDB = try DatabaseManager(path: dbURL.path(percentEncoded: false), readOnly: true)
         let futureReport = try futureDB.runAgyLint()
         XCTAssertFalse(futureReport.ok)
-        XCTAssertEqual(futureReport.database_path, dbURL.path)
+        XCTAssertEqual(futureReport.database_path, dbURL.path(percentEncoded: false))
         XCTAssertEqual(futureReport.error_count, 1)
         XCTAssertEqual(futureReport.warning_count, 0)
         XCTAssertEqual(futureReport.rows_scanned.values.reduce(0, +), 0)
@@ -152,7 +152,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testObservabilityRecorderSingleEntryRingBufferAndCap() throws {
         let dbURL = tempDir.appending(component: "obs_ring_test.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         let recorder = ObservabilityRecorder(
             database: db,
@@ -356,7 +356,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testAttachmentStoreStreamingAtomicCommitAndADR0005SafeTTLPrune() throws {
         let dbURL = tempDir.appending(component: "attachments_test.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let now = Date()
 
         // 1. Streaming atomic commit
@@ -375,7 +375,7 @@ final class SystemHardeningTests: XCTestCase {
             remoteURL: remoteKeepFresh,
             now: now
         )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tmpURL.path), "Temp file must be atomically moved on commit")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmpURL.path(percentEncoded: false)), "Temp file must be atomically moved on commit")
         let resolvedFresh = try XCTUnwrap(store.existingFileURL(forRelativePath: freshRel))
         XCTAssertEqual(try Data(contentsOf: resolvedFresh), payload)
         XCTAssertEqual(store.cachedRelativePath(forRemoteURL: remoteKeepFresh, now: now), freshRel)
@@ -415,7 +415,7 @@ final class SystemHardeningTests: XCTestCase {
         // Backdate on-disk mtimes for the two older files so minimumAgeSeconds allows eviction of true orphans.
         for rel in [refRel, orphanRel] {
             if let fileURL = store.resolveAbsoluteURL(forRelativePath: rel) {
-                try FileManager.default.setAttributes([.modificationDate: oldTime], ofItemAtPath: fileURL.path)
+                try FileManager.default.setAttributes([.modificationDate: oldTime], ofItemAtPath: fileURL.path(percentEncoded: false))
             }
         }
 
@@ -436,7 +436,7 @@ final class SystemHardeningTests: XCTestCase {
     func testAttachmentStorePayloadReuseStreamedCommitAndErrorCleanup() throws {
         let fm = FileManager.default
         let dbURL = tempDir.appending(component: "attachments_commit_helpers.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
 
         // 1. Payload save + fast-path reuse keeps the same inode, records remote URL, and bumps mutation epoch.
         let imagePayload = Data("synthetic-chart-image-bytes-for-reuse-test".utf8)
@@ -447,7 +447,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeFirstSave)
 
         let storedImageURL = try XCTUnwrap(store.existingFileURL(forRelativePath: firstRel))
-        let initialInode = (try fm.attributesOfItem(atPath: storedImageURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        let initialInode = (try fm.attributesOfItem(atPath: storedImageURL.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value
         XCTAssertNotNil(initialInode)
 
         let reuseRemoteURL = "https://chuguo-cos.koocdn.com/ielts/reused_chart.png"
@@ -460,7 +460,7 @@ final class SystemHardeningTests: XCTestCase {
         )
         XCTAssertEqual(reusedRel, firstRel)
         XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeReuse)
-        let reusedInode = (try fm.attributesOfItem(atPath: storedImageURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        let reusedInode = (try fm.attributesOfItem(atPath: storedImageURL.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value
         XCTAssertEqual(reusedInode, initialInode, "Fast-path payload reuse must keep the existing file in place")
         XCTAssertEqual(store.cachedRelativePath(forRemoteURL: reuseRemoteURL), firstRel)
 
@@ -488,9 +488,9 @@ final class SystemHardeningTests: XCTestCase {
             remoteURL: remote1,
             now: t1
         )
-        XCTAssertFalse(fm.fileExists(atPath: streamTmp1.path))
+        XCTAssertFalse(fm.fileExists(atPath: streamTmp1.path(percentEncoded: false)))
         let storedAudioURL = try XCTUnwrap(store.existingFileURL(forRelativePath: streamedRel1))
-        let audioInode1 = (try fm.attributesOfItem(atPath: storedAudioURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        let audioInode1 = (try fm.attributesOfItem(atPath: storedAudioURL.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value
         XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: remote1), t1)
 
         let streamTmp2 = try store.prepareStreamingTempFileURL(prefix: "commit2")
@@ -505,22 +505,22 @@ final class SystemHardeningTests: XCTestCase {
             now: t2
         )
         XCTAssertEqual(streamedRel2, streamedRel1)
-        XCTAssertFalse(fm.fileExists(atPath: streamTmp2.path), "Duplicate streamed temp file must be removed on reuse")
-        let audioInode2 = (try fm.attributesOfItem(atPath: storedAudioURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertFalse(fm.fileExists(atPath: streamTmp2.path(percentEncoded: false)), "Duplicate streamed temp file must be removed on reuse")
+        let audioInode2 = (try fm.attributesOfItem(atPath: storedAudioURL.path(percentEncoded: false))[.systemFileNumber] as? NSNumber)?.uint64Value
         XCTAssertEqual(audioInode2, audioInode1, "Matching-size streamed commit must reuse existing target file")
         XCTAssertEqual(store.cachedRelativePath(forRemoteURL: remote2, now: t2), streamedRel1)
         XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: remote2), t2)
 
         // 3. Directory creation failure cleans up streamed temp file and wraps in writeFailed.
         let dirFailBase = tempDir.appending(component: "dir_fail_case", directoryHint: .isDirectory)
-        let dirFailStore = AttachmentStore(databasePath: dirFailBase.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let dirFailStore = AttachmentStore(databasePath: dirFailBase.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         try fm.createDirectory(at: dirFailStore.attachmentsDirectoryURL, withIntermediateDirectories: true)
         let blockedAudioDir = dirFailStore.attachmentsDirectoryURL.appending(component: "audio", directoryHint: .notDirectory)
         try Data("blocker".utf8).write(to: blockedAudioDir)
 
         let dirFailTmp = try dirFailStore.prepareStreamingTempFileURL(prefix: "dirfail")
         try audioPayload.write(to: dirFailTmp)
-        XCTAssertTrue(fm.fileExists(atPath: dirFailTmp.path))
+        XCTAssertTrue(fm.fileExists(atPath: dirFailTmp.path(percentEncoded: false)))
         do {
             _ = try dirFailStore.commitStreamedCachedMedia(
                 tempFileURL: dirFailTmp,
@@ -536,7 +536,7 @@ final class SystemHardeningTests: XCTestCase {
         } catch {
             XCTFail("Expected AttachmentStoreError.writeFailed, got \(error)")
         }
-        XCTAssertFalse(fm.fileExists(atPath: dirFailTmp.path), "Streamed temp file must be removed when directory creation fails")
+        XCTAssertFalse(fm.fileExists(atPath: dirFailTmp.path(percentEncoded: false)), "Streamed temp file must be removed when directory creation fails")
 
         do {
             _ = try dirFailStore.saveAttachment(data: audioPayload, kind: .audio, preferredExtension: "mp3")
@@ -549,7 +549,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // 4. Locked commit failure cleans up temp files and preserves AttachmentStoreError.lockFailed.
         let lockFailBase = tempDir.appending(component: "lock_fail_case", directoryHint: .isDirectory)
-        let lockFailStore = AttachmentStore(databasePath: lockFailBase.appending(component: "test.db", directoryHint: .notDirectory).path)
+        let lockFailStore = AttachmentStore(databasePath: lockFailBase.appending(component: "test.db", directoryHint: .notDirectory).path(percentEncoded: false))
         try fm.createDirectory(at: lockFailStore.attachmentsDirectoryURL, withIntermediateDirectories: true)
         let lockBlockerDir = lockFailStore.attachmentsDirectoryURL.appending(component: ".media_url_index.lock", directoryHint: .isDirectory)
         try fm.createDirectory(at: lockBlockerDir, withIntermediateDirectories: true)
@@ -571,7 +571,7 @@ final class SystemHardeningTests: XCTestCase {
         } catch {
             XCTFail("Expected AttachmentStoreError.lockFailed, got \(error)")
         }
-        XCTAssertFalse(fm.fileExists(atPath: lockFailStreamTmp.path), "Streamed temp file must be cleaned up on commit failure")
+        XCTAssertFalse(fm.fileExists(atPath: lockFailStreamTmp.path(percentEncoded: false)), "Streamed temp file must be cleaned up on commit failure")
 
         do {
             _ = try lockFailStore.saveAttachment(data: audioPayload, kind: .audio, preferredExtension: "mp3")
@@ -600,7 +600,7 @@ final class SystemHardeningTests: XCTestCase {
     }
 
     func testKoolearnMediaDownloaderParallelSpeakingDurationProbingAndEquivalence() async throws {
-        let benchStore = AttachmentStore(databasePath: tempDir.appending(component: "speaking_probe_bench.db", directoryHint: .notDirectory).path)
+        let benchStore = AttachmentStore(databasePath: tempDir.appending(component: "speaking_probe_bench.db", directoryHint: .notDirectory).path(percentEncoded: false))
         let bench = await KoolearnMediaDownloader.verifyParallelSpeakingDurationProbing(attachmentStore: benchStore)
         XCTAssertEqual(bench.uniqueProbeCalls, 12, "Duration probing must deduplicate by local relative path and skip pre-populated durations")
         XCTAssertEqual(bench.maxPerPathProbeCalls, 1, "Each unique local audio path must be probed at most once")
@@ -614,7 +614,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(bench.allDurationsMatched, "Probed durations must be applied back to every matching prompt and user slot")
         XCTAssertTrue(bench.preservedExistingDurations, "Pre-existing speaking audio durations must remain unchanged")
 
-        let realStore = AttachmentStore(databasePath: tempDir.appending(component: "speaking_probe_real.db", directoryHint: .notDirectory).path)
+        let realStore = AttachmentStore(databasePath: tempDir.appending(component: "speaking_probe_real.db", directoryHint: .notDirectory).path(percentEncoded: false))
         let rel05 = try realStore.saveAttachment(data: IELTSTestSupport.makeSilentWAVData(durationSeconds: 0.5), kind: .audio, preferredExtension: "wav")
         let rel10 = try realStore.saveAttachment(data: IELTSTestSupport.makeSilentWAVData(durationSeconds: 1.0), kind: .audio, preferredExtension: "wav")
         let remote15URL = "https://chuguo-cos.koocdn.com/ielts/speaking_real_15.wav"
@@ -785,7 +785,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // 2. End-to-end verification across ObservabilityRecorder draft overloads persisted to SQLite.
         let dbURL = tempDir.appending(component: "obs_raw_meta_json_sanitize.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "sess-raw-meta-json"
         let recorder = ObservabilityRecorder(
             database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
@@ -872,7 +872,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // Query obs_perf_samples meta_json directly via SQLite3.
         let perfMetas = IELTSTestSupport.querySQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT meta_json FROM obs_perf_samples WHERE session_id = ?;",
             parameters: [sessionId]
         ) { $0.optionalString(0) }.compactMap { $0 }
@@ -930,7 +930,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // 4. End-to-end: MetricKit recordPerfSamples + direct insertObservabilityBatch(alreadyNormalized: false) preserve call_stack_tree & redact secrets.
         let dbURL = tempDir.appending(component: "obs_call_stack_and_batch.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-metrickit-stack", flushBatchSize: 100, flushIntervalSeconds: 60.0
         )
@@ -962,7 +962,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(directWritten, 1)
 
         let rows: [(String, String)] = IELTSTestSupport.querySQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT session_id, meta_json FROM obs_perf_samples ORDER BY session_id ASC;"
         ) { row -> (String, String)? in
             guard let sid = row.optionalString(0), let meta = row.optionalString(1) else { return nil }
@@ -1065,7 +1065,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(fiveBridgeArrStr.contains("[REDACTED_EMAIL]"))
 
         let dbURL = tempDir.appending(component: "obs_structured_json_arrays.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-structured-json", flushBatchSize: 100, flushIntervalSeconds: 60.0
         )
@@ -1165,7 +1165,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testObservabilityRecorderPerfFirstEvictionAndEagerInputFlush() async throws {
         let dbURL = tempDir.appending(component: "obs_eviction_eager.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-evict", flushBatchSize: 100, flushIntervalSeconds: 60.0, maxBufferedItems: 10
         )
@@ -1213,7 +1213,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testObservabilityRecorderSelfHealthMetricsSurviveFullBufferOverflow() async throws {
         let dbURL = tempDir.appending(component: "obs_self_health_full_buf.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         for round in 0..<5 {
             let sessionId = "sess-self-health-full-\(round)"
             let recorder = ObservabilityRecorder(
@@ -1245,7 +1245,7 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertLessThanOrEqual(stats.peak_buffered_count, 50, "Round \(round): peak_buffered_count must remain <= maxBufferedItems")
 
             let perfRows = IELTSTestSupport.querySQL(
-                at: dbURL.path,
+                at: dbURL.path(percentEncoded: false),
                 sql: "SELECT sample_kind, metric_name, COUNT(*), SUM(value) FROM obs_perf_samples WHERE session_id = ? GROUP BY sample_kind, metric_name;",
                 parameters: [sessionId]
             ) { ($0.string(0), $0.string(1), $0.int(2), $0.double(3)) }
@@ -1279,7 +1279,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testNoTTLPruneGuardsAndSpeakingAudioTakesAppendOnlyOrphanProtection() throws {
         let dbURL = tempDir.appending(component: "speaking_takes_no_ttl.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         // Seed old obs rows + speaking session/turn/drill
         _ = try db.insertObservabilityBatch(ObsBatch(
@@ -1367,7 +1367,7 @@ final class SystemHardeningTests: XCTestCase {
         let oldDate = Date().addingTimeInterval(-3600)
         for rel in [take1Path, take2Path, capAudio] {
             if let url = db.attachmentStore.resolveAbsoluteURL(forRelativePath: rel) {
-                try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: url.path)
+                try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: url.path(percentEncoded: false))
             }
         }
         let prunedOrphans = try db.pruneOrphanAttachments(minimumAgeSeconds: 60)
@@ -1436,7 +1436,7 @@ final class SystemHardeningTests: XCTestCase {
     func testAttachmentStoreStrictRootConfinementAndSymlinkEscapeProtection() throws {
         defer { AttachmentStore.purgeAllMemoryCaches() }
         let dbURL = tempDir.appending(component: "confinement_test.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let fm = FileManager.default
 
         let pngData = try XCTUnwrap(
@@ -1447,7 +1447,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: validRel))
         XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: "data/\(validRel)"))
         XCTAssertNotNil(store.existingFileURL(forRelativePath: "data/\(validRel)"))
-        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path(percentEncoded: false)))
         XCTAssertEqual(store.fileSizeBytes(forRelativePath: validRel), Int64(pngData.count))
         #if canImport(AppKit)
         XCTAssertNotNil(store.loadImage(forRelativePath: validRel))
@@ -1465,20 +1465,20 @@ final class SystemHardeningTests: XCTestCase {
         // Escaping symlinks inside attachmentsDirectoryURL
         let imagesDir = store.attachmentsDirectoryURL.appending(component: "images", directoryHint: .isDirectory)
         let symlinkToEtcHosts = imagesDir.appending(component: "escape_etc_hosts.png", directoryHint: .notDirectory)
-        try fm.createSymbolicLink(atPath: symlinkToEtcHosts.path, withDestinationPath: "/etc/hosts")
+        try fm.createSymbolicLink(atPath: symlinkToEtcHosts.path(percentEncoded: false), withDestinationPath: "/etc/hosts")
         let symlinkToParent = imagesDir.appending(component: "escape_parent.png", directoryHint: .notDirectory)
-        try fm.createSymbolicLink(atPath: symlinkToParent.path, withDestinationPath: outsideFile.path)
+        try fm.createSymbolicLink(atPath: symlinkToParent.path(percentEncoded: false), withDestinationPath: outsideFile.path(percentEncoded: false))
 
         #if canImport(AppKit)
         // Prime the static path cache with an unconfined file to verify cachedImage(forRelativePath:) still refuses it.
-        _ = AttachmentStore.loadImage(atPath: outsideFile.path)
+        _ = AttachmentStore.loadImage(atPath: outsideFile.path(percentEncoded: false))
         #endif
 
         let blockedPaths: [String] = [
             "/etc/hosts",
-            outsideFile.path,
-            siblingFile.path,
-            store.attachmentsDirectoryURL.path,
+            outsideFile.path(percentEncoded: false),
+            siblingFile.path(percentEncoded: false),
+            store.attachmentsDirectoryURL.path(percentEncoded: false),
             "attachments",
             "data/attachments",
             "~",
@@ -1488,8 +1488,8 @@ final class SystemHardeningTests: XCTestCase {
             "data/attachments/../../etc/hosts",
             "attachments/images/escape_etc_hosts.png",
             "attachments/images/escape_parent.png",
-            symlinkToEtcHosts.path,
-            symlinkToParent.path,
+            symlinkToEtcHosts.path(percentEncoded: false),
+            symlinkToParent.path(percentEncoded: false),
         ]
 
         for blocked in blockedPaths {
@@ -1515,8 +1515,8 @@ final class SystemHardeningTests: XCTestCase {
         let deferredDBURL = symlinkParent
             .appending(component: "deferred_workspace", directoryHint: .isDirectory)
             .appending(component: "test.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: deferredDBURL.path)
-        XCTAssertFalse(fm.fileExists(atPath: store.attachmentsDirectoryURL.path))
+        let store = AttachmentStore(databasePath: deferredDBURL.path(percentEncoded: false))
+        XCTAssertFalse(fm.fileExists(atPath: store.attachmentsDirectoryURL.path(percentEncoded: false)))
         XCTAssertNil(store.existingFileURL(forRelativePath: "attachments/images/missing.png"))
 
         let pngData = try XCTUnwrap(
@@ -1526,7 +1526,7 @@ final class SystemHardeningTests: XCTestCase {
         let validAbsURL = try XCTUnwrap(store.existingFileURL(forRelativePath: validRel))
         XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: validRel))
         XCTAssertNotNil(store.existingFileURL(forRelativePath: "data/\(validRel)"))
-        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path(percentEncoded: false)))
         XCTAssertEqual(store.fileSizeBytes(forRelativePath: validRel), Int64(pngData.count))
 
         // Verify symlink escape and traversal paths remain strictly blocked with cached root prefix.
@@ -1534,14 +1534,14 @@ final class SystemHardeningTests: XCTestCase {
         try pngData.write(to: outsideFile)
         let imagesDir = store.attachmentsDirectoryURL.appending(component: "images", directoryHint: .isDirectory)
         let escapingLink = imagesDir.appending(component: "escape_deferred.png", directoryHint: .notDirectory)
-        try fm.createSymbolicLink(atPath: escapingLink.path, withDestinationPath: outsideFile.path)
+        try fm.createSymbolicLink(atPath: escapingLink.path(percentEncoded: false), withDestinationPath: outsideFile.path(percentEncoded: false))
 
         for blocked in [
-            outsideFile.path,
+            outsideFile.path(percentEncoded: false),
             "../outside_deferred.png",
             "attachments/images/escape_deferred.png",
-            escapingLink.path,
-            store.attachmentsDirectoryURL.path,
+            escapingLink.path(percentEncoded: false),
+            store.attachmentsDirectoryURL.path(percentEncoded: false),
         ] {
             XCTAssertNil(store.resolveAbsoluteURL(forRelativePath: blocked), "resolveAbsoluteURL must reject: \(blocked)")
             XCTAssertNil(store.existingFileURL(forRelativePath: blocked), "existingFileURL must reject: \(blocked)")
@@ -1551,7 +1551,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testWebCaptureStripsInjectedImageLocalPathsAndMediaDownloaderRejectsUnconfinedPaths() async throws {
         let dbURL = tempDir.appending(component: "web_confinement_test.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
 
         let payloadJSON = """
         {
@@ -1683,7 +1683,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testAttachmentStoreConcurrentCachedRelativePathReadsAreRaceFree() throws {
         let dbURL = tempDir.appending(component: "concurrent_reads_test.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let now = Date()
 
         var expected: [(url: String, relPath: String)] = []
@@ -1748,7 +1748,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testAttachmentStoreBatchedOrphanPrunePreservesProtectionAgeCorruptFailClosedAndCancellation() throws {
         let dbURL = tempDir.appending(component: "batched_prune_test.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let now = Date()
         let oldTime = now.addingTimeInterval(-(AttachmentStore.defaultStalePrefetchTTL + 3600))
         let recentTime = now.addingTimeInterval(-10)
@@ -1794,11 +1794,11 @@ final class SystemHardeningTests: XCTestCase {
         let fm = FileManager.default
         for rel in [explicitRel, remoteRefRel] + oldOrphans {
             if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
-                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path(percentEncoded: false))
             }
         }
         if let recentURL = store.resolveAbsoluteURL(forRelativePath: recentOrphanRel) {
-            try fm.setAttributes([.modificationDate: recentTime], ofItemAtPath: recentURL.path)
+            try fm.setAttributes([.modificationDate: recentTime], ofItemAtPath: recentURL.path(percentEncoded: false))
         }
 
         let pruned = store.pruneOrphanAttachments(
@@ -1826,7 +1826,7 @@ final class SystemHardeningTests: XCTestCase {
                 preferredExtension: "mp3"
             )
             if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
-                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path(percentEncoded: false))
             }
             corruptOrphans.append(rel)
         }
@@ -1848,7 +1848,7 @@ final class SystemHardeningTests: XCTestCase {
         let cancelDir = tempDir.appending(component: "batched_cancel", directoryHint: .isDirectory)
         try fm.createDirectory(at: cancelDir, withIntermediateDirectories: true)
         let cancelDB = cancelDir.appending(component: "batched_cancel_test.db", directoryHint: .notDirectory)
-        let cancelStore = AttachmentStore(databasePath: cancelDB.path)
+        let cancelStore = AttachmentStore(databasePath: cancelDB.path(percentEncoded: false))
         var cancelOrphans: [String] = []
         for idx in 0..<20 {
             let rel = try cancelStore.saveAttachment(
@@ -1857,7 +1857,7 @@ final class SystemHardeningTests: XCTestCase {
                 preferredExtension: "mp3"
             )
             if let url = cancelStore.resolveAbsoluteURL(forRelativePath: rel) {
-                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path(percentEncoded: false))
             }
             cancelOrphans.append(rel)
         }
@@ -1885,7 +1885,7 @@ final class SystemHardeningTests: XCTestCase {
         let chunkSize = 64
 
         let dbURL = tempDir.appending(component: "bench_attachments.db", directoryHint: .notDirectory)
-        let store = AttachmentStore(databasePath: dbURL.path)
+        let store = AttachmentStore(databasePath: dbURL.path(percentEncoded: false))
         let now = Date()
         let nowEpoch = max(1, Int64(now.timeIntervalSince1970))
         let oldTime = now.addingTimeInterval(-3600)
@@ -1921,7 +1921,7 @@ final class SystemHardeningTests: XCTestCase {
                 preferredExtension: "mp3"
             )
             if let url = store.resolveAbsoluteURL(forRelativePath: rel) {
-                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path)
+                try fm.setAttributes([.modificationDate: oldTime], ofItemAtPath: url.path(percentEncoded: false))
             }
             orphanPaths.append(rel)
         }
@@ -1980,7 +1980,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testPooledReadConnectionRollbackFailureDiscardsAndClosesConnection() throws {
         let dbURL = tempDir.appending(component: "pool_rollback_test.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db,
             sessionId: "sess-pool-rollback",
@@ -2003,7 +2003,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testEnsureSchemaUnlockedThrowsOnFailedUserVersionProbe() throws {
         let dbURL = tempDir.appending(component: "schema_probe_fail.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
 
         XCTAssertThrowsError(try db.verifySchemaProbeErrorPropagation()) { error in
             XCTAssertTrue(error is DatabaseError, "Expected DatabaseError when PRAGMA user_version fails, got \(error)")
@@ -2011,7 +2011,7 @@ final class SystemHardeningTests: XCTestCase {
 
         let backupsDir = tempDir.appending(component: "backups", directoryHint: .isDirectory)
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: backupsDir.path),
+            FileManager.default.fileExists(atPath: backupsDir.path(percentEncoded: false)),
             "Failed PRAGMA user_version must throw instead of defaulting to 0 and continuing migration"
         )
     }
@@ -2030,9 +2030,9 @@ final class SystemHardeningTests: XCTestCase {
             try Data("dummy".utf8).write(to: fileURL)
         }
 
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: backupsDir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: backupsDir.path(percentEncoded: false))
         defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backupsDir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backupsDir.path(percentEncoded: false))
         }
 
         var reportedErrors: [(code: String, message: String)] = []
@@ -2046,13 +2046,13 @@ final class SystemHardeningTests: XCTestCase {
             "Failed backup snapshot removal must report backup_prune_remove_failed"
         )
         for name in names {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: backupsDir.appending(component: name, directoryHint: .notDirectory).path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: backupsDir.appending(component: name, directoryHint: .notDirectory).path(percentEncoded: false)))
         }
     }
 
     func testDatabaseManagerCloseRejectsSubsequentReadsAndWritesIdempotently() throws {
         let dbURL = tempDir.appending(component: "closed_guard_test.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         _ = try db.fetchSettings()
 
         db.close()
@@ -2183,7 +2183,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testObservabilityBatchNormalizationOnRecorderAndDirectInsert() async throws {
         let dbURL = tempDir.appending(component: "obs_norm_paths.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-rec-norm", flushBatchSize: 100, flushIntervalSeconds: 60.0
         )
@@ -2311,7 +2311,7 @@ final class SystemHardeningTests: XCTestCase {
 
         XCTAssertTrue(Thread.isMainThread)
         let dbURL = tempDir.appending(component: "hang_observer_off_main.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-hang-off-main", flushBatchSize: 50, flushIntervalSeconds: 60.0
         )
@@ -2343,7 +2343,7 @@ final class SystemHardeningTests: XCTestCase {
     func testPrefetchMediaRecordsBatchedAllowlistRejectionTelemetryAndSanitizesSecrets() async throws {
         defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
         let dbURL = tempDir.appending(component: "prefetch_allowlist_obs.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "sess-prefetch-allowlist"
         let recorder = ObservabilityRecorder(
             database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
@@ -2389,7 +2389,7 @@ final class SystemHardeningTests: XCTestCase {
     func testCacheMediaIfNeededEmitsErrorRecoveryAndDiagnosticForAllowlistOnlyRejections() async throws {
         defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
         let dbURL = tempDir.appending(component: "cache_allowlist_only_obs.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "sess-cache-allowlist-only"
         let recorder = ObservabilityRecorder(
             database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
@@ -2432,7 +2432,7 @@ final class SystemHardeningTests: XCTestCase {
     func testMediaDownloaderRetryAndFlightPromotionTelemetry() async throws {
         defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
         let dbURL = tempDir.appending(component: "retry_promotion_obs.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "sess-retry-promotion"
         let recorder = ObservabilityRecorder(
             database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
@@ -2484,7 +2484,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // Verify .capture perf sample recorded for transient retry backoff latency.
         let backoffValues = IELTSTestSupport.querySQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: "SELECT metric_name, value FROM obs_perf_samples WHERE session_id = ? AND sample_kind = 'capture' AND metric_name = 'media_retry_backoff_ms';",
             parameters: [sessionId]
         ) { $0.double(1) }
@@ -2495,7 +2495,7 @@ final class SystemHardeningTests: XCTestCase {
     func testSpeakingAudioDurationProbeFailureRecordsTelemetry() async throws {
         defer { KoolearnMediaDownloader.configureObservabilityRecorder(nil) }
         let dbURL = tempDir.appending(component: "audio_probe_fail_obs.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         let sessionId = "sess-audio-probe-fail"
         let recorder = ObservabilityRecorder(
             database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
@@ -2548,7 +2548,7 @@ final class SystemHardeningTests: XCTestCase {
         let dbDir = tempDir.appending(component: "backup_manifest_hardening", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
         let dbURL = dbDir.appending(component: "test.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         let pngData = try XCTUnwrap(
@@ -2611,8 +2611,8 @@ final class SystemHardeningTests: XCTestCase {
         let unreadableURL = try XCTUnwrap(db.attachmentStore.existingFileURL(forRelativePath: unreadableRel))
         // Skip chmod verification if running as root (UID 0 ignores 000 permissions).
         if geteuid() != 0 {
-            XCTAssertEqual(chmod(unreadableURL.path, 0), 0)
-            defer { _ = chmod(unreadableURL.path, 0o644) }
+            XCTAssertEqual(chmod(unreadableURL.path(percentEncoded: false), 0), 0)
+            defer { _ = chmod(unreadableURL.path(percentEncoded: false), 0o644) }
 
             let errorBox = OSAllocatedUnfairLock(initialState: [(String, String)]())
             db.onDatabaseError = { code, msg in
@@ -2649,7 +2649,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testDeepHealthCacheInvalidatesOnSequentialLocalAndObservabilityWritesWAL() throws {
         let dbURL = tempDir.appending(component: "deep_health_wal_writes.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         // Warm cache and exercise multiple pooled read connections.
@@ -2697,7 +2697,7 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertGreaterThan(sloAfterObs.obs_row_ratio, 0)
 
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             PRAGMA foreign_keys = OFF;
             INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question)
@@ -2719,7 +2719,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testDeepHealthCacheReusesEntryAcrossPooledReadConnectionsWhenIdleWAL() throws {
         let dbURL = tempDir.appending(component: "deep_health_wal_idle.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         // Warm pool so multiple read connections exist in idleReadConnections.
@@ -2806,7 +2806,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testDeepHealthCacheInvalidatesOnExternalWriterWAL() throws {
         let dbURL = tempDir.appending(component: "deep_health_external_writer.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         let initial = try db.fetchDiagnosticsBundle(forceRefreshDeepHealth: false)
@@ -2815,7 +2815,7 @@ final class SystemHardeningTests: XCTestCase {
 
         // External SQLite connection introduces an orphan speaking_turns row.
         IELTSTestSupport.executeRawSQL(
-            at: dbURL.path,
+            at: dbURL.path(percentEncoded: false),
             sql: """
             PRAGMA foreign_keys = OFF;
             INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question)
@@ -2834,7 +2834,7 @@ final class SystemHardeningTests: XCTestCase {
 
     func testDeepHealthCacheDoesNotStorePreWriteSnapshotDuringConcurrentWritesWAL() throws {
         let dbURL = tempDir.appending(component: "deep_health_concurrent_writes.db", directoryHint: .notDirectory)
-        let db = try DatabaseManager(path: dbURL.path)
+        let db = try DatabaseManager(path: dbURL.path(percentEncoded: false))
         defer { db.close() }
 
         for i in 1...12 {
