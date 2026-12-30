@@ -500,6 +500,8 @@ const locationObj = {
     return this.href;
   },
 };
+let createRangeCalls = 0;
+let storageGetCalls = 0;
 const documentObj = {
   title: config.pageTitle || "剑16 Test 1 Passage 1",
   URL: parsedInitial.href,
@@ -512,7 +514,12 @@ const documentObj = {
   activeElement: bodyElement,
   createElement: (t) => new Element(t),
   createTextNode: (t) => new Text(t),
-  createRange: () => new Range(),
+  createRange: config.disableCreateRange
+    ? undefined
+    : () => {
+        createRangeCalls += 1;
+        return new Range();
+      },
   getElementById: (id) => documentElement.querySelector("#" + id),
   querySelector: (s) => documentElement.querySelector(s),
   querySelectorAll: (s) => documentElement.querySelectorAll(s),
@@ -597,7 +604,10 @@ const cssHighlightRegistry = new Map();
 const storageMap = new Map();
 let throwOnStorageWrite = false;
 const localStorageObj = {
-  getItem: (k) => (storageMap.has(String(k)) ? storageMap.get(String(k)) : null),
+  getItem: (k) => {
+    storageGetCalls += 1;
+    return storageMap.has(String(k)) ? storageMap.get(String(k)) : null;
+  },
   setItem: (k, v) => {
     if (throwOnStorageWrite) throw new Error("QuotaExceededError");
     storageMap.set(String(k), String(v));
@@ -858,6 +868,23 @@ for (const step of config.steps || []) {
       cssHighlights: getActiveCssHighlightTexts(),
       computedStyleCalls,
     };
+  } else if (step.op === "resetMetrics") {
+    createRangeCalls = 0;
+    storageGetCalls = 0;
+  } else if (step.op === "getMetrics") {
+    results[step.name] = {
+      createRangeCalls,
+      storageGetCalls,
+    };
+  } else if (step.op === "setStorageRaw") {
+    if (step.value === null || step.value === undefined) {
+      storageMap.delete(String(step.key));
+    } else {
+      storageMap.set(
+        String(step.key),
+        typeof step.value === "string" ? step.value : JSON.stringify(step.value)
+      );
+    }
   } else if (step.op === "click") {
     documentObj.dispatchEvent({ type: "click", button: 0 });
   } else if (step.op === "captureRef") {
@@ -916,6 +943,7 @@ def _run_dom_scenario(
     pure_mode: bool = True,
     seed_storage: dict[str, Any] | None = None,
     enable_mutation_observer: bool = False,
+    disable_create_range: bool = False,
 ) -> dict[str, Any]:
     node = shutil.which("node")
     assert node is not None, "node executable is required for bridge DOM tests"
@@ -926,6 +954,7 @@ def _run_dom_scenario(
         "body": body,
         "steps": steps,
         "enableMutationObserver": enable_mutation_observer,
+        "disableCreateRange": disable_create_range,
     }
     if seed_storage is not None:
         payload["seedStorage"] = seed_storage
@@ -2102,4 +2131,177 @@ class TestWebKitAnonymousBlockAndSameRouteSelfHeal:
         assert back_hl[0]["text"] == "transport booking"
         assert back_hl[0]["connected"] is True
         assert back_hl[0]["startParentTag"] == "IELTS-WB-HL-TEXT"
+
+
+class TestCachedHighlightIntervalReuse:
+    STORAGE_KEY = "ielts_wb_hl_v1:read:4217"
+
+    def test_warm_selection_reuses_cached_intervals_with_zero_highlight_range_allocations(self) -> None:
+        passage = (
+            "Arctic sea ice retreats rapidly. "
+            "Polar bears rely on thick insulation. "
+            "Migratory seals travel far. "
+            "Glaciers melt in warmer decades. "
+            "Ocean currents shift global weather."
+        )
+        seeded = [
+            {"id": "hl_1", "text": "Arctic sea ice", "prefix": "", "suffix": " retreats"},
+            {"id": "hl_2", "text": "Polar bears", "prefix": "rapidly. ", "suffix": " rely"},
+            {"id": "hl_3", "text": "Migratory seals", "prefix": "insulation. ", "suffix": " travel"},
+            {"id": "hl_4", "text": "Glaciers melt", "prefix": "far. ", "suffix": " in"},
+            {"id": "hl_5", "text": "Ocean currents", "prefix": "decades. ", "suffix": " shift"},
+        ]
+        r = _run_dom_scenario(
+            body=[_p(passage, "p1")],
+            enable_mutation_observer=True,
+            seed_storage={self.STORAGE_KEY: seeded},
+            steps=[
+                {"op": "renderHighlights", "name": "warm_render"},
+                # Warm getPageHighlightState on a covered selection: 0 Range allocations, 1 storage read.
+                {"op": "resetMetrics"},
+                _sel_p1(0, 14),  # "Arctic sea ice"
+                {"op": "state", "name": "warm_state_covered"},
+                {"op": "getMetrics", "name": "metrics_state_covered"},
+                # Warm extractSelectionFromDOM on a covered selection: 1 pre-offset Range (0 highlight Ranges), 1 storage read.
+                {"op": "resetMetrics"},
+                {"op": "extract", "name": "warm_extract_covered"},
+                {"op": "getMetrics", "name": "metrics_extract_covered"},
+                # Warm extractSelectionFromDOM on an uncovered selection: 1 pre-offset Range (0 highlight Ranges), 1 storage read.
+                {"op": "resetMetrics"},
+                _sel_p1(15, 31),  # "retreats rapidly"
+                {"op": "extract", "name": "warm_extract_uncovered"},
+                {"op": "getMetrics", "name": "metrics_extract_uncovered"},
+            ],
+        )["results"]
+
+        assert r["warm_render"]["res"]["renderedCount"] == 5
+        assert r["warm_state_covered"]["state"]["selection_is_fully_highlighted"] is True
+        assert r["warm_state_covered"]["state"]["count"] == 5
+        assert r["metrics_state_covered"]["createRangeCalls"] == 0
+        assert r["metrics_state_covered"]["storageGetCalls"] == 1
+
+        assert r["warm_extract_covered"]["is_fully_highlighted"] is True
+        assert r["warm_extract_covered"]["page_highlight_count"] == 5
+        # Only the single preferredOffset Range in extractSelectionFromDOM; zero highlight Range allocations.
+        assert r["metrics_extract_covered"]["createRangeCalls"] == 1
+        assert r["metrics_extract_covered"]["storageGetCalls"] == 1
+
+        assert r["warm_extract_uncovered"]["is_fully_highlighted"] is False
+        assert r["metrics_extract_uncovered"]["createRangeCalls"] == 1
+        assert r["metrics_extract_uncovered"]["storageGetCalls"] == 1
+
+    def test_cached_intervals_preserve_touching_adjacent_and_partial_coverage_parity(self) -> None:
+        seeded = [
+            {"id": "hl_a", "text": "12", "prefix": "", "suffix": "3456"},
+            {"id": "hl_b", "text": "34", "prefix": "12", "suffix": "56"},
+        ]
+        r = _run_dom_scenario(
+            body=[_p("123456", "p1")],
+            enable_mutation_observer=True,
+            seed_storage={self.STORAGE_KEY: seeded},
+            steps=[
+                {"op": "renderHighlights", "name": "warm_render"},
+                # Selection spanning two touching highlights ("1234") must report full coverage with 0 Range allocations.
+                {"op": "resetMetrics"},
+                _sel_p1(0, 4),
+                {"op": "state", "name": "touching_state"},
+                {"op": "getMetrics", "name": "touching_metrics"},
+                # Partial selection extending into unhighlighted "5" ("12345") must report False with 0 Range allocations.
+                {"op": "resetMetrics"},
+                _sel_p1(0, 5),
+                {"op": "state", "name": "partial_state"},
+                {"op": "getMetrics", "name": "partial_metrics"},
+                # Cmd+E on touching span ("1234") removes both highlights.
+                _sel_p1(0, 4),
+                {"op": "cmdE", "name": "cmd_e_remove_touching"},
+            ],
+        )["results"]
+
+        assert r["touching_state"]["state"]["selection_is_fully_highlighted"] is True
+        assert r["touching_metrics"]["createRangeCalls"] == 0
+        assert r["touching_metrics"]["storageGetCalls"] == 1
+
+        assert r["partial_state"]["state"]["selection_is_fully_highlighted"] is False
+        assert r["partial_metrics"]["createRangeCalls"] == 0
+        assert r["partial_metrics"]["storageGetCalls"] == 1
+
+        assert _texts(r["cmd_e_remove_touching"]) == []
+
+    def test_dom_mutation_shifting_offsets_with_connected_ranges_falls_back_safely(self) -> None:
+        r = _run_dom_scenario(
+            body=[
+                _p("Lead.", "p_prefix"),
+                _p("Alpha beta gamma delta.", "p_main"),
+            ],
+            enable_mutation_observer=True,
+            steps=[
+                _sel(["p_main", 0], 6, ["p_main", 0], 16),  # "beta gamma"
+                {"op": "highlight", "name": "hl_initial"},
+                # Mutate p_prefix so p_main's textMap offsets shift while p_main's Range stays connected.
+                {
+                    "op": "setText",
+                    "ref": ["p_prefix", 0],
+                    "value": "Expanded prefix paragraph shifting all downstream textMap offsets significantly.",
+                },
+                _sel(["p_main", 0], 6, ["p_main", 0], 16),  # "beta gamma"
+                {"op": "extract", "name": "ext_covered_after_shift"},
+                _sel(["p_main", 0], 0, ["p_main", 0], 5),  # "Alpha"
+                {"op": "extract", "name": "ext_uncovered_after_shift"},
+            ],
+        )["results"]
+
+        assert _texts(r["hl_initial"]) == ["beta gamma"]
+        assert r["ext_covered_after_shift"]["is_fully_highlighted"] is True
+        assert r["ext_uncovered_after_shift"]["is_fully_highlighted"] is False
+
+    def test_external_local_storage_edit_invalidates_cached_intervals_via_signature(self) -> None:
+        r = _run_dom_scenario(
+            body=[_p("Alpha beta gamma.", "p1")],
+            enable_mutation_observer=True,
+            steps=[
+                _sel_p1(0, 5),  # "Alpha"
+                {"op": "highlight", "name": "hl_alpha"},
+                # Externally edit localStorage without invoking bridge APIs (same count, different highlight).
+                {
+                    "op": "setStorageRaw",
+                    "key": self.STORAGE_KEY,
+                    "value": [{"id": "hl_ext", "text": "gamma", "prefix": "beta ", "suffix": "."}],
+                },
+                _sel_p1(0, 5),  # "Alpha" (no longer in storage)
+                {"op": "state", "name": "state_alpha_after_ext_edit"},
+                _sel_p1(11, 16),  # "gamma" (newly added externally)
+                {"op": "state", "name": "state_gamma_after_ext_edit"},
+                # Externally clear localStorage completely.
+                {"op": "setStorageRaw", "key": self.STORAGE_KEY, "value": None},
+                _sel_p1(11, 16),
+                {"op": "state", "name": "state_after_ext_clear"},
+            ],
+        )["results"]
+
+        assert _texts(r["hl_alpha"]) == ["Alpha"]
+        assert r["state_alpha_after_ext_edit"]["state"]["selection_is_fully_highlighted"] is False
+        assert r["state_gamma_after_ext_edit"]["state"]["selection_is_fully_highlighted"] is True
+        assert r["state_after_ext_clear"]["state"]["count"] == 0
+        assert r["state_after_ext_clear"]["state"]["selection_is_fully_highlighted"] is False
+
+    def test_cached_intervals_work_when_create_range_is_unavailable(self) -> None:
+        seeded = [{"id": "hl_1", "text": "beta gamma", "prefix": "Alpha ", "suffix": " delta."}]
+        r = _run_dom_scenario(
+            body=[_p("Alpha beta gamma delta.", "p1")],
+            enable_mutation_observer=True,
+            disable_create_range=True,
+            seed_storage={self.STORAGE_KEY: seeded},
+            steps=[
+                {"op": "renderHighlights", "name": "render_no_range"},
+                _sel_p1(6, 16),  # "beta gamma"
+                {"op": "extract", "name": "ext_covered"},
+                _sel_p1(0, 5),  # "Alpha"
+                {"op": "extract", "name": "ext_uncovered"},
+            ],
+        )["results"]
+
+        assert r["render_no_range"]["res"]["savedCount"] == 1
+        assert r["render_no_range"]["res"]["renderedCount"] == 0
+        assert r["ext_covered"]["is_fully_highlighted"] is True
+        assert r["ext_uncovered"]["is_fully_highlighted"] is False
 

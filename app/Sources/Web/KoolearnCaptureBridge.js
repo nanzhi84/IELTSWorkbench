@@ -399,7 +399,7 @@
     ...extra,
   });
 
-  let lastSelectionWasActive = false, lastSelectionPayloadHash = "", activeHighlightRanges = [];
+  let lastSelectionWasActive = false, lastSelectionPayloadHash = "", activeHighlightRanges = [], activeHighlightIntervalsCache = null;
   let lastContextHighlightId = "", lastActiveSelectionSnapshot = null, isPointerSelecting = false, highlightRestoreAttemptCount = 0;
   let isApplyingInternalAnonWrap = false;
   const HIGHLIGHT_STORAGE_PREFIX = "ielts_wb_hl_v1:", HIGHLIGHT_STYLE_ID = "ielts-wb-hl-style", HIGHLIGHT_NAME = "ielts-wb-hl";
@@ -5343,13 +5343,25 @@
     }, { supported: hasCssHighlightApi(), applied: 0 }, "highlight_css_apply");
   }
 
+  const computeHighlightsSignature = (items) => {
+    const arr = asArr(items);
+    if (!arr.length) return "";
+    let out = String(arr.length);
+    for (let i = 0; i < arr.length; i += 1) {
+      const it = arr[i];
+      out += `\u001E${it?.id || ""}\u001F${it?.text || ""}\u001F${it?.prefix || ""}\u001F${it?.suffix || ""}\u001F${it?.occ ?? ""}`;
+    }
+    return out;
+  };
+
   const clearRenderedHighlights = () => {
     activeHighlightRanges = [];
+    activeHighlightIntervalsCache = null;
     return applyHighlightRangesToCSS([]);
   };
 
-  function renderHighlights(precomputedTextMap) {
-    const saved = loadHighlightsFromStorage();
+  function renderHighlights(precomputedTextMap, preloadedSaved) {
+    const saved = Array.isArray(preloadedSaved) ? preloadedSaved : loadHighlightsFromStorage();
     if (!saved.length) return { savedCount: 0, renderedCount: 0, cssSupported: clearRenderedHighlights().supported, cssApplied: 0 };
     const textMap = precomputedTextMap || getNormalizedTextMap();
     const { resolved } = resolveSavedHighlightsInMap(saved, textMap);
@@ -5359,6 +5371,12 @@
       const range = createLiveRangeFromMap(textMap, e.start, e.end);
       if (range) activeHighlightRanges.push({ id: e.id, range, start: e.start, end: e.end });
     }
+    activeHighlightIntervalsCache = {
+      textMap,
+      storageKey: getHighlightStorageKey(),
+      signature: computeHighlightsSignature(saved),
+      merged: mergeIntervals(resolved),
+    };
     const cssRes = applyHighlightRangesToCSS(activeHighlightRanges.map((e) => e.range));
     return {
       savedCount: saved.length, renderedCount: activeHighlightRanges.length,
@@ -5366,10 +5384,10 @@
     };
   }
 
-  function ensureRenderedHighlightsConnected(precomputedTextMap) {
-    const saved = loadHighlightsFromStorage();
+  function ensureRenderedHighlightsConnected(precomputedTextMap, preloadedSaved) {
+    const saved = Array.isArray(preloadedSaved) ? preloadedSaved : loadHighlightsFromStorage();
     if (!saved.length) {
-      if (activeHighlightRanges.length) clearRenderedHighlights();
+      if (activeHighlightRanges.length || activeHighlightIntervalsCache) clearRenderedHighlights();
       return false;
     }
     let needsReRender = !activeHighlightRanges.length;
@@ -5384,7 +5402,7 @@
       needsReRender = true;
     }
     if (!needsReRender) return false;
-    renderHighlights(precomputedTextMap);
+    renderHighlights(precomputedTextMap, saved);
     return true;
   }
 
@@ -5460,16 +5478,25 @@
     return rawText ? noDom("swift_fallback_no_dom", rawText) : null;
   }
 
-  const isSelectionFullyHighlighted = (precomputedTextMap) => tryRun(() => {
-    const saved = loadHighlightsFromStorage();
+  const isSelectionFullyHighlighted = (precomputedTextMap, preloadedSaved, skipReconnect) => tryRun(() => {
+    const saved = Array.isArray(preloadedSaved) ? preloadedSaved : loadHighlightsFromStorage();
     const active = saved.length ? getActiveSelectionRange() : null;
     if (!active) return false;
     const textMap = precomputedTextMap || getNormalizedTextMap();
-    ensureRenderedHighlightsConnected(textMap);
+    if (!skipReconnect) ensureRenderedHighlightsConnected(textMap, saved);
     const selIv = textMap?.text ? resolveSelectionIntervalInMap(active.range, textMap) : null;
-    const { resolved } = selIv ? resolveSavedHighlightsInMap(saved, textMap) : { resolved: [] };
-    const merged = resolved.length ? mergeIntervals(resolved) : [];
-    if (!selIv || !merged.length) return false;
+    if (!selIv) return false;
+    const cache = activeHighlightIntervalsCache;
+    const storageKey = getHighlightStorageKey();
+    const signature = computeHighlightsSignature(saved);
+    let merged;
+    if (cache && cache.textMap === textMap && cache.storageKey === storageKey && cache.signature === signature) {
+      merged = cache.merged;
+    } else {
+      const { resolved } = resolveSavedHighlightsInMap(saved, textMap);
+      merged = resolved.length ? mergeIntervals(resolved) : [];
+    }
+    if (!merged.length) return false;
     let hasRealChar = false;
     for (let i = selIv.start, mIdx = 0; i < selIv.end; i += 1) {
       if (textMap.nodes?.[i] === null) continue;
@@ -5497,9 +5524,9 @@
   }
 
   function getPageHighlightState(precomputedTextMap) {
-    ensureRenderedHighlightsConnected(precomputedTextMap);
     const saved = loadHighlightsFromStorage();
-    const fullyHl = isSelectionFullyHighlighted(precomputedTextMap);
+    ensureRenderedHighlightsConnected(precomputedTextMap, saved);
+    const fullyHl = isSelectionFullyHighlighted(precomputedTextMap, saved, true);
     return {
       count: saved.length, rendered_count: activeHighlightRanges.length,
       selection_is_fully_highlighted: fullyHl, selection_overlaps_highlight: fullyHl,
