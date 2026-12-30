@@ -444,11 +444,49 @@
   const bodySubtreeSubscribers = new Map();
   const bodyPortalSubscribers = new Map();
   const containerObserverEntries = new Map();
+  const sharedObservedTargets = new Map();
 
   const notifyMutationCallbacks = (callbacks, recs) => {
     if (recs?.length) for (const cb of callbacks) safeRun(() => cb(recs), "dom_observer_cb");
   };
   const isChildListRec = (r) => Boolean(r && (!r.type || r.type === "childList"));
+
+  function mergeObserverOptions(prev, next) {
+    if (!prev) return next;
+    const childList = Boolean(prev.childList || next.childList);
+    const characterData = Boolean(prev.characterData || next.characterData);
+    const attributes = Boolean(prev.attributes || next.attributes);
+    const subtree = Boolean(prev.subtree || next.subtree);
+    const merged = {};
+    if (childList) merged.childList = true;
+    if (characterData) merged.characterData = true;
+    if (subtree) merged.subtree = true;
+    if (attributes) {
+      merged.attributes = true;
+      if (prev.attributeOldValue || next.attributeOldValue) merged.attributeOldValue = true;
+      const prevUnfiltered = Boolean(prev.attributes && !Array.isArray(prev.attributeFilter));
+      const nextUnfiltered = Boolean(next.attributes && !Array.isArray(next.attributeFilter));
+      if (!prevUnfiltered && !nextUnfiltered) {
+        const union = new Set([
+          ...(prev.attributes && Array.isArray(prev.attributeFilter) ? prev.attributeFilter : []),
+          ...(next.attributes && Array.isArray(next.attributeFilter) ? next.attributeFilter : []),
+        ]);
+        if (union.size) merged.attributeFilter = Array.from(union).sort();
+      }
+    }
+    return merged;
+  }
+
+  function observerOptionSignature(o) {
+    return [
+      o?.childList ? 1 : 0,
+      o?.characterData ? 1 : 0,
+      o?.attributes ? 1 : 0,
+      o?.subtree ? 1 : 0,
+      o?.attributes && o?.attributeOldValue ? 1 : 0,
+      o?.attributes ? (Array.isArray(o.attributeFilter) ? o.attributeFilter.slice().sort().join(",") : "*") : "-",
+    ].join("|");
+  }
 
   function dispatchSharedMutations(records) {
     if (!Array.isArray(records) || !records.length) return;
@@ -459,7 +497,9 @@
     if (containerObserverEntries.size) {
       for (const spec of Array.from(containerObserverEntries.values())) {
         if (!spec?.elements?.size) continue;
+        const attrFilter = Array.isArray(spec.options?.attributeFilter) ? spec.options.attributeFilter : null;
         const matched = records.filter((r) => r && !(r.type === "attributes" && !spec.options.attributes) &&
+          !(r.type === "attributes" && attrFilter && r.attributeName && !attrFilter.includes(r.attributeName)) &&
           !(r.type === "childList" && !spec.options.childList) &&
           !(r.type === "characterData" && !spec.options.characterData) &&
           walkAncestors(r.target, 64, (cur) => spec.elements.has(cur)));
@@ -479,7 +519,11 @@
       for (const el of Array.from(spec.elements)) if (!el || el.isConnected === false) spec.elements.delete(el);
       activeContainers += spec.elements.size;
     });
-    if (!needsSub && !needsPortal && !activeContainers) { tryRun(() => sharedMutationObserver?.disconnect()); return false; }
+    if (!needsSub && !needsPortal && !activeContainers) {
+      if (sharedMutationObserver && sharedObservedTargets.size) tryRun(() => sharedMutationObserver.disconnect());
+      sharedObservedTargets.clear();
+      return false;
+    }
     if (!body && !activeContainers) {
       if (!sharedDomObserverPendingReady && typeof d.addEventListener === "function") {
         sharedDomObserverPendingReady = true;
@@ -487,13 +531,49 @@
       }
       return sharedDomObserverPendingReady;
     }
-    if (sharedMutationObserver) tryRun(() => sharedMutationObserver.disconnect());
-    else if (!(sharedMutationObserver = tryRun(() => new MutationObserver(dispatchSharedMutations), null, "dom_observer_create"))) return false;
-    let observedAny = false;
-    const obs = (target, opts) => tryRun(() => { sharedMutationObserver.observe(target, opts); observedAny = true; }, undefined, "dom_observer_observe");
-    if (body && (needsSub || needsPortal)) obs(body, { childList: true, subtree: needsSub });
-    containerObserverEntries.forEach((spec) => spec?.elements?.forEach((el) => obs(el, spec.options)));
-    if (!observedAny) tryRun(() => sharedMutationObserver.disconnect());
+    const desiredTargets = new Map();
+    const addDesired = (target, opts) => {
+      if (!target || !opts) return;
+      desiredTargets.set(target, mergeObserverOptions(desiredTargets.get(target), opts));
+    };
+    if (body && (needsSub || needsPortal)) addDesired(body, { childList: true, subtree: needsSub });
+    containerObserverEntries.forEach((spec) => spec?.elements?.forEach((el) => addDesired(el, spec.options)));
+    if (!desiredTargets.size) {
+      if (sharedMutationObserver && sharedObservedTargets.size) tryRun(() => sharedMutationObserver.disconnect());
+      sharedObservedTargets.clear();
+      return false;
+    }
+    const desiredEntries = new Map();
+    desiredTargets.forEach((opts, target) => desiredEntries.set(target, { options: opts, sig: observerOptionSignature(opts) }));
+    let needsReset = false;
+    for (const [el, prevSig] of sharedObservedTargets.entries()) {
+      const next = desiredEntries.get(el);
+      if (!next || next.sig !== prevSig) { needsReset = true; break; }
+    }
+    if (!sharedMutationObserver) {
+      if (!(sharedMutationObserver = tryRun(() => new MutationObserver(dispatchSharedMutations), null, "dom_observer_create"))) {
+        sharedObservedTargets.clear();
+        return false;
+      }
+      sharedObservedTargets.clear();
+      needsReset = false;
+    } else if (needsReset) {
+      tryRun(() => sharedMutationObserver.disconnect());
+      sharedObservedTargets.clear();
+    }
+    let observedAny = sharedObservedTargets.size > 0;
+    const obs = (target, entry) => tryRun(() => {
+      sharedMutationObserver.observe(target, entry.options);
+      sharedObservedTargets.set(target, entry.sig);
+      observedAny = true;
+    }, undefined, "dom_observer_observe");
+    desiredEntries.forEach((entry, target) => {
+      if (!sharedObservedTargets.has(target)) obs(target, entry);
+    });
+    if (!observedAny) {
+      tryRun(() => sharedMutationObserver.disconnect());
+      sharedObservedTargets.clear();
+    }
     return observedAny;
   }
 
@@ -4699,7 +4779,88 @@
   const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
 
   const NORMALIZED_TEXT_MAP_OBSERVER_ID = "normalized_text_map";
+  const NORMALIZED_TEXT_MAP_ATTR_FILTER = [
+    "hidden",
+    "aria-hidden",
+    "aria-expanded",
+    "open",
+    "data-ielts-wb-clutter",
+    "data-state",
+    "style",
+    "class",
+  ];
+  const RE_LAYOUT_STYLE_PROP = /(?:^|[;\s])(?:display|visibility)\s*:/i;
   let normalizedTextMapCache = null;
+
+  function isLeafElement(el) {
+    const kids = el?.childNodes;
+    if (!kids || !kids.length) return true;
+    for (let i = 0; i < kids.length; i += 1) {
+      if (kids[i]?.nodeType === 1) return false;
+    }
+    return true;
+  }
+
+  function normalizeVisibilityState(rawVis) {
+    if (rawVis === "hidden" || rawVis === "collapse") return "hidden";
+    if (rawVis === "visible") return "visible";
+    return "";
+  }
+
+  function matchesCachedElementLayoutState(el, cachedState) {
+    if (!el || !cachedState) return false;
+    if (hasHiddenDomAttr(el, true)) return false;
+    const tag = upperTag(el);
+    if (!tag || HIGHLIGHT_SKIPPED_TAGS.has(tag)) return false;
+    if (el.style?.display === "none") return cachedState.displayNone === true;
+    const cs = safeComputedStyle(el, true);
+    const displayNone = cs?.display === "none";
+    if (displayNone !== cachedState.displayNone) return false;
+    if (displayNone) return true;
+    const vis = normalizeVisibilityState(el.style?.visibility || cs?.visibility || "");
+    if (vis !== cachedState.vis) return false;
+    const isBlock = HIGHLIGHT_BLOCK_TAGS.has(tag) || Boolean(cs && HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display));
+    return isBlock === cachedState.isBlock;
+  }
+
+  function shouldInvalidateNormalizedTextMap(records) {
+    const cached = normalizedTextMapCache;
+    if (!cached || !Array.isArray(records) || !records.length) return true;
+    const d = doc();
+    const docEl = d?.documentElement;
+    const body = d?.body;
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      if (!r) continue;
+      if (r.type !== "attributes") return true;
+      const attr = r.attributeName;
+      if (!attr) return true;
+      if (attr === "style") {
+        const target = r.target;
+        const curStyle = typeof target?.getAttribute === "function" ? target.getAttribute("style") : null;
+        if (curStyle && RE_LAYOUT_STYLE_PROP.test(curStyle)) return true;
+        if (typeof r.oldValue === "string") {
+          if (RE_LAYOUT_STYLE_PROP.test(r.oldValue)) return true;
+          continue;
+        }
+        const snap = cached.elementStates?.get(target);
+        if (!snap || !matchesCachedElementLayoutState(target, snap)) return true;
+        continue;
+      }
+      if (attr === "class") {
+        const target = r.target;
+        if (!target || target === docEl || target === body || target === cached.root || target === cached.body) {
+          return true;
+        }
+        if (!isLeafElement(target)) return true;
+        const snap = cached.elementStates?.get(target);
+        if (!snap || !matchesCachedElementLayoutState(target, snap)) return true;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
 
   function invalidateNormalizedTextMapCache() {
     const hadCache = Boolean(normalizedTextMapCache);
@@ -4709,7 +4870,7 @@
     }
   }
 
-  function buildNormalizedTextMap() {
+  function buildNormalizedTextMap(elementStates) {
     const empty = { text: "", nodes: [], offsets: [], realIndices: [] };
     return tryRun(() => {
       const body = doc()?.body;
@@ -4736,8 +4897,13 @@
         const frame = stack[stack.length - 1], cur = frame.node;
         if (frame.childIdx === 0 && cur !== body) {
           const tag = upperTag(cur);
-          if (!tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) || hasHiddenDomAttr(cur, true) || cur.style?.display === "none") {
+          if (!tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) || hasHiddenDomAttr(cur, true)) {
             if (tag === "BR") emitVirtualSpace();
+            stack.pop();
+            continue;
+          }
+          if (cur.style?.display === "none") {
+            elementStates?.set(cur, { displayNone: true, vis: "", isBlock: false });
             stack.pop();
             continue;
           }
@@ -4747,13 +4913,15 @@
           }
           const cs = safeComputedStyle(cur, true);
           if (cs?.display === "none") {
+            elementStates?.set(cur, { displayNone: true, vis: "", isBlock: false });
             stack.pop();
             continue;
           }
-          const vis = cur.style?.visibility || cs?.visibility || "";
-          if (vis === "hidden" || vis === "collapse") frame.hiddenVis = true;
+          const vis = normalizeVisibilityState(cur.style?.visibility || cs?.visibility || "");
+          if (vis === "hidden") frame.hiddenVis = true;
           else if (vis === "visible") frame.hiddenVis = false;
           frame.isBlock = HIGHLIGHT_BLOCK_TAGS.has(tag) || Boolean(cs && HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display));
+          elementStates?.set(cur, { displayNone: false, vis, isBlock: frame.isBlock });
           if (frame.isBlock) emitVirtualSpace();
         }
         const kids = cur.childNodes;
@@ -4801,7 +4969,8 @@
       }
       invalidateNormalizedTextMapCache();
     }
-    const map = buildNormalizedTextMap();
+    const elementStates = typeof WeakMap === "function" ? new WeakMap() : null;
+    const map = buildNormalizedTextMap(elementStates);
     const targets = new Set([root]);
     if (root !== body && (typeof root.contains !== "function" || !root.contains(body))) {
       targets.add(body);
@@ -4812,9 +4981,13 @@
         childList: true,
         characterData: true,
         attributes: true,
+        attributeFilter: NORMALIZED_TEXT_MAP_ATTR_FILTER,
+        attributeOldValue: true,
         subtree: true,
       },
-      callback: () => { invalidateNormalizedTextMapCache(); },
+      callback: (records) => {
+        if (shouldInvalidateNormalizedTextMap(records)) invalidateNormalizedTextMapCache();
+      },
     });
     if (syncSharedMutationObserver()) {
       const kids = body.childNodes;
@@ -4826,6 +4999,7 @@
         childCount,
         firstChild: childCount ? kids[0] : null,
         lastChild: childCount ? kids[childCount - 1] : null,
+        elementStates,
       };
     } else {
       containerObserverEntries.delete(NORMALIZED_TEXT_MAP_OBSERVER_ID);
