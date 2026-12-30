@@ -717,25 +717,6 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         ObjectiveSetAssembler.clearParseCache()
     }) { _ = try db.fetchObjectiveSet() }
 
-    let sampleFixes: [WritingInlineFix] = [
-        .init(originalSlice: "peoples", replacement: "citizens", category: .grammar),
-        .init(originalSlice: "governement", replacement: "government", category: .spelling),
-        .init(originalSlice: "public transports", replacement: "public transit", category: .lexical),
-        .init(originalSlice: "congestions", replacement: "congestion", category: .grammar),
-    ]
-    let sampleSentences: [(String, String)] = (1...12).map { i in (
-        "In modern societies (\(i)), many peoples believe that governement funding for public transports "
-            + "should increase rapidly because urban congestions causes serious environmental damages every year.",
-        "In contemporary societies (\(i)), many citizens argue that government investment in public transit "
-            + "should expand substantially because urban congestion causes severe environmental degradation each year."
-    ) }
-    let diffMetric = measureColdHot(reset: { WritingInlineDiffEngine.clearCache() }) {
-        for (o, r) in sampleSentences {
-            _ = WritingInlineDiffEngine.attributedSentence(original: o, fixes: sampleFixes)
-            _ = WritingInlineDiffEngine.attributedSentence(original: o, revised: r)
-        }
-    }
-
     let batchSize = 1000
     let templates: [(Int, String, String, Bool, Bool, String)] = [
         (1, "library", "library", true, false, ""), (2, "B", "B", true, true, ""),
@@ -826,7 +807,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         "db_path": j(targetDbPath), "iterations": j(iterations), "external_cache_invalidation_verified": j(externalOK),
         "benchmarks": [
             "dashboard_snapshot": dashMetric, "study_clips_query": clipsMetric,
-            "objective_set_assemble": objMetric, "writing_inline_diff": diffMetric,
+            "objective_set_assemble": objMetric,
             "error_classifier_batch": benchMetric(cold: classifyUs, ops: classifyOps, extra: ["batch_size": j(batchSize)]),
             "concurrent_rw_stress": benchMetric(cold: stressUs, ops: stressOps, extra: [
                 "readers": j(readerCount), "writers": j(1), "total_read_ops": j(stats.readOps),

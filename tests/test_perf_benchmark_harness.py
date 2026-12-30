@@ -132,9 +132,9 @@ class TestPerfBenchmarkHarness:
                     "value": 1240.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
                     "label": "Study Clips Query Cold",
                 },
-                "ui.writing_inline_diff_hot_us": {
+                "ui.objective_set_assemble_hot_us": {
                     "value": 1450.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
-                    "label": "Writing Inline Diff Hot",
+                    "label": "Objective Set Assemble Hot",
                 },
                 "cpu.concurrent_rw_ops_s": {
                     "value": 10000.0, "unit": "ops/s", "direction": "higher_is_better", "dimension": "4. CPU",
@@ -145,7 +145,7 @@ class TestPerfBenchmarkHarness:
         cand = json.loads(json.dumps(base))
         cand["metadata"]["git_commit_short"] = "opt456"
         cand["metrics"]["ui.study_clips_query_cold_us"]["value"] = 100.0
-        cand["metrics"]["ui.writing_inline_diff_hot_us"]["value"] = 10.0
+        cand["metrics"]["ui.objective_set_assemble_hot_us"]["value"] = 10.0
         cand["metrics"]["cpu.concurrent_rw_ops_s"]["value"] = 50000.0
 
         base_p, cand_p = tmp_path / "base.json", tmp_path / "cand.json"
@@ -166,7 +166,7 @@ class TestPerfBenchmarkHarness:
         by_key = {r["key"]: r for r in diff_payload["comparison"]}
         assert by_key["ui.study_clips_query_cold_us"]["speedup_display"] == "12.4x"
         assert by_key["ui.study_clips_query_cold_us"]["status"] == "IMPROVED"
-        assert by_key["ui.writing_inline_diff_hot_us"]["speedup_display"] == "145.0x"
+        assert by_key["ui.objective_set_assemble_hot_us"]["speedup_display"] == "145.0x"
         assert by_key["cpu.concurrent_rw_ops_s"]["speedup_display"] == "5.00x"
         assert "12.4x" in res.stdout and "145.0x" in res.stdout
         md_text = md_p.read_text(encoding="utf-8")

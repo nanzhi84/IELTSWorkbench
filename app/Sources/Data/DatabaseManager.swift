@@ -1014,7 +1014,6 @@ public final class DatabaseManager: @unchecked Sendable {
 
     public static func purgeSharedMemoryCaches() {
         LocalDictionaryFormatter.purgeMemoryCaches()
-        WritingInlineDiffEngine.purgeMemoryCaches()
         DataDomainUtil.purgeMemoryCaches()
         ObjectiveSetAssembler.purgeMemoryCaches()
     }

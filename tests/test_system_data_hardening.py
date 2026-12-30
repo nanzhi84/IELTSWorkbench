@@ -959,16 +959,14 @@ struct P2RuntimeProbe {{
         let e4 = try db.captureFingerprintExists("koolearn:writing:note:9999")
         precondition(e1 && e2 && e3 && !e4)
 
-        // Exercise all memory cache purge hooks (DatabaseManager + 4 static Data helpers)
+        // Exercise all memory cache purge hooks (DatabaseManager + 3 static Data helpers)
         _ = try db.fetchDashboardSnapshot()
         _ = LocalDictionaryFormatter.parse(definition: "test /test/ n. a test", queriedTerm: "test")
-        _ = WritingInlineDiffEngine.attributedSentence(original: "It is good.", revised: "It is optimal.")
         _ = try db.fetchObjectiveSet()
 
         db.purgeMemoryCaches()
         DatabaseManager.purgeSharedMemoryCaches()
         LocalDictionaryFormatter.purgeMemoryCaches()
-        WritingInlineDiffEngine.purgeMemoryCaches()
         DataDomainUtil.purgeMemoryCaches()
         ObjectiveSetAssembler.purgeMemoryCaches()
 
