@@ -677,7 +677,6 @@ public final class DatabaseManager: @unchecked Sendable {
         var writingSubmissionSummaries: [WritingSubmissionSummary]?, writingSubmissionSummariesAll: [WritingSubmissionSummary]?
         var speakingSessions: [SpeakingSession]?, speakingSessionsAll: [SpeakingSession]?, speakingSessionById: [Int64: SpeakingSession] = [:], speakingTurns: [Int64: [SpeakingTurn]] = [:]
         var speakingSessionSummaries: [SpeakingSessionSummary]?, speakingSessionSummariesAll: [SpeakingSessionSummary]?
-        var pendingRawCaptureCount: Int?
         var reviewDrillsByTarget: [ReviewDrillTarget: [ReviewDrillRecord]] = [:]
         var reviewDrillProgressMap: [ReviewDrillSkill: [Int64: ReviewDrillProgressSummary]] = [:]
 
@@ -710,7 +709,6 @@ public final class DatabaseManager: @unchecked Sendable {
                 speakingSessions = nil; speakingSessionsAll = nil; speakingSessionById = [:]; speakingTurns = [:]
                 speakingSessionSummaries = nil; speakingSessionSummariesAll = nil
             }
-            if domains.contains(.rawCaptures) { pendingRawCaptureCount = nil }
             if !domains.isDisjoint(with: .reviewDrillsReadDomains) { reviewDrillsByTarget = [:]; reviewDrillProgressMap = [:] }
         }
 
@@ -923,6 +921,7 @@ public final class DatabaseManager: @unchecked Sendable {
     internal static let autoVacuumIncrementalPragmaSQL = "PRAGMA auto_vacuum = INCREMENTAL;"
 
     public var currentMutationEpoch: UInt64 { cacheLock.withLock { mutationEpoch } }
+    public var currentAttachmentWriteEpoch: UInt64 { cacheLock.withLock { attachmentWriteEpoch } }
 
     public func runtimeMetrics() -> DatabaseRuntimeMetrics {
         runtimeMetricsLock.withLock { state in
@@ -1400,7 +1399,9 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_session_ts ON obs_audio_events(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_events_entity_ts ON obs_audio_events(entity_type, entity_id, ts);
     CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_turn ON speaking_audio_takes(speaking_turn_id, take_index);
+    CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_turn_active ON speaking_audio_takes(speaking_turn_id, source_kind, is_active, id DESC) WHERE review_drill_id IS NULL;
     CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_drill ON speaking_audio_takes(review_drill_id, take_index);
+    CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_drill_active ON speaking_audio_takes(review_drill_id, source_kind, is_active, id DESC) WHERE review_drill_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_session ON speaking_audio_takes(speaking_session_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_ts ON obs_capture_runs(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_outcome_ts ON obs_capture_runs(outcome, ts);

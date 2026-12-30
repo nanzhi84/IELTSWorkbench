@@ -1128,15 +1128,11 @@ public struct CaptureSheetView: View {
 
             let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let saveResult: Result<Int64, Error> = Result {
-                let savedLogId = try db.saveCaptureDraft(finalDraft, allowClearGuessed: allowClearGuessed)
-                if !manualErrorOverrides.isEmpty {
-                    for item in try db.fetchQuestionItems(logId: savedLogId) {
-                        if let code = manualErrorOverrides[item.qNum] {
-                            try db.updateQuestionErrorType(questionId: item.id, errorType: code)
-                        }
-                    }
-                }
-                return savedLogId
+                try db.saveCaptureDraft(
+                    finalDraft,
+                    allowClearGuessed: allowClearGuessed,
+                    manualErrorOverrides: manualErrorOverrides
+                )
             }
             let dbMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
 

@@ -6,6 +6,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
     private struct ContentVersion: Hashable {
         let submissionId: Int64
         let dataEpoch: UInt64
+        let contentRevision: UInt64
         let status: WritingStatus
         let taskType: WritingTaskType?
         let clippedMatcherId: ObjectIdentifier
@@ -14,13 +15,14 @@ struct WritingBenchmarkPaperView: View, Equatable {
 
     private struct CacheKey: Hashable {
         let submissionId: Int64
-        let review: WritingReviewPayload
+        let contentRevision: UInt64
     }
 
     private static let benchmarkCache = BoundedValueCache<CacheKey, [[ReviewClippableTarget]]>(countLimit: 4)
 
     let submission: WritingSubmission
     let dataEpoch: UInt64
+    let contentRevision: UInt64
     let review: WritingReviewPayload?
     @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
     let clipContext: ClippableTextContext
@@ -30,8 +32,8 @@ struct WritingBenchmarkPaperView: View, Equatable {
         lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
             && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.status == rhs.submission.status
             && lhs.submission.taskType == rhs.submission.taskType && lhs.submission.wordCount == rhs.submission.wordCount
-            && lhs.dataEpoch == rhs.dataEpoch
-            && lhs.review == rhs.review && lhs.rightTabStore === rhs.rightTabStore
+            && lhs.dataEpoch == rhs.dataEpoch && lhs.contentRevision == rhs.contentRevision
+            && (lhs.review == nil) == (rhs.review == nil) && lhs.rightTabStore === rhs.rightTabStore
             && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
     }
 
@@ -51,7 +53,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
 
     private func contentVersion(taskType: WritingTaskType?) -> AnyHashable {
         AnyHashable(ContentVersion(
-            submissionId: submission.id, dataEpoch: dataEpoch, status: submission.status,
+            submissionId: submission.id, dataEpoch: dataEpoch, contentRevision: contentRevision, status: submission.status,
             taskType: taskType, clippedMatcherId: ObjectIdentifier(clipContext.clippedMatcher), reduceMotion: reduceMotion
         ))
     }
@@ -104,7 +106,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
     }
 
     private func modelEssayScrollView(for review: WritingReviewPayload) -> some View {
-        let prepared = Self.preparedTargets(for: submission.id, review: review)
+        let prepared = Self.preparedTargets(for: submission.id, contentRevision: contentRevision, review: review)
         let reusablePatterns = review.modelEssay.reusablePatterns.filter { !$0.pattern.dsTrimmed.isEmpty }
         return ReviewProseScrollPane(
             coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,
@@ -209,8 +211,10 @@ struct WritingBenchmarkPaperView: View, Equatable {
         }
     }
 
-    private static func preparedTargets(for submissionId: Int64, review: WritingReviewPayload) -> [[ReviewClippableTarget]] {
-        benchmarkCache.getOrInsert(CacheKey(submissionId: submissionId, review: review)) {
+    static func preparedTargets(
+        for submissionId: Int64, contentRevision: UInt64, review: WritingReviewPayload
+    ) -> [[ReviewClippableTarget]] {
+        benchmarkCache.getOrInsert(CacheKey(submissionId: submissionId, contentRevision: contentRevision)) {
             review.modelEssay.paragraphs.map { paragraph in
                 ReviewTextSpanSearch.buildClippableTargets(in: paragraph.text, items: paragraph.highlights.map { highlight in
                     (highlight.phrase, paragraph.text, highlight.meaningHint)

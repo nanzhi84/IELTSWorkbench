@@ -432,7 +432,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
                     "src_hash": "audio_src_2",
                 ]
             ),
-            // 7c) web_audio ratechange + seeking + ended action mappings
+            // 7c) web_audio ratechange + seeked + ended action mappings
             makeEvent(
                 tsMs: 1_796_700_300_012,
                 kind: "web_audio",
@@ -454,7 +454,7 @@ final class PracticeActivityTelemetryTests: XCTestCase {
                 entityId: "9901",
                 target: ["tag": "audio"],
                 payload: [
-                    "action": "seeking",
+                    "action": "seeked",
                     "start_sec": 25.0,
                     "end_sec": 12.0,
                     "src_hash": "audio_src_1",
@@ -586,6 +586,287 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(spans[1].endSec, 120.0, accuracy: 0.001)
         XCTAssertEqual(spans[1].trigger, "web:ended")
         XCTAssertEqual(spans[1].endReason, "ended")
+    }
+
+    @MainActor
+    func testPracticeActivityWebAudioSeekScrubAndRateChangeTelemetry() async throws {
+        let (controller, db, recorder, dbPath) = try IELTSTestSupport.makeControllerAndDB(
+            in: tempDir, name: "web_audio_seek_ratechange", userDefaults: testDefaults
+        )
+
+        let route = "https://liuxue.koolearn.com/ielts/listen/answer/?id=9910"
+        let events: [[String: Any]] = [
+            // 1) Raw seeking events must be ignored (no obs_audio_events, no obs_audio_play_spans).
+            makeEvent(
+                tsMs: 1_796_700_350_001,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeking",
+                    "start_sec": 0.0,
+                    "end_sec": 30.0,
+                    "duration_sec": 180.0,
+                    "playback_rate": 1.0,
+                    "src_hash": "seek_ignored",
+                ]
+            ),
+            // 2) Forward seek while paused -> 1 .seek event, 0 spans.
+            makeEvent(
+                tsMs: 1_796_700_350_002,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeked",
+                    "start_sec": 10.0,
+                    "end_sec": 40.0,
+                    "duration_sec": 180.0,
+                    "playback_rate": 1.0,
+                    "was_playing": false,
+                    "src_hash": "seek_paused_fwd",
+                ]
+            ),
+            // 3) Forward seek while playing (0->10 played, jump 10->40) -> 1 .seek + 1 played span (0->10).
+            makeEvent(
+                tsMs: 1_796_700_350_003,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeked",
+                    "start_sec": 10.0,
+                    "end_sec": 40.0,
+                    "duration_sec": 180.0,
+                    "playback_rate": 1.0,
+                    "was_playing": true,
+                    "span_start_sec": 0.0,
+                    "span_end_sec": 10.0,
+                    "span_rate": 1.0,
+                    "src_hash": "seek_play_fwd",
+                ]
+            ),
+            // 4) Backward seek while playing (10->25 played, jump 25->12) -> 1 .seek + 1 played span (10->25).
+            makeEvent(
+                tsMs: 1_796_700_350_004,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeked",
+                    "start_sec": 25.0,
+                    "end_sec": 12.0,
+                    "duration_sec": 180.0,
+                    "playback_rate": 1.25,
+                    "was_playing": true,
+                    "span_start_sec": 10.0,
+                    "span_end_sec": 25.0,
+                    "span_rate": 1.25,
+                    "src_hash": "seek_play_bwd",
+                ]
+            ),
+            // 5) Rapid seeking sequence followed by one seeked -> only 1 .seek row written.
+            makeEvent(
+                tsMs: 1_796_700_350_005,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeking",
+                    "start_sec": 5.0,
+                    "end_sec": 15.0,
+                    "src_hash": "seek_rapid",
+                ]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_350_006,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeking",
+                    "start_sec": 5.0,
+                    "end_sec": 35.0,
+                    "src_hash": "seek_rapid",
+                ]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_350_007,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeked",
+                    "start_sec": 5.0,
+                    "end_sec": 50.0,
+                    "duration_sec": 180.0,
+                    "playback_rate": 1.0,
+                    "was_playing": true,
+                    "span_start_sec": 0.0,
+                    "span_end_sec": 5.0,
+                    "span_rate": 1.0,
+                    "src_hash": "seek_rapid",
+                ]
+            ),
+            // 6) ratechange while playing -> prior span written with previous rate (1.0), not new rate (1.5).
+            makeEvent(
+                tsMs: 1_796_700_350_008,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "ratechange",
+                    "start_sec": 0.0,
+                    "end_sec": 12.5,
+                    "duration_sec": 180.0,
+                    "from_rate": 1.0,
+                    "playback_rate": 1.5,
+                    "was_playing": true,
+                    "span_start_sec": 0.0,
+                    "span_end_sec": 12.5,
+                    "span_rate": 1.0,
+                    "src_hash": "rate_playing",
+                ]
+            ),
+            // 7) ratechange while paused -> event recorded, 0 spans written.
+            makeEvent(
+                tsMs: 1_796_700_350_009,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "ratechange",
+                    "start_sec": 12.5,
+                    "end_sec": 20.0,
+                    "duration_sec": 180.0,
+                    "from_rate": 1.5,
+                    "playback_rate": 0.75,
+                    "was_playing": false,
+                    "src_hash": "rate_paused",
+                ]
+            ),
+            // 8) Legacy seeked payload omitting was_playing and span_* -> 1 .seek event, 0 spans.
+            makeEvent(
+                tsMs: 1_796_700_350_010,
+                kind: "web_audio",
+                routeURL: route,
+                skill: "listening",
+                entityId: "9910",
+                target: ["tag": "audio"],
+                payload: [
+                    "action": "seeked",
+                    "start_sec": 15.0,
+                    "end_sec": 45.0,
+                    "duration_sec": 180.0,
+                    "playback_rate": 1.0,
+                    "src_hash": "seek_legacy",
+                ]
+            ),
+        ]
+
+        let handled = controller.handleScriptMessage(
+            name: "ieltsWorkbenchPracticeActivity",
+            body: makeEnvelope(events: events),
+            origin: WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "liuxue.koolearn.com")
+        )
+        XCTAssertTrue(handled)
+        await controller.drainPracticeActivityQueueForTesting()
+        _ = await recorder.flushNow()
+
+        let audioEvents = try db.fetchObservabilityAudioEvents(barSurface: "koolearn_web_audio", limit: 30)
+        // 3 seeking events ignored -> 7 persisted events (5 seek + 2 rate_change).
+        XCTAssertEqual(audioEvents.count, 7)
+        XCTAssertFalse(audioEvents.contains(where: { $0.play_session_id == "seek_ignored" }))
+        XCTAssertEqual(audioEvents.filter { $0.action == "seek" }.count, 5)
+        XCTAssertEqual(audioEvents.filter { $0.action == "rate_change" }.count, 2)
+
+        let pausedFwd = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "seek_paused_fwd" }))
+        XCTAssertEqual(pausedFwd.from_sec, 10.0)
+        XCTAssertEqual(pausedFwd.to_sec, 40.0)
+        XCTAssertEqual(pausedFwd.delta_sec, 30.0)
+        XCTAssertEqual(pausedFwd.was_playing, false)
+        XCTAssertEqual(pausedFwd.end_reason, "")
+
+        let playFwd = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "seek_play_fwd" }))
+        XCTAssertEqual(playFwd.from_sec, 10.0)
+        XCTAssertEqual(playFwd.to_sec, 40.0)
+        XCTAssertEqual(playFwd.delta_sec, 30.0)
+        XCTAssertEqual(playFwd.was_playing, true)
+        XCTAssertEqual(playFwd.end_reason, "seeked")
+
+        let playBwd = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "seek_play_bwd" }))
+        XCTAssertEqual(playBwd.from_sec, 25.0)
+        XCTAssertEqual(playBwd.to_sec, 12.0)
+        XCTAssertEqual(playBwd.delta_sec, -13.0)
+        XCTAssertEqual(playBwd.was_playing, true)
+
+        let rapid = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "seek_rapid" }))
+        XCTAssertEqual(rapid.from_sec, 5.0)
+        XCTAssertEqual(rapid.to_sec, 50.0)
+        XCTAssertEqual(rapid.delta_sec, 45.0)
+
+        let ratePlay = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "rate_playing" }))
+        XCTAssertEqual(ratePlay.from_rate, 1.0)
+        XCTAssertEqual(ratePlay.to_rate, 1.5)
+        XCTAssertEqual(ratePlay.was_playing, true)
+        XCTAssertEqual(ratePlay.end_reason, "ratechange")
+
+        let ratePaused = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "rate_paused" }))
+        XCTAssertEqual(ratePaused.from_rate, 1.5)
+        XCTAssertEqual(ratePaused.to_rate, 0.75)
+        XCTAssertEqual(ratePaused.was_playing, false)
+        XCTAssertEqual(ratePaused.end_reason, "")
+
+        let legacySeek = try XCTUnwrap(audioEvents.first(where: { $0.play_session_id == "seek_legacy" }))
+        XCTAssertEqual(legacySeek.from_sec, 15.0)
+        XCTAssertEqual(legacySeek.to_sec, 45.0)
+        XCTAssertEqual(legacySeek.delta_sec, 30.0)
+        XCTAssertNil(legacySeek.was_playing)
+
+        // Verify spans: only the 3 playing seeks' pre-seek spans + 1 playing ratechange span = 4 rows.
+        let spans = IELTSTestSupport.fetchAudioSpanRows(at: dbPath)
+        XCTAssertEqual(spans.count, 4)
+
+        XCTAssertEqual(spans[0].playSessionId, "seek_play_fwd")
+        XCTAssertEqual(spans[0].startSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].endSec, 10.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].playbackRate, 1.0, accuracy: 0.001)
+        XCTAssertEqual(spans[0].trigger, "web:seeked")
+
+        XCTAssertEqual(spans[1].playSessionId, "seek_play_bwd")
+        XCTAssertEqual(spans[1].startSec, 10.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].endSec, 25.0, accuracy: 0.001)
+        XCTAssertEqual(spans[1].playbackRate, 1.25, accuracy: 0.001)
+        XCTAssertEqual(spans[1].trigger, "web:seeked")
+
+        XCTAssertEqual(spans[2].playSessionId, "seek_rapid")
+        XCTAssertEqual(spans[2].startSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(spans[2].endSec, 5.0, accuracy: 0.001)
+        XCTAssertEqual(spans[2].playbackRate, 1.0, accuracy: 0.001)
+
+        XCTAssertEqual(spans[3].playSessionId, "rate_playing")
+        XCTAssertEqual(spans[3].startSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(spans[3].endSec, 12.5, accuracy: 0.001)
+        XCTAssertEqual(spans[3].playbackRate, 1.0, accuracy: 0.001)
+        XCTAssertEqual(spans[3].trigger, "web:ratechange")
     }
 
     @MainActor

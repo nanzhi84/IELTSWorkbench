@@ -338,3 +338,133 @@ class TestCaptureEnvProtocolAndHelpers:
             timeout=20.0,
         )
         assert res_partial.returncode == 0, res_partial.stderr
+
+    def test_batch_capture_mixed_large_small_blank_and_corrupt_pngs_without_window_probe(self, tmp_path: Path) -> None:
+        prod_db = tmp_path / "batch_mixed.db"
+        init_db(prod_db, timeout=15.0)
+
+        def _make_corrupt_idat_png(width: int, height: int) -> bytes:
+            def _chunk(ctype: bytes, data: bytes) -> bytes:
+                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            bad_idat = b"corrupt-zlib-payload" * 80
+            return b"".join([b"\x89PNG\r\n\x1a\n", _chunk(b"IHDR", ihdr), _chunk(b"IDAT", bad_idat), _chunk(b"IEND", b"")])
+
+        large_valid = tmp_path / "large_valid.png"
+        large_blank = tmp_path / "large_blank.png"
+        small_valid = tmp_path / "small_valid.png"
+        small_blank = tmp_path / "small_blank.png"
+        large_corrupt_idat = tmp_path / "large_corrupt_idat.png"
+
+        large_valid.write_bytes(
+            _make_png(300, 240, lambda x, y: (240, 240, 245) if ((x // 8) + (y // 8)) % 2 == 0 else (28, 32, 42))
+        )
+        large_blank.write_bytes(_make_png(300, 240, lambda _x, _y: (248, 248, 248)))
+        small_valid.write_bytes(
+            _make_png(64, 48, lambda x, y: (230, 235, 240) if (x + y) % 2 == 0 else (20, 25, 35))
+        )
+        small_blank.write_bytes(_make_png(32, 32, lambda _x, _y: (255, 255, 255)))
+        large_corrupt_idat.write_bytes(_make_corrupt_idat_png(300, 240))
+
+        stub_body = (
+            f"#!{sys.executable}\n"
+            "import os, shutil\n"
+            "from pathlib import Path\n"
+            "out_dir = Path(os.environ['IELTS_CAPTURE_DIR'])\n"
+            "out_dir.mkdir(parents=True, exist_ok=True)\n"
+            "scenes = [s for s in os.environ['IELTS_CAPTURE_SCENES'].split(',') if s]\n"
+            "mapping = {\n"
+            f"    'dashboard': {str(large_valid)!r},\n"
+            f"    'settings': {str(large_blank)!r},\n"
+            f"    'clips': {str(small_valid)!r},\n"
+            f"    'clips-hover': {str(small_blank)!r},\n"
+            f"    'review-writing': {str(large_corrupt_idat)!r},\n"
+            "}\n"
+            "for scene in scenes:\n"
+            "    if scene in mapping:\n"
+            "        shutil.copyfile(mapping[scene], out_dir / f'{scene}.png')\n"
+            "    elif scene == 'menu-debug':\n"
+            "        (out_dir / 'menu-debug.png').write_bytes(b'not-a-valid-png' * 120)\n"
+        )
+        stub_bundle = _make_stub_app_bundle(
+            tmp_path / "StubMixed.app",
+            git_sha=f"{_head_short_sha()}-dirty",
+            executable_body=stub_body,
+        )
+
+        # Case 1: valid large + blank large + small valid + small blank + corrupt-header
+        # Exercises the batched sips happy path on macOS and verifies batch-only skips window_probe.
+        out_dir = tmp_path / "captures_mixed"
+        res_mixed = _run_capture_cli(
+            [
+                "--mode", "batch",
+                "--appearances", "light",
+                "--sizes", "1024x680",
+                "--scenes", "dashboard,settings,clips,clips-hover,menu-debug",
+                "--out-dir", str(out_dir),
+                "--source-db", str(prod_db),
+                "--binary", str(stub_bundle),
+                "--keep-temp-db",
+            ],
+            timeout=25.0,
+        )
+        kept_line = next((ln for ln in res_mixed.stdout.splitlines() if ln.startswith("Kept isolated temp directory: ")), "")
+        assert kept_line, f"Expected kept temp dir line in stdout:\n{res_mixed.stdout}"
+        kept_temp_root = Path(kept_line.split("Kept isolated temp directory: ", 1)[1].strip())
+        try:
+            assert not (kept_temp_root / "window_probe").exists()
+            assert not (kept_temp_root / "window_probe.swift").exists()
+        finally:
+            shutil.rmtree(kept_temp_root, ignore_errors=True)
+
+        assert res_mixed.returncode == 1
+        manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["live_preflight"] is None
+        by_scene = {rec["scene"]: rec for rec in manifest["captures"]}
+        assert by_scene["dashboard"]["status"] == "ok"
+        assert (by_scene["dashboard"]["pixel_width"], by_scene["dashboard"]["pixel_height"]) == (300, 240)
+        assert by_scene["dashboard"]["pixel_stddev"] > 50.0
+
+        assert by_scene["settings"]["status"] == "blank_frame"
+        assert by_scene["settings"]["error_category"] == "blank_frame"
+        assert (by_scene["settings"]["pixel_width"], by_scene["settings"]["pixel_height"]) == (300, 240)
+        assert by_scene["settings"]["pixel_stddev"] == 0.0
+
+        assert by_scene["clips"]["status"] == "ok"
+        assert (by_scene["clips"]["pixel_width"], by_scene["clips"]["pixel_height"]) == (64, 48)
+        assert by_scene["clips"]["pixel_stddev"] > 50.0
+
+        assert by_scene["clips-hover"]["status"] == "blank_frame"
+        assert by_scene["clips-hover"]["error_category"] == "blank_frame"
+        assert by_scene["clips-hover"]["pixel_stddev"] == 0.0
+
+        assert by_scene["menu-debug"]["status"] == "error"
+        assert by_scene["menu-debug"]["error_category"] == "invalid_png"
+
+        # Case 2: large corrupt-IDAT PNG mixed with valid/blank large sibling scenes
+        # Verifies per-file fallback isolates corrupt IDAT without breaking sibling scenes.
+        out_fallback = tmp_path / "captures_fallback"
+        res_fallback = _run_capture_cli(
+            [
+                "--mode", "batch",
+                "--appearances", "light",
+                "--sizes", "1024x680",
+                "--scenes", "dashboard,settings,review-writing",
+                "--out-dir", str(out_fallback),
+                "--source-db", str(prod_db),
+                "--binary", str(stub_bundle),
+                "--allow-partial",
+            ],
+            timeout=25.0,
+        )
+        assert res_fallback.returncode == 0, res_fallback.stderr
+        fb_manifest = json.loads((out_fallback / "manifest.json").read_text(encoding="utf-8"))
+        fb_by_scene = {rec["scene"]: rec for rec in fb_manifest["captures"]}
+        assert fb_by_scene["dashboard"]["status"] == "ok"
+        assert fb_by_scene["dashboard"]["pixel_stddev"] > 50.0
+        assert fb_by_scene["settings"]["status"] == "blank_frame"
+        assert fb_by_scene["settings"]["error_category"] == "blank_frame"
+        assert fb_by_scene["review-writing"]["status"] == "error"
+        assert fb_by_scene["review-writing"]["error_category"] == "invalid_png"

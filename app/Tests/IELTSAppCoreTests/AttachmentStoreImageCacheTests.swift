@@ -348,22 +348,26 @@ final class AttachmentStoreImageCacheTests: XCTestCase {
             baselineCache["\(tempDirKey)|\(entry.relPath)"] = "\(canonical)|1700000000000|64"
         }
         let baselineLock = NSLock()
-        var baselineLockHoldNs: UInt64 = 0
+        let clock = ContinuousClock()
+        var baselineLockHold: Duration = .zero
         for idx in 0..<iterations {
             let entry = targetFiles[idx]
-            let start = DispatchTime.now().uptimeNanoseconds
-            baselineLock.withLock {
-                let url = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL
-                _ = fm.fileExists(atPath: url.path(percentEncoded: false))
-                let canonical = url.resolvingSymlinksInPath().path(percentEncoded: false)
-                let prefix = canonical + "|"
-                baselineCache.removeValue(forKey: "\(tempDirKey)|\(entry.relPath)")
-                baselineCache = baselineCache.filter { !$0.value.hasPrefix(prefix) }
+            let elapsed = clock.measure {
+                baselineLock.withLock {
+                    let url = URL(filePath: entry.absPath, directoryHint: .notDirectory).standardizedFileURL
+                    _ = fm.fileExists(atPath: url.path(percentEncoded: false))
+                    let canonical = url.resolvingSymlinksInPath().path(percentEncoded: false)
+                    let prefix = canonical + "|"
+                    baselineCache.removeValue(forKey: "\(tempDirKey)|\(entry.relPath)")
+                    baselineCache = baselineCache.filter { !$0.value.hasPrefix(prefix) }
+                }
             }
-            let end = DispatchTime.now().uptimeNanoseconds
-            baselineLockHoldNs &+= (end >= start ? (end - start) : 0)
+            if elapsed > .zero {
+                baselineLockHold += elapsed
+            }
         }
-        let baselineLockHoldMs = Double(baselineLockHoldNs) / 1_000_000.0
+        let baselineComponents = baselineLockHold.components
+        let baselineLockHoldMs = (Double(baselineComponents.seconds) + Double(baselineComponents.attoseconds) * 1e-18) * 1000.0
 
         // Measure post-change lock hold time: symlink resolution outside lock + O(1) reverse-index removal inside lock
         var afterLockHoldNs: UInt64 = 0

@@ -595,7 +595,15 @@ public struct ReviewClipMutationToken: Equatable, Sendable {
 }
 
 public struct ReviewClipState {
-    public var texts: [String] = []
+    private var _texts: [String] = []
+    private var exactIndex: ExactClipPhraseIndex = .empty
+    public var texts: [String] {
+        get { _texts }
+        set {
+            _texts = newValue
+            exactIndex = ExactClipPhraseIndex(texts: newValue)
+        }
+    }
     public var version: UInt64 = 0
     private var optimisticTexts: [String: String] = [:]
     private var optimisticRemovedTexts: [String: String] = [:]
@@ -604,13 +612,13 @@ public struct ReviewClipState {
     private var scopeEpoch: UInt64 = 0
 
     public init(texts: [String] = [], version: UInt64 = 0) {
-        self.texts = texts
+        self._texts = texts
+        self.exactIndex = ExactClipPhraseIndex(texts: texts)
         self.version = version
     }
 
     public func contains(_ candidate: String) -> Bool {
-        guard let trimmed = candidate.dsNonEmpty else { return false }
-        return texts.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        exactIndex.contains(candidate)
     }
 
     public mutating func reset(clearTexts: Bool = false) {
@@ -619,8 +627,9 @@ public struct ReviewClipState {
         optimisticRemovedTexts.removeAll()
         mutationGenerations.removeAll()
         if clearTexts {
-            if !texts.isEmpty { version &+= 1 }
-            texts = []
+            if !_texts.isEmpty { version &+= 1 }
+            _texts = []
+            exactIndex = .empty
         }
     }
 
@@ -630,8 +639,11 @@ public struct ReviewClipState {
         for (key, value) in optimisticTexts where !mergedKeys.contains(key) {
             merged.append(value)
         }
-        let changed = merged != texts
-        texts = merged
+        let changed = merged != _texts
+        if changed {
+            _texts = merged
+            exactIndex = ExactClipPhraseIndex(texts: merged)
+        }
         if bumpVersion || changed { version &+= 1 }
     }
 
@@ -644,7 +656,8 @@ public struct ReviewClipState {
         mutationGenerations[key] = token.generation
         optimisticRemovedTexts.removeValue(forKey: key)
         if !contains(trimmed) {
-            texts.append(trimmed)
+            _texts.append(trimmed)
+            exactIndex.insert(trimmed)
             optimisticTexts[key] = trimmed
             version &+= 1
         }
@@ -655,9 +668,12 @@ public struct ReviewClipState {
         guard let key = selectedText.dsNonEmpty?.lowercased() else { return }
         if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
         guard optimisticTexts.removeValue(forKey: key) != nil else { return }
-        let prev = texts.count
-        texts.removeAll { $0.dsTrimmed.lowercased() == key }
-        if texts.count != prev { version &+= 1 }
+        let prev = _texts.count
+        _texts.removeAll { $0.dsTrimmed.lowercased() == key }
+        if _texts.count != prev {
+            exactIndex = ExactClipPhraseIndex(texts: _texts)
+            version &+= 1
+        }
     }
 
     public mutating func confirm(_ selectedText: String?, token: ReviewClipMutationToken? = nil) {
@@ -666,7 +682,8 @@ public struct ReviewClipState {
         if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
         optimisticTexts.removeValue(forKey: key)
         guard !contains(trimmed) else { return }
-        texts.append(trimmed)
+        _texts.append(trimmed)
+        exactIndex.insert(trimmed)
         version &+= 1
     }
 
@@ -678,9 +695,10 @@ public struct ReviewClipState {
         let key = trimmed.lowercased()
         mutationGenerations[key] = token.generation
         optimisticTexts.removeValue(forKey: key)
-        if let existing = texts.first(where: { $0.dsTrimmed.lowercased() == key }) {
+        if let existing = _texts.first(where: { $0.dsTrimmed.lowercased() == key }) {
             optimisticRemovedTexts[key] = existing
-            texts.removeAll { $0.dsTrimmed.lowercased() == key }
+            _texts.removeAll { $0.dsTrimmed.lowercased() == key }
+            exactIndex = ExactClipPhraseIndex(texts: _texts)
             version &+= 1
         }
         return token
@@ -691,7 +709,8 @@ public struct ReviewClipState {
         if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
         guard let restored = optimisticRemovedTexts.removeValue(forKey: key) else { return }
         guard !contains(restored) else { return }
-        texts.append(restored)
+        _texts.append(restored)
+        exactIndex.insert(restored)
         version &+= 1
     }
 
@@ -699,9 +718,12 @@ public struct ReviewClipState {
         guard let key = selectedText?.dsNonEmpty?.lowercased() else { return }
         if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
         optimisticRemovedTexts.removeValue(forKey: key)
-        let prevCount = texts.count
-        texts.removeAll { $0.dsTrimmed.lowercased() == key }
-        if texts.count != prevCount { version &+= 1 }
+        let prevCount = _texts.count
+        _texts.removeAll { $0.dsTrimmed.lowercased() == key }
+        if _texts.count != prevCount {
+            exactIndex = ExactClipPhraseIndex(texts: _texts)
+            version &+= 1
+        }
     }
 }
 
@@ -1060,13 +1082,17 @@ extension View {
             .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    func reviewPaneHover(isSurfaceActive: Bool, isHovered: Binding<Bool>) -> some View {
+    @MainActor
+    func reviewPaneHover(isSurfaceActive: Bool, hoverState: ScrollReadingFocusCoordinator.PaneHoverState) -> some View {
         onHover { hovering in
-            let next = isSurfaceActive && hovering
-            if isHovered.wrappedValue != next { isHovered.wrappedValue = next }
+            hoverState.setHovered(isSurfaceActive && hovering)
         }
-        .onChange(of: isSurfaceActive) { _, active in if !active && isHovered.wrappedValue { isHovered.wrappedValue = false } }
-        .onDisappear { if isHovered.wrappedValue { isHovered.wrappedValue = false } }
+        .onChange(of: isSurfaceActive) { _, active in
+            if !active { hoverState.setHovered(false) }
+        }
+        .onDisappear {
+            hoverState.setHovered(false)
+        }
     }
 }
 
@@ -1076,6 +1102,7 @@ struct SubjectivePaneVersion: Hashable {
     let sourceTest, sourceUrl: String
     let clippedMatcherId: ObjectIdentifier
     let isActive: Bool
+    var contentRevision: UInt64 = 0
     var tag = 0, isLoading = false, statusRaw = ""
     var selectedItemId: Int64?
     var scrollToken: UUID?

@@ -3,6 +3,40 @@ import XCTest
 import IELTSViews
 
 final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
+    private struct BlockMatch: Equatable {
+        let blockIndex: Int
+        let range: NSRange
+    }
+
+    private static func matchAcrossBlocks(
+        using matcher: ClippedTextMatcher,
+        blocks: [String],
+        maxMatchesPerNeedle: Int = 3
+    ) -> [BlockMatch] {
+        guard !matcher.isEmpty, !blocks.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
+        let haystacks = blocks.map(ClippedTextMatcher.PreparedHaystack.init)
+        var results: [BlockMatch] = []
+        var localMatches: [NSRange] = []
+        localMatches.reserveCapacity(maxMatchesPerNeedle)
+        for entry in matcher.entries {
+            var entryHits = 0
+            for (blockIndex, haystack) in haystacks.enumerated() where entryHits < maxMatchesPerNeedle {
+                localMatches.removeAll(keepingCapacity: true)
+                let remaining = maxMatchesPerNeedle - entryHits
+                matcher.appendMatches(for: entry, in: haystack, maxMatches: remaining, into: &localMatches)
+                if localMatches.isEmpty && entry.hasWhitespace {
+                    matcher.appendFlexibleWhitespaceMatches(
+                        for: entry, in: haystack, maxMatches: remaining, into: &localMatches
+                    )
+                }
+                for range in localMatches {
+                    results.append(BlockMatch(blockIndex: blockIndex, range: range))
+                    entryHits += 1
+                }
+            }
+        }
+        return results
+    }
     // MARK: - Reference Regex Fallback (Previous Implementation)
 
     private static func isASCIIWordChar(_ ch: Character) -> Bool {
@@ -45,12 +79,12 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
         clippedTexts: [String],
         in blocks: [String],
         maxMatchesPerNeedle: Int = 3
-    ) -> [ClippedTextMatcher.BlockMatch] {
+    ) -> [BlockMatch] {
         let matcher = ClippedTextMatcher(clippedTexts: clippedTexts)
         guard !matcher.isEmpty, !blocks.isEmpty, maxMatchesPerNeedle > 0 else { return [] }
-        var results: [ClippedTextMatcher.BlockMatch] = []
+        var results: [BlockMatch] = []
         for entry in matcher.entries {
-            let singleMatcher = ClippedTextMatcher(clippedTexts: [entry.rawTrimmed])
+            let singleMatcher = ClippedTextMatcher(clippedTexts: [entry.normalized])
             let checkLeading = entry.normalized.first.map(isASCIIWordChar) ?? false
             let checkTrailing = entry.normalized.last.map(isASCIIWordChar) ?? false
             let hasWhitespace = entry.normalized.contains(where: { $0.isWhitespace || $0.isNewline })
@@ -60,16 +94,16 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
                 let exact = singleMatcher.matchedRanges(in: block, maxMatchesPerNeedle: remaining)
                 if !exact.isEmpty {
                     for range in exact {
-                        results.append(ClippedTextMatcher.BlockMatch(blockIndex: blockIndex, range: range))
+                        results.append(BlockMatch(blockIndex: blockIndex, range: range))
                         entryHits += 1
                     }
-                } else if hasWhitespace, let regex = referenceFlexibleRegex(for: entry.rawTrimmed) {
+                } else if hasWhitespace, let regex = referenceFlexibleRegex(for: entry.normalized) {
                     let fullRange = NSRange(block.startIndex..., in: block)
                     for match in regex.matches(in: block, range: fullRange) where entryHits < maxMatchesPerNeedle {
                         if match.range.location != NSNotFound,
                            let swiftRange = Range(match.range, in: block),
                            isWordBoundarySafe(swiftRange, in: block, checkLeading: checkLeading, checkTrailing: checkTrailing) {
-                            results.append(ClippedTextMatcher.BlockMatch(blockIndex: blockIndex, range: match.range))
+                            results.append(BlockMatch(blockIndex: blockIndex, range: match.range))
                             entryHits += 1
                         }
                     }
@@ -116,12 +150,12 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
         let matcher = ClippedTextMatcher(clippedTexts: needles)
         for (idx, text) in haystacks.enumerated() {
             let expected = Self.referenceFlexibleMatches(clippedTexts: needles, in: [text], maxMatchesPerNeedle: 3).map(\.range)
-            let actual = matcher.flexibleWhitespaceMatchedRanges(in: text, maxMatchesPerNeedle: 3)
+            let actual = Self.matchAcrossBlocks(using: matcher, blocks: [text], maxMatchesPerNeedle: 3).map(\.range)
             XCTAssertEqual(actual, expected, "Flexible whitespace parity mismatch at haystack[\(idx)]: \(text)")
         }
 
         let expectedMulti = Self.referenceFlexibleMatches(clippedTexts: needles, in: haystacks, maxMatchesPerNeedle: 3)
-        let actualMulti = matcher.matchedRangesAcrossBlocks(haystacks, maxMatchesPerNeedle: 3)
+        let actualMulti = Self.matchAcrossBlocks(using: matcher, blocks: haystacks, maxMatchesPerNeedle: 3)
         XCTAssertEqual(actualMulti, expectedMulti)
     }
 
@@ -134,7 +168,7 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
             "Fifth block also has rely on which must be skipped due to cap.",
         ]
         let matcher = ClippedTextMatcher(clippedTexts: ["rely on"])
-        let matches = matcher.matchedRangesAcrossBlocks(blocks, maxMatchesPerNeedle: 3)
+        let matches = Self.matchAcrossBlocks(using: matcher, blocks: blocks, maxMatchesPerNeedle: 3)
         XCTAssertEqual(matches.count, 3)
         XCTAssertEqual(matches.map(\.blockIndex), [0, 2, 3])
         XCTAssertEqual((blocks[0] as NSString).substring(with: matches[0].range), "rely on")
@@ -200,7 +234,7 @@ final class ClippedTextMatcherFlexibleWhitespaceTests: XCTestCase {
             let refMs = milliseconds(tRefStart.duration(to: clock.now))
 
             let tFastStart = clock.now
-            let fastHits = matcher.matchedRangesAcrossBlocks(blocks, maxMatchesPerNeedle: 3)
+            let fastHits = Self.matchAcrossBlocks(using: matcher, blocks: blocks, maxMatchesPerNeedle: 3)
             let fastMs = max(0.001, milliseconds(tFastStart.duration(to: clock.now)))
 
             XCTAssertEqual(fastHits, expected, "Result mismatch for \(label)")

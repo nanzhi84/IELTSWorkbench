@@ -134,7 +134,9 @@ EXPECTED_INDEXES: set[str] = {
     "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
     "idx_obs_audio_spans_skill_ts",
     "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
-    "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
+    "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_turn_active",
+    "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_drill_active",
+    "idx_speaking_audio_takes_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
     "idx_obs_capture_runs_trace_id",
@@ -187,7 +189,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 67
+            assert len(EXPECTED_INDEXES) == 69
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
