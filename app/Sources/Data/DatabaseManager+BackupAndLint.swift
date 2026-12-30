@@ -1057,6 +1057,17 @@ extension DatabaseManager {
 
     // MARK: - Read-Only AGY Data Integrity Linter (Blind Spot #1)
 
+    private enum AgyLintJSONObjectDecodeResult<T> {
+        case decoded(T)
+        case validObjectDecodeFailed
+        case invalidJSON
+    }
+
+    private struct AgyLintMaterialLogPartKey: Hashable {
+        let logId: Int64
+        let part: Int
+    }
+
     public func runAgyLint() throws -> AgyLintReport {
         let checkedTables = [
             "practice_logs", "question_items", "writing_submissions",
@@ -1092,6 +1103,27 @@ extension DatabaseManager {
                     return nil
                 }
                 return parsed
+            }
+
+            func decodeJSONObject<T: Decodable>(
+                _ type: T.Type,
+                from raw: String,
+                table: String,
+                rowId: Int64,
+                field: String
+            ) -> AgyLintJSONObjectDecodeResult<T> {
+                guard let data = raw.data(using: .utf8) else {
+                    addError(table, rowId, field, "invalid_utf8_json", "\(field) is not valid UTF-8 JSON.")
+                    return .invalidJSON
+                }
+                do {
+                    return .decoded(try LenientJSON.decoder.decode(type, from: data))
+                } catch {
+                    if checkJSON(raw, expectObject: true, expectArray: false, table: table, rowId: rowId, field: field) != nil {
+                        return .validObjectDecodeFailed
+                    }
+                    return .invalidJSON
+                }
             }
 
             func checkDate(_ raw: String, table: String, rowId: Int64, field: String) {
@@ -1154,20 +1186,30 @@ extension DatabaseManager {
                 addError(r.str(0), r.i64(1), r.str(2), "foreign_key_violation", "Foreign key violation referencing \(r.str(2)).")
             }
 
-            // Preload practice_materials block IDs per (log_id, part) for evidence anchor verification
-            var materialBlockIdsByLogPart: [String: Set<String>] = [:]
-            try conn.forEachRow(
-                "SELECT log_id, part, content_blocks_json FROM practice_materials;",
-                cacheable: false
-            ) { r in
-                let lid = r.i64(0), part = r.i(1)
-                let blocks = PracticeMaterial.decodeContentBlocks(from: r.str(2))
+            // Lazy-load practice_materials block IDs per (log_id, part) only when an anchor references a block_id
+            var materialBlockIdsByLogPart: [AgyLintMaterialLogPartKey: Set<String>?] = [:]
+            func knownMaterialBlockIds(logId: Int64, part: Int) throws -> Set<String>? {
+                let key = AgyLintMaterialLogPartKey(logId: logId, part: part)
+                if let cached = materialBlockIdsByLogPart[key] {
+                    return cached
+                }
+                let contentBlocksJSON = try conn.queryOne(
+                    "SELECT content_blocks_json FROM practice_materials WHERE log_id = ? AND part = ?;",
+                    logId, part,
+                    cacheable: true
+                ) { $0.str(0) }
+                guard let contentBlocksJSON else {
+                    materialBlockIdsByLogPart.updateValue(nil, forKey: key)
+                    return nil
+                }
+                let blocks = PracticeMaterial.decodeContentBlocks(from: contentBlocksJSON)
                 var ids = Set<String>()
                 for b in blocks {
                     if let id = DataDomainUtil.nonEmpty(b.id) { ids.insert(id) }
                     if let lbl = DataDomainUtil.nonEmpty(b.label) { ids.insert(lbl) }
                 }
-                materialBlockIdsByLogPart["\(lid)|\(part)"] = ids
+                materialBlockIdsByLogPart[key] = ids
+                return ids
             }
 
             // 1. practice_logs
@@ -1220,33 +1262,36 @@ extension DatabaseManager {
                 if isGuessed != 0 && isGuessed != 1 {
                     addError("question_items", id, "is_guessed", "invalid_bool", "is_guessed must be 0 or 1 (got \(isGuessed)).")
                 }
-                let optionsRaw = r.str(6)
-                _ = checkJSON(optionsRaw.isEmpty ? "[]" : optionsRaw, expectObject: false, expectArray: true, table: "question_items", rowId: id, field: "options_json")
+                let optionsRaw = r.str(6).trimmed
+                if !optionsRaw.isEmpty && optionsRaw != "[]" {
+                    _ = checkJSON(optionsRaw, expectObject: false, expectArray: true, table: "question_items", rowId: id, field: "options_json")
+                }
 
                 let anchorRaw = r.str(7).trimmed
                 if !anchorRaw.isEmpty && anchorRaw != "{}" {
-                    if checkJSON(anchorRaw, expectObject: true, expectArray: false, table: "question_items", rowId: id, field: "evidence_anchor_json") != nil {
-                        if let anchor = EvidenceAnchor.decode(from: anchorRaw) {
-                            if let s = anchor.audioStartSec {
-                                if !s.isFinite || s < 0 {
-                                    addError("question_items", id, "evidence_anchor_json", "invalid_anchor_bounds", "audio_start_sec must be >= 0 (got \(s)).")
-                                }
-                                if let e = anchor.audioEndSec, (!e.isFinite || e < s) {
-                                    addError("question_items", id, "evidence_anchor_json", "invalid_anchor_bounds", "audio_end_sec (\(e)) must be >= audio_start_sec (\(s)).")
-                                }
-                            } else if let e = anchor.audioEndSec, (!e.isFinite || e < 0) {
-                                addError("question_items", id, "evidence_anchor_json", "invalid_anchor_bounds", "audio_end_sec must be >= 0 (got \(e)).")
+                    switch decodeJSONObject(EvidenceAnchor.self, from: anchorRaw, table: "question_items", rowId: id, field: "evidence_anchor_json") {
+                    case .decoded(let anchor) where !anchor.isEmpty:
+                        if let s = anchor.audioStartSec {
+                            if !s.isFinite || s < 0 {
+                                addError("question_items", id, "evidence_anchor_json", "invalid_anchor_bounds", "audio_start_sec must be >= 0 (got \(s)).")
                             }
-                            if let blockId = DataDomainUtil.nonEmpty(anchor.blockId),
-                               let knownBlocks = materialBlockIdsByLogPart["\(logId)|\(part)"],
-                               !knownBlocks.isEmpty,
-                               !knownBlocks.contains(blockId)
-                            {
-                                addWarning("question_items", id, "evidence_anchor_json", "anchor_block_not_found", "evidence_anchor.block_id '\(blockId)' not found in practice_materials for log#\(logId) part \(part).")
+                            if let e = anchor.audioEndSec, (!e.isFinite || e < s) {
+                                addError("question_items", id, "evidence_anchor_json", "invalid_anchor_bounds", "audio_end_sec (\(e)) must be >= audio_start_sec (\(s)).")
                             }
-                        } else {
-                            addWarning("question_items", id, "evidence_anchor_json", "empty_anchor_payload", "evidence_anchor_json is non-empty JSON but decoded to an empty EvidenceAnchor.")
+                        } else if let e = anchor.audioEndSec, (!e.isFinite || e < 0) {
+                            addError("question_items", id, "evidence_anchor_json", "invalid_anchor_bounds", "audio_end_sec must be >= 0 (got \(e)).")
                         }
+                        if let blockId = DataDomainUtil.nonEmpty(anchor.blockId),
+                           let knownBlocks = try knownMaterialBlockIds(logId: logId, part: part),
+                           !knownBlocks.isEmpty,
+                           !knownBlocks.contains(blockId)
+                        {
+                            addWarning("question_items", id, "evidence_anchor_json", "anchor_block_not_found", "evidence_anchor.block_id '\(blockId)' not found in practice_materials for log#\(logId) part \(part).")
+                        }
+                    case .decoded, .validObjectDecodeFailed:
+                        addWarning("question_items", id, "evidence_anchor_json", "empty_anchor_payload", "evidence_anchor_json is non-empty JSON but decoded to an empty EvidenceAnchor.")
+                    case .invalidJSON:
+                        break
                     }
                 }
             }
@@ -1256,10 +1301,10 @@ extension DatabaseManager {
             let validWritingStatuses: Set<String> = ["submitted", "graded"]
             try conn.forEachRow(
                 """
-                SELECT id, practiced_date, task_type, prompt_text, image_paths_json, essay_text, word_count,
+                SELECT id, practiced_date, task_type, image_paths_json, essay_text, word_count,
                        duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score,
                        review_json, attempt_status
-                FROM writing_submissions ORDER BY id ASC;
+                FROM writing_submissions NOT INDEXED ORDER BY id ASC;
                 """,
                 cacheable: false
             ) { r in
@@ -1270,25 +1315,27 @@ extension DatabaseManager {
                 if !validTaskTypes.contains(tt) {
                     addError("writing_submissions", id, "task_type", "invalid_enum", "Invalid task_type '\(tt)'.")
                 }
-                let imgRaw = r.str(4)
-                if let parsedArr = checkJSON(imgRaw.isEmpty ? "[]" : imgRaw, expectObject: false, expectArray: true, table: "writing_submissions", rowId: id, field: "image_paths_json") as? [Any] {
-                    if parsedArr.contains(where: { !($0 is String) }) {
-                        addError("writing_submissions", id, "image_paths_json", "invalid_element_type", "image_paths_json must contain only strings.")
+                let imgRaw = r.str(3).trimmed
+                if !imgRaw.isEmpty && imgRaw != "[]" {
+                    if let parsedArr = checkJSON(imgRaw, expectObject: false, expectArray: true, table: "writing_submissions", rowId: id, field: "image_paths_json") as? [Any] {
+                        if parsedArr.contains(where: { !($0 is String) }) {
+                            addError("writing_submissions", id, "image_paths_json", "invalid_element_type", "image_paths_json must contain only strings.")
+                        }
                     }
                 }
-                let essayText = r.str(5)
-                if r.i(6) < 0 {
+                let essayText = r.str(4)
+                if r.i(5) < 0 {
                     addError("writing_submissions", id, "word_count", "invalid_range", "word_count must be >= 0.")
                 }
-                if r.i(7) < 0 {
+                if r.i(6) < 0 {
                     addError("writing_submissions", id, "duration_sec", "invalid_range", "duration_sec must be >= 0.")
                 }
-                let status = r.str(8)
+                let status = r.str(7)
                 if !validWritingStatuses.contains(status) {
                     addError("writing_submissions", id, "status", "invalid_enum", "Invalid writing status '\(status)'.")
                 }
-                let band = r.optDbl(9)
-                let wCriteria = [r.optDbl(10), r.optDbl(11), r.optDbl(12), r.optDbl(13)]
+                let band = r.optDbl(8)
+                let wCriteria = [r.optDbl(9), r.optDbl(10), r.optDbl(11), r.optDbl(12)]
                 checkBand(band, table: "writing_submissions", rowId: id, field: "band_overall")
                 checkCriterion(wCriteria[0], table: "writing_submissions", rowId: id, field: "tr_score")
                 checkCriterion(wCriteria[1], table: "writing_submissions", rowId: id, field: "cc_score")
@@ -1298,19 +1345,20 @@ extension DatabaseManager {
                 if status == "graded" && band == nil {
                     addWarning("writing_submissions", id, "band_overall", "graded_missing_band", "Graded writing submission has NULL band_overall.")
                 }
-                let reviewRaw = r.str(14).trimmed
+                let reviewRaw = r.str(13).trimmed
                 if !reviewRaw.isEmpty && reviewRaw != "{}" {
-                    if checkJSON(reviewRaw, expectObject: true, expectArray: false, table: "writing_submissions", rowId: id, field: "review_json") != nil {
-                        if let decoded = WritingReviewPayload.decode(from: reviewRaw) {
-                            for alignErr in decoded.validateAlignment(against: essayText) {
-                                addError("writing_submissions", id, "review_json", "alignment_error", alignErr)
-                            }
-                        } else {
-                            addError("writing_submissions", id, "review_json", "invalid_schema", "review_json failed WritingReviewPayload decoding.")
+                    switch decodeJSONObject(WritingReviewPayload.self, from: reviewRaw, table: "writing_submissions", rowId: id, field: "review_json") {
+                    case .decoded(let decoded) where decoded.schemaVersion > 0 && !decoded.isEmpty:
+                        for alignErr in decoded.validateAlignment(against: essayText) {
+                            addError("writing_submissions", id, "review_json", "alignment_error", alignErr)
                         }
+                    case .decoded, .validObjectDecodeFailed:
+                        addError("writing_submissions", id, "review_json", "invalid_schema", "review_json failed WritingReviewPayload decoding.")
+                    case .invalidJSON:
+                        break
                     }
                 }
-                let attStatus = r.str(15)
+                let attStatus = r.str(14)
                 if !validAttemptStatuses.contains(attStatus) {
                     addError("writing_submissions", id, "attempt_status", "invalid_enum", "Invalid attempt_status '\(attStatus)'.")
                 }
@@ -1322,7 +1370,7 @@ extension DatabaseManager {
                 """
                 SELECT id, practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score,
                        review_json, attempt_status
-                FROM speaking_sessions ORDER BY id ASC;
+                FROM speaking_sessions NOT INDEXED ORDER BY id ASC;
                 """,
                 cacheable: false
             ) { r in
@@ -1349,14 +1397,15 @@ extension DatabaseManager {
                 }
                 let reviewRaw = r.str(9).trimmed
                 if !reviewRaw.isEmpty && reviewRaw != "{}" {
-                    if checkJSON(reviewRaw, expectObject: true, expectArray: false, table: "speaking_sessions", rowId: id, field: "review_json") != nil {
-                        if let decoded = SpeakingSessionReviewPayload.decode(from: reviewRaw) {
-                            for c in decoded.criteria {
-                                checkCriterion(c.score, table: "speaking_sessions", rowId: id, field: "review_json.criteria.\(c.code)")
-                            }
-                        } else {
-                            addError("speaking_sessions", id, "review_json", "invalid_schema", "review_json failed SpeakingSessionReviewPayload decoding.")
+                    switch decodeJSONObject(SpeakingSessionReviewPayload.self, from: reviewRaw, table: "speaking_sessions", rowId: id, field: "review_json") {
+                    case .decoded(let decoded) where decoded.schemaVersion > 0 && !decoded.isEmpty:
+                        for c in decoded.criteria {
+                            checkCriterion(c.score, table: "speaking_sessions", rowId: id, field: "review_json.criteria.\(c.code)")
                         }
+                    case .decoded, .validObjectDecodeFailed:
+                        addError("speaking_sessions", id, "review_json", "invalid_schema", "review_json failed SpeakingSessionReviewPayload decoding.")
+                    case .invalidJSON:
+                        break
                     }
                 }
                 let attStatus = r.str(10)
@@ -1389,24 +1438,25 @@ extension DatabaseManager {
                 }
                 let transcript = r.str(6), analysisRaw = r.str(7).trimmed, modelText = r.str(8)
                 if !analysisRaw.isEmpty && analysisRaw != "{}" {
-                    if checkJSON(analysisRaw, expectObject: true, expectArray: false, table: "speaking_turns", rowId: id, field: "analysis_json") != nil {
-                        if let decoded = SpeakingTurnAnalysisPayload.decode(from: analysisRaw) {
-                            for alignErr in decoded.validateAlignment(against: transcript, modelAnswerText: modelText) {
-                                addError("speaking_turns", id, "analysis_json", "alignment_error", alignErr)
-                            }
-                            let hintsByLower = decoded.modelHighlightHintsMap()
-                            for h in decoded.modelAnswerHighlights {
-                                let meta = decoded.resolvedModelHighlightMeta(for: h, hintsByLower: hintsByLower)
-                                if DataDomainUtil.isBlank(meta.hint) {
-                                    addWarning(
-                                        "speaking_turns", id, "analysis_json", "missing_highlight_meaning",
-                                        "Speaking model highlight \"\(h)\" has no meaning_hint in clippable_phrases."
-                                    )
-                                }
-                            }
-                        } else {
-                            addError("speaking_turns", id, "analysis_json", "invalid_schema", "analysis_json failed SpeakingTurnAnalysisPayload decoding.")
+                    switch decodeJSONObject(SpeakingTurnAnalysisPayload.self, from: analysisRaw, table: "speaking_turns", rowId: id, field: "analysis_json") {
+                    case .decoded(let decoded) where decoded.schemaVersion > 0 && !decoded.isEmpty:
+                        for alignErr in decoded.validateAlignment(against: transcript, modelAnswerText: modelText) {
+                            addError("speaking_turns", id, "analysis_json", "alignment_error", alignErr)
                         }
+                        let hintsByLower = decoded.modelHighlightHintsMap()
+                        for h in decoded.modelAnswerHighlights {
+                            let meta = decoded.resolvedModelHighlightMeta(for: h, hintsByLower: hintsByLower)
+                            if DataDomainUtil.isBlank(meta.hint) {
+                                addWarning(
+                                    "speaking_turns", id, "analysis_json", "missing_highlight_meaning",
+                                    "Speaking model highlight \"\(h)\" has no meaning_hint in clippable_phrases."
+                                )
+                            }
+                        }
+                    case .decoded, .validObjectDecodeFailed:
+                        addError("speaking_turns", id, "analysis_json", "invalid_schema", "analysis_json failed SpeakingTurnAnalysisPayload decoding.")
+                    case .invalidJSON:
+                        break
                     }
                 }
             }
@@ -1445,25 +1495,42 @@ extension DatabaseManager {
                 if !validTarget {
                     addError("review_drills", id, "target", "invalid_target_link", "Target foreign keys do not match skill '\(skillRaw)'.")
                 }
-                if checkJSON(payloadRaw.isEmpty ? "{}" : payloadRaw, expectObject: true, expectArray: false, table: "review_drills", rowId: id, field: "payload_json") != nil {
-                    if let parsedSkill = ReviewDrillSkill(rawValue: skillRaw),
-                       let parsedStatus = ReviewDrillStatus(rawValue: statusRaw)
-                    {
-                        if payloadRaw.isEmpty || payloadRaw == "{}" {
-                            addError("review_drills", id, "payload_json", "empty_payload", "review_drills.payload_json must not be empty.")
-                        } else {
-                            let rec = ReviewDrillRecord(
-                                id: id, skill: parsedSkill, logId: logId, questionItemId: qItemId,
-                                writingSubmissionId: writingId, speakingSessionId: speakingId, speakingTurnId: turnId,
-                                sortOrder: r.i(7), payloadJSON: payloadRaw, explanation: r.str(9),
-                                reviewStatus: parsedStatus, userAudioLocalPath: r.str(11),
-                                userAudioDurationSec: r.optDbl(12), userTranscript: r.str(13), agyFeedback: r.str(14)
-                            )
-                            for alignErr in rec.validateAlignment(context: .empty) {
+                if payloadRaw.isEmpty || payloadRaw == "{}" {
+                    if ReviewDrillSkill(rawValue: skillRaw) != nil && ReviewDrillStatus(rawValue: statusRaw) != nil {
+                        addError("review_drills", id, "payload_json", "empty_payload", "review_drills.payload_json must not be empty.")
+                    }
+                } else if let parsedSkill = ReviewDrillSkill(rawValue: skillRaw),
+                          ReviewDrillStatus(rawValue: statusRaw) != nil
+                {
+                    let drillCtx = ReviewDrillAlignmentContext(questionItemId: qItemId, speakingTurnId: turnId)
+                    if parsedSkill == .speaking {
+                        switch decodeJSONObject(SpokenRetellPayload.self, from: payloadRaw, table: "review_drills", rowId: id, field: "payload_json") {
+                        case .decoded(let payload):
+                            for alignErr in payload.validateAlignment(context: drillCtx) {
                                 addError("review_drills", id, "payload_json", "alignment_error", alignErr)
                             }
+                        case .validObjectDecodeFailed:
+                            addError("review_drills", id, "payload_json", "alignment_error", "payload_json is not a valid SpokenRetellPayload JSON object")
+                            if drillCtx.speakingTurnId == nil {
+                                addError("review_drills", id, "payload_json", "alignment_error", "speaking_turn_id is required for spoken_retell drills")
+                            }
+                        case .invalidJSON:
+                            break
+                        }
+                    } else {
+                        switch decodeJSONObject(ClozeDrillPayload.self, from: payloadRaw, table: "review_drills", rowId: id, field: "payload_json") {
+                        case .decoded(let payload):
+                            for alignErr in payload.validateAlignment(skill: parsedSkill, context: drillCtx) {
+                                addError("review_drills", id, "payload_json", "alignment_error", alignErr)
+                            }
+                        case .validObjectDecodeFailed:
+                            addError("review_drills", id, "payload_json", "alignment_error", "payload_json is not a valid ClozeDrillPayload JSON object")
+                        case .invalidJSON:
+                            break
                         }
                     }
+                } else {
+                    _ = checkJSON(payloadRaw, expectObject: true, expectArray: false, table: "review_drills", rowId: id, field: "payload_json")
                 }
             }
 

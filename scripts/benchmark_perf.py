@@ -1360,7 +1360,6 @@ def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
         ("dashboard_snapshot", "Dashboard Snapshot"),
         ("study_clips_query", "Study Clips Query"),
         ("objective_set_assemble", "Objective Set Assemble"),
-        ("writing_inline_diff", "Writing Inline Diff"),
     ):
         entry = cli_b.get(b_key) or {}
         ui_specs += [

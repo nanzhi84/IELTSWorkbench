@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 struct SentenceScrollRequest: Equatable, Hashable {
@@ -6,10 +7,11 @@ struct SentenceScrollRequest: Equatable, Hashable {
     var token = UUID()
 }
 
+@Observable
 @MainActor
-final class ReviewSentenceExpansionStore: ObservableObject {
+final class ReviewSentenceExpansionStore {
     private var expandedByScope: [AnyHashable: Set<Int>] = [:]
-    private(set) var lastFocusedIndex: [AnyHashable: Int] = [:]
+    @ObservationIgnored private(set) var lastFocusedIndex: [AnyHashable: Int] = [:]
     private(set) var scrollRequest: SentenceScrollRequest?
 
     func expandedIndices(in scope: AnyHashable, defaultIndex: Int?) -> Set<Int> {
@@ -20,7 +22,6 @@ final class ReviewSentenceExpansionStore: ObservableObject {
         var current = expandedIndices(in: scope, defaultIndex: defaultIndex)
         let didInsert = current.remove(index) == nil
         if didInsert { current.insert(index) }
-        objectWillChange.send()
         expandedByScope[scope] = current
         if didInsert { lastFocusedIndex[scope] = index }
         else if current.isEmpty { lastFocusedIndex.removeValue(forKey: scope) }
@@ -32,7 +33,6 @@ final class ReviewSentenceExpansionStore: ObservableObject {
     @discardableResult
     func collapseAll(in scope: AnyHashable, defaultIndex: Int?) -> Bool {
         guard !expandedIndices(in: scope, defaultIndex: defaultIndex).isEmpty else { return false }
-        objectWillChange.send()
         expandedByScope[scope] = []
         lastFocusedIndex.removeValue(forKey: scope)
         return true
@@ -46,7 +46,6 @@ final class ReviewSentenceExpansionStore: ObservableObject {
         else if let f = lastFocusedIndex[scope], current.contains(f), let pos = expandableIndices.firstIndex(of: f) { pos }
         else { delta >= 0 ? expandableIndices.lastIndex(where: current.contains) : expandableIndices.firstIndex(where: current.contains) }
         let targetIndex = anchorPos.map { expandableIndices[min(max(0, $0 + delta), expandableIndices.count - 1)] } ?? expandableIndices[0]
-        objectWillChange.send()
         expandedByScope[scope] = [targetIndex]
         lastFocusedIndex[scope] = targetIndex
         scrollRequest = SentenceScrollRequest(scope: scope, index: targetIndex)
@@ -63,17 +62,15 @@ final class ReviewSentenceExpansionStore: ObservableObject {
         else if let prev = lastFocusedIndex[scope] { Self.nearestIndex(to: prev, in: next) }
         else { next.max() }
         guard next != existing || lastFocusedIndex[scope] != nextFocused else { return }
-        if next != existing { objectWillChange.send() }
-        expandedByScope[scope] = next
+        if next != existing { expandedByScope[scope] = next }
         lastFocusedIndex[scope] = nextFocused
     }
 
     func resetAll() {
         guard !expandedByScope.isEmpty || !lastFocusedIndex.isEmpty || scrollRequest != nil else { return }
-        objectWillChange.send()
-        expandedByScope.removeAll(keepingCapacity: false)
+        if !expandedByScope.isEmpty { expandedByScope.removeAll(keepingCapacity: false) }
         lastFocusedIndex.removeAll(keepingCapacity: false)
-        scrollRequest = nil
+        if scrollRequest != nil { scrollRequest = nil }
     }
 
     private static func nearestIndex(to target: Int, in indices: Set<Int>) -> Int? {

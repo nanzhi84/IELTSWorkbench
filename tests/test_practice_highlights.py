@@ -47,11 +47,10 @@ class Node {
   }
   removeChild(child) {
     const idx = this.childNodes.indexOf(child);
-    if (idx >= 0) {
-      this.childNodes.splice(idx, 1);
-      child.parentNode = null;
-      recordMutation("childList", this, { addedNodes: [], removedNodes: [child] });
-    }
+    if (idx < 0) throw new Error("NotFoundError: The node to be removed is not a child of this node");
+    this.childNodes.splice(idx, 1);
+    child.parentNode = null;
+    recordMutation("childList", this, { addedNodes: [], removedNodes: [child] });
     return child;
   }
   replaceChild(next, prev) {
@@ -64,6 +63,16 @@ class Node {
       recordMutation("childList", this, { addedNodes: [next], removedNodes: [prev] });
     }
     return prev;
+  }
+  insertBefore(next, refChild) {
+    if (!refChild) return this.appendChild(next);
+    const idx = this.childNodes.indexOf(refChild);
+    if (idx < 0) throw new Error("NotFoundError: refChild is not a child of this node");
+    if (next.parentNode) next.parentNode.removeChild(next);
+    next.parentNode = this;
+    this.childNodes.splice(idx, 0, next);
+    recordMutation("childList", this, { addedNodes: [next], removedNodes: [] });
+    return next;
   }
   contains(other) {
     for (let c = other; c; c = c.parentNode) {
@@ -98,6 +107,8 @@ class Comment extends Node {
 }
 
 const activeMutationObservers = new Set();
+let observerObserveCalls = 0;
+let observerDisconnectCalls = 0;
 function recordMutation(type, target, extra) {
   if (!activeMutationObservers.size) return;
   for (const obs of Array.from(activeMutationObservers)) {
@@ -111,7 +122,11 @@ function recordMutation(type, target, extra) {
       }
       const matchesTarget = target === entry.target || (opts.subtree && entry.target.contains(target));
       if (!matchesTarget) continue;
-      obs._records.push(Object.assign({ type, target }, extra || {}));
+      const rec = Object.assign({ type, target }, extra || {});
+      if (type === "attributes" && !opts.attributeOldValue) {
+        rec.oldValue = null;
+      }
+      obs._records.push(rec);
       break;
     }
   }
@@ -124,10 +139,12 @@ class MutationObserverMock {
     this._records = [];
   }
   observe(target, options) {
+    observerObserveCalls += 1;
     this._targets.push({ target, options: options || {} });
     activeMutationObservers.add(this);
   }
   disconnect() {
+    observerDisconnectCalls += 1;
     this._targets = [];
     this._records = [];
     activeMutationObservers.delete(this);
@@ -167,22 +184,25 @@ class Element extends Node {
     }
     this.classList = {
       add: (c) => {
+        const oldValue = Object.prototype.hasOwnProperty.call(this.attributes, "class") ? this.attributes.class : null;
         this._classes.add(c);
         this.attributes.class = this.className;
-        recordMutation("attributes", this, { attributeName: "class" });
+        recordMutation("attributes", this, { attributeName: "class", oldValue });
       },
       remove: (c) => {
+        const oldValue = Object.prototype.hasOwnProperty.call(this.attributes, "class") ? this.attributes.class : null;
         this._classes.delete(c);
         this.attributes.class = this.className;
-        recordMutation("attributes", this, { attributeName: "class" });
+        recordMutation("attributes", this, { attributeName: "class", oldValue });
       },
       contains: (c) => this._classes.has(c),
       toggle: (c, force) => {
+        const oldValue = Object.prototype.hasOwnProperty.call(this.attributes, "class") ? this.attributes.class : null;
         const on = force === true ? true : force === false ? false : !this._classes.has(c);
         if (on) this._classes.add(c);
         else this._classes.delete(c);
         this.attributes.class = this.className;
-        recordMutation("attributes", this, { attributeName: "class" });
+        recordMutation("attributes", this, { attributeName: "class", oldValue });
         return on;
       },
     };
@@ -199,31 +219,38 @@ class Element extends Node {
   set className(v) {
     this._classes = new Set(String(v || "").split(/\s+/).filter(Boolean));
   }
-  setAttribute(name, val) {
+  setAttribute(name, val, opts) {
     const key = String(name);
     const str = String(val);
+    const oldValue = opts && opts.omitOldValue
+      ? null
+      : (Object.prototype.hasOwnProperty.call(this.attributes, key) ? this.attributes[key] : null);
     this.attributes[key] = str;
     if (key === "class") {
       this.className = str;
     } else if (key === "contenteditable" && (str === "" || str.toLowerCase() === "true")) {
       this.isContentEditable = true;
     } else if (key === "style") {
+      this.style = {};
       for (const part of str.split(";")) {
         const idx = part.indexOf(":");
         if (idx > 0) this.style[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
       }
     }
-    recordMutation("attributes", this, { attributeName: key });
+    recordMutation("attributes", this, { attributeName: key, oldValue });
   }
   getAttribute(name) {
     return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
   }
-  removeAttribute(name) {
+  removeAttribute(name, opts) {
     const key = String(name);
+    const oldValue = opts && opts.omitOldValue
+      ? null
+      : (Object.prototype.hasOwnProperty.call(this.attributes, key) ? this.attributes[key] : null);
     delete this.attributes[key];
     if (key === "class") this._classes.clear();
     else if (key === "style") this.style = {};
-    recordMutation("attributes", this, { attributeName: key });
+    recordMutation("attributes", this, { attributeName: key, oldValue });
   }
   get textContent() {
     return this.childNodes.map((c) => c.textContent).join("");
@@ -710,6 +737,10 @@ function getActiveCssHighlightTexts() {
     connected: Boolean(r.startContainer.isConnected && r.endContainer.isConnected),
     startOffset: r.startOffset,
     endOffset: r.endOffset,
+    startParentTag: r.startContainer.parentElement ? r.startContainer.parentElement.tagName : null,
+    endParentTag: r.endContainer.parentElement ? r.endContainer.parentElement.tagName : null,
+    startParentAnon: r.startContainer.parentElement ? r.startContainer.parentElement.getAttribute("data-ielts-wb-anon") : null,
+    endParentAnon: r.endContainer.parentElement ? r.endContainer.parentElement.getAttribute("data-ielts-wb-anon") : null,
   }));
 }
 
@@ -793,21 +824,27 @@ for (const step of config.steps || []) {
     if (step.body) setBodyChildren(step.body);
   } else if (step.op === "resetComputedStyleCalls") {
     computedStyleCalls = 0;
+    observerObserveCalls = 0;
+    observerDisconnectCalls = 0;
   } else if (step.op === "getComputedStyleCalls") {
     results[step.name] = {
       calls: computedStyleCalls,
       activeObservers: activeMutationObservers.size,
+      observeCalls: observerObserveCalls,
+      disconnectCalls: observerDisconnectCalls,
     };
+  } else if (step.op === "subscribeBodySubtree") {
+    sandbox.window.__ieltsWorkbenchDomObserver?.subscribeBodySubtree(step.id || "test_body_sub", () => {});
   } else if (step.op === "setAttr") {
     const el = resolveNodeRef(step.ref);
     if (step.computedStyle) Object.assign(el.computedStyle, step.computedStyle);
     applyComputedStylesMap(step.computedStyles);
-    el.setAttribute(step.attr, step.value);
+    el.setAttribute(step.attr, step.value, { omitOldValue: Boolean(step.omitOldValue) });
   } else if (step.op === "removeAttr") {
     const el = resolveNodeRef(step.ref);
     if (step.computedStyle) Object.assign(el.computedStyle, step.computedStyle);
     applyComputedStylesMap(step.computedStyles);
-    el.removeAttribute(step.attr);
+    el.removeAttribute(step.attr, { omitOldValue: Boolean(step.omitOldValue) });
   } else if (step.op === "toggleClass") {
     const el = resolveNodeRef(step.ref);
     applyComputedStylesMap(step.computedStyles);
@@ -848,6 +885,30 @@ for (const step of config.steps || []) {
         typeof step.value === "string" ? step.value : JSON.stringify(step.value)
       );
     }
+  } else if (step.op === "click") {
+    documentObj.dispatchEvent({ type: "click", button: 0 });
+  } else if (step.op === "captureRef") {
+    namedNodes.set(step.saveAs, resolveNodeRef(step.ref));
+  } else if (step.op === "inspectStyle") {
+    const st = documentObj.getElementById("ielts-wb-hl-style");
+    results[step.name] = {
+      present: Boolean(st),
+      cssText: st ? st.textContent : "",
+    };
+  } else if (step.op === "reactReconcileOnSavedText") {
+    const parent = resolveNodeRef(step.parent);
+    const bareText = resolveNodeRef(step.textRef);
+    const inserted = new Text(step.insertText || " [inserted] ");
+    parent.insertBefore(inserted, bareText);
+    parent.removeChild(bareText);
+    results[step.name] = {
+      textStillConnected: bareText.isConnected,
+      insertedConnected: inserted.isConnected,
+      remainingAnonWrappers: parent.childNodes.filter(
+        (c) => c.nodeType === 1 && c.getAttribute("data-ielts-wb-anon") === "1"
+      ).length,
+      parentText: parent.textContent,
+    };
   }
 }
 
@@ -1702,6 +1763,375 @@ class TestNormalizedTextMapCachingAndStyleScoping:
         assert "Dynamic head-styled" in _texts(r["hl_after_head_style_edit"])
         assert "Glaciers retreat" in _texts(r["hl_after_head_style_edit"])
 
+    def test_unrelated_attribute_mutations_keep_cache_warm_without_observer_churn(self) -> None:
+        # Unrelated attribute updates (aria-valuenow, style width, data-seconds, leaf hover class,
+        # data-tooltip) must keep normalizedTextMapCache warm without full-document style scans or
+        # sharedMutationObserver disconnect churn, while real style/class visibility changes still
+        # invalidate the cache cleanly.
+        body = [
+            {
+                "tag": "div",
+                "ref": "progress_bar",
+                "attrs": {"aria-valuenow": "10", "style": "width: 10%"},
+                "children": ["10%"],
+            },
+            {
+                "tag": "span",
+                "ref": "timer_label",
+                "attrs": {"data-seconds": "120"},
+                "children": ["02:00"],
+            },
+            {
+                "tag": "button",
+                "ref": "tooltip_btn",
+                "attrs": {"data-tooltip": "First hint"},
+                "children": ["Hint"],
+            },
+            {
+                "tag": "p",
+                "ref": "passage",
+                "children": [
+                    "Warming ",
+                    {"tag": "span", "ref": "hover_word", "attrs": {"class": "word"}, "children": ["glaciers"]},
+                    " retreat rapidly.",
+                ],
+            },
+            {
+                "tag": "div",
+                "ref": "accordion_wrap",
+                "attrs": {"class": "accordion"},
+                "children": [
+                    {
+                        "tag": "p",
+                        "ref": "accordion_inner",
+                        "computedStyle": {"display": "none"},
+                        "children": ["Expanded accordion paragraph"],
+                    }
+                ],
+            },
+            {
+                "tag": "p",
+                "ref": "style_toggle_para",
+                "attrs": {"style": "display: none"},
+                "children": ["Style toggled paragraph"],
+            },
+        ]
+
+        r = _run_dom_scenario(
+            body=body,
+            enable_mutation_observer=True,
+            steps=[
+                # Pre-register a body subscriber so adding NORMALIZED_TEXT_MAP_OBSERVER_ID
+                # exercises incremental syncSharedMutationObserver (0 disconnect calls).
+                {"op": "subscribeBodySubtree", "id": "existing_body_sub"},
+                {"op": "resetComputedStyleCalls"},
+                _sel(["passage", 0], 0, ["passage", 0], 7),
+                {"op": "extract", "name": "ext_initial"},
+                {"op": "getComputedStyleCalls", "name": "c_initial"},
+                # 1) aria-valuenow mutation (filtered by attributeFilter)
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setAttr", "ref": "progress_bar", "attr": "aria-valuenow", "value": "25"},
+                {"op": "flushMutations"},
+                {"op": "extract", "name": "ext_after_aria_valuenow"},
+                {"op": "getComputedStyleCalls", "name": "c_after_aria_valuenow"},
+                # 2) style width mutation (neither oldValue nor new style mentions display/visibility)
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setAttr", "ref": "progress_bar", "attr": "style", "value": "width: 45%"},
+                {"op": "flushMutations"},
+                {"op": "extract", "name": "ext_after_style_width"},
+                {"op": "getComputedStyleCalls", "name": "c_after_style_width"},
+                # 3) data-seconds mutation (filtered by attributeFilter)
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setAttr", "ref": "timer_label", "attr": "data-seconds", "value": "119"},
+                {"op": "flushMutations"},
+                {"op": "extract", "name": "ext_after_data_seconds"},
+                {"op": "getComputedStyleCalls", "name": "c_after_data_seconds"},
+                # 4) data-tooltip mutation (filtered by attributeFilter)
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setAttr", "ref": "tooltip_btn", "attr": "data-tooltip", "value": "Second hint"},
+                {"op": "flushMutations"},
+                {"op": "extract", "name": "ext_after_data_tooltip"},
+                {"op": "getComputedStyleCalls", "name": "c_after_data_tooltip"},
+                # 5) hover class mutation on leaf element whose visibility/block state is unchanged
+                {"op": "resetComputedStyleCalls"},
+                {"op": "toggleClass", "ref": "hover_word", "className": "is-hovered", "force": True},
+                {"op": "flushMutations"},
+                {"op": "getComputedStyleCalls", "name": "c_hover_flush"},
+                {"op": "resetComputedStyleCalls"},
+                _sel(["hover_word", 0], 0, ["hover_word", 0], 8),
+                {"op": "extract", "name": "ext_after_hover"},
+                {"op": "getComputedStyleCalls", "name": "c_after_hover_extract"},
+                # 6) Edge case: non-leaf class mutation MUST invalidate (descendant CSS rule)
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "toggleClass",
+                    "ref": "accordion_wrap",
+                    "className": "is-open",
+                    "force": True,
+                    "computedStyles": {"accordion_inner": {"display": "block"}},
+                },
+                {"op": "flushMutations"},
+                _sel(["accordion_inner", 0], 0, ["accordion_inner", 0], 18),
+                {"op": "extract", "name": "ext_after_non_leaf_class"},
+                {"op": "getComputedStyleCalls", "name": "c_after_non_leaf_class"},
+                # 7) Edge case: style removing display:none even when oldValue is unavailable (null)
+                # MUST fall back to computed style snapshot and invalidate cleanly.
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "style_toggle_para",
+                    "attr": "style",
+                    "value": "width: 80%",
+                    "omitOldValue": True,
+                },
+                {"op": "flushMutations"},
+                _sel(["style_toggle_para", 0], 0, ["style_toggle_para", 0], 13),
+                {"op": "extract", "name": "ext_after_style_reveal"},
+                {"op": "getComputedStyleCalls", "name": "c_after_style_reveal"},
+                # 8) Edge case: leaf class mutation that actually hides the leaf MUST invalidate.
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "toggleClass",
+                    "ref": "hover_word",
+                    "className": "is-hidden",
+                    "force": True,
+                    "computedStyles": {"hover_word": {"display": "none"}},
+                },
+                {"op": "flushMutations"},
+                _sel(["passage", 0], 0, ["passage", 0], 7),
+                {"op": "extract", "name": "ext_after_leaf_hide"},
+                {"op": "getComputedStyleCalls", "name": "c_after_leaf_hide"},
+            ],
+        )["results"]
+
+        # Initial build added documentElement incrementally without disconnecting existing body subscriber.
+        assert r["c_initial"]["calls"] > 0
+        assert r["c_initial"]["disconnectCalls"] == 0
+        assert r["c_initial"]["observeCalls"] == 1
+
+        # Unrelated attributes keep cache warm with zero getComputedStyle and zero observer churn.
+        for key in (
+            "c_after_aria_valuenow",
+            "c_after_style_width",
+            "c_after_data_seconds",
+            "c_after_data_tooltip",
+        ):
+            assert r[key]["calls"] == 0, f"Expected 0 getComputedStyle calls for {key}, got {r[key]}"
+            assert r[key]["disconnectCalls"] == 0, f"Expected 0 disconnects for {key}, got {r[key]}"
+            assert r[key]["observeCalls"] == 0, f"Expected 0 observes for {key}, got {r[key]}"
+
+        # Leaf hover class checks only the mutated leaf (1 call, 0 disconnects) and keeps cache warm (0 calls on extract).
+        assert r["c_hover_flush"]["calls"] <= 1
+        assert r["c_hover_flush"]["disconnectCalls"] == 0
+        assert r["c_hover_flush"]["observeCalls"] == 0
+        assert r["ext_after_hover"]["selected_text"] == "glaciers"
+        assert r["c_after_hover_extract"]["calls"] == 0
+        assert r["c_after_hover_extract"]["disconnectCalls"] == 0
+        assert r["c_after_hover_extract"]["observeCalls"] == 0
+
+        # Real visibility/layout changes invalidate and rebuild accurately.
+        assert r["c_after_non_leaf_class"]["calls"] > 0
+        assert r["ext_after_non_leaf_class"]["selected_text"] == "Expanded accordion"
+        assert r["c_after_style_reveal"]["calls"] > 0
+        assert r["ext_after_style_reveal"]["selected_text"] == "Style toggled"
+        assert r["c_after_leaf_hide"]["calls"] > 0
+        assert r["ext_after_leaf_hide"]["selected_text"] == "Warming"
+
+
+class TestWebKitAnonymousBlockAndSameRouteSelfHeal:
+    @staticmethod
+    def _koolearn_read_page_body() -> list[dict[str, Any]]:
+        # Mirrors real /ielts/read/answer/ .style_read-page__ DOM:
+        # a block-level title <div> followed by inline <strong>, <br>, and bare Text nodes.
+        return [
+            {
+                "tag": "div",
+                "ref": "read_page",
+                "attrs": {"class": "style_read-page__e6J4m"},
+                "children": [
+                    {
+                        "tag": "div",
+                        "ref": "title_block",
+                        "style": {"text-align": "center"},
+                        "children": [
+                            {
+                                "tag": "strong",
+                                "children": ["Plant 'thermometer' triggers springtime growth"],
+                            }
+                        ],
+                    },
+                    {"tag": "br"},
+                    {"tag": "strong", "ref": "sec_g", "children": ["G"]},
+                    " Wigge explains: 'Oak trees rely much more on temperature, whereas ash trees measure day length.'",
+                    {"tag": "br"},
+                    {"tag": "strong", "ref": "sec_h", "children": ["H"]},
+                    " The new findings are the culmination of twelve years of research.",
+                ],
+            }
+        ]
+
+    def test_anonymous_block_bare_text_wrapped_idempotently_with_zero_cache_invalidation_and_react_safety(self) -> None:
+        r = _run_dom_scenario(
+            body=self._koolearn_read_page_body(),
+            enable_mutation_observer=True,
+            steps=[
+                {"op": "captureRef", "ref": ["read_page", 3], "saveAs": "para_g_text"},
+                {"op": "captureRef", "ref": ["read_page", 6], "saveAs": "para_h_text"},
+                {"op": "resetComputedStyleCalls"},
+                # Select 'Oak trees' inside the bare Text child of .style_read-page__
+                _sel("para_g_text", 18, "para_g_text", 27),
+                {"op": "extract", "name": "ext_oak"},
+                {"op": "getComputedStyleCalls", "name": "c_after_ext"},
+                {"op": "resetComputedStyleCalls"},
+                {"op": "highlight", "name": "hl_oak"},
+                {"op": "inspectStyle", "name": "style_info"},
+                {"op": "getComputedStyleCalls", "name": "c_after_hl1"},
+                # Second highlight in the SAME already-wrapped Text node reuses warm cache (0 getComputedStyle calls)
+                # and does not nest a second <ielts-wb-hl-text> wrapper.
+                _sel("para_g_text", 46, "para_g_text", 57),
+                {"op": "cmdE", "name": "hl_temp"},
+                {"op": "getComputedStyleCalls", "name": "c_after_hl2"},
+                # Cross-element selection spanning inline <strong>H</strong> + bare Text node in paragraph H.
+                _sel(["sec_h", 0], 0, "para_h_text", 17),
+                {"op": "highlight", "name": "hl_cross"},
+                {"op": "getComputedStyleCalls", "name": "c_after_hl_cross"},
+                # Subset unhighlight inside wrapped bare Text node works cleanly.
+                _sel("para_g_text", 18, "para_g_text", 21),
+                {"op": "remove", "name": "rm_oak_prefix"},
+                # Simulate React fiber reconciliation calling insertBefore/removeChild with the original bare Text node.
+                {
+                    "op": "reactReconcileOnSavedText",
+                    "name": "reconcile_g",
+                    "parent": "read_page",
+                    "textRef": "para_g_text",
+                    "insertText": " Updated G paragraph.",
+                },
+            ],
+        )["results"]
+
+        assert r["ext_oak"]["selected_text"] == "Oak trees"
+        assert r["c_after_ext"]["calls"] > 0
+        assert r["hl_oak"]["res"]["ok"] is True
+        assert len(r["hl_oak"]["cssHighlights"]) == 1
+        hl0 = r["hl_oak"]["cssHighlights"][0]
+        assert hl0["text"] == "Oak trees"
+        assert hl0["connected"] is True
+        assert hl0["startParentTag"] == "IELTS-WB-HL-TEXT"
+        assert hl0["startParentAnon"] == "1"
+        assert "ielts-wb-hl-text[data-ielts-wb-anon=\"1\"]" in r["style_info"]["cssText"]
+        assert "rgba(0, 113, 227, 0.20)" in r["style_info"]["cssText"]
+
+        # Internal wrapper insertion did NOT invalidate normalizedTextMapCache!
+        assert r["c_after_hl1"]["calls"] == 0
+        assert r["c_after_hl2"]["calls"] == 0
+        assert set(_texts(r["hl_temp"])) == {"Oak trees", "temperature"}
+        for item in r["hl_temp"]["cssHighlights"]:
+            assert item["startParentTag"] == "IELTS-WB-HL-TEXT"
+            assert item["startParentAnon"] == "1"
+
+        # Cross-element highlight wrapped paragraph H's bare Text node while keeping <strong>H</strong> intact.
+        assert r["c_after_hl_cross"]["calls"] == 0
+        cross_item = [x for x in r["hl_cross"]["cssHighlights"] if "The new findings" in x["text"]][0]
+        assert cross_item["startParentTag"] == "STRONG"
+        assert cross_item["endParentTag"] == "IELTS-WB-HL-TEXT"
+        assert cross_item["endParentAnon"] == "1"
+
+        # Subset removal split 'Oak trees' -> 'trees' cleanly inside wrapped bare Text node.
+        assert "trees" in _texts(r["rm_oak_prefix"])
+        assert "Oak trees" not in _texts(r["rm_oak_prefix"])
+
+        # React fiber reconciliation removeChild/insertBefore against original bare Text node succeeded without NotFoundError.
+        assert r["reconcile_g"]["textStillConnected"] is False
+        assert r["reconcile_g"]["insertedConnected"] is True
+        assert r["reconcile_g"]["remainingAnonWrappers"] == 1
+        assert "Updated G paragraph." in r["reconcile_g"]["parentText"]
+
+    def test_seed_restore_wraps_mixed_body_bare_text_and_heals_async_node_split_and_same_url_part_switch(self) -> None:
+        # Covers:
+        # 1) Cold-load seed_storage restore on a mixed block+bare-text container (including direct BODY child),
+        # 2) Async DOM node replacement (e.g. Rangy deserialize / React re-render) auto-healing detached ranges in 60ms,
+        # 3) Same-URL Part 1 -> Part 2 -> Part 1 DOM swap restoring Part 1 highlights on click in 120ms.
+        r = _run_dom_scenario(
+            body=[
+                {"tag": "h2", "ref": "hdr", "children": ["Listening Section"]},
+                "Part 1 transport booking details and airport shuttle.",
+            ],
+            enable_mutation_observer=True,
+            seed_storage={
+                "ielts_wb_hl_v1:read:4217": [
+                    {
+                        "id": "hl_seed_1",
+                        "text": "transport booking",
+                        "occ": 0,
+                        "prefix": "Listening Section Part 1 ",
+                        "suffix": " details and airport shuttle.",
+                    }
+                ]
+            },
+            steps=[
+                {"op": "state", "name": "initial_state"},
+                # Simulate async Rangy/React replacing body with fresh nodes after initial restore already completed.
+                {
+                    "op": "replaceBody",
+                    "body": [
+                        {"tag": "div", "ref": "part1_box", "children": [
+                            {"tag": "p", "children": ["Listening Section"]},
+                            "Part 1 transport booking details and airport shuttle.",
+                        ]},
+                    ],
+                },
+                {"op": "flushMutations"},
+                {"op": "advance", "ms": 80},
+                {"op": "state", "name": "after_async_self_heal"},
+                # Now simulate switching to Part 2 on the SAME URL (Part 1 unmounts; state refreshes to 0 rendered).
+                {
+                    "op": "replaceBody",
+                    "body": [_p("Part 2 campus library orientation map.", "part2_p")],
+                },
+                {"op": "flushMutations"},
+                {"op": "advance", "ms": 80},
+                {"op": "state", "name": "on_part2"},
+                # User clicks Part 1 button -> Part 1 mounts back on the SAME URL; click listener heals in 120ms!
+                {
+                    "op": "replaceBody",
+                    "body": [
+                        {"tag": "div", "ref": "part1_remount", "children": [
+                            {"tag": "p", "children": ["Listening Section"]},
+                            "Part 1 transport booking details and airport shuttle.",
+                        ]},
+                    ],
+                },
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "state", "name": "back_on_part1"},
+            ],
+        )["results"]
+
+        # 1) Initial seed restore wrapped BODY's bare Text node in <ielts-wb-hl-text>.
+        init_hl = r["initial_state"]["cssHighlights"]
+        assert len(init_hl) == 1
+        assert init_hl[0]["text"] == "transport booking"
+        assert init_hl[0]["startParentTag"] == "IELTS-WB-HL-TEXT"
+
+        # 2) Async DOM replacement detached the old range and auto-healed within 60ms without user interaction.
+        healed_hl = r["after_async_self_heal"]["cssHighlights"]
+        assert len(healed_hl) == 1
+        assert healed_hl[0]["text"] == "transport booking"
+        assert healed_hl[0]["connected"] is True
+        assert healed_hl[0]["startParentTag"] == "IELTS-WB-HL-TEXT"
+
+        # 3) On Part 2, 0 highlights match Part 2's DOM, while storage keeps count == 1.
+        assert r["on_part2"]["state"]["count"] == 1
+        assert r["on_part2"]["state"]["rendered_count"] == 0
+        assert r["on_part2"]["cssHighlights"] == []
+
+        # 4) Switching back to Part 1 via click restored Part 1's highlight automatically within 120ms.
+        back_hl = r["back_on_part1"]["cssHighlights"]
+        assert len(back_hl) == 1
+        assert back_hl[0]["text"] == "transport booking"
+        assert back_hl[0]["connected"] is True
+        assert back_hl[0]["startParentTag"] == "IELTS-WB-HL-TEXT"
+
 
 class TestCachedHighlightIntervalReuse:
     STORAGE_KEY = "ielts_wb_hl_v1:read:4217"
@@ -1874,5 +2304,4 @@ class TestCachedHighlightIntervalReuse:
         assert r["render_no_range"]["res"]["renderedCount"] == 0
         assert r["ext_covered"]["is_fully_highlighted"] is True
         assert r["ext_uncovered"]["is_fully_highlighted"] is False
-
 

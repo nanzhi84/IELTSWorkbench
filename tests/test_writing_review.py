@@ -440,9 +440,11 @@ class TestReviewExplanationPolishContracts:
         speaking_src = (VIEWS_DIR / "Review" / "Speaking" / "SpeakingUserAttemptPaneView.swift").read_text(encoding="utf-8")
 
         for tok in ("public struct ReviewSentenceFixItem:", "public struct ReviewSentenceFixList: View",
-                    "private struct ReviewFixDiffHeader: View", "private struct ReviewFixRowLayout: Layout",
-                    "ViewThatFits(in: .horizontal)", "hoveredItemId"):
+                    "private struct ReviewSentenceFixRowView: View", "@State private var isHovered = false",
+                    "private struct ReviewFixDiffHeader: View", "struct ReviewFixRowLayout: Layout",
+                    "ViewThatFits(in: .horizontal)"):
             assert tok in fix_list_src
+        assert "hoveredItemId" not in fix_list_src
         assert "ReviewFlowLayout" not in fix_list_src
         assert "ReviewSentenceFixList(" in writing_src and "ReviewFlowLayout" not in writing_src
         assert "ReviewSentenceFixList(" in speaking_src and "ReviewFlowLayout" not in speaking_src

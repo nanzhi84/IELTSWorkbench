@@ -1,10 +1,10 @@
 import AppKit
-import Combine
 import Darwin
 import Foundation
 import IELTSData
 import IELTSViews
 import IELTSWeb
+import Observation
 import os
 import SwiftUI
 
@@ -78,23 +78,24 @@ struct WorkbenchToast: Identifiable, Equatable, Sendable {
     }
 }
 
+@Observable
 @MainActor
-final class WorkbenchValueStore<Value: Equatable>: ObservableObject {
+final class WorkbenchValueStore<Value: Equatable> {
     private(set) var value: Value
     init(_ initial: Value) { self.value = initial }
     var binding: Binding<Value> { Binding(get: { self.value }, set: { self.set($0) }) }
 
     func set(_ next: Value) {
         guard value != next else { return }
-        objectWillChange.send()
         value = next
     }
 }
 
+@Observable
 @MainActor
-final class WorkbenchToastStore: ObservableObject {
-    @Published private(set) var activeToast: WorkbenchToast?
-    private var dismissTask: Task<Void, Never>?
+final class WorkbenchToastStore {
+    private(set) var activeToast: WorkbenchToast?
+    @ObservationIgnored private var dismissTask: Task<Void, Never>?
     deinit { dismissTask?.cancel() }
 
     func showNotice(
@@ -121,11 +122,12 @@ final class WorkbenchToastStore: ObservableObject {
     }
 }
 
+@Observable
 @MainActor
-final class WorkbenchDashboardStore: ObservableObject {
+final class WorkbenchDashboardStore {
     private typealias StatePair = (snapshot: DashboardSnapshot, prepared: DashboardPreparedModel)
     private var published: StatePair
-    private var latest: StatePair
+    @ObservationIgnored private var latest: StatePair
     private(set) var isLoadingInitial: Bool
 
     var snapshot: DashboardSnapshot { published.snapshot }
@@ -144,68 +146,50 @@ final class WorkbenchDashboardStore: ObservableObject {
         if changed { latest = (next, resolvedPrepared) }
         if publishImmediately { flushIfNeeded(clearInitialLoading: true) }
         else if isLoadingInitial {
-            objectWillChange.send()
             isLoadingInitial = false
         }
     }
 
     func markInitialLoadComplete() {
         guard isLoadingInitial else { return }
-        objectWillChange.send()
         isLoadingInitial = false
     }
 
     func flushIfNeeded(clearInitialLoading: Bool = false) {
         let shouldClear = clearInitialLoading && isLoadingInitial
         guard published != latest || shouldClear else { return }
-        objectWillChange.send()
-        published = latest
+        if published != latest { published = latest }
         if shouldClear { isLoadingInitial = false }
     }
 }
 
-private struct DeferredRefreshCounter {
-    private(set) var published = 0
-    private(set) var latest = 0
-
-    mutating func bump(publishImmediately: Bool, notify: () -> Void) {
-        latest &+= 1
-        if publishImmediately { flushIfNeeded(notify: notify) }
-    }
-
-    mutating func flushIfNeeded(notify: () -> Void) {
-        guard published != latest else { return }
-        notify()
-        published = latest
-    }
-
-    mutating func consumeLatest() { published = latest }
-}
-
+@Observable
 @MainActor
-final class WorkbenchReviewStore: ObservableObject {
+final class WorkbenchReviewStore {
     private(set) var selectedSegment: ReviewSegment
     private(set) var listeningErrorFilter: String?
     private(set) var readingErrorFilter: String?
     private(set) var navigationRequest: ReviewNavigationRequest?
-    var refreshVersion: Int { refresh.published }
+    private(set) var refreshVersion = 0
 
-    private var refresh = DeferredRefreshCounter()
-    private var nextNavigationNonce: UInt64 = 0
+    @ObservationIgnored private var latestRefreshVersion = 0
+    @ObservationIgnored private var nextNavigationNonce: UInt64 = 0
 
     init(selectedSegment: ReviewSegment) { self.selectedSegment = selectedSegment }
 
-    private func update<T: Equatable>(_ storage: inout T, to next: T) {
-        guard storage != next else { return }
-        objectWillChange.send()
-        storage = next
+    func setSelectedSegment(_ next: ReviewSegment) { if selectedSegment != next { selectedSegment = next } }
+    func setListeningErrorFilter(_ next: String?) { if listeningErrorFilter != next { listeningErrorFilter = next } }
+    func setReadingErrorFilter(_ next: String?) { if readingErrorFilter != next { readingErrorFilter = next } }
+
+    func applyRefresh(publishImmediately: Bool) {
+        latestRefreshVersion &+= 1
+        if publishImmediately { flushIfNeeded() }
     }
 
-    func setSelectedSegment(_ next: ReviewSegment) { update(&selectedSegment, to: next) }
-    func setListeningErrorFilter(_ next: String?) { update(&listeningErrorFilter, to: next) }
-    func setReadingErrorFilter(_ next: String?) { update(&readingErrorFilter, to: next) }
-    func applyRefresh(publishImmediately: Bool) { refresh.bump(publishImmediately: publishImmediately) { objectWillChange.send() } }
-    func flushIfNeeded() { refresh.flushIfNeeded { objectWillChange.send() } }
+    func flushIfNeeded() {
+        guard refreshVersion != latestRefreshVersion else { return }
+        refreshVersion = latestRefreshVersion
+    }
 
     func updateNavigation(
         segment: ReviewSegment, listeningErrorFilter nextListening: String?? = nil, readingErrorFilter nextReading: String?? = nil,
@@ -214,12 +198,11 @@ final class WorkbenchReviewStore: ObservableObject {
         let resolvedListening = nextListening ?? listeningErrorFilter
         let resolvedReading = nextReading ?? readingErrorFilter
         guard emitNavigationRequest || selectedSegment != segment || listeningErrorFilter != resolvedListening
-            || readingErrorFilter != resolvedReading || refresh.published != refresh.latest
+            || readingErrorFilter != resolvedReading || refreshVersion != latestRefreshVersion
         else { return }
-        objectWillChange.send()
-        selectedSegment = segment
-        listeningErrorFilter = resolvedListening
-        readingErrorFilter = resolvedReading
+        if selectedSegment != segment { selectedSegment = segment }
+        if listeningErrorFilter != resolvedListening { listeningErrorFilter = resolvedListening }
+        if readingErrorFilter != resolvedReading { readingErrorFilter = resolvedReading }
         if emitNavigationRequest {
             nextNavigationNonce &+= 1
             navigationRequest = ReviewNavigationRequest(
@@ -227,20 +210,30 @@ final class WorkbenchReviewStore: ObservableObject {
                 preferredPart: preferredPart, hasExplicitTarget: hasExplicitTarget
             )
         }
-        refresh.consumeLatest()
+        if refreshVersion != latestRefreshVersion { refreshVersion = latestRefreshVersion }
     }
 }
 
+@Observable
 @MainActor
-public final class WorkbenchClipsStore: ObservableObject {
-    public var refreshVersion: Int { refresh.published }
-    private var refresh = DeferredRefreshCounter()
-    func bump(publishImmediately: Bool) { refresh.bump(publishImmediately: publishImmediately) { objectWillChange.send() } }
-    func flushIfNeeded() { refresh.flushIfNeeded { objectWillChange.send() } }
+public final class WorkbenchClipsStore {
+    public private(set) var refreshVersion = 0
+    @ObservationIgnored private var latestRefreshVersion = 0
+
+    func bump(publishImmediately: Bool) {
+        latestRefreshVersion &+= 1
+        if publishImmediately { flushIfNeeded() }
+    }
+
+    func flushIfNeeded() {
+        guard refreshVersion != latestRefreshVersion else { return }
+        refreshVersion = latestRefreshVersion
+    }
 }
 
+@Observable
 @MainActor
-public final class WorkbenchController: ObservableObject {
+public final class WorkbenchController {
     private enum TaskSlot: Hashable { case dbInit, refresh, foreground, dashboard, tokenSync, rawPrune }
 
     private struct RefreshFetchOutcome: Sendable {
@@ -301,7 +294,6 @@ public final class WorkbenchController: ObservableObject {
 
         flushDeferredStore(for: newValue)
         webController.isPracticeSurfaceVisible = (newValue == .practice)
-        objectWillChange.send()
         _selectedTab = newValue
         hangContextBox.withLock { $0.tab = newValue.rawValue }
 
@@ -344,7 +336,7 @@ public final class WorkbenchController: ObservableObject {
     }
 
     public private(set) var observabilityRecorder: ObservabilityRecorder?
-    var onObservabilityRecorderReady: ((ObservabilityRecorder) -> Void)?
+    @ObservationIgnored var onObservabilityRecorderReady: ((ObservabilityRecorder) -> Void)?
 
     let toastStore = WorkbenchToastStore()
     let refreshingStore = WorkbenchValueStore<Bool>(false)
@@ -384,39 +376,39 @@ public final class WorkbenchController: ObservableObject {
     }
 
     private let forcedDashboardSkill: Skill?
-    private var lastKnownChangeToken = ""
-    private var refreshGeneration: UInt64 = 0
-    private var dashboardRefreshGeneration: UInt64 = 0
-    private var needsDashboardRefreshOnActivation = false
-    private var isStrongRefreshInFlight = false
-    private var lastForegroundCheckUptime: TimeInterval?
-    private var tasks: [TaskSlot: Task<Void, Never>] = [:]
-    private var memoryPressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var lastKnownChangeToken = ""
+    @ObservationIgnored private var refreshGeneration: UInt64 = 0
+    @ObservationIgnored private var dashboardRefreshGeneration: UInt64 = 0
+    @ObservationIgnored private var needsDashboardRefreshOnActivation = false
+    @ObservationIgnored private var isStrongRefreshInFlight = false
+    @ObservationIgnored private var lastForegroundCheckUptime: TimeInterval?
+    @ObservationIgnored private var tasks: [TaskSlot: Task<Void, Never>] = [:]
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
     private let hangContextBox: OSAllocatedUnfairLock<(tab: String, segment: String)>
     private let sessionEndState = OSAllocatedUnfairLock<Bool>(initialState: false)
     private let terminationSnapshotBox = OSAllocatedUnfairLock<TerminationSnapshot?>(initialState: nil)
 
     private let launchSignposter = ObsSignposter(category: "Launch")
-    private var capturedLaunchMetrics: [String: Double] = [:]
-    private var recordedLaunchMetricNames: Set<String> = []
-    private var hasFirstFrameRendered = false
-    private var hasInitialQueryCompleted = false
-    private var hasRecordedColdLaunchTTI = false
-    private var hasScheduledRawCapturePrune = false
-    private var hasScheduledObsSmokeExit = false
-    private var hasPreparedForTermination = false
-    private var hasCompletedTerminationShutdown = false
-    private var pendingFunnelTransition: (target: ObsFunnelStage?, trigger: String, entityId: String?, extra: [String: String]?)?
-    private var pendingEarlyUIEvents: [ObsUIEventDraft] = []
-    private var pendingEarlyErrorEvents: [(draft: ObsUIEventDraft, recent: ObsRecentErrorEvent)] = []
-    private var fallbackRecentErrors: [ObsRecentErrorEvent] = []
+    @ObservationIgnored private var capturedLaunchMetrics: [String: Double] = [:]
+    @ObservationIgnored private var recordedLaunchMetricNames: Set<String> = []
+    @ObservationIgnored private var hasFirstFrameRendered = false
+    @ObservationIgnored private var hasInitialQueryCompleted = false
+    @ObservationIgnored private var hasRecordedColdLaunchTTI = false
+    @ObservationIgnored private var hasScheduledRawCapturePrune = false
+    @ObservationIgnored private var hasScheduledObsSmokeExit = false
+    @ObservationIgnored private var hasPreparedForTermination = false
+    @ObservationIgnored private var hasCompletedTerminationShutdown = false
+    @ObservationIgnored private var pendingFunnelTransition: (target: ObsFunnelStage?, trigger: String, entityId: String?, extra: [String: String]?)?
+    @ObservationIgnored private var pendingEarlyUIEvents: [ObsUIEventDraft] = []
+    @ObservationIgnored private var pendingEarlyErrorEvents: [(draft: ObsUIEventDraft, recent: ObsRecentErrorEvent)] = []
+    @ObservationIgnored private var fallbackRecentErrors: [ObsRecentErrorEvent] = []
     private let uptimeProvider: () -> TimeInterval
-    private var activeTabClock = ActiveUptimeClock()
-    private var isAppActive: Bool
-    private var isWindowVisible: Bool
+    @ObservationIgnored private var activeTabClock = ActiveUptimeClock()
+    @ObservationIgnored private var isAppActive: Bool
+    @ObservationIgnored private var isWindowVisible: Bool
     private var isTabDwellActive: Bool { isAppActive && isWindowVisible }
-    private var lastResignActiveUptime: TimeInterval?
-    private var lastPerfSampleUptime: TimeInterval = -1000
+    @ObservationIgnored private var lastResignActiveUptime: TimeInterval?
+    @ObservationIgnored private var lastPerfSampleUptime: TimeInterval = -1000
     private let perfSampleCooldownSeconds: TimeInterval = 30.0
 
     public init(
@@ -1022,10 +1014,9 @@ public final class WorkbenchController: ObservableObject {
 
     private func setDatabaseLifecycle(manager: DatabaseManager?, error: String?, isLoading: Bool) {
         guard databaseManager !== manager || dbInitError != error || isDatabaseLoading != isLoading else { return }
-        objectWillChange.send()
-        databaseManager = manager
-        dbInitError = error
-        isDatabaseLoading = isLoading
+        if databaseManager !== manager { databaseManager = manager }
+        if dbInitError != error { dbInitError = error }
+        if isDatabaseLoading != isLoading { isDatabaseLoading = isLoading }
     }
 
     private func flushDeferredStore(for tab: SidebarTab) {
