@@ -651,12 +651,16 @@ extension DatabaseManager {
         try Self.validateSpeakingReviewJSONCriteria(resolvedReviewJSON)
         let resolvedTurnAnalyses = try update.turns.map { try $0.resolvedAnalysisJSON() }
         let bands = try Self.validateSpeakingBandScores(update)
+        let precomputedAudioBytes = precomputeAudioFileSizes(
+            forRelativePaths: update.turns.flatMap { [$0.userAudioLocalPath, $0.modelAnswerAudioLocalPath] }
+        )
         let domains: CacheDomain = drills != nil
             ? [.speaking, .objectiveLogs, .dashboard, .reviewDrills] : [.speaking, .objectiveLogs, .dashboard]
         return try performWriteTx(invalidating: domains, invalidateAttachments: true) { conn in
             let review = try updateSpeakingReviewUnlocked(
                 sessionId: sessionId, update: update, resolvedReviewJSON: resolvedReviewJSON,
-                resolvedTurnAnalyses: resolvedTurnAnalyses, bands: bands, on: conn
+                resolvedTurnAnalyses: resolvedTurnAnalyses, bands: bands,
+                precomputedAudioBytes: precomputedAudioBytes, on: conn
             )
             let drillSync = try drills.map {
                 try syncReviewDrillsUnlocked(
@@ -674,6 +678,7 @@ extension DatabaseManager {
         resolvedReviewJSON: String?,
         resolvedTurnAnalyses: [String?],
         bands: [Double?],
+        precomputedAudioBytes: [String: Int64?]? = nil,
         on conn: SQLiteConnection
     ) throws -> SpeakingReviewUpdateResult {
         guard let exSess = try fetchSpeakingSessionUnlocked(id: sessionId, on: conn) else {
@@ -769,6 +774,7 @@ extension DatabaseManager {
                     sourceKind: "cli_review_update",
                     audioLocalPath: newUserPath,
                     audioUrl: turn.userAudioUrl,
+                    precomputedAudioBytes: precomputedAudioBytes,
                     durationSec: turn.userAudioDurationSec,
                     transcript: turn.userTranscript,
                     on: conn
@@ -781,7 +787,7 @@ extension DatabaseManager {
                     WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND is_active = 1
                       AND audio_local_path = ? AND TRIM(transcript) = '';
                     """,
-                    turn.userTranscript, turn.id, newUserPath, cacheable: false
+                    turn.userTranscript, turn.id, newUserPath
                 )
             }
             let newModelPath = turn.modelAnswerAudioLocalPath.trimmed
@@ -792,6 +798,7 @@ extension DatabaseManager {
                     reviewDrillId: nil,
                     sourceKind: "model_answer_audio",
                     audioLocalPath: newModelPath,
+                    precomputedAudioBytes: precomputedAudioBytes,
                     durationSec: turn.modelAnswerAudioDurationSec,
                     transcript: turn.modelAnswerText,
                     on: conn
@@ -1174,6 +1181,17 @@ extension DatabaseManager {
         }
     }
 
+    internal func precomputeAudioFileSizes(forRelativePaths paths: [String?]) -> [String: Int64?] {
+        var sizes: [String: Int64?] = [:]
+        for rawPath in paths {
+            guard let cleanPath = DataDomainUtil.nonEmpty(rawPath) else { continue }
+            if sizes.index(forKey: cleanPath) == nil {
+                sizes.updateValue(attachmentStore.fileSizeBytes(forRelativePath: cleanPath), forKey: cleanPath)
+            }
+        }
+        return sizes
+    }
+
     @discardableResult
     internal func appendSpeakingAudioTakeUnlocked(
         speakingSessionId: Int64,
@@ -1186,6 +1204,7 @@ extension DatabaseManager {
         runId: String = "",
         audioSHA256: String = "",
         audioBytes: Int64? = nil,
+        precomputedAudioBytes: [String: Int64?]? = nil,
         durationSec: Double? = nil,
         sampleRate: Int? = nil,
         channelCount: Int? = nil,
@@ -1199,27 +1218,34 @@ extension DatabaseManager {
         }
         let cleanSource = DataDomainUtil.nonEmpty(sourceKind) ?? "drill_submitted"
         let cleanDuration = durationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
-        let resolvedBytes: Int64? = audioBytes ?? attachmentStore.fileSizeBytes(forRelativePath: cleanPath)
+        let resolvedBytes: Int64?
+        if let audioBytes {
+            resolvedBytes = audioBytes
+        } else if let precomputedAudioBytes, let entry = precomputedAudioBytes[cleanPath] {
+            resolvedBytes = entry
+        } else {
+            resolvedBytes = attachmentStore.fileSizeBytes(forRelativePath: cleanPath)
+        }
 
         let existingActive: (id: Int64, path: String)?
         let maxIndex: Int
         if let reviewDrillId {
             existingActive = try conn.queryOne(
                 "SELECT id, audio_local_path FROM speaking_audio_takes WHERE review_drill_id = ? AND source_kind = ? AND is_active = 1 ORDER BY id DESC LIMIT 1;",
-                reviewDrillId, cleanSource, cacheable: false
+                reviewDrillId, cleanSource
             ) { ($0.i64(0), $0.str(1)) }
             maxIndex = Int((try conn.queryInt64(
                 "SELECT COALESCE(MAX(take_index), 0) FROM speaking_audio_takes WHERE review_drill_id = ? AND source_kind = ?;",
-                reviewDrillId, cleanSource, cacheable: false
+                reviewDrillId, cleanSource
             )) ?? 0)
         } else {
             existingActive = try conn.queryOne(
                 "SELECT id, audio_local_path FROM speaking_audio_takes WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ? AND is_active = 1 ORDER BY id DESC LIMIT 1;",
-                speakingTurnId, cleanSource, cacheable: false
+                speakingTurnId, cleanSource
             ) { ($0.i64(0), $0.str(1)) }
             maxIndex = Int((try conn.queryInt64(
                 "SELECT COALESCE(MAX(take_index), 0) FROM speaking_audio_takes WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ?;",
-                speakingTurnId, cleanSource, cacheable: false
+                speakingTurnId, cleanSource
             )) ?? 0)
         }
 
@@ -1234,8 +1260,7 @@ extension DatabaseManager {
                         review_status = CASE WHEN TRIM(?) != '' THEN ? ELSE review_status END
                     WHERE id = ?;
                     """,
-                    cleanDuration, transcript, transcript, agyFeedback, agyFeedback, reviewStatus, reviewStatus, active.id,
-                    cacheable: false
+                    cleanDuration, transcript, transcript, agyFeedback, agyFeedback, reviewStatus, reviewStatus, active.id
                 )
             }
             return active.id
@@ -1259,19 +1284,18 @@ extension DatabaseManager {
             obsSessionId, speakingSessionId, speakingTurnId, reviewDrillId,
             cleanSource, maxIndex + 1, runId,
             cleanPath, audioUrl, audioSHA256, resolvedBytes, cleanDuration,
-            sampleRate.map(Int64.init), channelCount.map(Int64.init), transcript, agyFeedback, reviewStatus,
-            cacheable: false
+            sampleRate.map(Int64.init), channelCount.map(Int64.init), transcript, agyFeedback, reviewStatus
         )
         let newTakeId = sqlite3_last_insert_rowid(conn.handle)
         if let reviewDrillId {
             try conn.exec(
                 "UPDATE speaking_audio_takes SET is_active = 0, superseded_by_take_id = ? WHERE review_drill_id = ? AND source_kind = ? AND is_active = 1 AND id != ?;",
-                newTakeId, reviewDrillId, cleanSource, newTakeId, cacheable: false
+                newTakeId, reviewDrillId, cleanSource, newTakeId
             )
         } else {
             try conn.exec(
                 "UPDATE speaking_audio_takes SET is_active = 0, superseded_by_take_id = ? WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ? AND is_active = 1 AND id != ?;",
-                newTakeId, speakingTurnId, cleanSource, newTakeId, cacheable: false
+                newTakeId, speakingTurnId, cleanSource, newTakeId
             )
         }
         return newTakeId
@@ -1314,6 +1338,9 @@ extension DatabaseManager {
             throw DatabaseError.invalidData("audioLocalPath must not be empty.")
         }
         let cleanDuration = audioDurationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        let precomputedAudioBytes: [String: Int64?]? = audioBytes == nil
+            ? [cleanPath: attachmentStore.fileSizeBytes(forRelativePath: cleanPath)]
+            : nil
         return try performWriteTx(invalidating: .reviewDrills, invalidateAttachments: true) { conn in
             guard let existing = try conn.queryOne(
                 "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE id = ? LIMIT 1;", drillID, map: readReviewDrillRow
@@ -1339,6 +1366,7 @@ extension DatabaseManager {
                     runId: runId,
                     audioSHA256: audioSHA256,
                     audioBytes: audioBytes,
+                    precomputedAudioBytes: precomputedAudioBytes,
                     durationSec: cleanDuration,
                     sampleRate: sampleRate,
                     channelCount: channelCount,
@@ -1414,7 +1442,7 @@ extension DatabaseManager {
                     SET transcript = ?, agy_feedback = ?, review_status = ?
                     WHERE review_drill_id = ? AND is_active = 1;
                     """,
-                    item.transcript, item.feedback, statusRaw, item.drillId, cacheable: false
+                    item.transcript, item.feedback, statusRaw, item.drillId
                 )
                 gradedDrills.append(updated)
                 if let sid = updated.speakingSessionId, seenSessionIds.insert(sid).inserted { affectedSessionIds.append(sid) }

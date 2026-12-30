@@ -1419,7 +1419,7 @@ extension DatabaseManager {
 
     private func upsertSpeakingCaptureTurnsUnlocked(
         sessionId: Int64, existingTurns: [SpeakingTurn], questions: [CapturedSpeakingQuestionDraft],
-        sessionIsGraded: Bool = false, on conn: SQLiteConnection
+        sessionIsGraded: Bool = false, precomputedAudioBytes: [String: Int64?]? = nil, on conn: SQLiteConnection
     ) throws -> Set<Int> {
         let exByKey = Self.indexSpeakingTurnsByKey(existingTurns)
         var allParts = Set(existingTurns.map(\.part)), touchedIds = Set<Int64>()
@@ -1523,6 +1523,7 @@ extension DatabaseManager {
                     sourceKind: "koolearn_capture",
                     audioLocalPath: localPath,
                     audioUrl: turn.userAudioUrl,
+                    precomputedAudioBytes: precomputedAudioBytes,
                     durationSec: turn.userAudioDurationSec,
                     transcript: turn.userTranscript,
                     on: conn
@@ -1585,6 +1586,9 @@ extension DatabaseManager {
             topicTitle: topicTitle, partScope: partScope, coveredParts: incomingParts, isMockHint: draft.isMock,
             sourceEntityId: draft.sourceEntityId, sourceUrl: trimmedUrl, captureFingerprint: fp
         )
+        let precomputedAudioBytes = precomputeAudioFileSizes(
+            forRelativePaths: draft.questions.map { $0.userAudioLocalPath as String? }
+        )
 
         return try performWriteTx(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
             // Step 1 & 2: Exact FP & Authoritative Alias across active + archived (NEW-4)
@@ -1618,7 +1622,7 @@ extension DatabaseManager {
                     } else {
                         let mergedParts = try upsertSpeakingCaptureTurnsUnlocked(
                             sessionId: exSess.id, existingTurns: exTurns, questions: draft.questions,
-                            sessionIsGraded: exSess.status == .graded, on: conn
+                            sessionIsGraded: exSess.status == .graded, precomputedAudioBytes: precomputedAudioBytes, on: conn
                         )
                         let resolvedTitle = (exSess.status == .graded && !exSess.topicTitle.trimmed.isEmpty)
                             ? exSess.topicTitle : Self.pickRicherTitle(existing: exSess.topicTitle, incoming: topicTitle, skill: .speaking)
@@ -1686,7 +1690,8 @@ extension DatabaseManager {
             )
             let sessionId = sqlite3_last_insert_rowid(conn.handle)
             _ = try upsertSpeakingCaptureTurnsUnlocked(
-                sessionId: sessionId, existingTurns: [], questions: draft.questions, sessionIsGraded: false, on: conn
+                sessionId: sessionId, existingTurns: [], questions: draft.questions, sessionIsGraded: false,
+                precomputedAudioBytes: precomputedAudioBytes, on: conn
             )
             return sessionId
         }
