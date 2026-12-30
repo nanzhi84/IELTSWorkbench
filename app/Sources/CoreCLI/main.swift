@@ -121,19 +121,32 @@ private struct JSONInput {
     }
 }
 
+fileprivate extension Duration {
+    var elapsedMillisecondsInt: Int {
+        guard self > .zero else { return 0 }
+        let c = components
+        return Int(c.seconds * 1_000 + c.attoseconds / 1_000_000_000_000_000)
+    }
+
+    var elapsedMicrosecondsDouble: Double {
+        guard self > .zero else { return 0.0 }
+        let c = components
+        return Double(c.seconds) * 1_000_000.0 + Double(c.attoseconds) * 1e-12
+    }
+}
+
 private struct CLIExecutionContext {
     var subcommand: String = "<missing>"
-    var startNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+    var startedAt: ContinuousClock.Instant = ContinuousClock().now
     var failureRecorded: Bool = false
 
     func elapsedMs() -> Int {
-        let endNs = DispatchTime.now().uptimeNanoseconds
-        return Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        startedAt.duration(to: ContinuousClock().now).elapsedMillisecondsInt
     }
 
     mutating func reset() {
         subcommand = "<missing>"
-        startNs = DispatchTime.now().uptimeNanoseconds
+        startedAt = ContinuousClock().now
         failureRecorded = false
     }
 }
@@ -608,15 +621,14 @@ private func benchFinite(_ v: Double) -> Double { v.isFinite ? (v * 1000.0).roun
 
 private func benchMeanMicros(_ iterations: Int, setup: () -> Void = {}, _ body: () throws -> Void) rethrows -> Double {
     let runs = max(1, iterations)
-    var totalNs: UInt64 = 0
+    let clock = ContinuousClock()
+    var total: Duration = .zero
     for _ in 0..<runs {
         setup()
-        let s = DispatchTime.now().uptimeNanoseconds
-        try body()
-        let e = DispatchTime.now().uptimeNanoseconds
-        if e >= s { totalNs &+= (e - s) }
+        let elapsed = try clock.measure(body)
+        if elapsed > .zero { total += elapsed }
     }
-    return Double(totalNs) / Double(runs) / 1000.0
+    return total.elapsedMicrosecondsDouble / Double(runs)
 }
 
 private func benchMetric(
@@ -766,7 +778,8 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         }
     }
 
-    let stressStart = DispatchTime.now().uptimeNanoseconds
+    let stressClock = ContinuousClock()
+    let stressStart = stressClock.now
     for rIdx in 0..<readerCount {
         spawn(max(25, iterations)) { op in
             switch (rIdx + op) % 4 {
@@ -798,8 +811,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         stats.recordWrite()
     }
     group.wait()
-    let stressEnd = DispatchTime.now().uptimeNanoseconds
-    let stressUs = Double(stressEnd >= stressStart ? (stressEnd - stressStart) : 1) / 1000.0
+    let stressUs = stressStart.duration(to: stressClock.now).elapsedMicrosecondsDouble
     let stressOps = Double(stats.readOps + stats.writeOps) / max(stressUs / 1_000_000.0, 1e-9)
 
     let externalOK = (try? { () throws -> Bool in
@@ -1019,13 +1031,13 @@ private func executeStrictDrillOp<T>(
     db: DatabaseManager, target: ReviewDrillTarget, drills: [ReviewDrillDraft], strict: Bool,
     sourceCommand: String, extractSync: (T) -> ReviewDrillSyncResult?, _ body: () throws -> T
 ) throws -> T {
-    let startNs = DispatchTime.now().uptimeNanoseconds
+    let clock = ContinuousClock()
+    let startedAt = clock.now
     let value: T
     do {
         value = try body()
     } catch {
-        let endNs = DispatchTime.now().uptimeNanoseconds
-        let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        let durationMs = startedAt.duration(to: clock.now).elapsedMillisecondsInt
         var alignmentErrors: [String] = []
         if strict {
             do {
@@ -1060,8 +1072,7 @@ private func executeStrictDrillOp<T>(
         throw error
     }
     if let syncRes = extractSync(value) {
-        let endNs = DispatchTime.now().uptimeNanoseconds
-        let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        let durationMs = startedAt.duration(to: clock.now).elapsedMillisecondsInt
         recordDrillSyncTelemetry(db: db, result: syncRes, strict: strict, sourceCommand: sourceCommand, durationMs: durationMs)
     }
     return value
@@ -1144,10 +1155,10 @@ private func handleReviewDrillsGrade(args: [String]) throws {
     let flags = try CLIFlags.parse(args: args, subcommand: "review-drills-grade", valueFlags: ["db", "input-file"])
     let grades = try decodeReviewDrillGrades(from: try JSONInput.parse(try readInputData(file: flags.str("input-file"))).raw["grades"], fieldName: "grades")
     let db = try flags.openDB()
-    let startNs = DispatchTime.now().uptimeNanoseconds
+    let clock = ContinuousClock()
+    let startedAt = clock.now
     let result = try db.gradeReviewDrills(grades: grades)
-    let endNs = DispatchTime.now().uptimeNanoseconds
-    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+    let durationMs = startedAt.duration(to: clock.now).elapsedMillisecondsInt
     let sessionIds = result.sessionProgress.map(\.recordId)
     let entityId = sessionIds.count == 1 ? String(sessionIds[0]) : sessionIds.map(String.init).joined(separator: ",")
     ObsLog.drills.info(

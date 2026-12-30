@@ -1279,18 +1279,20 @@ public struct AttachmentStore: Sendable {
     ) -> UInt64 {
         let canonical = Self.canonicalResolvedPath(URL(filePath: absPath, directoryHint: .notDirectory))
         let directRelativeKey = relativePath.map { "\(baseDirectoryURL.path)|\($0)" }
-        let start = DispatchTime.now().uptimeNanoseconds
-        Self.imageKeyLock.withLock { state in
-            state.mutationEpochValue &+= 1
-            Self.invalidateCachedImageKeysLocked(
-                absPath: absPath,
-                canonical: canonical,
-                directRelativeKey: directRelativeKey,
-                in: &state
-            )
+        let elapsed = ContinuousClock().measure {
+            Self.imageKeyLock.withLock { state in
+                state.mutationEpochValue &+= 1
+                Self.invalidateCachedImageKeysLocked(
+                    absPath: absPath,
+                    canonical: canonical,
+                    directRelativeKey: directRelativeKey,
+                    in: &state
+                )
+            }
         }
-        let end = DispatchTime.now().uptimeNanoseconds
-        return end >= start ? (end - start) : 0
+        guard elapsed > .zero else { return 0 }
+        let components = elapsed.components
+        return UInt64(components.seconds) * 1_000_000_000 + UInt64(components.attoseconds / 1_000_000_000)
     }
     #endif
 
