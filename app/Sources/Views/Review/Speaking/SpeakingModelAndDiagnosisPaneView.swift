@@ -29,7 +29,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     let recordedTurnCount: Int
     let totalTurnCount: Int
     let structuredReview: SpeakingSessionReviewPayload?
-    @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
+    let rightTabStore: SubjectiveReviewRightTabStore
     let promptMirrorStore: SpeakingPromptMirrorStore
     let topScrollToken: UUID
     let audioController: SpeakingAudioPlaybackController
@@ -388,7 +388,7 @@ private struct SpeakingModelHeaderRevealLeaf<Content: View>: View {
 }
 
 private struct SpeakingMirrorMetaSlotLeaf: View {
-    @ObservedObject var promptMirrorStore: SpeakingPromptMirrorStore
+    let promptMirrorStore: SpeakingPromptMirrorStore
     let turnId: Int64
     let hasModelText: Bool
     let hasModelAudio: Bool

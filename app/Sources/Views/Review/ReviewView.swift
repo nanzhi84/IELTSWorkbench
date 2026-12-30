@@ -204,8 +204,8 @@ public struct ReviewView: View {
     @State private var drillProgressBySegment: [ReviewSegment: [Int64: ReviewDrillProgressSummary]] = [:]
     @State private var activeVerification: ReviewVerificationRequest?
 
-    @StateObject private var writingRightTabBox = UnobservedBox(SubjectiveReviewRightTabStore())
-    @StateObject private var speakingRightTabBox = UnobservedBox(SubjectiveReviewRightTabStore())
+    @State private var writingRightTabStore = SubjectiveReviewRightTabStore()
+    @State private var speakingRightTabStore = SubjectiveReviewRightTabStore()
     @StateObject private var memoryEvictionBox = UnobservedBox<ViewsMemoryEvictionToken?>(nil)
 
     @State private var mountedSegments: Set<ReviewSegment>
@@ -423,8 +423,8 @@ public struct ReviewView: View {
             .onChange(of: activeVerification) { _, next in
                 syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
             }
-            .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
-            .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
+            .onChange(of: writingStore.selectedId) { _, _ in writingRightTabStore.reset() }
+            .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabStore.reset() }
     }
 
     private func applyFilterObservers<Content: View>(to content: Content) -> some View {
@@ -729,7 +729,7 @@ public struct ReviewView: View {
                         ],
                         ungradedTitle: "待批改",
                         canToggleDiagnosis: sub.hasReview,
-                        rightTabStore: writingRightTabBox.value
+                        rightTabStore: writingRightTabStore
                     )
                     verificationToolbarControl
                 }
@@ -742,7 +742,7 @@ public struct ReviewView: View {
                         criteria: [("FC", session.fcScore), ("LR", session.lrScore), ("GRA", session.graScore), ("P", session.pScore)],
                         ungradedTitle: "待复盘",
                         canToggleDiagnosis: session.hasReview,
-                        rightTabStore: speakingRightTabBox.value
+                        rightTabStore: speakingRightTabStore
                     )
                     verificationToolbarControl
                 }
@@ -920,7 +920,7 @@ public struct ReviewView: View {
                     } else if let submission = writingDetailCache[selectedSummary.id] ?? loadedWritingSubmission {
                         WritingReviewView(
                             submission: submission, databaseManager: databaseManager,
-                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
+                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabStore,
                             observabilityRecorder: observabilityRecorder,
                             onDataChanged: handleWritingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                         )
@@ -930,7 +930,7 @@ public struct ReviewView: View {
                 } else {
                     WritingReviewView(
                         submission: nil, databaseManager: databaseManager,
-                        refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
+                        refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabStore,
                         observabilityRecorder: observabilityRecorder,
                         onDataChanged: handleWritingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                     )
@@ -948,7 +948,7 @@ public struct ReviewView: View {
                     } else if let session = speakingDetailCache[selectedSummary.id] ?? loadedSpeakingSession {
                         SpeakingReviewView(
                             session: session, databaseManager: databaseManager,
-                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
+                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabStore,
                             observabilityRecorder: observabilityRecorder,
                             onDataChanged: handleSpeakingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                         )
@@ -958,7 +958,7 @@ public struct ReviewView: View {
                 } else {
                     SpeakingReviewView(
                         session: nil, databaseManager: databaseManager,
-                        refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
+                        refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabStore,
                         observabilityRecorder: observabilityRecorder,
                         onDataChanged: handleSpeakingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                     )
@@ -1480,7 +1480,7 @@ private struct ReviewSubjectiveScoreStripLeaf: View {
     let criteria: [(String, Double?)]
     let ungradedTitle: String
     let canToggleDiagnosis: Bool
-    @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
+    let rightTabStore: SubjectiveReviewRightTabStore
 
     var body: some View {
         let canTap = isGraded && canToggleDiagnosis

@@ -24,7 +24,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
     let dataEpoch: UInt64
     let contentRevision: UInt64
     let review: WritingReviewPayload?
-    @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
+    let rightTabStore: SubjectiveReviewRightTabStore
     let clipContext: ClippableTextContext
     let onScrollDismissOverlay: () -> Void
 

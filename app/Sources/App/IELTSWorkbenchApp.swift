@@ -489,12 +489,12 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
 
 public struct IELTSWorkbenchApp: App {
     @NSApplicationDelegateAdaptor(WorkbenchAppDelegate.self) private var appDelegate
-    @StateObject private var controller: WorkbenchController
+    @State private var controller: WorkbenchController
 
     public init() {
         WorkbenchLaunchClock.markMainEntryIfNeeded()
         GeistFontRegistry.registerIfNeeded()
-        self._controller = StateObject(wrappedValue: WorkbenchController())
+        self._controller = State(initialValue: WorkbenchController())
     }
 
     public var body: some Scene {

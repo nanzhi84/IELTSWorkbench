@@ -8,7 +8,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
     let activeTurn: PreparedSpeakingTurn?
     let navItems: [SpeakingTurnNavItem]
     let navGroups: [SpeakingTurnNavGroup]
-    @ObservedObject var expansionStore: ReviewSentenceExpansionStore
+    let expansionStore: ReviewSentenceExpansionStore
     let topScrollToken: UUID
     let audioController: SpeakingAudioPlaybackController
     let clipContext: ClippableTextContext
