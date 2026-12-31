@@ -601,6 +601,18 @@ class HighlightMock {
   }
 }
 const cssHighlightRegistry = new Map();
+let cssHighlightSetCalls = 0;
+let cssHighlightDeleteCalls = 0;
+const origCssHighlightSet = cssHighlightRegistry.set.bind(cssHighlightRegistry);
+const origCssHighlightDelete = cssHighlightRegistry.delete.bind(cssHighlightRegistry);
+cssHighlightRegistry.set = (k, v) => {
+  cssHighlightSetCalls += 1;
+  return origCssHighlightSet(k, v);
+};
+cssHighlightRegistry.delete = (k) => {
+  cssHighlightDeleteCalls += 1;
+  return origCssHighlightDelete(k);
+};
 const storageMap = new Map();
 let throwOnStorageWrite = false;
 const localStorageObj = {
@@ -826,12 +838,16 @@ for (const step of config.steps || []) {
     computedStyleCalls = 0;
     observerObserveCalls = 0;
     observerDisconnectCalls = 0;
+    cssHighlightSetCalls = 0;
+    cssHighlightDeleteCalls = 0;
   } else if (step.op === "getComputedStyleCalls") {
     results[step.name] = {
       calls: computedStyleCalls,
       activeObservers: activeMutationObservers.size,
       observeCalls: observerObserveCalls,
       disconnectCalls: observerDisconnectCalls,
+      cssHighlightSetCalls,
+      cssHighlightDeleteCalls,
     };
   } else if (step.op === "subscribeBodySubtree") {
     sandbox.window.__ieltsWorkbenchDomObserver?.subscribeBodySubtree(step.id || "test_body_sub", () => {});
@@ -1936,6 +1952,134 @@ class TestNormalizedTextMapCachingAndStyleScoping:
         assert r["ext_after_style_reveal"]["selected_text"] == "Style toggled"
         assert r["c_after_leaf_hide"]["calls"] > 0
         assert r["ext_after_leaf_hide"]["selected_text"] == "Warming"
+
+    def test_off_tab_highlights_and_timer_ticks_avoid_click_rebuilds_while_part_switch_restores(self) -> None:
+        # Seeds off-tab highlights on Part 2, emits 1 Hz countdown timer characterData ticks between
+        # clicks, and asserts zero getComputedStyle calls, zero observer disconnects/observes, and
+        # zero redundant CSS.highlights updates — while a same-URL part switch (replaceBody + click)
+        # still restores Part 1 highlights within 120ms and passage characterData edits still invalidate.
+        off_tab_seed = [
+            {"id": "hl_p1_1", "text": "transport booking", "occ": 0, "prefix": "Part 1 ", "suffix": " details."},
+            {"id": "hl_p1_2", "text": "airport shuttle", "occ": 0, "prefix": "Use the ", "suffix": " service."},
+            {"id": "hl_p1_3", "text": "departure lounge", "occ": 0, "prefix": "Meet at ", "suffix": " early."},
+        ]
+        part2_body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["59:59"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "part2_article",
+                "children": [
+                    _p("Part 2 campus library orientation map.", "p2_1"),
+                    _p("Opening hours start at 09:00 every weekday.", "p2_2"),
+                ],
+            },
+        ]
+        part1_body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["59:50"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "part1_article",
+                "children": [
+                    _p("Part 1 transport booking details.", "p1_1"),
+                    _p("Use the airport shuttle service.", "p1_2"),
+                    _p("Meet at departure lounge early.", "p1_3"),
+                ],
+            },
+        ]
+
+        # 1) 0 local highlights, 3 off-tab highlights + 1 Hz timer ticks across 5 clicks, then Part 1 switch.
+        steps_zero_local: list[dict[str, Any]] = [{"op": "resetComputedStyleCalls"}]
+        for sec in range(58, 53, -1):
+            steps_zero_local.extend(
+                [
+                    {"op": "setText", "ref": ["timer", 0], "value": f"59:{sec:02d}"},
+                    {"op": "flushMutations"},
+                    {"op": "click"},
+                    {"op": "advance", "ms": 150},
+                ]
+            )
+        steps_zero_local.extend(
+            [
+                {"op": "getComputedStyleCalls", "name": "c_after_timer_clicks"},
+                # Same-URL part switch back to Part 1 + click must restore Part 1 highlights in 120ms.
+                {"op": "replaceBody", "body": part1_body},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "state", "name": "after_part1_switch"},
+            ]
+        )
+        r0 = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=True,
+            seed_storage={"ielts_wb_hl_v1:read:4217": off_tab_seed},
+            steps=steps_zero_local,
+        )["results"]
+
+        assert r0["c_after_timer_clicks"]["calls"] == 0
+        assert r0["c_after_timer_clicks"]["disconnectCalls"] == 0
+        assert r0["c_after_timer_clicks"]["observeCalls"] == 0
+        assert r0["c_after_timer_clicks"]["cssHighlightSetCalls"] == 0
+        assert r0["c_after_timer_clicks"]["cssHighlightDeleteCalls"] == 0
+        assert sorted(_texts(r0["after_part1_switch"])) == [
+            "airport shuttle",
+            "departure lounge",
+            "transport booking",
+        ]
+
+        # 2) 1 local highlight + 3 off-tab highlights + 1 Hz timer ticks across 5 clicks,
+        #    followed by a real passage characterData edit that MUST invalidate the cache.
+        mixed_seed = off_tab_seed + [
+            {"id": "hl_p2_local", "text": "campus library", "occ": 0, "prefix": "Part 2 ", "suffix": " orientation map."}
+        ]
+        steps_one_local: list[dict[str, Any]] = [{"op": "resetComputedStyleCalls"}]
+        for sec in range(58, 53, -1):
+            steps_one_local.extend(
+                [
+                    {"op": "setText", "ref": ["timer", 0], "value": f"59:{sec:02d}"},
+                    {"op": "flushMutations"},
+                    {"op": "click"},
+                    {"op": "advance", "ms": 150},
+                ]
+            )
+        steps_one_local.extend(
+            [
+                {"op": "getComputedStyleCalls", "name": "c_after_timer_clicks"},
+                # Passage characterData edit (even short clock text inside <p>) must invalidate cache.
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setText", "ref": ["p2_2", 0], "value": "10:30"},
+                _sel(["p2_2", 0], 0, ["p2_2", 0], 5),
+                {"op": "extract", "name": "ext_after_passage_clock_edit"},
+                {"op": "getComputedStyleCalls", "name": "c_after_passage_clock_edit"},
+            ]
+        )
+        r1 = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=True,
+            seed_storage={"ielts_wb_hl_v1:read:4217": mixed_seed},
+            steps=steps_one_local,
+        )["results"]
+
+        assert r1["c_after_timer_clicks"]["calls"] == 0
+        assert r1["c_after_timer_clicks"]["disconnectCalls"] == 0
+        assert r1["c_after_timer_clicks"]["observeCalls"] == 0
+        assert r1["c_after_timer_clicks"]["cssHighlightSetCalls"] == 0
+        assert r1["c_after_timer_clicks"]["cssHighlightDeleteCalls"] == 0
+        assert r1["ext_after_passage_clock_edit"]["selected_text"] == "10:30"
+        assert r1["c_after_passage_clock_edit"]["calls"] > 0
 
 
 class TestWebKitAnonymousBlockAndSameRouteSelfHeal:

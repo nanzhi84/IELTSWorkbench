@@ -4825,7 +4825,67 @@
     "class",
   ];
   const RE_LAYOUT_STYLE_PROP = /(?:^|[;\s])(?:display|visibility)\s*:/i;
+  const RE_TIMER_CLOCK_TEXT = /^(?:(?:剩余(?:时间)?|倒计时|已?用时|计时|时间|time(?:\s+left|\s+remaining)?|remaining|elapsed)\s*[:：]?\s*)?(?:\d{1,2}\s*[:：]\s*\d{2}(?:\s*[:：]\s*\d{2})?|\d{1,2}\s*(?:小时|时|h)\s*\d{1,2}\s*(?:分钟?|分|m)(?:\s*\d{1,2}\s*(?:秒|s))?|\d{1,2}\s*(?:分钟?|分|m)\s*\d{1,2}\s*(?:秒|s)|\d{1,3}\s*(?:秒|s))$/i;
+  const RE_TIMER_SEGMENT_TEXT = /^\d{1,3}$/;
+  const RE_PASSAGE_CONTENT_CLASS = /(?:^|[\s_-])(?:passage|read-?page|reading-?content|article|transcript|essay|prose)(?:$|[\s_-]|__)/i;
+  const PASSAGE_CONTENT_TAGS = new Set(["ARTICLE", "P", "BLOCKQUOTE", "PRE"]);
   let normalizedTextMapCache = null;
+  let highlightDomVersion = 0;
+  let lastRenderedHighlightState = null;
+
+  function doesNodeIntersectActiveHighlights(node) {
+    if (!node || !activeHighlightRanges.length) return false;
+    const isTextNode = node.nodeType === 3;
+    const nodeLen = isTextNode ? String(node.nodeValue || "").length : (node.childNodes?.length || 0);
+    for (let i = 0; i < activeHighlightRanges.length; i += 1) {
+      const range = activeHighlightRanges[i]?.range;
+      if (!range) continue;
+      if (range.startContainer === node || range.endContainer === node || range.commonAncestorContainer === node) return true;
+      if (isTextNode && range.startContainer === range.endContainer && range.startContainer?.nodeType === 3) continue;
+      if (typeof range.intersectsNode === "function") {
+        if (tryRun(() => range.intersectsNode(node), true)) return true;
+        continue;
+      }
+      const c0 = comparePointToRange(range, node, 0);
+      const c1 = nodeLen > 0 ? comparePointToRange(range, node, nodeLen) : c0;
+      if (c0 === 0 || c1 === 0 || (c0 !== null && c1 !== null && c0 < 0 && c1 > 0)) return true;
+    }
+    return false;
+  }
+
+  function isIgnorableTimerCharacterDataMutation(record, body) {
+    const target = record?.target;
+    if (!target || target.nodeType !== 3 || !body) return false;
+    const parent = target.parentElement || target.parentNode;
+    if (!parent || parent.nodeType !== 1 || parent === body) return false;
+    const text = cleanHighlightText(target.nodeValue);
+    if (!text || text.length > 32) return false;
+    if (typeof record.oldValue === "string" && cleanHighlightText(record.oldValue).length > 32) return false;
+    const isClockText = RE_TIMER_CLOCK_TEXT.test(text);
+    const isShortSegment = !isClockText && RE_TIMER_SEGMENT_TEXT.test(text);
+    if (!isClockText && !isShortSegment) return false;
+    if ((parent.childNodes?.length || 0) > 1 && cleanHighlightText(parent.textContent).length > 48) return false;
+    let hasTimerHint = false;
+    let reachedBody = false;
+    for (let cur = parent, depth = 0; cur && depth < 32; cur = cur.parentElement || cur.parentNode, depth += 1) {
+      if (cur === body) { reachedBody = true; break; }
+      if (cur.nodeType !== 1) continue;
+      const tag = upperTag(cur);
+      if (!tag || tag === "HEAD" || HIGHLIGHT_SKIPPED_TAGS.has(tag)) return false;
+      if (!hasTimerHint) {
+        const classAndId = `${typeof cur.className === "string" ? cur.className : ""} ${cur.id || ""}`;
+        if (tag === "TIME" || lower(cur.getAttribute?.("role")) === "timer" ||
+            cur.getAttribute?.("data-seconds") !== null || IGNORED_LOGIN_LEAF_CLASS_RE.test(classAndId)) {
+          hasTimerHint = true;
+        } else if (PASSAGE_CONTENT_TAGS.has(tag) || RE_PASSAGE_CONTENT_CLASS.test(classAndId)) {
+          return false;
+        }
+      }
+    }
+    if (!reachedBody) return false;
+    if (isShortSegment && !hasTimerHint) return false;
+    return !doesNodeIntersectActiveHighlights(target);
+  }
 
   function isLeafElement(el) {
     const kids = el?.childNodes;
@@ -4867,6 +4927,10 @@
     for (let i = 0; i < records.length; i += 1) {
       const r = records[i];
       if (!r) continue;
+      if (r.type === "characterData") {
+        if (isIgnorableTimerCharacterDataMutation(r, body)) continue;
+        return true;
+      }
       if (r.type !== "attributes") return true;
       const attr = r.attributeName;
       if (!attr) return true;
@@ -4898,6 +4962,7 @@
   }
 
   function invalidateNormalizedTextMapCache() {
+    highlightDomVersion += 1;
     const hadCache = Boolean(normalizedTextMapCache);
     normalizedTextMapCache = null;
     if (hadCache || containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID)) {
@@ -4918,10 +4983,12 @@
     if (!cached) return false;
     const kids = body.childNodes;
     const childCount = kids?.length || 0;
-    return cached.root === root && cached.body === body && cached.childCount === childCount &&
+    const fresh = cached.root === root && cached.body === body && cached.childCount === childCount &&
       cached.firstChild === (childCount ? kids[0] : null) &&
       cached.lastChild === (childCount ? kids[childCount - 1] : null) &&
       containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID);
+    if (!fresh) invalidateNormalizedTextMapCache();
+    return fresh;
   }
 
   function buildNormalizedTextMap(elementStates) {
@@ -5357,6 +5424,7 @@
   const clearRenderedHighlights = () => {
     activeHighlightRanges = [];
     activeHighlightIntervalsCache = null;
+    lastRenderedHighlightState = null;
     return applyHighlightRangesToCSS([]);
   };
 
@@ -5371,11 +5439,18 @@
       const range = createLiveRangeFromMap(textMap, e.start, e.end);
       if (range) activeHighlightRanges.push({ id: e.id, range, start: e.start, end: e.end });
     }
+    const storageKey = getHighlightStorageKey();
+    const signature = computeHighlightsSignature(saved);
     activeHighlightIntervalsCache = {
       textMap,
-      storageKey: getHighlightStorageKey(),
-      signature: computeHighlightsSignature(saved),
+      storageKey,
+      signature,
       merged: mergeIntervals(resolved),
+    };
+    lastRenderedHighlightState = {
+      domVersion: highlightDomVersion,
+      storageKey,
+      signature,
     };
     const cssRes = applyHighlightRangesToCSS(activeHighlightRanges.map((e) => e.range));
     return {
@@ -5387,19 +5462,32 @@
   function ensureRenderedHighlightsConnected(precomputedTextMap, preloadedSaved) {
     const saved = Array.isArray(preloadedSaved) ? preloadedSaved : loadHighlightsFromStorage();
     if (!saved.length) {
-      if (activeHighlightRanges.length || activeHighlightIntervalsCache) clearRenderedHighlights();
+      if (activeHighlightRanges.length || activeHighlightIntervalsCache || lastRenderedHighlightState) clearRenderedHighlights();
       return false;
     }
-    let needsReRender = !activeHighlightRanges.length;
-    if (!needsReRender && hasCssHighlightApi()) {
-      tryRun(() => {
-        if (!CSS.highlights.has(HIGHLIGHT_NAME)) needsReRender = true;
-        else if (doc()?.getElementById && !doc().getElementById(HIGHLIGHT_STYLE_ID)) ensureHighlightStyleInjected();
-      });
-    }
-    if (!needsReRender && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) needsReRender = true;
-    if (!needsReRender && activeHighlightRanges.length < saved.length && !precomputedTextMap && !isNormalizedTextMapCacheFresh()) {
-      needsReRender = true;
+    const cacheFresh = !precomputedTextMap && isNormalizedTextMapCacheFresh();
+    const storageKey = getHighlightStorageKey();
+    const signature = computeHighlightsSignature(saved);
+    const last = lastRenderedHighlightState;
+    const renderStateChanged = !last ||
+      last.domVersion !== highlightDomVersion ||
+      last.storageKey !== storageKey ||
+      last.signature !== signature;
+    let needsReRender = false;
+    if (!activeHighlightRanges.length) {
+      needsReRender = renderStateChanged || (!precomputedTextMap && !cacheFresh);
+    } else {
+      if (hasCssHighlightApi()) {
+        tryRun(() => {
+          if (!CSS.highlights.has(HIGHLIGHT_NAME)) needsReRender = true;
+          else if (doc()?.getElementById && !doc().getElementById(HIGHLIGHT_STYLE_ID)) ensureHighlightStyleInjected();
+        });
+      }
+      if (!needsReRender && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) needsReRender = true;
+      if (!needsReRender && (!last || last.storageKey !== storageKey || last.signature !== signature)) needsReRender = true;
+      if (!needsReRender && activeHighlightRanges.length < saved.length && (renderStateChanged || (!precomputedTextMap && !cacheFresh))) {
+        needsReRender = true;
+      }
     }
     if (!needsReRender) return false;
     renderHighlights(precomputedTextMap, saved);
