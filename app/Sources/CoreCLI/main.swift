@@ -488,6 +488,31 @@ private func saveFileToStore(
     return try store.saveAttachment(fromFileURL: url, kind: kind, preferredExtension: preferredExtension)
 }
 
+private protocol SpeakingAudioSlotTarget {
+    var questionAudioDurationSec: Double? { get set }
+    var userAudioDurationSec: Double? { get set }
+    var modelAnswerAudioDurationSec: Double? { get set }
+    mutating func setQuestionAudioLocalPath(_ path: String)
+    mutating func setUserAudioLocalPath(_ path: String)
+    mutating func setModelAnswerAudioLocalPath(_ path: String)
+}
+
+extension SpeakingAudioSlotTarget {
+    var modelAnswerAudioDurationSec: Double? { get { nil } set {} }
+    mutating func setModelAnswerAudioLocalPath(_: String) {}
+}
+
+extension SpeakingTurnReviewUpdate: SpeakingAudioSlotTarget {
+    mutating func setQuestionAudioLocalPath(_ path: String) { questionAudioLocalPath = path }
+    mutating func setUserAudioLocalPath(_ path: String) { userAudioLocalPath = path }
+    mutating func setModelAnswerAudioLocalPath(_ path: String) { modelAnswerAudioLocalPath = path }
+}
+
+extension CapturedSpeakingQuestionDraft: SpeakingAudioSlotTarget {
+    mutating func setQuestionAudioLocalPath(_ path: String) { questionAudioLocalPath = path }
+    mutating func setUserAudioLocalPath(_ path: String) { userAudioLocalPath = path }
+}
+
 private struct AudioIngestor {
     enum SlotKind: Sendable {
         case questionAudio
@@ -705,55 +730,30 @@ private struct AudioIngestor {
         return outcomesByKey
     }
 
-    mutating func ingestBatch(
+    mutating func ingestBatch<T: SpeakingAudioSlotTarget>(
         _ slots: [PreparedSlot],
-        into turns: inout [SpeakingTurnReviewUpdate],
+        into items: inout [T],
         maxConcurrency: Int = defaultMaxConcurrency
     ) throws {
         let outcomesByKey = try executeBatch(slots, maxConcurrency: maxConcurrency)
         for slot in slots {
-            guard slot.turnIndex < turns.count, let outcome = outcomesByKey[slot.sourceKey] else { continue }
+            guard slot.turnIndex < items.count, let outcome = outcomesByKey[slot.sourceKey] else { continue }
             switch slot.slot {
             case .questionAudio:
-                turns[slot.turnIndex].questionAudioLocalPath = outcome.relativePath
-                if turns[slot.turnIndex].questionAudioDurationSec == nil {
-                    turns[slot.turnIndex].questionAudioDurationSec = outcome.duration
+                items[slot.turnIndex].setQuestionAudioLocalPath(outcome.relativePath)
+                if items[slot.turnIndex].questionAudioDurationSec == nil {
+                    items[slot.turnIndex].questionAudioDurationSec = outcome.duration
                 }
             case .userAudio:
-                turns[slot.turnIndex].userAudioLocalPath = outcome.relativePath
-                if turns[slot.turnIndex].userAudioDurationSec == nil {
-                    turns[slot.turnIndex].userAudioDurationSec = outcome.duration
+                items[slot.turnIndex].setUserAudioLocalPath(outcome.relativePath)
+                if items[slot.turnIndex].userAudioDurationSec == nil {
+                    items[slot.turnIndex].userAudioDurationSec = outcome.duration
                 }
             case .modelAnswerAudio:
-                turns[slot.turnIndex].modelAnswerAudioLocalPath = outcome.relativePath
-                if turns[slot.turnIndex].modelAnswerAudioDurationSec == nil {
-                    turns[slot.turnIndex].modelAnswerAudioDurationSec = outcome.duration
+                items[slot.turnIndex].setModelAnswerAudioLocalPath(outcome.relativePath)
+                if items[slot.turnIndex].modelAnswerAudioDurationSec == nil {
+                    items[slot.turnIndex].modelAnswerAudioDurationSec = outcome.duration
                 }
-            }
-        }
-    }
-
-    mutating func ingestBatch(
-        _ slots: [PreparedSlot],
-        into questions: inout [CapturedSpeakingQuestionDraft],
-        maxConcurrency: Int = defaultMaxConcurrency
-    ) throws {
-        let outcomesByKey = try executeBatch(slots, maxConcurrency: maxConcurrency)
-        for slot in slots {
-            guard slot.turnIndex < questions.count, let outcome = outcomesByKey[slot.sourceKey] else { continue }
-            switch slot.slot {
-            case .questionAudio:
-                questions[slot.turnIndex].questionAudioLocalPath = outcome.relativePath
-                if questions[slot.turnIndex].questionAudioDurationSec == nil {
-                    questions[slot.turnIndex].questionAudioDurationSec = outcome.duration
-                }
-            case .userAudio:
-                questions[slot.turnIndex].userAudioLocalPath = outcome.relativePath
-                if questions[slot.turnIndex].userAudioDurationSec == nil {
-                    questions[slot.turnIndex].userAudioDurationSec = outcome.duration
-                }
-            case .modelAnswerAudio:
-                break
             }
         }
     }

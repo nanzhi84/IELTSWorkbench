@@ -285,7 +285,7 @@ class TestStage3ViewsStaticContracts:
         _, key_code = _read(VIEWS_DIR / "Shared" / "WindowKeyDownMonitor.swift")
         assert "!hostView.isHiddenOrHasHiddenAncestor" in key_code and "isIntentRevealActive" in key_code
         _, overlay_code = _read(VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift")
-        assert all(t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onOptimisticSave", "onSaveRollback"))
+        assert all(t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onBeginOptimisticSave", "onSaveRollback"))
         _, host_code = _read(VIEWS_DIR / "Shared" / "ClipHostContainer.swift")
         assert all(
             t in host_code
@@ -326,7 +326,8 @@ class TestStage3ViewsStaticContracts:
 
     def test_review_and_shared_stage3_perf_isolation_and_caching_contracts(self) -> None:
         _, rec_code = _read(VIEWS_DIR / "Shared" / "LocalAudioRecorder.swift")
-        assert "public final class LocalAudioRecorderMeterState: ObservableObject" in rec_code
+        assert "@Observable\n@MainActor\npublic final class LocalAudioRecorderMeterState {" in rec_code
+        assert "ObservableObject" not in rec_code
         rec_class = extract_brace_block(rec_code, re.search(r"\bpublic\s+final\s+class\s+LocalAudioRecorder\b[^{]*\{", rec_code).end() - 1)
         assert "public let meterState = LocalAudioRecorderMeterState()" in rec_class
         assert "@Published public private(set) var inputLevel" not in rec_class
@@ -755,6 +756,8 @@ import Combine
 import Foundation
 import IELTSData
 import IELTSViews
+import Observation
+import os
 import SwiftUI
 
 @MainActor
@@ -917,12 +920,22 @@ struct Phase2PerfRuntimeRunner {
         guard boxPub == 0 && storePub == 2 && lookupBox.store.request == nil else { exit(16) }
 
         let rec = LocalAudioRecorder(autoCancelOnLifecycleLoss: false)
-        var recPub = 0
-        var meterPub = 0
-        let cRec = rec.objectWillChange.sink { _ in recPub += 1 }
-        let cMeter = rec.meterState.objectWillChange.sink { _ in meterPub += 1 }
-        _ = (cRec, cMeter)
-        guard recPub == 0 && meterPub == 0 && rec.meterState.inputLevel == 0 && rec.meterState.elapsedSeconds == 0 else { exit(17) }
+        let recChanged = OSAllocatedUnfairLock(initialState: false)
+        let meterChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = rec.state
+        } onChange: {
+            recChanged.withLock { $0 = true }
+        }
+        withObservationTracking {
+            _ = rec.meterState.inputLevel
+            _ = rec.meterState.elapsedSeconds
+        } onChange: {
+            meterChanged.withLock { $0 = true }
+        }
+        let recDidChange = recChanged.withLock { $0 }
+        let meterDidChange = meterChanged.withLock { $0 }
+        guard !recDidChange && !meterDidChange && rec.meterState.inputLevel == 0 && rec.meterState.elapsedSeconds == 0 else { exit(17) }
         print("OK")
     }
 }
@@ -958,8 +971,8 @@ struct Phase2PerfRuntimeRunner {
         assert host_match is not None
         host_body = extract_brace_block(practice_code, host_match.end() - 1)
         assert "self._hasObservedLoadStart = State(initialValue:" in host_body
-        assert ".onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates())" in host_body
+        assert ".onReceive(" not in host_body
+        assert ".onChange(of: loadProgress.isLoading)" in host_body
+        assert ".onChange(of: hasURL)" in host_body
         assert "if loading { hasObservedLoadStart = true }" not in host_body
         assert "if present { hasObservedLoadStart = false }" not in host_body

@@ -44,7 +44,8 @@ struct SpeakingReviewView: View {
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
     @State private var promptMirrorStore = SpeakingPromptMirrorStore()
-    @StateObject private var audioController = SpeakingAudioPlaybackController()
+    @StateObject private var audioControllerBox = UnobservedBox(SpeakingAudioPlaybackController())
+    private var audioController: SpeakingAudioPlaybackController { audioControllerBox.value }
     @State private var expansionStore = ReviewSentenceExpansionStore()
     @StateObject private var clipHost = ReviewMultiPaneClipCoordinator<ClipPane>(paneBoxes: [
         (.left, SelectionClipHostBox()), (.right, SelectionClipHostBox()),

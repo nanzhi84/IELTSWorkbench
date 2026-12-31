@@ -245,19 +245,10 @@ def _decode_png_stddev_pure_python(raw: bytes) -> float:
     return _channel_max_stddev(channels)
 
 def compute_png_pixel_stddev(path: Path) -> float:
-    width, height = parse_png_dimensions(path)
-    if width * height > 65536 and sys.platform == "darwin" and Path("/usr/bin/sips").is_file():
-        with tempfile.TemporaryDirectory(prefix="ielts_png_var_") as td:
-            bmp_out = Path(td) / "thumb.bmp"
-            res = subprocess.run(
-                ["/usr/bin/sips", "-z", "64", "64", "-s", "format", "bmp", str(path), "--out", str(bmp_out)],
-                capture_output=True, text=True, timeout=10,
-            )
-            if res.returncode == 0 and bmp_out.is_file():
-                std = _decode_bmp_stddev(bmp_out.read_bytes())
-                if std is not None and std >= DEFAULT_MIN_PIXEL_STDDEV:
-                    return round(std, 3)
-    return round(_decode_png_stddev_pure_python(path.read_bytes()), 3)
+    results, errors = compute_png_pixel_stddevs_batch([path])
+    if path in errors:
+        raise ValueError(errors[path])
+    return results[path]
 
 def compute_png_pixel_stddevs_batch(
     paths: Sequence[Path],
