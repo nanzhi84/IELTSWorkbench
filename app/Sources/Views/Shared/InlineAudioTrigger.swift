@@ -85,7 +85,7 @@ extension InlineAudioTrigger {
 }
 
 private struct InlineAudioLiveElapsedLeaf: View {
-    @ObservedObject var wholeSecondState: AudioPlaybackWholeSecondState
+    let wholeSecondState: AudioPlaybackWholeSecondState
     let foregroundColor: Color
     var body: some View {
         Text(AudioPlayerFormatting.formatWholeSeconds(wholeSecondState.displayedSecond))

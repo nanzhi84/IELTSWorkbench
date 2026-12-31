@@ -280,7 +280,7 @@ private struct ClozePassageStimulusView: View, Equatable {
 
 private struct ClozeAudioStimulusView: View {
     let drillId: Int64
-    @ObservedObject var audioController: DrillClipAudioController
+    let audioController: DrillClipAudioController
     let onReplayAudio: () -> Void
 
     var body: some View {
