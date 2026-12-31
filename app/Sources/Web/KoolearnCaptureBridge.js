@@ -6617,53 +6617,81 @@
     const round3 = (n) => Math.round(n * 1000) / 1000;
     const rawCur = Number(el.currentTime);
     const curTime = Number.isFinite(rawCur) && rawCur >= 0 ? round3(rawCur) : 0;
-    const rawRate = Number(el.playbackRate);
-    const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
-    const isHotNonEmitting = action === "timeupdate" || action === "seeking";
-    const rawSrc = strVal(
-      isHotNonEmitting
-        ? (el.currentSrc || el.src)
-        : (el.currentSrc || el.src || el.getAttribute?.("src"))
-    );
     const state = (mediaStateByEl && mediaStateByEl.get(el)) || {
       playing: false,
       spanStartSec: null,
       lastTimeSec: 0,
       lastRate: 1,
       srcHash: "",
-      lastRawSrc: "",
+      rawSrc: "",
     };
-    const srcHash = rawSrc
-      ? (rawSrc === state.lastRawSrc ? state.srcHash : fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc))
-      : "";
     const clearPendingSeek = () => {
       delete state.seekFromSec;
       delete state.seekSpanStartSec;
       delete state.seekWasPlaying;
       delete state.seekSpanRate;
     };
-    if (action === "emptied" || action === "loadstart") {
+    const computeSrcHash = (rawSrc) => {
+      if (!rawSrc) return "";
+      if (rawSrc === state.rawSrc && state.srcHash) return state.srcHash;
+      return fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc);
+    };
+    const applySourceIfChanged = (rawSrc) => {
+      if (!rawSrc) return "";
+      if (rawSrc === state.rawSrc && state.srcHash) return state.srcHash;
+      const nextHash = fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc);
+      if (nextHash) {
+        if (state.srcHash && nextHash !== state.srcHash) {
+          state.playing = false;
+          state.spanStartSec = null;
+          state.lastTimeSec = 0;
+          clearPendingSeek();
+        }
+        state.srcHash = nextHash;
+        state.rawSrc = rawSrc;
+      }
+      return nextHash;
+    };
+    if (action === "emptied") {
+      const rawRate = Number(el.playbackRate);
+      const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
+      const rawSrc = strVal(el.currentSrc || el.src);
       state.playing = false;
       state.spanStartSec = null;
       state.lastTimeSec = 0;
       state.lastRate = rate;
-      state.srcHash = srcHash;
-      state.lastRawSrc = rawSrc;
+      state.srcHash = computeSrcHash(rawSrc);
+      state.rawSrc = rawSrc;
       clearPendingSeek();
       mediaStateByEl?.set(el, state);
       return;
     }
-    if (srcHash && state.srcHash && srcHash !== state.srcHash) {
-      state.playing = false;
-      state.spanStartSec = null;
-      state.lastTimeSec = 0;
-      clearPendingSeek();
-    }
-    if (srcHash) {
-      state.srcHash = srcHash;
-      state.lastRawSrc = rawSrc;
+    if (action === "loadstart") {
+      const rawRate = Number(el.playbackRate);
+      const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
+      const rawSrc = strVal(el.currentSrc || el.src);
+      const nextHash = computeSrcHash(rawSrc);
+      const isSourceChange = Boolean(nextHash && state.srcHash && nextHash !== state.srcHash);
+      if (!state.playing || el.paused !== false || isSourceChange) {
+        state.playing = false;
+        state.spanStartSec = null;
+        state.lastTimeSec = 0;
+        clearPendingSeek();
+        state.srcHash = nextHash;
+        state.rawSrc = rawSrc;
+      } else if (nextHash) {
+        state.srcHash = nextHash;
+        state.rawSrc = rawSrc;
+      }
+      state.lastRate = rate;
+      mediaStateByEl?.set(el, state);
+      return;
     }
     if (action === "timeupdate") {
+      const fastRawSrc = strVal(el.currentSrc || el.src);
+      if (fastRawSrc && fastRawSrc !== state.rawSrc) {
+        applySourceIfChanged(fastRawSrc);
+      }
       if (Number.isFinite(rawCur) && rawCur >= 0 && state.seekFromSec === undefined) {
         state.lastTimeSec = curTime;
       }
@@ -6671,6 +6699,10 @@
       return;
     }
     if (action === "seeking") {
+      const fastRawSrc = strVal(el.currentSrc || el.src);
+      if (fastRawSrc && fastRawSrc !== state.rawSrc) {
+        applySourceIfChanged(fastRawSrc);
+      }
       if (state.seekFromSec === undefined) {
         state.seekFromSec = state.lastTimeSec;
         state.seekSpanStartSec = state.playing ? state.spanStartSec : null;
@@ -6680,10 +6712,21 @@
       mediaStateByEl?.set(el, state);
       return;
     }
-    if (isActivityBlockedNow()) return;
-    if (isEl(el) && isSensitiveElement(el)) return;
+    if (isActivityBlockedNow() || (isEl(el) && isSensitiveElement(el))) {
+      if (action === "seeked") {
+        clearPendingSeek();
+        state.lastTimeSec = curTime;
+        if (state.playing) state.spanStartSec = curTime;
+        mediaStateByEl?.set(el, state);
+      }
+      return;
+    }
     const rawDur = Number(el.duration);
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
+    const rawRate = Number(el.playbackRate);
+    const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
+    const rawSrc = strVal(el.currentSrc || el.src || el.getAttribute?.("src"));
+    const srcHash = applySourceIfChanged(rawSrc);
     const hasPendingSeek = state.seekFromSec !== undefined;
     let startSec = curTime;
     let endSec = curTime;

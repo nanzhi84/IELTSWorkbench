@@ -1921,6 +1921,257 @@ process.stdout.write(JSON.stringify({
         assert out["sensitiveAudioActions"] == []
         assert out["allowedAudioActions"] == ["play", "seeked", "ratechange", "pause", "ended"]
 
+    def test_web_audio_play_loadstart_delayed_source_hot_path_url_cache_and_blocked_seeked_unwedge(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+let nowMs = 1796700000000;
+class FakeDate extends Date {
+  constructor(...args) { super(...(args.length === 0 ? [nowMs] : args)); }
+  static now() { return nowMs; }
+}
+const counts = { qsa: 0, computedStyle: 0, getAttribute: 0, urlParse: 0 };
+const activityPosts = [];
+const docListeners = new Map();
+
+class CountingURL extends URL {
+  constructor(...args) {
+    counts.urlParse += 1;
+    super(...args);
+  }
+}
+
+class FakeElement {
+  constructor(tagName, attrs = {}, parentElement = null) {
+    this.nodeType = 1;
+    this.tagName = tagName;
+    this.id = attrs.id || "";
+    this.className = attrs.class || "";
+    this.style = attrs.style || {};
+    this.isConnected = true;
+    this.parentElement = parentElement;
+    this._attrs = attrs;
+    this.currentTime = 0;
+    this.duration = 240;
+    this.playbackRate = 1.0;
+    this.paused = true;
+    this.src = attrs.src || "";
+    this.currentSrc = attrs.currentSrc !== undefined ? attrs.currentSrc : (attrs.src || "");
+  }
+  getAttribute(k) {
+    counts.getAttribute += 1;
+    return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
+  }
+}
+
+const href = "https://liuxue.koolearn.com/ielts/listen/answer/?id=9005";
+const htmlEl = new FakeElement("HTML", {});
+const bodyEl = new FakeElement("BODY", {}, htmlEl);
+const dxEl = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
+dxEl.__computedDisplay = "none";
+
+const doc = {
+  URL: href,
+  readyState: "complete",
+  title: "IELTS Listening",
+  body: bodyEl,
+  documentElement: htmlEl,
+  querySelectorAll(sel) {
+    counts.qsa += 1;
+    if (String(sel || "").includes("dxlogin")) return [dxEl];
+    return [];
+  },
+  querySelector: () => null,
+  addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+  removeEventListener() {},
+};
+
+const win = {
+  location: { href },
+  fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
+  XMLHttpRequest: function XHR() {},
+  history: { pushState() {}, replaceState() {} },
+  webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
+  addEventListener() {},
+  removeEventListener() {},
+  getComputedStyle(el) {
+    counts.computedStyle += 1;
+    return {
+      display: el?.__computedDisplay || el?.style?.display || "block",
+      visibility: "visible",
+      opacity: "1",
+    };
+  },
+  Element: FakeElement,
+  document: doc,
+};
+win.XMLHttpRequest.prototype.open = function() {};
+win.XMLHttpRequest.prototype.send = function() {};
+win.self = win; win.top = win;
+
+const ctx = vm.createContext({
+  window: win, document: doc, Date: FakeDate, URL: CountingURL, URLSearchParams, TextEncoder,
+  Element: FakeElement, setTimeout: () => 1, clearTimeout: () => {}, console,
+});
+vm.runInContext(bridgeSrc, ctx);
+
+const resetCounts = () => { counts.qsa = 0; counts.computedStyle = 0; counts.getAttribute = 0; counts.urlParse = 0; };
+const dispatch = (target, type, opts = {}) => {
+  nowMs += opts.stepMs ?? 250;
+  if (opts.currentTime !== undefined) target.currentTime = opts.currentTime;
+  if (opts.playbackRate !== undefined) target.playbackRate = opts.playbackRate;
+  if (opts.paused !== undefined) target.paused = opts.paused;
+  if (opts.src !== undefined) target.src = opts.src;
+  if (opts.currentSrc !== undefined) target.currentSrc = opts.currentSrc;
+  for (const fn of docListeners.get(type) || []) fn({ type, target, isTrusted: true });
+};
+const drain = () => {
+  win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
+  const out = [];
+  for (const m of activityPosts.splice(0)) {
+    const decoded = typeof m === "string" ? JSON.parse(m) : m;
+    out.push(...(decoded?.events || []));
+  }
+  return out;
+};
+
+// 1) play -> loadstart (WHATWG/WebKit task order with paused=false) preserves active playback span;
+//    subsequent paused loadstart (paused=true) and emptied still reset state cleanly.
+const a1 = new FakeElement("AUDIO", { id: "a1", src: "https://chuguo-cos.koocdn.com/ielts/s1.mp3" }, bodyEl);
+dispatch(a1, "play", { currentTime: 0, paused: false, playbackRate: 1.25 });
+dispatch(a1, "loadstart", { currentTime: 0, paused: false, playbackRate: 1.25 });
+dispatch(a1, "timeupdate", { currentTime: 18, paused: false, playbackRate: 1.25 });
+dispatch(a1, "pause", { currentTime: 18, paused: true, playbackRate: 1.25 });
+// Now reload same element while paused: loadstart with paused=true must reset prior position
+dispatch(a1, "loadstart", { currentTime: 0, paused: true, playbackRate: 1.25 });
+dispatch(a1, "seeking", { currentTime: 9, paused: true, playbackRate: 1.25 });
+dispatch(a1, "seeked", { currentTime: 9, paused: true, playbackRate: 1.25 });
+// Active playback interrupted by loadstart with a genuinely different src must reset
+dispatch(a1, "play", { currentTime: 9, paused: false, playbackRate: 1.25 });
+dispatch(a1, "loadstart", {
+  currentTime: 0,
+  paused: false,
+  src: "https://chuguo-cos.koocdn.com/ielts/s2.mp3",
+  currentSrc: "https://chuguo-cos.koocdn.com/ielts/s2.mp3",
+});
+dispatch(a1, "pause", { currentTime: 5, paused: true });
+const s1Events = drain();
+
+// 2) <audio><source> delayed currentSrc resolution ("" at play, resolved at timeupdate/pause)
+const a2 = new FakeElement("AUDIO", { id: "a2" }, bodyEl);
+a2.src = "";
+a2.currentSrc = "";
+dispatch(a2, "play", { currentTime: 0, paused: false, playbackRate: 1.0 });
+dispatch(a2, "loadstart", { currentTime: 0, paused: false, playbackRate: 1.0 });
+dispatch(a2, "timeupdate", {
+  currentTime: 14,
+  paused: false,
+  currentSrc: "https://chuguo-cos.koocdn.com/ielts/child-source.mp3",
+});
+dispatch(a2, "pause", { currentTime: 22, paused: true });
+const s2Events = drain();
+
+// Also test delayed resolution arriving directly on pause without an intervening timeupdate
+const a2b = new FakeElement("AUDIO", { id: "a2b" }, bodyEl);
+a2b.src = "";
+a2b.currentSrc = "";
+dispatch(a2b, "play", { currentTime: 0, paused: false, playbackRate: 1.0 });
+dispatch(a2b, "pause", {
+  currentTime: 11,
+  paused: true,
+  currentSrc: "https://chuguo-cos.koocdn.com/ielts/child-source-direct.mp3",
+});
+const s2bEvents = drain();
+
+// 3) Hot-path perf on populated currentSrc/src: zero getAttribute, zero DOM/style scans, zero URL parsing on steady-state timeupdate & seeking
+const a3 = new FakeElement("AUDIO", { id: "a3", src: "https://chuguo-cos.koocdn.com/ielts/hot.mp3" }, bodyEl);
+dispatch(a3, "play", { currentTime: 0, paused: false });
+drain();
+resetCounts();
+for (let i = 1; i <= 20; i += 1) {
+  dispatch(a3, "timeupdate", { currentTime: i * 0.25, paused: false });
+}
+for (let i = 1; i <= 5; i += 1) {
+  dispatch(a3, "seeking", { currentTime: 20 + i, paused: false });
+}
+const hotCounts = { ...counts };
+dispatch(a3, "seeked", { currentTime: 25, paused: false });
+drain();
+
+// 4) seeking + blocked seeked (while .dxlogin-root is visible) must NOT wedge subsequent timeupdate/playback once overlay closes
+const a4 = new FakeElement("AUDIO", { id: "a4", src: "https://chuguo-cos.koocdn.com/ielts/wedge.mp3" }, bodyEl);
+dispatch(a4, "play", { currentTime: 0, paused: false });
+dispatch(a4, "timeupdate", { currentTime: 15, paused: false });
+drain();
+// Show dxlogin overlay and advance past dxlogin cache TTL so isActivityBlockedNow() sees it
+dxEl.__computedDisplay = "block";
+nowMs += 3000;
+dispatch(a4, "seeking", { currentTime: 120, paused: false });
+dispatch(a4, "seeked", { currentTime: 120, paused: false });
+const blockedEvents = drain();
+// Hide dxlogin overlay and advance past TTL
+dxEl.__computedDisplay = "none";
+nowMs += 3000;
+dispatch(a4, "timeupdate", { currentTime: 125, paused: false });
+dispatch(a4, "pause", { currentTime: 130, paused: true });
+// Paused scrub after overlay close should start from 125/130 (proving timeupdate was NOT wedged at 15)
+dispatch(a4, "timeupdate", { currentTime: 135, paused: true });
+dispatch(a4, "seeking", { currentTime: 150, paused: true });
+dispatch(a4, "seeked", { currentTime: 150, paused: true });
+const postUnblockEvents = drain();
+
+process.stdout.write(JSON.stringify({
+  s1Events: s1Events.map((e) => e.payload),
+  s2Events: s2Events.map((e) => e.payload),
+  s2bEvents: s2bEvents.map((e) => e.payload),
+  hotCounts,
+  blockedEvents,
+  postUnblockEvents: postUnblockEvents.map((e) => e.payload),
+}));
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+
+        # 1) play -> loadstart preserved active span; paused loadstart and src-change loadstart reset cleanly
+        s1 = out["s1Events"]
+        assert [p["action"] for p in s1] == ["play", "pause", "seeked", "play", "pause"]
+        assert s1[1]["was_playing"] is True
+        assert s1[1]["start_sec"] == 0 and s1[1]["end_sec"] == 18 and s1[1]["playback_rate"] == 1.25
+        assert s1[2]["start_sec"] == 0 and s1[2]["end_sec"] == 9 and s1[2]["was_playing"] is False
+        assert s1[4]["was_playing"] is False and s1[4]["start_sec"] == 0 and s1[4]["end_sec"] == 5
+        assert s1[4]["src_hash"] and s1[4]["src_hash"] != s1[0]["src_hash"]
+
+        # 2) <audio><source> delayed currentSrc resolution never drops the active span
+        s2 = out["s2Events"]
+        assert [p["action"] for p in s2] == ["play", "pause"]
+        assert s2[0]["src_hash"] == ""
+        assert s2[1]["was_playing"] is True
+        assert s2[1]["start_sec"] == 0 and s2[1]["end_sec"] == 22
+        assert s2[1]["src_hash"] != ""
+
+        s2b = out["s2bEvents"]
+        assert [p["action"] for p in s2b] == ["play", "pause"]
+        assert s2b[1]["was_playing"] is True
+        assert s2b[1]["start_sec"] == 0 and s2b[1]["end_sec"] == 11
+        assert s2b[1]["src_hash"] != ""
+
+        # 3) Zero DOM/style/getAttribute/URL-parse churn on steady-state timeupdate & seeking
+        assert out["hotCounts"] == {"qsa": 0, "computedStyle": 0, "getAttribute": 0, "urlParse": 0}
+
+        # 4) Blocked seeked emitted zero events and did not wedge timeupdate or fabricate pre-overlay spans
+        assert out["blockedEvents"] == []
+        post = out["postUnblockEvents"]
+        assert [p["action"] for p in post] == ["pause", "seeked"]
+        assert post[0]["was_playing"] is True
+        assert post[0]["start_sec"] == 120 and post[0]["end_sec"] == 130
+        assert post[1]["was_playing"] is False
+        assert post[1]["start_sec"] == 135 and post[1]["end_sec"] == 150
+
     def test_web_route_preserves_query_params_strips_sensitive_and_flushes_pending_drafts(self) -> None:
         html = '<html><body><input id="titleNum1" type="text" /></body></html>'
         out = _run_activity(
