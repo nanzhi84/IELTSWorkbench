@@ -598,7 +598,7 @@ class TestSwiftLoginStateContracts:
             "controller.onAutoCaptureFailed =",
             "controller.retryAutoCapture()",
             ".onChange(of: controller.currentURL)",
-            "controller.onExplicitReload =",
+            "controller.onExplicitReloadRoute =",
             "var dismissedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]",
             "clearAllDismissed()",
             "db.fetchPersistedCaptureRichness(forFingerprint:",

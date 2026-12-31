@@ -2,11 +2,6 @@ import IELTSData
 import SwiftUI
 
 struct SpokenDrillStageView: View {
-    struct PreviewRecordingOverride: Equatable {
-        let level: Double
-        let elapsedSeconds: Double
-    }
-
     let drill: PreparedReviewDrill
     let payload: SpokenRetellPayload
     let pendingDraft: SpokenRecordingDraft?
@@ -17,7 +12,6 @@ struct SpokenDrillStageView: View {
     let tooShortMessage: String?
     @ObservedObject var recorder: LocalAudioRecorder
     @ObservedObject var audioController: DrillClipAudioController
-    var previewRecordingOverride: PreviewRecordingOverride? = nil
     let onToggleQuestionAudio: () -> Void
     let onTogglePreviousUserAudio: () -> Void
     let onToggleDraftAudio: () -> Void
@@ -36,10 +30,6 @@ struct SpokenDrillStageView: View {
     private var trimmedAgyFeedback: String? {
         guard drill.record.reviewStatus == .retry else { return nil }
         return drill.record.agyFeedback.dsNonEmpty
-    }
-
-    private var effectiveRecorderState: LocalAudioRecorderState {
-        previewRecordingOverride != nil ? .recording : recorder.state
     }
 
     var body: some View {
@@ -199,11 +189,11 @@ struct SpokenDrillStageView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: pendingDraft?.id)
-        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: effectiveRecorderState.isRecording)
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: recorder.state.isRecording)
     }
 
     private var liveRecordingSection: some View {
-        let state = effectiveRecorderState
+        let state = recorder.state
         return VStack(alignment: .leading, spacing: DS.Space.s4) {
             availabilityBannerIfNeeded(state)
 
@@ -222,10 +212,7 @@ struct SpokenDrillStageView: View {
                             action: onCancelRecording
                         )
                         .obsSkipAutoClick(true)
-                        SpokenLiveRecordingMeterLeaf(
-                            meterState: recorder.meterState,
-                            previewOverride: previewRecordingOverride
-                        )
+                        SpokenLiveRecordingMeterLeaf(meterState: recorder.meterState)
                     }
                 } else if state.canStartRecording {
                     let shortcut = WorkbenchPreferencesStore.shared.displayText(for: .holdToSpeak)
@@ -478,14 +465,11 @@ private struct SpokenDraftPlaybackButton: View {
 
 private struct SpokenLiveRecordingMeterLeaf: View {
     @ObservedObject var meterState: LocalAudioRecorderMeterState
-    let previewOverride: SpokenDrillStageView.PreviewRecordingOverride?
 
     var body: some View {
-        let level = previewOverride?.level ?? meterState.inputLevel
-        let elapsed = previewOverride?.elapsedSeconds ?? meterState.elapsedSeconds
         HStack(alignment: .center, spacing: DS.Space.s3) {
-            SpokenInputLevelMeter(level: level)
-            Text(SpokenDrillStageView.formatRecordingClock(elapsed))
+            SpokenInputLevelMeter(level: meterState.inputLevel)
+            Text(SpokenDrillStageView.formatRecordingClock(meterState.elapsedSeconds))
                 .font(DS.Font.bodyTabular)
                 .foregroundStyle(DS.Color.accent)
                 .fixedSize()

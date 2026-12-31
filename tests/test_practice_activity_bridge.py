@@ -1494,6 +1494,218 @@ main().catch((err) => {
             assert rc_paused["was_playing"] is False, mode
             assert "span_start_sec" not in rc_paused and "span_end_sec" not in rc_paused and "span_rate" not in rc_paused, mode
 
+    def test_web_audio_timeupdate_and_seeking_skip_dom_scans_while_emitting_events_keep_guards(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+function runEnv({ href, withHiddenDxlogin = false, withVisibleDxlogin = false }) {
+  let nowMs = 1796700000000;
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length === 0 ? [nowMs] : args)); }
+    static now() { return nowMs; }
+  }
+  const counts = { qsa: 0, computedStyle: 0, getAttribute: 0 };
+  const activityPosts = [];
+  const docListeners = new Map();
+
+  class FakeElement {
+    constructor(tagName, attrs = {}, parentElement = null) {
+      this.nodeType = 1;
+      this.tagName = tagName;
+      this.id = attrs.id || "";
+      this.className = attrs.class || "";
+      this.style = attrs.style || {};
+      this.isConnected = true;
+      this.parentElement = parentElement;
+      this._attrs = attrs;
+    }
+    getAttribute(k) {
+      counts.getAttribute += 1;
+      return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
+    }
+  }
+
+  const htmlEl = new FakeElement("HTML", {});
+  const bodyEl = new FakeElement("BODY", {}, htmlEl);
+  const wrapEl = new FakeElement("DIV", { class: "style_listen_wrap__abc" }, bodyEl);
+  const audioEl = new FakeElement("AUDIO", {
+    id: "listenAudio",
+    class: "style_audio__abc",
+    src: "https://chuguo-cos.koocdn.com/ielts/p1.mp3",
+  }, wrapEl);
+  audioEl.currentTime = 0;
+  audioEl.duration = 240;
+  audioEl.playbackRate = 1.0;
+
+  const videoEl = new FakeElement("VIDEO", {
+    id: "promoVideo",
+    class: "style_video__abc",
+    src: "https://chuguo-cos.koocdn.com/ielts/promo.mp4",
+  }, wrapEl);
+  videoEl.currentTime = 0;
+  videoEl.duration = 120;
+  videoEl.playbackRate = 1.0;
+
+  const sensitiveWrap = new FakeElement("DIV", { class: "auth-modal-shell" }, bodyEl);
+  const sensitiveAudio = new FakeElement("AUDIO", {
+    id: "authAudio",
+    class: "style_audio__abc",
+    src: "https://chuguo-cos.koocdn.com/ielts/auth.mp3",
+  }, sensitiveWrap);
+  sensitiveAudio.currentTime = 0;
+  sensitiveAudio.duration = 60;
+  sensitiveAudio.playbackRate = 1.0;
+
+  const dxNodes = [];
+  if (withHiddenDxlogin) {
+    const hiddenDx = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
+    hiddenDx.__computedDisplay = "none";
+    dxNodes.push(hiddenDx);
+  }
+  if (withVisibleDxlogin) {
+    const visibleDx = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
+    visibleDx.__computedDisplay = "block";
+    dxNodes.push(visibleDx);
+  }
+
+  const doc = {
+    URL: href,
+    readyState: "complete",
+    title: "IELTS Listening",
+    body: bodyEl,
+    documentElement: htmlEl,
+    querySelectorAll(sel) {
+      counts.qsa += 1;
+      if (String(sel || "").includes("dxlogin")) return dxNodes.slice();
+      return [];
+    },
+    querySelector: () => null,
+    addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+  };
+
+  const win = {
+    location: { href },
+    fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
+    XMLHttpRequest: function XHR() {},
+    history: { pushState() {}, replaceState() {} },
+    webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle(el) {
+      counts.computedStyle += 1;
+      return {
+        display: el?.__computedDisplay || el?.style?.display || "block",
+        visibility: el?.style?.visibility || "visible",
+        opacity: "1",
+      };
+    },
+    Element: FakeElement,
+    document: doc,
+  };
+  win.XMLHttpRequest.prototype.open = function() {};
+  win.XMLHttpRequest.prototype.send = function() {};
+  win.self = win; win.top = win;
+
+  const ctx = vm.createContext({
+    window: win, document: doc, Date: FakeDate, URL, URLSearchParams, TextEncoder,
+    Element: FakeElement, setTimeout: () => 1, clearTimeout: () => {}, console,
+  });
+  vm.runInContext(bridgeSrc, ctx);
+
+  const resetCounts = () => { counts.qsa = 0; counts.computedStyle = 0; counts.getAttribute = 0; };
+  const dispatchMedia = (target, type, currentTime, playbackRate = 1.0, stepMs = 250) => {
+    nowMs += stepMs;
+    target.currentTime = currentTime;
+    target.playbackRate = playbackRate;
+    for (const fn of docListeners.get(type) || []) {
+      fn({ type, target, isTrusted: true });
+    }
+  };
+  const drainEvents = () => {
+    win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
+    const out = [];
+    for (const m of activityPosts.splice(0)) {
+      const decoded = typeof m === "string" ? JSON.parse(m) : m;
+      out.push(...(decoded?.events || []));
+    }
+    return out;
+  };
+
+  return { counts, resetCounts, dispatchMedia, drainEvents, audioEl, videoEl, sensitiveAudio };
+}
+
+const listenUrl = "https://liuxue.koolearn.com/ielts/listen/answer/?id=9003";
+const scanResults = {};
+for (const [label, withHiddenDxlogin] of [["no_dxlogin", false], ["hidden_dxlogin", true]]) {
+  const env = runEnv({ href: listenUrl, withHiddenDxlogin });
+  env.resetCounts();
+  for (let i = 1; i <= 20; i += 1) {
+    env.dispatchMedia(env.audioEl, "timeupdate", i * 0.25, 1.0, 250);
+  }
+  for (let i = 1; i <= 6; i += 1) {
+    env.dispatchMedia(env.audioEl, "seeking", 10 + i * 2, 1.0, 250);
+  }
+  const countsAfterNonEmitting = { ...env.counts };
+  const eventsAfterNonEmitting = env.drainEvents();
+
+  // Emitting seeked right after seeking must still see the pre-seek position (5.0 -> 22.0)
+  env.dispatchMedia(env.audioEl, "seeked", 22.0, 1.0, 250);
+  const seekedEvents = env.drainEvents();
+  scanResults[label] = {
+    countsAfterNonEmitting,
+    nonEmittingEventCount: eventsAfterNonEmitting.length,
+    seekedActions: seekedEvents.map((e) => e.payload.action),
+    seekedStartSec: seekedEvents[0]?.payload?.start_sec ?? null,
+    seekedEndSec: seekedEvents[0]?.payload?.end_sec ?? null,
+  };
+}
+
+const emitAllActions = (env, target) => {
+  env.dispatchMedia(target, "timeupdate", 5.0, 1.0, 250);
+  env.dispatchMedia(target, "play", 5.0, 1.0, 250);
+  env.dispatchMedia(target, "timeupdate", 12.0, 1.0, 250);
+  env.dispatchMedia(target, "seeking", 20.0, 1.0, 250);
+  env.dispatchMedia(target, "seeked", 20.0, 1.0, 250);
+  env.dispatchMedia(target, "ratechange", 25.0, 1.25, 250);
+  env.dispatchMedia(target, "pause", 30.0, 1.25, 250);
+  env.dispatchMedia(target, "ended", 60.0, 1.25, 250);
+  return env.drainEvents().map((e) => e.payload.action);
+};
+
+const loginRouteEnv = runEnv({ href: "https://liuxue.koolearn.com/login" });
+const visibleOverlayEnv = runEnv({ href: listenUrl, withVisibleDxlogin: true });
+const normalEnv = runEnv({ href: listenUrl, withHiddenDxlogin: true });
+
+process.stdout.write(JSON.stringify({
+  scanResults,
+  loginRouteActions: emitAllActions(loginRouteEnv, loginRouteEnv.audioEl),
+  visibleOverlayActions: emitAllActions(visibleOverlayEnv, visibleOverlayEnv.audioEl),
+  videoActions: emitAllActions(normalEnv, normalEnv.videoEl),
+  sensitiveAudioActions: emitAllActions(normalEnv, normalEnv.sensitiveAudio),
+  allowedAudioActions: emitAllActions(normalEnv, normalEnv.audioEl),
+}));
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+        for label in ("no_dxlogin", "hidden_dxlogin"):
+            sc = out["scanResults"][label]
+            assert sc["countsAfterNonEmitting"] == {"qsa": 0, "computedStyle": 0, "getAttribute": 0}, (label, sc)
+            assert sc["nonEmittingEventCount"] == 0, (label, sc)
+            assert sc["seekedActions"] == ["seeked"], (label, sc)
+            assert sc["seekedStartSec"] == 5.0 and sc["seekedEndSec"] == 22.0, (label, sc)
+
+        assert out["loginRouteActions"] == []
+        assert out["visibleOverlayActions"] == []
+        assert out["videoActions"] == []
+        assert out["sensitiveAudioActions"] == []
+        assert out["allowedAudioActions"] == ["play", "seeked", "ratechange", "pause", "ended"]
+
     def test_web_route_preserves_query_params_strips_sensitive_and_flushes_pending_drafts(self) -> None:
         html = '<html><body><input id="titleNum1" type="text" /></body></html>'
         out = _run_activity(

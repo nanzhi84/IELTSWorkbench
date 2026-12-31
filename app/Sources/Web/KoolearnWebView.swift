@@ -277,7 +277,6 @@ public final class KoolearnWebController {
     }
     @ObservationIgnored public var onAutoCaptureDetectedWithContext: ((CaptureDraft, String, CaptureRunContext) -> Void)?
     @ObservationIgnored public var onAutoCaptureFailed: ((AutoCaptureFailureEvent) -> Void)?
-    @ObservationIgnored public var onExplicitReload: (() -> Void)?
     @ObservationIgnored public var onExplicitReloadRoute: ((_ url: URL?, _ routeKey: String) -> Void)?
     @ObservationIgnored public var onQuickSaveSelection: ((SelectionClipDraft) -> Void)?
     @ObservationIgnored public var onHighlightStatusChanged: ((String) -> Void)?
@@ -730,7 +729,6 @@ public final class KoolearnWebController {
         invalidateRecentAutoCapture(forRouteURL: reloadURL)
         resetNavigationState(reason: "reload")
         recordPracticeNavEvent(action: "reload", url: reloadURL, tab: activeTab)
-        onExplicitReload?()
         onExplicitReloadRoute?(reloadURL, reloadRouteKey)
         if let webView, webView.url != nil { webView.reload() } else {
             load(url: pendingURL ?? activeTab.url)
@@ -1163,7 +1161,6 @@ public final class KoolearnWebController {
         cookieObserver = nil
         onAutoCaptureDetectedWithContext = nil
         onAutoCaptureFailed = nil
-        onExplicitReload = nil
         onExplicitReloadRoute = nil
         onQuickSaveSelection = nil
         onHighlightStatusChanged = nil

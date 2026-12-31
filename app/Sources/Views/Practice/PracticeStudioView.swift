@@ -196,7 +196,6 @@ public struct PracticeStudioView: View {
             }
             controller.onAutoCaptureDetectedWithContext = nil
             controller.onAutoCaptureFailed = nil
-            controller.onExplicitReload = nil
             controller.onExplicitReloadRoute = nil
             controller.onPresentLocalDictionaryLookup = nil
             LocalDictionaryPopoverPresenter.shared.dismiss()
@@ -324,7 +323,6 @@ public struct PracticeStudioView: View {
             }
         }
         let webCtrl = controller
-        controller.onExplicitReload = nil
         controller.onExplicitReloadRoute = { routeURL, routeKey in
             captureRecoveryEvent = nil
             coordinator.handleExplicitReload(routeURL: routeURL ?? webCtrl.currentURL, routeKey: routeKey)

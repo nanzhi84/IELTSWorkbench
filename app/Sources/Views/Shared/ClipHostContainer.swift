@@ -61,8 +61,6 @@ public struct ClipHostContainer<Content: View>: View {
     var onClipRemoved: () -> Void = {}
     var onError: ((String) -> Void)? = nil
     var onRemoveError: ((String) -> Void)? = nil
-    var onOptimisticSave: ((String) -> Void)? = nil
-    var onSaveRollback: ((String) -> Void)? = nil
     var onBeginOptimisticSave: ((String) -> SelectionClipOptimisticHooks)? = nil
     var onBeginOptimisticRemove: ((String) -> SelectionClipOptimisticHooks)? = nil
     @ViewBuilder var content: () -> Content
@@ -85,7 +83,6 @@ public struct ClipHostContainer<Content: View>: View {
                     onClearSelection?()
                 },
                 onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onError: onError, onRemoveError: onRemoveError,
-                onOptimisticSave: onOptimisticSave, onSaveRollback: onSaveRollback,
                 onBeginOptimisticSave: onBeginOptimisticSave, onBeginOptimisticRemove: onBeginOptimisticRemove
             )
         }

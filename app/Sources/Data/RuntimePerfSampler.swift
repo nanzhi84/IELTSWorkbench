@@ -782,15 +782,18 @@ public final class MainThreadHangObserver: @unchecked Sendable {
 
     private let lock = OSAllocatedUnfairLock<ObserverState>(uncheckedState: ObserverState()), hitchCooldownNs: UInt64
     private let onHang: @Sendable (Double) -> Void, onHitch: (@Sendable (Double) -> Void)?
+    private let clockNs: @Sendable () -> UInt64
 
     public init(
         thresholdMs: Double = 250.0, hitchThresholdMs: Double?, hitchCooldownSeconds: TimeInterval = 1.0,
+        clockNs: @escaping @Sendable () -> UInt64 = { RuntimePerfSampler.activeUptimeNanoseconds() },
         onHang: @escaping @Sendable (Double) -> Void, onHitch: (@Sendable (Double) -> Void)? = nil
     ) {
         let resolvedHang = max(16.0, thresholdMs)
         self.thresholdMs = resolvedHang
         self.hitchThresholdMs = hitchThresholdMs.flatMap { $0.isFinite ? max(16.0, $0) : nil }.flatMap { $0 < resolvedHang ? $0 : nil }
         self.hitchCooldownNs = UInt64(max(0, hitchCooldownSeconds) * 1_000_000_000.0)
+        self.clockNs = clockNs
         (self.onHang, self.onHitch) = (onHang, onHitch)
     }
 
@@ -798,6 +801,10 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         label: "io.github.nanzhi84.IELTSWorkbench.main-thread-fluidity",
         qos: .utility
     )
+
+    public static func drainFluidityQueueForTesting() {
+        fluidityQueue.sync {}
+    }
 
     private static func makeFluidityHandler(
         metric: String, thresholdMs: Double, logHang: Bool, recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])?
@@ -816,10 +823,12 @@ public final class MainThreadHangObserver: @unchecked Sendable {
 
     public convenience init(
         hitchThresholdMs: Double = 32.0, hangThresholdMs: Double = 250.0, hitchCooldownSeconds: TimeInterval = 1.0,
+        clockNs: @escaping @Sendable () -> UInt64 = { RuntimePerfSampler.activeUptimeNanoseconds() },
         recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])? = nil
     ) {
         self.init(
             thresholdMs: hangThresholdMs, hitchThresholdMs: hitchThresholdMs, hitchCooldownSeconds: hitchCooldownSeconds,
+            clockNs: clockNs,
             onHang: Self.makeFluidityHandler(metric: ObsPerfMetricName.hangMs, thresholdMs: hangThresholdMs, logHang: true, recorder: recorder, metaProvider: metaProvider),
             onHitch: Self.makeFluidityHandler(metric: ObsPerfMetricName.hitchMs, thresholdMs: hitchThresholdMs, logHang: false, recorder: recorder, metaProvider: metaProvider)
         )
@@ -895,8 +904,12 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         }
     }
 
+    public func handleRunLoopActivityForTesting(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
+        handleRunLoopActivity(activity, isEndPhase: isEndPhase)
+    }
+
     private func handleRunLoopActivity(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
-        let nowNs = RuntimePerfSampler.activeUptimeNanoseconds()
+        let nowNs = clockNs()
         let isBeforeTimers = activity.contains(.beforeTimers)
         let (detectedHangMs, detectedHitchMs): (Double?, Double?) = lock.withLockUnchecked { state in
             guard state.isRunning else {

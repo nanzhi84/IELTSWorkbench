@@ -6610,10 +6610,8 @@
   function onActivityMediaEvent(evt, explicitEl) {
     if (!hasPracticeActivityHandler()) return;
     const el = explicitEl || evt?.target;
-    if (!el || isActivityBlockedNow()) return;
-    if (isEl(el)) {
-      if (upperTag(el) === "VIDEO" || isSensitiveElement(el)) return;
-    }
+    if (!el) return;
+    if (isEl(el) && upperTag(el) === "VIDEO") return;
     const action = lower(evt?.type || "");
     if (!action || !ACTIVITY_MEDIA_EVENTS.includes(action)) return;
     const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -6637,6 +6635,8 @@
       mediaStateByEl?.set(el, state);
       return;
     }
+    if (isActivityBlockedNow()) return;
+    if (isEl(el) && isSensitiveElement(el)) return;
     const rawDur = Number(el.duration);
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
     const rawRate = Number(el.playbackRate);

@@ -3280,4 +3280,231 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(AttachmentStore.canonicalRemoteURLKey("#frag"), "#frag")
         XCTAssertEqual(AttachmentStore.canonicalRemoteURLKey("  HTTP://[::1  "), "HTTP://[::1")
     }
+
+    func testMainThreadHangObserverDeterministicClassificationCooldownAndEdgeCases() {
+        let nsPerMs: UInt64 = 1_000_000
+        let clock = OSAllocatedUnfairLock<UInt64>(initialState: 1_000 * nsPerMs)
+        let emittedHangs = OSAllocatedUnfairLock<[Double]>(initialState: [])
+        let emittedHitches = OSAllocatedUnfairLock<[Double]>(initialState: [])
+
+        let observer = MainThreadHangObserver(
+            thresholdMs: 140.0,
+            hitchThresholdMs: 25.0,
+            hitchCooldownSeconds: 0.5,
+            clockNs: { clock.withLock { $0 } },
+            onHang: { ms in emittedHangs.withLock { $0.append(ms) } },
+            onHitch: { ms in emittedHitches.withLock { $0.append(ms) } }
+        )
+        observer.start()
+        defer { observer.stop() }
+
+        // 1. Sub-threshold turn (10ms): updates max_turn_ms, emits neither hitch nor hang.
+        clock.withLock { $0 = 1_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 1_010 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        var stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 0)
+        XCTAssertEqual(stats.hang_count, 0)
+        XCTAssertEqual(stats.max_turn_ms, 10.0, accuracy: 0.001)
+        XCTAssertNil(stats.last_hitch_ms)
+        XCTAssertNil(stats.last_hang_ms)
+
+        // 2. First hitch via .entry -> .beforeWaiting (45ms): increments hitch_count and emits callback.
+        clock.withLock { $0 = 2_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 2_045 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 1)
+        XCTAssertEqual(stats.hang_count, 0)
+        XCTAssertEqual(stats.last_hitch_ms ?? -1, 45.0, accuracy: 0.001)
+        XCTAssertEqual(stats.max_turn_ms, 45.0, accuracy: 0.001)
+        XCTAssertEqual(emittedHitches.withLock { $0 }, [45.0])
+
+        // 3. Second hitch within 500ms cooldown via .entry -> .beforeTimers (60ms):
+        // increments hitch_count and updates max_turn_ms, but throttles onHitch callback.
+        clock.withLock { $0 = 2_200 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 2_260 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeTimers, isEndPhase: false)
+        // End the turn started by .beforeTimers with a 10ms sub-threshold turn.
+        clock.withLock { $0 = 2_270 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 2)
+        XCTAssertEqual(stats.hang_count, 0)
+        XCTAssertEqual(stats.last_hitch_ms ?? -1, 60.0, accuracy: 0.001)
+        XCTAssertEqual(stats.max_turn_ms, 60.0, accuracy: 0.001)
+        XCTAssertEqual(emittedHitches.withLock { $0 }, [45.0])
+
+        // 4. Third hitch after cooldown expires (705ms after last emit, 50ms turn): emits callback again.
+        clock.withLock { $0 = 2_700 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 2_750 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 3)
+        XCTAssertEqual(stats.hang_count, 0)
+        XCTAssertEqual(stats.last_hitch_ms ?? -1, 50.0, accuracy: 0.001)
+        XCTAssertEqual(stats.max_turn_ms, 60.0, accuracy: 0.001)
+        XCTAssertEqual(emittedHitches.withLock { $0 }, [45.0, 50.0])
+
+        // 5. Hang via .entry -> .beforeTimers (180ms >= 140ms): mutually exclusive with hitch_count.
+        clock.withLock { $0 = 3_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 3_180 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeTimers, isEndPhase: false)
+        clock.withLock { $0 = 3_185 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 3)
+        XCTAssertEqual(stats.hang_count, 1)
+        XCTAssertEqual(stats.last_hang_ms ?? -1, 180.0, accuracy: 0.001)
+        XCTAssertEqual(stats.max_turn_ms, 180.0, accuracy: 0.001)
+        XCTAssertEqual(emittedHangs.withLock { $0 }, [180.0])
+
+        // 6. Non-monotonic timestamps (equal and backwards) are ignored cleanly.
+        clock.withLock { $0 = 4_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        clock.withLock { $0 = 4_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 3_500 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 3)
+        XCTAssertEqual(stats.hang_count, 1)
+        XCTAssertEqual(stats.max_turn_ms, 180.0, accuracy: 0.001)
+
+        // 7. stop() resets turnStartActiveNs and ignores activity while stopped and across restart.
+        clock.withLock { $0 = 5_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        observer.stop()
+
+        clock.withLock { $0 = 6_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        observer.start()
+        clock.withLock { $0 = 6_500 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 3)
+        XCTAssertEqual(stats.hang_count, 1)
+        XCTAssertEqual(stats.max_turn_ms, 180.0, accuracy: 0.001)
+        XCTAssertEqual(emittedHangs.withLock { $0 }, [180.0])
+        XCTAssertEqual(emittedHitches.withLock { $0 }, [45.0, 50.0])
+    }
+
+    func testMainThreadHangObserverObservabilityRecorderPersistenceDeterministic() throws {
+        let dbURL = tempDir.appending(component: "hang_observer_deterministic.db", directoryHint: .notDirectory)
+        let db = try DatabaseManager(path: dbURL.path)
+        defer { db.close() }
+
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: "sess-hang-deterministic",
+            flushBatchSize: 50,
+            flushIntervalSeconds: 60.0
+        )
+
+        let nsPerMs: UInt64 = 1_000_000
+        let clock = OSAllocatedUnfairLock<UInt64>(initialState: 1_000 * nsPerMs)
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 20.0,
+            hangThresholdMs: 500.0,
+            hitchCooldownSeconds: 0.0,
+            clockNs: { clock.withLock { $0 } },
+            recorder: recorder
+        ) {
+            ["tab": "clips"]
+        }
+        observer.start()
+        defer { observer.stop() }
+
+        // Deterministic 40ms hitch.
+        clock.withLock { $0 = 1_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 1_040 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        // Deterministic 550ms hang.
+        clock.withLock { $0 = 2_000 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.entry, isEndPhase: false)
+        clock.withLock { $0 = 2_550 * nsPerMs }
+        observer.handleRunLoopActivityForTesting(.beforeWaiting, isEndPhase: true)
+
+        observer.stop()
+        MainThreadHangObserver.drainFluidityQueueForTesting()
+
+        let stats = observer.fluidityStats()
+        XCTAssertEqual(stats.hitch_count, 1)
+        XCTAssertEqual(stats.hang_count, 1)
+        XCTAssertEqual(stats.last_hitch_ms ?? -1, 40.0, accuracy: 0.001)
+        XCTAssertEqual(stats.last_hang_ms ?? -1, 550.0, accuracy: 0.001)
+        XCTAssertEqual(stats.max_turn_ms, 550.0, accuracy: 0.001)
+
+        let flushed = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+        XCTAssertEqual(flushed, 2)
+
+        struct PersistedFluiditySample {
+            let sampleKind: String
+            let metricName: String
+            let value: Double
+            let unit: String
+            let metaJSON: String
+        }
+
+        let rows = IELTSTestSupport.querySQL(
+            at: dbURL.path,
+            sql: """
+            SELECT sample_kind, metric_name, value, unit, COALESCE(meta_json, '{}')
+            FROM obs_perf_samples
+            WHERE session_id = ? AND metric_name IN ('hitch_ms', 'hang_ms')
+            ORDER BY id ASC;
+            """,
+            parameters: ["sess-hang-deterministic"]
+        ) { reader in
+            PersistedFluiditySample(
+                sampleKind: reader.string(0),
+                metricName: reader.string(1),
+                value: reader.double(2),
+                unit: reader.string(3),
+                metaJSON: reader.string(4)
+            )
+        }
+
+        XCTAssertEqual(rows.count, 2)
+        let byMetric = Dictionary(uniqueKeysWithValues: rows.map { ($0.metricName, $0) })
+
+        let hitchRow = try XCTUnwrap(byMetric[ObsPerfMetricName.hitchMs])
+        XCTAssertEqual(hitchRow.sampleKind, ObsPerfSampleKind.fluidity.rawValue)
+        XCTAssertEqual(hitchRow.value, 40.0, accuracy: 0.001)
+        XCTAssertEqual(hitchRow.unit, "ms")
+        let hitchMeta = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(hitchRow.metaJSON.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(hitchMeta["source"] as? String, "runloop_observer")
+        XCTAssertEqual(hitchMeta["threshold_ms"] as? String, "20")
+        XCTAssertEqual(hitchMeta["tab"] as? String, "clips")
+
+        let hangRow = try XCTUnwrap(byMetric[ObsPerfMetricName.hangMs])
+        XCTAssertEqual(hangRow.sampleKind, ObsPerfSampleKind.fluidity.rawValue)
+        XCTAssertEqual(hangRow.value, 550.0, accuracy: 0.001)
+        XCTAssertEqual(hangRow.unit, "ms")
+        let hangMeta = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(hangRow.metaJSON.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(hangMeta["source"] as? String, "runloop_observer")
+        XCTAssertEqual(hangMeta["threshold_ms"] as? String, "500")
+        XCTAssertEqual(hangMeta["tab"] as? String, "clips")
+    }
 }
