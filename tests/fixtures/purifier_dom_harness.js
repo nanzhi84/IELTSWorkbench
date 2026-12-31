@@ -100,7 +100,17 @@ function matchesSelectorList(el, list) {
 
 function makeEl(
   tagName,
-  { id = "", className = "", text = "", attrs = {}, onClick = null, counters = null } = {},
+  {
+    id = "",
+    className = "",
+    text = "",
+    attrs = {},
+    onClick = null,
+    counters = null,
+    onMatches = null,
+    onClosest = null,
+    onQuerySelectorAll = null,
+  } = {},
   countersArg = null
 ) {
   const activeCounters = countersArg || counters;
@@ -129,8 +139,12 @@ function makeEl(
     hasAttribute(k) { return k in this.attributes; },
     appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
     click() { if (onClick) onClick(); },
-    matches(sel) { return matchesSelectorList(this, sel); },
+    matches(sel) {
+      if (onMatches) onMatches(sel, this);
+      return matchesSelectorList(this, sel);
+    },
     closest(sel) {
+      if (onClosest) onClosest(sel, this);
       if (activeCounters) activeCounters.closest += 1;
       for (let cur = this; cur; cur = cur.parentElement) {
         if (matchesSelectorList(cur, sel)) return cur;
@@ -138,6 +152,7 @@ function makeEl(
       return null;
     },
     querySelectorAll(sel) {
+      if (onQuerySelectorAll) onQuerySelectorAll(sel, this);
       if (activeCounters) {
         activeCounters.totalQsa += 1;
         if (this.tagName === "BODY") activeCounters.bodyQsa += 1;
@@ -175,10 +190,11 @@ function createPurifierHarness({
   syncTimers = false,
   trackCounters = true,
   observerSource = "",
+  onBodyQuerySelectorAll = null,
 } = {}) {
   const counters = trackCounters ? { bodyQsa: 0, totalQsa: 0, closest: 0 } : null;
   const boundMakeEl = (tagName, opts = {}) => makeEl(tagName, opts, counters);
-  const body = withBody ? boundMakeEl("body") : null;
+  const body = withBody ? boundMakeEl("body", { onQuerySelectorAll: onBodyQuerySelectorAll }) : null;
   const docEl = {
     classList: {
       _set: new Set(["ielts-wb-pure"]),
