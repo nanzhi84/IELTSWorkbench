@@ -3032,3 +3032,22 @@ struct ClozeCaretCenteringProbe {
             "verification.spoken_release_stop_recording",
         ):
             assert f'"{action_id}"' in sprint_raw, f"Missing shortcut actionId {action_id!r} in ReviewVerificationSprintView.swift"
+
+    def test_spoken_drill_stage_view_has_no_unused_preview_recording_override(self) -> None:
+        spoken_path = VIEWS_DIR / "Review" / "Verification" / "SpokenDrillStageView.swift"
+        spoken_raw = spoken_path.read_text(encoding="utf-8")
+        spoken_code = strip_swift_comments_and_strings(spoken_raw)
+
+        for dead_token in (
+            "PreviewRecordingOverride",
+            "previewRecordingOverride",
+            "effectiveRecorderState",
+            "previewOverride",
+        ):
+            assert dead_token not in spoken_raw, (
+                f"Unused preview recording override token {dead_token!r} found in SpokenDrillStageView.swift"
+            )
+
+        assert "SpokenLiveRecordingMeterLeaf(meterState: recorder.meterState)" in spoken_code
+        assert "SpokenInputLevelMeter(level: meterState.inputLevel)" in spoken_code
+        assert "SpokenDrillStageView.formatRecordingClock(meterState.elapsedSeconds)" in spoken_code
