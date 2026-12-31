@@ -75,7 +75,7 @@ class TestStage3WebKitAndAppPerfContracts:
             "injectGeistWebFontIfNeeded(in: webView)",
             "self.injectedGeistFontGeneration = 0",
             "config.allowsAirPlayForMediaPlayback = false",
-            "@Published public private(set) var webProcessTerminatedNeedsManualReload: Bool = false",
+            "public private(set) var webProcessTerminatedNeedsManualReload: Bool = false",
             "public func recoverFromWebProcessTermination()",
             "WKWebsiteDataTypeMemoryCache",
             "pruneMemoryCaches",
