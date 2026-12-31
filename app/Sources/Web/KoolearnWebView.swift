@@ -1,8 +1,8 @@
 import AppKit
 import AVFoundation
-import Combine
 import Foundation
 import IELTSData
+import Observation
 import os
 import SwiftUI
 import WebKit
@@ -172,10 +172,11 @@ internal enum KoolearnWebError: Error, LocalizedError, Sendable {
     }
 }
 
+@Observable
 @MainActor
-public final class KoolearnLoadProgressState: ObservableObject {
-    @Published public var isLoading: Bool = false
-    @Published public var estimatedProgress: Double = 0
+public final class KoolearnLoadProgressState {
+    public var isLoading: Bool = false
+    public var estimatedProgress: Double = 0
     func updateLoading(_ value: Bool) { if isLoading != value { isLoading = value } }
     func updateEstimatedProgress(_ raw: Double) {
         let clamped = raw.isFinite ? min(max(raw, 0.0), 1.0) : 0.0
@@ -184,11 +185,12 @@ public final class KoolearnLoadProgressState: ObservableObject {
     }
 }
 
+@Observable
 @MainActor
-public final class KoolearnSelectionState: ObservableObject {
-    @Published public var activeSelectionClip: SelectionClipDraft?
-    @Published public var pageHighlightCount: Int = 0
-    @Published public var isPureModeEnabled: Bool
+public final class KoolearnSelectionState {
+    public var activeSelectionClip: SelectionClipDraft?
+    public var pageHighlightCount: Int = 0
+    public var isPureModeEnabled: Bool
     init(isPureModeEnabled: Bool = true) { self.isPureModeEnabled = isPureModeEnabled }
     func updateActiveSelectionClip(_ value: SelectionClipDraft?) { if activeSelectionClip != value { activeSelectionClip = value } }
     func updatePageHighlightCount(_ value: Int) {
@@ -198,8 +200,9 @@ public final class KoolearnSelectionState: ObservableObject {
     func updatePureMode(_ value: Bool) { if isPureModeEnabled != value { isPureModeEnabled = value } }
 }
 
+@Observable
 @MainActor
-public final class KoolearnWebController: ObservableObject {
+public final class KoolearnWebController {
     public static let minZoom: Double = 0.8
     public static let maxZoom: Double = 1.5
 
@@ -249,14 +252,14 @@ public final class KoolearnWebController: ObservableObject {
     public let loadProgress = KoolearnLoadProgressState()
     public let selectionState: KoolearnSelectionState
 
-    @Published public var canGoBack: Bool = false
-    @Published public var canGoForward: Bool = false
-    @Published public var currentURL: URL?
-    @Published public var activeTab: KoolearnPracticeTab = .cambridge
-    @Published public var isLoggedIn: Bool = false
-    @Published public private(set) var hasResolvedLoginState: Bool = false
-    @Published public private(set) var webProcessTerminatedNeedsManualReload: Bool = false
-    @Published public private(set) var lastNavigationError: String? = nil
+    public var canGoBack: Bool = false
+    public var canGoForward: Bool = false
+    public var currentURL: URL?
+    public var activeTab: KoolearnPracticeTab = .cambridge
+    public var isLoggedIn: Bool = false
+    public private(set) var hasResolvedLoginState: Bool = false
+    public private(set) var webProcessTerminatedNeedsManualReload: Bool = false
+    public private(set) var lastNavigationError: String? = nil
 
     public var shouldShowLoginButton: Bool { hasResolvedLoginState && !isLoggedIn }
     public var isAwaitingLogin: Bool { isAwaitingLoginCompletion }
@@ -266,33 +269,33 @@ public final class KoolearnWebController: ObservableObject {
         set { selectionState.updateActiveSelectionClip(newValue) }
     }
 
-    public var isPracticeSurfaceVisible: Bool = true {
+    @ObservationIgnored public var isPracticeSurfaceVisible: Bool = true {
         didSet { if oldValue != isPracticeSurfaceVisible { updateEffectiveWebViewVisibility() } }
     }
-    public var observabilityRecorder: ObservabilityRecorder? {
+    @ObservationIgnored public var observabilityRecorder: ObservabilityRecorder? {
         didSet { KoolearnMediaDownloader.configureObservabilityRecorder(observabilityRecorder) }
     }
-    public var onAutoCaptureDetectedWithContext: ((CaptureDraft, String, CaptureRunContext) -> Void)?
-    public var onAutoCaptureFailed: ((AutoCaptureFailureEvent) -> Void)?
-    public var onExplicitReloadRoute: ((_ url: URL?, _ routeKey: String) -> Void)?
-    public var onQuickSaveSelection: ((SelectionClipDraft) -> Void)?
-    public var onHighlightStatusChanged: ((String) -> Void)?
-    public var onHighlightActionFailed: ((String) -> Void)?
-    public var onPresentLocalDictionaryLookup: ((_ term: String, _ anchorRect: NSRect, _ positioningView: NSView) -> Void)?
+    @ObservationIgnored public var onAutoCaptureDetectedWithContext: ((CaptureDraft, String, CaptureRunContext) -> Void)?
+    @ObservationIgnored public var onAutoCaptureFailed: ((AutoCaptureFailureEvent) -> Void)?
+    @ObservationIgnored public var onExplicitReloadRoute: ((_ url: URL?, _ routeKey: String) -> Void)?
+    @ObservationIgnored public var onQuickSaveSelection: ((SelectionClipDraft) -> Void)?
+    @ObservationIgnored public var onHighlightStatusChanged: ((String) -> Void)?
+    @ObservationIgnored public var onHighlightActionFailed: ((String) -> Void)?
+    @ObservationIgnored public var onPresentLocalDictionaryLookup: ((_ term: String, _ anchorRect: NSRect, _ positioningView: NSView) -> Void)?
 
     public static func canonicalRouteKey(for url: URL?) -> String { canonicalPrefetchRouteKey(for: url) }
 
-    @Published public var pageZoom: Double {
+    public var pageZoom: Double {
         didSet {
             let clamped = Self.clampZoom(pageZoom)
-        if abs(clamped - pageZoom) > 1e-6 { return pageZoom = clamped }
+            if abs(clamped - pageZoom) > 1e-6 { return pageZoom = clamped }
             userDefaults.set(clamped, forKey: DefaultsKey.pageZoom)
             webView?.pageZoom = CGFloat(clamped)
             activeSelectionClip = nil
         }
     }
 
-    @Published public var isPureModeEnabled: Bool {
+    public var isPureModeEnabled: Bool {
         didSet {
             if oldValue != isPureModeEnabled {
                 recordPureModeToggleEvent(enabled: isPureModeEnabled)
@@ -436,36 +439,52 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private let userDefaults: UserDefaults
-    private var attachmentStore: AttachmentStore?, databaseManager: DatabaseManager?
-    private var webView: KoolearnFocusWebView?, navigationBridge: WebViewNavigationDelegate?, cookieObserver: WeakCookieStoreObserver?
-    private var observations: [NSKeyValueObservation] = []
-    private var compiledRuleList: WKContentRuleList?, ruleListLoadTask: Task<WKContentRuleList?, Never>?
-    private var managedTasks: [ManagedTaskSlot: (id: UUID, task: Task<Void, Never>)] = [:]
-    private var loginAuthConfirmedValue: Bool?, lastInstalledPureMode: Bool?
-    private var hasToggledPureModeInSession = false
-    private var loginAuthConfirmedGeneration: UInt64 = 0, navigationGeneration: UInt64 = 0, injectedGeistFontGeneration: UInt64 = 0
-    private var lastBridgeLoginMessageGeneration: UInt64 = 0, explicitLoadGeneration: UInt64 = 0, autoCaptureParseGeneration: UInt64 = 0
-    private var isAwaitingLoginCompletion = false, isWindowVisible = true, didCommitCurrentNavigation = false
-    private var didLastNavigationFail = false, needsLoginStateCheckWhenVisible = false
-    private var lastSurfaceLeaveMemoryTrimUptime: TimeInterval = -1000
-    private var lastSyncedPureMode: (gen: UInt64, url: URL?, enabled: Bool?) = (0, nil, nil)
-    private var pendingURL: URL?, lastLoadedURL: URL?
-    private var marketingRedirectTimestamps: [Date] = [], contentProcessCrashTimestamps: [Date] = []
-    private var activeAutoCaptureParseTasks: [String: Task<Void, Never>] = [:]
-    private var activeAutoCaptureParseMeta: [String: ActiveAutoCaptureRunMeta] = [:]
-    private var recentAutoCaptureByCanonicalKey: [String: RecentAutoCaptureReceipt] = [:], recentAutoCaptureOrder: [String] = []
-    private var lastAutoCapturePayloadForFailure: (routeKey: String, fingerprint: String, payload: CachedAutoCapturePayload)?
-    public var onAutoCaptureWorkerMetricsForTesting: ((AutoCaptureWorkerThreadMetrics) -> Void)?
-    public var onPracticeActivityBatchProcessedForTesting: (@Sendable (PracticeActivityWorkerThreadMetrics) -> Void)?
+    @ObservationIgnored private var attachmentStore: AttachmentStore?
+    @ObservationIgnored private var databaseManager: DatabaseManager?
+    @ObservationIgnored private var webView: KoolearnFocusWebView?
+    @ObservationIgnored private var navigationBridge: WebViewNavigationDelegate?
+    @ObservationIgnored private var cookieObserver: WeakCookieStoreObserver?
+    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var compiledRuleList: WKContentRuleList?
+    @ObservationIgnored private var ruleListLoadTask: Task<WKContentRuleList?, Never>?
+    @ObservationIgnored private var managedTasks: [ManagedTaskSlot: (id: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var loginAuthConfirmedValue: Bool?
+    @ObservationIgnored private var lastInstalledPureMode: Bool?
+    @ObservationIgnored private var hasToggledPureModeInSession = false
+    @ObservationIgnored private var loginAuthConfirmedGeneration: UInt64 = 0
+    @ObservationIgnored private var navigationGeneration: UInt64 = 0
+    @ObservationIgnored private var injectedGeistFontGeneration: UInt64 = 0
+    @ObservationIgnored private var lastBridgeLoginMessageGeneration: UInt64 = 0
+    @ObservationIgnored private var explicitLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var autoCaptureParseGeneration: UInt64 = 0
+    @ObservationIgnored private var isAwaitingLoginCompletion = false
+    @ObservationIgnored private var isWindowVisible = true
+    @ObservationIgnored private var didCommitCurrentNavigation = false
+    @ObservationIgnored private var didLastNavigationFail = false
+    @ObservationIgnored private var needsLoginStateCheckWhenVisible = false
+    @ObservationIgnored private var lastSurfaceLeaveMemoryTrimUptime: TimeInterval = -1000
+    @ObservationIgnored private var lastSyncedPureMode: (gen: UInt64, url: URL?, enabled: Bool?) = (0, nil, nil)
+    @ObservationIgnored private var pendingURL: URL?
+    @ObservationIgnored private var lastLoadedURL: URL?
+    @ObservationIgnored private var marketingRedirectTimestamps: [Date] = []
+    @ObservationIgnored private var contentProcessCrashTimestamps: [Date] = []
+    @ObservationIgnored private var activeAutoCaptureParseTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeAutoCaptureParseMeta: [String: ActiveAutoCaptureRunMeta] = [:]
+    @ObservationIgnored private var recentAutoCaptureByCanonicalKey: [String: RecentAutoCaptureReceipt] = [:]
+    @ObservationIgnored private var recentAutoCaptureOrder: [String] = []
+    @ObservationIgnored private var lastAutoCapturePayloadForFailure: (routeKey: String, fingerprint: String, payload: CachedAutoCapturePayload)?
+    @ObservationIgnored public var onAutoCaptureWorkerMetricsForTesting: ((AutoCaptureWorkerThreadMetrics) -> Void)?
+    @ObservationIgnored public var onPracticeActivityBatchProcessedForTesting: (@Sendable (PracticeActivityWorkerThreadMetrics) -> Void)?
     private let practiceActivityQueue = DispatchQueue(
         label: "io.github.nanzhi84.IELTSWorkbench.practiceActivity",
         qos: .utility
     )
-    public var jsEvaluatorForTesting: (@MainActor (String, WKWebView) -> (result: Any?, error: Error?))?
-    private var lastAttemptGroupByRoute: (gen: UInt64, routeKey: String, groupID: String)?
-    private var persistedFailureRawKeys: Set<String> = []
-    private var lastRecordedNavHostPath = "", lastPrefetchRouteKey = ""
-    private var activeProactivePrefetchTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored public var jsEvaluatorForTesting: (@MainActor (String, WKWebView) -> (result: Any?, error: Error?))?
+    @ObservationIgnored private var lastAttemptGroupByRoute: (gen: UInt64, routeKey: String, groupID: String)?
+    @ObservationIgnored private var persistedFailureRawKeys: Set<String> = []
+    @ObservationIgnored private var lastRecordedNavHostPath = ""
+    @ObservationIgnored private var lastPrefetchRouteKey = ""
+    @ObservationIgnored private var activeProactivePrefetchTasks: [UUID: Task<Void, Never>] = [:]
     private let teardownBox = WebViewTeardownBox()
 
     public init(userDefaults: UserDefaults = .standard) {

@@ -1,8 +1,8 @@
 import AppKit
 import AVFoundation
-import Combine
 import CoreServices
 import IELTSData
+import Observation
 
 enum ClipPhoneticLookupState: Equatable, Sendable {
     case notApplicable, loading, resolved(String), unavailable
@@ -103,36 +103,53 @@ struct ClipResolvedPhonetic {
     }
 }
 
+private final class ClipSpeechSynthesizerDelegateProxy: NSObject, AVSpeechSynthesizerDelegate {
+    private let onEnd: @Sendable (ObjectIdentifier) -> Void
+
+    init(onEnd: @escaping @Sendable (ObjectIdentifier) -> Void) {
+        self.onEnd = onEnd
+        super.init()
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        onEnd(ObjectIdentifier(utterance))
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        onEnd(ObjectIdentifier(utterance))
+    }
+}
+
+@Observable
 @MainActor
-final class ClipSpeechPlayer: NSObject, ObservableObject {
+final class ClipSpeechPlayer {
     private static var cachedVoicesByAccent: [ClipSpeechAccent: AVSpeechSynthesisVoice]?
     private static var voicePreloadTask: Task<Void, Never>?
     private static var loggedMissingVoiceAccents: Set<ClipSpeechAccent> = []
 
     private let preferences: WorkbenchPreferencesStore
-    private var accentCancellable: AnyCancellable?
 
-    @Published var accent: ClipSpeechAccent {
-        didSet { if oldValue != accent, preferences.speechAccent != accent { preferences.speechAccent = accent } }
+    var accent: ClipSpeechAccent {
+        get { preferences.speechAccent }
+        set {
+            if preferences.speechAccent != newValue {
+                preferences.speechAccent = newValue
+            }
+        }
     }
-    @Published private(set) var activePlaybackKey: String?
-    @Published private(set) var isVoiceAvailable = true
-    var onUnavailable: ((String) -> Void)?
+    private(set) var activePlaybackKey: String?
+    private(set) var isVoiceAvailable = true
+    @ObservationIgnored var onUnavailable: ((String) -> Void)?
 
-    private var synthesizer: AVSpeechSynthesizer?
-    private var activeUtteranceID: ObjectIdentifier?
-    private var playbackGeneration: UInt64 = 0
-    private var pendingSpeakTask: Task<Void, Never>?
-    private var isTornDown = false
+    @ObservationIgnored private var synthesizer: AVSpeechSynthesizer?
+    @ObservationIgnored private var synthesizerDelegate: ClipSpeechSynthesizerDelegateProxy?
+    @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
+    @ObservationIgnored private var playbackGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingSpeakTask: Task<Void, Never>?
+    @ObservationIgnored private var isTornDown = false
 
     init(preferences: WorkbenchPreferencesStore? = nil) {
-        let resolved = preferences ?? .shared
-        self.preferences = resolved
-        self.accent = resolved.speechAccent
-        super.init()
-        self.accentCancellable = resolved.$speechAccent.removeDuplicates().sink { [weak self] next in
-            if let self, self.accent != next { self.accent = next }
-        }
+        self.preferences = preferences ?? .shared
     }
 
     deinit {
@@ -148,7 +165,19 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
 
     private func ensureSynthesizer() -> AVSpeechSynthesizer {
         let synth = synthesizer ?? AVSpeechSynthesizer()
-        if synth.delegate == nil { synth.delegate = self }
+        let proxy: ClipSpeechSynthesizerDelegateProxy
+        if let existing = synthesizerDelegate {
+            proxy = existing
+        } else {
+            let created = ClipSpeechSynthesizerDelegateProxy { [weak self] id in
+                Task { @MainActor [weak self] in
+                    self?.handleUtteranceEnded(id, generation: self?.playbackGeneration ?? 0)
+                }
+            }
+            synthesizerDelegate = created
+            proxy = created
+        }
+        if synth.delegate == nil { synth.delegate = proxy }
         synthesizer = synth
         return synth
     }
@@ -213,6 +242,7 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
         stop()
         synthesizer?.delegate = nil
         synthesizer = nil
+        synthesizerDelegate = nil
     }
 
     private func speakPrepared(text: String, isSentence: Bool, generation: UInt64) {
@@ -273,15 +303,6 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
         activeUtteranceID = nil
         if activePlaybackKey != nil { activePlaybackKey = nil }
     }
-}
-
-extension ClipSpeechPlayer: AVSpeechSynthesizerDelegate {
-    private nonisolated func dispatchEnd(_ utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in self?.handleUtteranceEnded(id, generation: self?.playbackGeneration ?? 0) }
-    }
-    nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { dispatchEnd(utterance) }
-    nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { dispatchEnd(utterance) }
 }
 
 @MainActor

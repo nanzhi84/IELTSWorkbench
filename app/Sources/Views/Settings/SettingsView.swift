@@ -4,7 +4,7 @@ import SwiftUI
 public struct SettingsView: View {
     private let isActive: Bool
     private let explicitObservabilityRecorder: ObservabilityRecorder?
-    @ObservedObject private var preferences: WorkbenchPreferencesStore
+    @Bindable private var preferences: WorkbenchPreferencesStore
     @Namespace private var accentNamespace
     @Environment(\.observabilityRecorder) private var envObservabilityRecorder
 
@@ -15,7 +15,7 @@ public struct SettingsView: View {
     ) {
         self.isActive = isActive
         self.explicitObservabilityRecorder = observabilityRecorder
-        self._preferences = ObservedObject(wrappedValue: preferences ?? .shared)
+        self._preferences = Bindable(wrappedValue: preferences ?? .shared)
     }
 
     private var resolvedRecorder: ObservabilityRecorder? {

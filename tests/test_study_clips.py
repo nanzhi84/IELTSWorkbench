@@ -1699,7 +1699,7 @@ class TestClipsStage1UIPolishContracts:
         for tok in (
             "enum ClipPhoneticLookupState",
             "func cachedLookup(for term: String, accent: ClipSpeechAccent)",
-            "@Published private(set) var isVoiceAvailable = true",
+            "private(set) var isVoiceAvailable = true",
             "var onUnavailable: ((String) -> Void)?",
         ):
             assert tok in lexicon_src

@@ -1,22 +1,6 @@
 import AppKit
-import Combine
 import IELTSData
 import SwiftUI
-
-@MainActor
-private final class ListeningAudioBridge: ObservableObject {
-    let controller = ListeningAudioController()
-    @Published private(set) var isReady = false
-    @Published private(set) var activePart = 1
-    private var cancellables: Set<AnyCancellable> = []
-
-    init() {
-        isReady = controller.isReady
-        activePart = controller.activePart
-        controller.$isReady.removeDuplicates().sink { [weak self] in self?.isReady = $0 }.store(in: &cancellables)
-        controller.$activePart.removeDuplicates().sink { [weak self] in self?.activePart = $0 }.store(in: &cancellables)
-    }
-}
 
 @MainActor
 private final class ListeningTranscriptPlaybackSync: ObservableObject {
@@ -114,11 +98,11 @@ struct ListeningReviewView: View {
     @State private var renderModel = ListeningAttemptRenderModel.empty
     @State private var renderDataEpoch: UInt64 = 0
     @State private var state = ObjectiveReviewCoreState()
-    @StateObject private var audio = ListeningAudioBridge()
+    @StateObject private var audioControllerBox = UnobservedBox(ListeningAudioController())
+    private var audioController: ListeningAudioController { audioControllerBox.value }
     @StateObject private var hosts = ObjectiveReviewPaneControllers()
     @StateObject private var playbackSync = ListeningTranscriptPlaybackSync()
 
-    private var audioController: ListeningAudioController { audio.controller }
     private var activeDerivedListState: ObjectiveReviewDerivedListState {
         state.activeDerivedListState(for: renderModel, onlyWrong: onlyWrong, selectedErrorType: selectedErrorType)
     }
@@ -136,10 +120,10 @@ struct ListeningReviewView: View {
                 return qPart
             }
         }
-        if renderModel.materials.count > 1, audio.activePart > 0,
-           (renderModel.scopes[audio.activePart]?.entries.isEmpty ?? true)
+        if renderModel.materials.count > 1, audioController.activePart > 0,
+           (renderModel.scopes[audioController.activePart]?.entries.isEmpty ?? true)
         {
-            return audio.activePart
+            return audioController.activePart
         }
         return nil
     }
@@ -160,13 +144,13 @@ struct ListeningReviewView: View {
             }
             return renderModel.scopes[0] ?? .empty
         }
-        return renderModel.scopes[audio.activePart] ?? .empty
+        return renderModel.scopes[audioController.activePart] ?? .empty
     }
 
     private var transcriptOnlyPartBinding: Binding<AudioPartSegment> {
         Binding(
             get: {
-                renderModel.audioPartSegments.first { $0.part == audio.activePart }
+                renderModel.audioPartSegments.first { $0.part == audioController.activePart }
                     ?? renderModel.audioPartSegments.first ?? AudioPartSegment(part: 1, title: "Part 1")
             },
             set: { audioController.selectPart($0.part, autoPlay: false, trigger: "tab") }
@@ -178,8 +162,8 @@ struct ListeningReviewView: View {
             log: log, skill: .listening, databaseManager: databaseManager, hasDualPane: hasAnyTranscriptOrLocalAudio,
             isActive: isActive, model: $renderModel, state: $state,
             activeSelectedQuestionId: selectedQuestion?.id, hasLocalAudio: renderModel.hasLocalAudio,
-            activePartForTranscript: renderModel.usesCombinedSingleFile ? 0 : audio.activePart,
-            isAudioReady: audio.isReady, dataEpoch: renderDataEpoch, onBumpDataEpoch: { renderDataEpoch &+= 1 },
+            activePartForTranscript: renderModel.usesCombinedSingleFile ? 0 : audioController.activePart,
+            isAudioReady: audioController.isReady, dataEpoch: renderDataEpoch, onBumpDataEpoch: { renderDataEpoch &+= 1 },
             onlyWrong: $onlyWrong, selectedErrorType: $selectedErrorType,
             hosts: hosts, refreshToken: refreshToken, partFocusRequest: partFocusRequest,
             observabilityRecorder: observabilityRecorder,
@@ -219,8 +203,8 @@ struct ListeningReviewView: View {
             state.resetForDisappear(hosts: hosts)
             renderModel = .empty
         }
-        .onChange(of: audio.activePart) { _, _ in refreshPlaybackSyncEntries() }
-        .onChange(of: audio.isReady) { _, _ in playbackSync.handleTimeTick(audioController.currentTime) }
+        .onChange(of: audioController.activePart) { _, _ in refreshPlaybackSyncEntries() }
+        .onChange(of: audioController.isReady) { _, _ in playbackSync.handleTimeTick(audioController.currentTime) }
     }
 
     private func question(forQNum qNum: Int) -> QuestionItem? {

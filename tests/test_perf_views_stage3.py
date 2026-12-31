@@ -326,7 +326,8 @@ class TestStage3ViewsStaticContracts:
 
     def test_review_and_shared_stage3_perf_isolation_and_caching_contracts(self) -> None:
         _, rec_code = _read(VIEWS_DIR / "Shared" / "LocalAudioRecorder.swift")
-        assert "public final class LocalAudioRecorderMeterState: ObservableObject" in rec_code
+        assert "@Observable\n@MainActor\npublic final class LocalAudioRecorderMeterState {" in rec_code
+        assert "ObservableObject" not in rec_code
         rec_class = extract_brace_block(rec_code, re.search(r"\bpublic\s+final\s+class\s+LocalAudioRecorder\b[^{]*\{", rec_code).end() - 1)
         assert "public let meterState = LocalAudioRecorderMeterState()" in rec_class
         assert "@Published public private(set) var inputLevel" not in rec_class
@@ -337,7 +338,7 @@ class TestStage3ViewsStaticContracts:
         assert "recorder.meterState" in spoken_code
 
         _, session_code = _read(VIEWS_DIR / "Review" / "Verification" / "ReviewVerificationSessionModel.swift")
-        assert "final class ClozeDraftInputStore: ObservableObject" in session_code
+        assert "final class ClozeDraftInputStore {" in session_code
         assert "let clozeInputStore = ClozeDraftInputStore()" in session_code
         assert "@Published var clozeInputs" not in session_code
         assert "let orderedClozeBlanks: [ClozeBlank]" in session_code
@@ -755,6 +756,8 @@ import Combine
 import Foundation
 import IELTSData
 import IELTSViews
+import Observation
+import os
 import SwiftUI
 
 @MainActor
@@ -907,22 +910,50 @@ struct Phase2PerfRuntimeRunner {
 
         let lookupBox = DictionaryLookupHostBox()
         var boxPub = 0
-        var storePub = 0
+        let storePubLock = OSAllocatedUnfairLock(initialState: 0)
         let c1 = lookupBox.objectWillChange.sink { _ in boxPub += 1 }
-        let c2 = lookupBox.store.objectWillChange.sink { _ in storePub += 1 }
-        lookupBox.store.trigger(term: "ubiquitous", at: CGPoint(x: 40, y: 80))
-        lookupBox.store.clear()
-        lookupBox.store.clear()
-        _ = (c1, c2)
+        func observeLookupStoreChange(_ action: () -> Void) {
+            withObservationTracking {
+                _ = lookupBox.store.request
+            } onChange: {
+                storePubLock.withLock { $0 += 1 }
+            }
+            action()
+        }
+        observeLookupStoreChange {
+            lookupBox.store.trigger(term: "ubiquitous", at: CGPoint(x: 40, y: 80))
+        }
+        let afterTriggerPub = storePubLock.withLock { $0 }
+        guard afterTriggerPub == 1 && lookupBox.store.request?.term == "ubiquitous" else { exit(16) }
+        observeLookupStoreChange {
+            lookupBox.store.clear()
+        }
+        let afterFirstClearPub = storePubLock.withLock { $0 }
+        guard afterFirstClearPub == 2 && lookupBox.store.request == nil else { exit(16) }
+        observeLookupStoreChange {
+            lookupBox.store.clear()
+        }
+        let storePub = storePubLock.withLock { $0 }
+        _ = c1
         guard boxPub == 0 && storePub == 2 && lookupBox.store.request == nil else { exit(16) }
 
         let rec = LocalAudioRecorder(autoCancelOnLifecycleLoss: false)
-        var recPub = 0
-        var meterPub = 0
-        let cRec = rec.objectWillChange.sink { _ in recPub += 1 }
-        let cMeter = rec.meterState.objectWillChange.sink { _ in meterPub += 1 }
-        _ = (cRec, cMeter)
-        guard recPub == 0 && meterPub == 0 && rec.meterState.inputLevel == 0 && rec.meterState.elapsedSeconds == 0 else { exit(17) }
+        let recChanged = OSAllocatedUnfairLock(initialState: false)
+        let meterChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = rec.state
+        } onChange: {
+            recChanged.withLock { $0 = true }
+        }
+        withObservationTracking {
+            _ = rec.meterState.inputLevel
+            _ = rec.meterState.elapsedSeconds
+        } onChange: {
+            meterChanged.withLock { $0 = true }
+        }
+        let recDidChange = recChanged.withLock { $0 }
+        let meterDidChange = meterChanged.withLock { $0 }
+        guard !recDidChange && !meterDidChange && rec.meterState.inputLevel == 0 && rec.meterState.elapsedSeconds == 0 else { exit(17) }
         print("OK")
     }
 }
@@ -958,8 +989,8 @@ struct Phase2PerfRuntimeRunner {
         assert host_match is not None
         host_body = extract_brace_block(practice_code, host_match.end() - 1)
         assert "self._hasObservedLoadStart = State(initialValue:" in host_body
-        assert ".onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates())" in host_body
+        assert ".onReceive(" not in host_body
+        assert ".onChange(of: loadProgress.isLoading)" in host_body
+        assert ".onChange(of: hasURL)" in host_body
         assert "if loading { hasObservedLoadStart = true }" not in host_body
         assert "if present { hasObservedLoadStart = false }" not in host_body

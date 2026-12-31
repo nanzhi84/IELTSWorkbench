@@ -274,12 +274,12 @@ class TestListeningAudioPlaySpans:
             (r"\bfunc\s+pause\b[^{]*\{", "flushActiveSpan()", "player?.pause()"),
             (r"\bfunc\s+seek\b[^{]*\{", "flushActiveSpan()", "setCurrentTime(clamped)"),
             (r"\bfunc\s+teardownPlayer\b[^{]*\{", "flushActiveSpan()", "cleanupBox.cleanupOnMain()"),
-            (r"@Published\s+public\s+var\s+playbackRate\s*:\s*Float\s*\{", "flushActiveSpan", "player?.rate = normalized"),
+            (r"\bpublic\s+var\s+playbackRate\s*:\s*Float\s*\{", "flushActiveSpan", "player?.rate = normalized"),
         ):
             body = extract_method_body(audio_code, pat)
             assert body.find(before_tok) < body.find(after_tok)
 
-        rate_block = extract_method_body(audio_code, r"@Published\s+public\s+var\s+playbackRate\s*:\s*Float\s*\{")
+        rate_block = extract_method_body(audio_code, r"\bpublic\s+var\s+playbackRate\s*:\s*Float\s*\{")
         assert "openActiveSpan" in rate_block and '"rate_change"' in audio_raw
 
         sync_body = extract_method_body(audio_code, r"\bfunc\s+syncActivePartForCurrentTime\b[^{]*\{")

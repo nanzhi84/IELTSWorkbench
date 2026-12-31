@@ -280,7 +280,7 @@ private struct ClozePassageStimulusView: View, Equatable {
 
 private struct ClozeAudioStimulusView: View {
     let drillId: Int64
-    @ObservedObject var audioController: DrillClipAudioController
+    let audioController: DrillClipAudioController
     let onReplayAudio: () -> Void
 
     var body: some View {
@@ -333,7 +333,7 @@ private struct ClozeEditorInputLeaf: View {
     let payload: ClozeDrillPayload
     let orderedBlanks: [ClozeBlank]
     let pretokenizedTokens: [InlineClozeToken]
-    @ObservedObject var clozeInputStore: ClozeDraftInputStore
+    @Bindable var clozeInputStore: ClozeDraftInputStore
     let evaluation: ClozeDrillEvaluation?
     @FocusState.Binding var focusedBlankIndex: Int?
     let simulatedFocusedBlankIndex: Int?
@@ -353,7 +353,7 @@ private struct ClozeEditorInputLeaf: View {
 
 private struct ClozeSubmitActionLeaf: View {
     let orderedBlanks: [ClozeBlank]
-    @ObservedObject var clozeInputStore: ClozeDraftInputStore
+    let clozeInputStore: ClozeDraftInputStore
     let onSubmit: () -> Void
 
     var body: some View {

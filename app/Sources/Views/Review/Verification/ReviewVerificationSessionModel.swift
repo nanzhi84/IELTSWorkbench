@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import IELTSData
+import Observation
 import SwiftUI
 
 public enum ReviewVerificationScope: Equatable, Hashable, Sendable { case actionableOnly, unpassedOnly, allDrills }
@@ -78,9 +79,10 @@ struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
     var speakingCueCardLines: [String] { speakingTurnPart == 2 ? examinerQuestion.speakingCueCardLines : [] }
 }
 
+@Observable
 @MainActor
-final class ClozeDraftInputStore: ObservableObject {
-    @Published var inputs: [Int: String] = [:]
+final class ClozeDraftInputStore {
+    var inputs: [Int: String] = [:]
 
     func reset() { if !inputs.isEmpty { inputs = [:] } }
 
@@ -299,10 +301,11 @@ public final class ReviewVerificationSessionTracker {
     }
 }
 
+@Observable
 @MainActor
-public final class ReviewVerificationSessionModel: ObservableObject {
+public final class ReviewVerificationSessionModel {
     private let databaseManager: DatabaseManager
-    private weak var observabilityRecorder: ObservabilityRecorder?
+    @ObservationIgnored private weak var observabilityRecorder: ObservabilityRecorder?
     private let onProgressChanged: () -> Void
     private let onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
 
@@ -310,19 +313,19 @@ public final class ReviewVerificationSessionModel: ObservableObject {
     public let audioRecorder: LocalAudioRecorder?
     let clozeInputStore = ClozeDraftInputStore()
 
-    @Published private(set) var request: ReviewVerificationRequest
-    @Published public private(set) var phase: ReviewVerificationPhase = .loading
-    @Published private(set) var queue: [ReviewDrillQueueEntry] = []
-    @Published private(set) var currentIndex = 0
-    @Published private(set) var initialUniqueCount = 0
-    @Published private(set) var settledDrillIds: Set<Int64> = []
-    @Published private(set) var totalAttempts = 0
-    @Published private(set) var finalDurationMs = 0
-    @Published private(set) var stepEvaluation: ReviewDrillStepEvaluation?
-    @Published private(set) var pendingSpokenDraft: SpokenRecordingDraft?
-    @Published private(set) var isSavingSpokenDraft = false
-    @Published public private(set) var spokenTooShortMessage: String?
-    @Published private(set) var persistenceErrorMessage: String?
+    private(set) var request: ReviewVerificationRequest
+    public private(set) var phase: ReviewVerificationPhase = .loading
+    private(set) var queue: [ReviewDrillQueueEntry] = []
+    private(set) var currentIndex = 0
+    private(set) var initialUniqueCount = 0
+    private(set) var settledDrillIds: Set<Int64> = []
+    private(set) var totalAttempts = 0
+    private(set) var finalDurationMs = 0
+    private(set) var stepEvaluation: ReviewDrillStepEvaluation?
+    private(set) var pendingSpokenDraft: SpokenRecordingDraft?
+    private(set) var isSavingSpokenDraft = false
+    public private(set) var spokenTooShortMessage: String?
+    private(set) var persistenceErrorMessage: String?
 
     var clozeInputs: [Int: String] {
         get { clozeInputStore.inputs }
@@ -331,21 +334,21 @@ public final class ReviewVerificationSessionModel: ObservableObject {
 
     private let sessionTracker = ReviewVerificationSessionTracker()
     private let draftFileTracker = UncheckedSendableBox<URL?>(nil)
-    private var sessionTraceSpan: ObsActiveSpan?
-    private var activeLoadSpan: ObsActiveSpan?
-    private var activeRecordingSpan: ObsActiveSpan?
-    private var activeRecordingTrigger = "button"
-    private var activeRecordingStopTrigger = "button"
-    private var inFlightSaveURL: URL?
-    private var attemptCountByDrillId: [Int64: Int] = [:]
-    private var loadTask: Task<Void, Never>?
-    private var persistenceTailTask: Task<Void, Never>?
-    private var loadGeneration: UInt64 = 0
-    private var sessionGeneration: UInt64 = 0
-    private var inFlightPersistenceCount = 0
-    private var isTornDown = false
-    private var isTabActive = true
-    private var hasMutatedProgress = false
+    @ObservationIgnored private var sessionTraceSpan: ObsActiveSpan?
+    @ObservationIgnored private var activeLoadSpan: ObsActiveSpan?
+    @ObservationIgnored private var activeRecordingSpan: ObsActiveSpan?
+    @ObservationIgnored private var activeRecordingTrigger = "button"
+    @ObservationIgnored private var activeRecordingStopTrigger = "button"
+    @ObservationIgnored private var inFlightSaveURL: URL?
+    @ObservationIgnored private var attemptCountByDrillId: [Int64: Int] = [:]
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var persistenceTailTask: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    @ObservationIgnored private var inFlightPersistenceCount = 0
+    @ObservationIgnored private var isTornDown = false
+    @ObservationIgnored private var isTabActive = true
+    @ObservationIgnored private var hasMutatedProgress = false
 
     public init(
         databaseManager: DatabaseManager,
