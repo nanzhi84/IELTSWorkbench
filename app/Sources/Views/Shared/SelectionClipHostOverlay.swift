@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import Observation
 import SwiftUI
 
 public enum SelectionClipPresentationMode: Equatable, Sendable { case hover, pinned }
@@ -34,36 +35,37 @@ public final class SelectionClipHostBox: ObservableObject {
     public init() {}
 }
 
+@Observable
 @MainActor
-public final class SelectionClipHostController: ObservableObject {
+public final class SelectionClipHostController {
     private static let hoverOpenDelayNs: UInt64 = 120_000_000
     private static let hoverTargetExitGraceNs: UInt64 = 200_000_000
     private static let hoverPopoverExitGraceNs: UInt64 = 180_000_000
     private static weak var activeHoverController: SelectionClipHostController?
 
-    @Published public var activeDraft: SelectionClipDraft?
-    @Published public var note = ""
-    @Published public private(set) var presentationMode: SelectionClipPresentationMode = .pinned
-    @Published public private(set) var isActiveDraftClipped = false
-    @Published public private(set) var statusMessage: String?
-    @Published public private(set) var isStatusError = false
-    public private(set) var lastSavedSelectedText: String?
-    public private(set) var lastRemovedSelectedText: String?
-    public weak var observabilityRecorder: ObservabilityRecorder?
-    public var pendingSaveTrigger: String?
-    public var mutationChain = SelectionClipMutationChain()
-    public var isDraftClipped: ((SelectionClipDraft) -> Bool)?
+    public var activeDraft: SelectionClipDraft?
+    public var note = ""
+    public private(set) var presentationMode: SelectionClipPresentationMode = .pinned
+    public private(set) var isActiveDraftClipped = false
+    public private(set) var statusMessage: String?
+    public private(set) var isStatusError = false
+    @ObservationIgnored public private(set) var lastSavedSelectedText: String?
+    @ObservationIgnored public private(set) var lastRemovedSelectedText: String?
+    @ObservationIgnored public weak var observabilityRecorder: ObservabilityRecorder?
+    @ObservationIgnored public var pendingSaveTrigger: String?
+    @ObservationIgnored public var mutationChain = SelectionClipMutationChain()
+    @ObservationIgnored public var isDraftClipped: ((SelectionClipDraft) -> Bool)?
 
-    private var statusDismissTask: Task<Void, Never>?
-    private var hoverOpenTask: Task<Void, Never>?
-    private var hoverCloseTask: Task<Void, Never>?
-    private var isPointerOverHoverTarget = false
-    private var isPointerInsidePopover = false
-    private weak var hoverSourceTextView: ReviewSelectableNSTextView?
-    private weak var pendingHoverOpenTextView: ReviewSelectableNSTextView?
-    private var hoverSourceRange: NSRange?
-    private var hoverObservers: [NSObjectProtocol] = []
-    private var sessionSavedKeys: Set<String> = []
+    @ObservationIgnored private var statusDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var hoverOpenTask: Task<Void, Never>?
+    @ObservationIgnored private var hoverCloseTask: Task<Void, Never>?
+    @ObservationIgnored private var isPointerOverHoverTarget = false
+    @ObservationIgnored private var isPointerInsidePopover = false
+    @ObservationIgnored private weak var hoverSourceTextView: ReviewSelectableNSTextView?
+    @ObservationIgnored private weak var pendingHoverOpenTextView: ReviewSelectableNSTextView?
+    @ObservationIgnored private var hoverSourceRange: NSRange?
+    @ObservationIgnored private var hoverObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var sessionSavedKeys: Set<String> = []
 
     deinit {
         statusDismissTask?.cancel()
@@ -649,7 +651,7 @@ extension SelectionClipHostController: ReviewClipHoverSink {
 }
 
 public struct SelectionClipHostOverlay: View {
-    @ObservedObject var controller: SelectionClipHostController
+    @Bindable var controller: SelectionClipHostController
     var databaseManager: DatabaseManager
     var observabilityRecorder: ObservabilityRecorder? = nil
     var isSuppressed: Bool = false

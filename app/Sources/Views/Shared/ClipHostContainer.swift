@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import IELTSData
+import Observation
 import SwiftUI
 
 public struct DictionaryLookupRequest: Equatable, Identifiable, Sendable {
@@ -29,9 +30,10 @@ public struct DictionaryLookupRequest: Equatable, Identifiable, Sendable {
     }
 }
 
+@Observable
 @MainActor
-public final class DictionaryLookupStore: ObservableObject {
-    @Published public private(set) var request: DictionaryLookupRequest?
+public final class DictionaryLookupStore {
+    public private(set) var request: DictionaryLookupRequest?
     public init() {}
     public func trigger(term: String, at point: CGPoint) { request = DictionaryLookupRequest(term: term, point: point) }
     public func trigger(draft: SelectionClipDraft) { request = DictionaryLookupRequest(draft: draft) }
@@ -98,7 +100,7 @@ public struct ClipHostContainer<Content: View>: View {
 }
 
 private struct DictionaryLookupStoreAnchorHost: View {
-    @ObservedObject var store: DictionaryLookupStore
+    let store: DictionaryLookupStore
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
 
     var body: some View {

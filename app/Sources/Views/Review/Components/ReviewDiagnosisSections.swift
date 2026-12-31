@@ -140,14 +140,15 @@ public struct ReviewPaneTitleTabs: View {
     }
 }
 
+@Observable
 @MainActor
-private final class RetainedTabActivityState: ObservableObject {
-    @Published private(set) var isActive = true
+private final class RetainedTabActivityState {
+    private(set) var isActive = true
     func setActive(_ next: Bool) { if isActive != next { isActive = next } }
 }
 
 private struct RetainedTabHostRoot<Content: View>: View {
-    @ObservedObject var activity: RetainedTabActivityState
+    let activity: RetainedTabActivityState
     let content: Content
     var body: some View { content.environment(\.isIntentRevealActive, activity.isActive) }
 }

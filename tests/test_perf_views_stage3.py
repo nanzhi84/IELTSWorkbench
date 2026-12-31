@@ -337,7 +337,7 @@ class TestStage3ViewsStaticContracts:
         assert "recorder.meterState" in spoken_code
 
         _, session_code = _read(VIEWS_DIR / "Review" / "Verification" / "ReviewVerificationSessionModel.swift")
-        assert "final class ClozeDraftInputStore: ObservableObject" in session_code
+        assert "final class ClozeDraftInputStore {" in session_code
         assert "let clozeInputStore = ClozeDraftInputStore()" in session_code
         assert "@Published var clozeInputs" not in session_code
         assert "let orderedClozeBlanks: [ClozeBlank]" in session_code
