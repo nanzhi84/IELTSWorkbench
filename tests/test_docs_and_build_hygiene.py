@@ -868,26 +868,24 @@ def _load_harness_config(repo_root: Path = REPO_ROOT) -> dict[str, object]:
     return json.loads(harness_path.read_text(encoding="utf-8"))
 
 
-def _git_tracked_root_entries(repo_root: Path) -> set[str]:
+def _git_tracked_paths(repo_root: Path, rel_dir: str | None = None) -> set[str]:
+    cmd = ["git", "ls-files", "-z"]
+    if rel_dir is not None:
+        cmd.extend(["--", rel_dir])
     res = subprocess.run(
-        ["git", "ls-files", "-z"],
+        cmd,
         cwd=str(repo_root),
         capture_output=True,
         text=True,
         timeout=15,
     )
     assert res.returncode == 0, f"git ls-files failed:\n{res.stderr}"
-    return {
-        entry.split("/", 1)[0]
-        for entry in res.stdout.split("\0")
-        if entry
-    }
+    return {entry for entry in res.stdout.split("\0") if entry}
 
 
-def _git_ignored_root_entries(repo_root: Path, candidates: list[Path]) -> set[str]:
-    if not candidates:
+def _git_ignored_paths(repo_root: Path, probes: list[str]) -> set[str]:
+    if not probes:
         return set()
-    probes = [f"{p.name}/" if p.is_dir() else p.name for p in candidates]
     res = subprocess.run(
         ["git", "check-ignore", "--stdin", "-z"],
         cwd=str(repo_root),
@@ -897,11 +895,7 @@ def _git_ignored_root_entries(repo_root: Path, candidates: list[Path]) -> set[st
         timeout=15,
     )
     assert res.returncode in (0, 1), f"git check-ignore failed:\n{res.stderr}"
-    return {
-        entry.rstrip("/")
-        for entry in res.stdout.split("\0")
-        if entry
-    }
+    return {entry for entry in res.stdout.split("\0") if entry}
 
 
 def _find_root_allowlist_violations(repo_root: Path, harness_cfg: dict[str, object]) -> list[str]:
@@ -911,9 +905,13 @@ def _find_root_allowlist_violations(repo_root: Path, harness_cfg: dict[str, obje
 
     disk_entries = [p for p in sorted(repo_root.iterdir()) if p.name not in EXCLUDED_LOCAL_DIRS]
     if (repo_root / ".git").exists():
-        tracked_roots = _git_tracked_root_entries(repo_root)
-        untracked_entries = [p for p in disk_entries if p.name not in tracked_roots]
-        ignored_names = _git_ignored_root_entries(repo_root, untracked_entries)
+        tracked_roots = {entry.split("/", 1)[0] for entry in _git_tracked_paths(repo_root)}
+        untracked_probes = [
+            f"{p.name}/" if p.is_dir() else p.name
+            for p in disk_entries
+            if p.name not in tracked_roots
+        ]
+        ignored_names = {entry.rstrip("/") for entry in _git_ignored_paths(repo_root, untracked_probes)}
         candidate_names = sorted((tracked_roots | {p.name for p in disk_entries}) - EXCLUDED_LOCAL_DIRS - ignored_names)
     else:
         candidate_names = sorted(p.name for p in disk_entries)
@@ -927,33 +925,6 @@ def _find_root_allowlist_violations(repo_root: Path, harness_cfg: dict[str, obje
 
 DOCS_ALLOWLIST_SLOTS: tuple[str, ...] = ("standards", "runbooks")
 DOCS_ALLOWLIST_PLACEHOLDERS = frozenset({".gitkeep", ".DS_Store"})
-
-
-def _git_tracked_rel_paths(repo_root: Path, rel_dir: str) -> set[str]:
-    res = subprocess.run(
-        ["git", "ls-files", "-z", "--", rel_dir],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert res.returncode == 0, f"git ls-files failed:\n{res.stderr}"
-    return {entry for entry in res.stdout.split("\0") if entry}
-
-
-def _git_ignored_rel_paths(repo_root: Path, rel_paths: list[str]) -> set[str]:
-    if not rel_paths:
-        return set()
-    res = subprocess.run(
-        ["git", "check-ignore", "--stdin", "-z"],
-        cwd=str(repo_root),
-        input="\0".join(rel_paths) + "\0",
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert res.returncode in (0, 1), f"git check-ignore failed:\n{res.stderr}"
-    return {entry for entry in res.stdout.split("\0") if entry}
 
 
 def _find_docs_allowlist_violations(repo_root: Path, harness_cfg: dict[str, object]) -> list[str]:
@@ -977,13 +948,13 @@ def _find_docs_allowlist_violations(repo_root: Path, harness_cfg: dict[str, obje
                 if p.name not in DOCS_ALLOWLIST_PLACEHOLDERS
             ]
             if has_git and disk_files:
-                tracked = _git_tracked_rel_paths(repo_root, f"docs/{slot}")
+                tracked = _git_tracked_paths(repo_root, f"docs/{slot}")
                 untracked_rel = [
                     p.relative_to(repo_root).as_posix()
                     for p in disk_files
                     if p.relative_to(repo_root).as_posix() not in tracked
                 ]
-                ignored_rel = _git_ignored_rel_paths(repo_root, untracked_rel)
+                ignored_rel = _git_ignored_paths(repo_root, untracked_rel)
                 disk_files = [
                     p
                     for p in disk_files
