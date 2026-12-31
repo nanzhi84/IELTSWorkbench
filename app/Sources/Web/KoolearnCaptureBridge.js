@@ -6610,10 +6610,8 @@
   function onActivityMediaEvent(evt, explicitEl) {
     if (!hasPracticeActivityHandler()) return;
     const el = explicitEl || evt?.target;
-    if (!el || isActivityBlockedNow()) return;
-    if (isEl(el)) {
-      if (upperTag(el) === "VIDEO" || isSensitiveElement(el)) return;
-    }
+    if (!el) return;
+    if (isEl(el) && upperTag(el) === "VIDEO") return;
     const action = lower(evt?.type || "");
     if (!action || !ACTIVITY_MEDIA_EVENTS.includes(action)) return;
     const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -6621,15 +6619,23 @@
     const curTime = Number.isFinite(rawCur) && rawCur >= 0 ? round3(rawCur) : 0;
     const rawRate = Number(el.playbackRate);
     const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
-    const rawSrc = strVal(el.currentSrc || el.src || el.getAttribute?.("src"));
-    const srcHash = rawSrc ? fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc) : "";
+    const isHotNonEmitting = action === "timeupdate" || action === "seeking";
+    const rawSrc = strVal(
+      isHotNonEmitting
+        ? (el.currentSrc || el.src)
+        : (el.currentSrc || el.src || el.getAttribute?.("src"))
+    );
     const state = (mediaStateByEl && mediaStateByEl.get(el)) || {
       playing: false,
       spanStartSec: null,
       lastTimeSec: 0,
       lastRate: 1,
-      srcHash,
+      srcHash: "",
+      lastRawSrc: "",
     };
+    const srcHash = rawSrc
+      ? (rawSrc === state.lastRawSrc ? state.srcHash : fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc))
+      : "";
     const clearPendingSeek = () => {
       delete state.seekFromSec;
       delete state.seekSpanStartSec;
@@ -6642,16 +6648,20 @@
       state.lastTimeSec = 0;
       state.lastRate = rate;
       state.srcHash = srcHash;
+      state.lastRawSrc = rawSrc;
       clearPendingSeek();
       mediaStateByEl?.set(el, state);
       return;
     }
-    if (srcHash && srcHash !== state.srcHash) {
+    if (srcHash && state.srcHash && srcHash !== state.srcHash) {
       state.playing = false;
       state.spanStartSec = null;
       state.lastTimeSec = 0;
-      state.srcHash = srcHash;
       clearPendingSeek();
+    }
+    if (srcHash) {
+      state.srcHash = srcHash;
+      state.lastRawSrc = rawSrc;
     }
     if (action === "timeupdate") {
       if (Number.isFinite(rawCur) && rawCur >= 0 && state.seekFromSec === undefined) {
@@ -6670,6 +6680,8 @@
       mediaStateByEl?.set(el, state);
       return;
     }
+    if (isActivityBlockedNow()) return;
+    if (isEl(el) && isSensitiveElement(el)) return;
     const rawDur = Number(el.duration);
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
     const hasPendingSeek = state.seekFromSec !== undefined;

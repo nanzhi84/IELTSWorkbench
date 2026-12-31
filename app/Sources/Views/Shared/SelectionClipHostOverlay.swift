@@ -149,7 +149,7 @@ public final class SelectionClipHostController: ObservableObject {
         _ draft: SelectionClipDraft, note overrideNote: String? = nil, databaseManager: DatabaseManager,
         trigger: String? = nil,
         onSaved: (() -> Void)? = nil, onError: ((String) -> Void)? = nil,
-        onOptimisticSave: ((String) -> Void)? = nil, onSaveRollback: ((String) -> Void)? = nil
+        onSaveRollback: ((String) -> Void)? = nil
     ) -> Bool {
         let key = Self.clipKey(draft)
         let matchesActive = activeDraft.map { Self.clipKey($0) == key } ?? false
@@ -171,7 +171,6 @@ public final class SelectionClipHostController: ObservableObject {
         lastSavedSelectedText = effectiveSelected
         dismiss()
         showStatus("已收入")
-        onOptimisticSave?(effectiveSelected)
 
         mutationChain.enqueue { [weak self] in
             let saveResult = await Task.detached(priority: .userInitiated) {
@@ -662,8 +661,6 @@ public struct SelectionClipHostOverlay: View {
     var onClipRemoved: () -> Void = {}
     var onError: ((String) -> Void)? = nil
     var onRemoveError: ((String) -> Void)? = nil
-    var onOptimisticSave: ((String) -> Void)? = nil
-    var onSaveRollback: ((String) -> Void)? = nil
     var onBeginOptimisticSave: ((String) -> SelectionClipOptimisticHooks)? = nil
     var onBeginOptimisticRemove: ((String) -> SelectionClipOptimisticHooks)? = nil
 
@@ -770,8 +767,7 @@ public struct SelectionClipHostOverlay: View {
                         if let hooks { hooks.confirm() } else { onClipSaved() }
                     },
                     onError: onError,
-                    onOptimisticSave: hooks == nil ? onOptimisticSave : nil,
-                    onSaveRollback: hooks != nil ? { _ in hooks?.rollback() } : onSaveRollback
+                    onSaveRollback: hooks != nil ? { _ in hooks?.rollback() } : nil
                 ) { onClearSelection() }
             },
             onRemove: {

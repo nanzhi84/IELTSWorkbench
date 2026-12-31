@@ -468,3 +468,118 @@ class TestCaptureEnvProtocolAndHelpers:
         assert fb_by_scene["settings"]["error_category"] == "blank_frame"
         assert fb_by_scene["review-writing"]["status"] == "error"
         assert fb_by_scene["review-writing"]["error_category"] == "invalid_png"
+
+    def test_single_file_png_stddev_and_blank_frame_match_batch_helper(self, tmp_path: Path) -> None:
+        def _make_corrupt_idat_png(width: int, height: int) -> bytes:
+            def _chunk(ctype: bytes, data: bytes) -> bytes:
+                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            bad_idat = b"corrupt-zlib-payload" * 80
+            return b"".join([b"\x89PNG\r\n\x1a\n", _chunk(b"IHDR", ihdr), _chunk(b"IDAT", bad_idat), _chunk(b"IEND", b"")])
+
+        small_textured = tmp_path / "small_textured.png"
+        large_textured = tmp_path / "large_textured.png"
+        small_solid = tmp_path / "small_solid.png"
+        large_solid = tmp_path / "large_solid.png"
+        invalid_header = tmp_path / "invalid_header.png"
+        corrupt_idat = tmp_path / "corrupt_idat.png"
+        missing_png = tmp_path / "does_not_exist.png"
+
+        small_textured.write_bytes(
+            _make_png(64, 48, lambda x, y: (240, 240, 245) if (x + y) % 2 == 0 else (28, 32, 42))
+        )
+        large_textured.write_bytes(
+            _make_png(300, 240, lambda x, y: (240, 240, 245) if ((x // 8) + (y // 8)) % 2 == 0 else (28, 32, 42))
+        )
+        small_solid.write_bytes(_make_png(32, 32, lambda _x, _y: (255, 255, 255)))
+        large_solid.write_bytes(_make_png(300, 240, lambda _x, _y: (248, 248, 248)))
+        invalid_header.write_bytes(b"not-a-valid-png" * 20)
+        corrupt_idat.write_bytes(_make_corrupt_idat_png(64, 48))
+
+        probe = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "import capture_ui_screenshots as mod\n"
+            "from capture_ui_screenshots import (\n"
+            "    check_png_blank_frame,\n"
+            "    compute_png_pixel_stddev,\n"
+            "    compute_png_pixel_stddevs_batch,\n"
+            ")\n"
+            "small_textured, large_textured, small_solid, large_solid, invalid_header, corrupt_idat, missing_png = (\n"
+            "    Path(p) for p in sys.argv[1:]\n"
+            ")\n"
+            "out = {'textured': [], 'solid': [], 'errors': [], 'missing_oserror': False, 'delegated': []}\n"
+            "for path in (small_textured, large_textured):\n"
+            "    batch_res, batch_err = compute_png_pixel_stddevs_batch([path])\n"
+            "    assert batch_err == {}, batch_err\n"
+            "    single_std = compute_png_pixel_stddev(path)\n"
+            "    is_blank, blank_std = check_png_blank_frame(path)\n"
+            "    assert single_std == batch_res[path] == blank_std\n"
+            "    assert is_blank is False\n"
+            "    out['textured'].append(single_std)\n"
+            "for path in (small_solid, large_solid):\n"
+            "    batch_res, batch_err = compute_png_pixel_stddevs_batch([path])\n"
+            "    assert batch_err == {}, batch_err\n"
+            "    single_std = compute_png_pixel_stddev(path)\n"
+            "    is_blank, blank_std = check_png_blank_frame(path)\n"
+            "    assert single_std == batch_res[path] == blank_std == 0.0\n"
+            "    assert is_blank is True\n"
+            "    out['solid'].append(single_std)\n"
+            "for bad_path in (invalid_header, corrupt_idat):\n"
+            "    batch_res, batch_err = compute_png_pixel_stddevs_batch([bad_path])\n"
+            "    assert batch_res == {} and bad_path in batch_err\n"
+            "    try:\n"
+            "        compute_png_pixel_stddev(bad_path)\n"
+            "        raise AssertionError(f'Expected ValueError for {bad_path}')\n"
+            "    except ValueError as exc:\n"
+            "        assert str(exc) == batch_err[bad_path]\n"
+            "    try:\n"
+            "        check_png_blank_frame(bad_path)\n"
+            "        raise AssertionError(f'Expected ValueError for {bad_path}')\n"
+            "    except ValueError as exc:\n"
+            "        assert str(exc) == batch_err[bad_path]\n"
+            "    out['errors'].append(batch_err[bad_path])\n"
+            "try:\n"
+            "    compute_png_pixel_stddev(missing_png)\n"
+            "except OSError:\n"
+            "    out['missing_oserror'] = True\n"
+            "orig_batch = mod.compute_png_pixel_stddevs_batch\n"
+            "def _spy_batch(paths, **kwargs):\n"
+            "    out['delegated'].append([str(p) for p in paths])\n"
+            "    return orig_batch(paths, **kwargs)\n"
+            "mod.compute_png_pixel_stddevs_batch = _spy_batch\n"
+            "assert compute_png_pixel_stddev(small_textured) > 50.0\n"
+            "print(json.dumps(out))\n"
+        )
+        env = dict(os.environ)
+        scripts_dir = str(REPO_ROOT / "scripts")
+        env["PYTHONPATH"] = f"{scripts_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else scripts_dir
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                probe,
+                str(small_textured),
+                str(large_textured),
+                str(small_solid),
+                str(large_solid),
+                str(invalid_header),
+                str(corrupt_idat),
+                str(missing_png),
+            ],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20.0,
+        )
+        assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+        payload = json.loads(res.stdout)
+        assert all(std > 50.0 for std in payload["textured"])
+        assert payload["solid"] == [0.0, 0.0]
+        assert len(payload["errors"]) == 2
+        assert payload["missing_oserror"] is True
+        assert payload["delegated"] == [[str(small_textured)]]
