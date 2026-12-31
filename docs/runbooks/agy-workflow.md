@@ -345,8 +345,15 @@
    - **`speaking_turns.analysis_json` 硬性对齐契约**（由 `SpeakingTurnAnalysisPayload.validateAlignment(against:modelAnswerText:)` 强制校验；落库统一序列化为无缩进紧凑 JSON）：
      - 每条 `inline_annotations[].original_slice` 必须是 `user_transcript` 中**互不重叠的逐字连续子串**；`category` 严格取 `grammar | lexical | pronunciation | fluency`。
      - 每条 `model_answer_highlights[]` 必须是 `model_answer_text` 的**逐字连续子串**，且每条高亮都必须在 `clippable_phrases` 中有对应的非空 `meaning_hint`（避免悬浮气泡缺失释义，由 `ielts-cli agy-lint` 校验）；每条 `clippable_phrases[].phrase` 必须是所属 `context` 的**逐字连续子串**。
+   - **单题示范回答（`model_answer_text`）分部规格与语料积攒硬规范**：
+     | 考试部分 | 单题建议时长 | 参考词数范围 | 建议句数与结构 |
+     |---|---|---|---|
+     | Part 1 | 15 – 25 秒 | 30 – 50 词 | 2 – 3 句：直接给结论 + 1 至 2 句原因、细节或小例子 |
+     | Part 2 | 1 分 45 秒 – 2 分钟（105 – 120 秒） | 200 – 250 词 | 12 – 15 句：1 至 2 句破题引入 + 围绕背景、经过或细节展开主体故事 + 2 至 3 句个人感受或后续影响 |
+     | Part 3 | 30 – 45 秒 | 60 – 90 词 | 4 – 6 句：明确表态或分情况讨论 + 解释深层逻辑/原因 + 具象化举例（社会现象或对比）+ 简短收尾 |
+     - **真实立场 + 具象语料原则**：严禁机械模仿用户原回答里因词汇匮乏而退缩的贫瘠内容。当用户对某话题表示“不喜欢/平时不注意/不了解”时，示范回答应**保留其真实立场与人设**，但绝不能只说“我不关注、叫不出名字”就草草收尾，必须用自然转折或折中场景（如 `That said, if I had to pick...` / `However, I don't mind...`）**主动垫入 1–2 个简单好记、高频通用的具象素材**（如常见花草品种、日常物件或具体生活场景），帮用户积攒考场可直接复用的话题语料。
 3. **可选：使用本机 TTS 工具为单题示范回答合成离线 MP3（仅限人工 Agent 流程，绝不从 Mac App 调用）**：
-   - 若本机配置了可用的离线或命令行 TTS 工具（例如 macOS `say` 配合 `ffmpeg` 转码，或用户自配的 TTS CLI），可将每道题的 `model_answer_text` 合成为临时 `.mp3`（例如 `/tmp/ielts_speaking_model_q1.mp3`，执行过程严禁输出任何凭据）。
+   - 若本机配置了可用的离线或命令行 TTS 工具（例如 macOS `say` 配合 `ffmpeg` 转码，或用户自配的 TTS CLI），可将每道题的 `model_answer_text` 合成为临时 `.mp3`（例如 `/tmp/ielts_speaking_model_q1.mp3`，执行过程严禁输出任何凭据）。合成时须将语速调至自然从容的口语跟读节奏（如 `volc-tts --language-code en --speed 0.80`），并用 `ffprobe` / `afinfo` 实测核验单题音频时长严格落在上表建议区间（Part 1 `15–25s`、Part 2 `105–120s`、Part 3 `30–45s`），若偏短或偏长须微调语速或句间停顿后再入库。
    - 在回写 JSON 的对应 turn 中提供 `model_answer_audio_source_file`（临时 `.mp3` 路径）；`ielts-cli speaking-review-update` 会自动经 `AttachmentStore` 以内容寻址方式落盘至 `data/attachments/audio/<sha256_16>.mp3`，并写入规范相对路径 `attachments/audio/<sha256_16>.mp3` 到 `speaking_turns.model_answer_audio_local_path`（自动纳入孤儿清理白名单）。若无需示范音频，可省略该字段。
 4. **顺手生成口语语义复述验收题（`review_drills`，`drill_kind = "spoken_retell"`）**：
    - **范围与数量**：严格为本场每道已分析的 `speaking_turn` 生成 **1 条** `spoken_retell` 验收题（`speaking_turn_id` 必填非空、归属同一 `speaking_session_id` 且同场次内严禁重复 `speaking_turn_id`；不得设置 `question_item_id`）。
