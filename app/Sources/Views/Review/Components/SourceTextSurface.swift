@@ -91,13 +91,12 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
     var highlightState = SourceTextHighlightState()
     var scrollRequest: SourceTextScrollRequest? = nil
     var controller: SourceTextSurfaceController? = nil
-    var actionBox: SourceTextSurfaceActionBox? = nil
     var topContentInset: CGFloat = DS.Space.splitInset
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.title == rhs.title && lhs.blocks == rhs.blocks && lhs.highlightState == rhs.highlightState
             && lhs.scrollRequest == rhs.scrollRequest && lhs.controller === rhs.controller
-            && lhs.actionBox === rhs.actionBox && lhs.topContentInset == rhs.topContentInset
+            && lhs.topContentInset == rhs.topContentInset
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -154,7 +153,7 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         private var parent: SourceTextSurface
-        private var actions: SourceTextSurfaceActionBox? { parent.actionBox ?? parent.controller?.actions }
+        private var actions: SourceTextSurfaceActionBox? { parent.controller?.actions }
         private weak var scrollView: NSScrollView?
         private weak var textView: SourceNSTextView?
         private var renderedTitle: String?
