@@ -10,8 +10,8 @@ struct SpokenDrillStageView: View {
     let isLastQueueItem: Bool
     let isHoldingSpace: Bool
     let tooShortMessage: String?
-    @ObservedObject var recorder: LocalAudioRecorder
-    @ObservedObject var audioController: DrillClipAudioController
+    let recorder: LocalAudioRecorder
+    let audioController: DrillClipAudioController
     let onToggleQuestionAudio: () -> Void
     let onTogglePreviousUserAudio: () -> Void
     let onToggleDraftAudio: () -> Void
@@ -432,7 +432,7 @@ struct SpokenDrillStageView: View {
 }
 
 private struct SpokenDraftPlaybackButton: View {
-    @ObservedObject var wholeSecondState: AudioPlaybackWholeSecondState
+    let wholeSecondState: AudioPlaybackWholeSecondState
     let durationSec: Double
     let isPlaying: Bool
     let isLoading: Bool
@@ -464,7 +464,7 @@ private struct SpokenDraftPlaybackButton: View {
 }
 
 private struct SpokenLiveRecordingMeterLeaf: View {
-    @ObservedObject var meterState: LocalAudioRecorderMeterState
+    let meterState: LocalAudioRecorderMeterState
 
     var body: some View {
         HStack(alignment: .center, spacing: DS.Space.s3) {

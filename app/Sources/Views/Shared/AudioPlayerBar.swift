@@ -1,9 +1,11 @@
 import Foundation
+import Observation
 import SwiftUI
 
+@Observable
 @MainActor
-public final class AudioPlaybackTimeState: ObservableObject {
-    @Published public private(set) var currentTime: Double = 0
+public final class AudioPlaybackTimeState {
+    public private(set) var currentTime: Double = 0
 
     @discardableResult
     public func update(_ seconds: Double) -> Bool {
@@ -14,9 +16,10 @@ public final class AudioPlaybackTimeState: ObservableObject {
     }
 }
 
+@Observable
 @MainActor
-public final class AudioPlaybackWholeSecondState: ObservableObject {
-    @Published public private(set) var displayedSecond = 0
+public final class AudioPlaybackWholeSecondState {
+    public private(set) var displayedSecond = 0
 
     public func update(seconds: Double) {
         let wholeSec = Int(min(LocalAudioPlaybackEngine.finiteNonNegative(seconds), 359_999).rounded(.down))
@@ -289,7 +292,7 @@ private func audioTimeReadout(elapsed: String, duration: Double, isHighlighted: 
 }
 
 private struct AudioPlayerActiveTimeLeaf: View {
-    @ObservedObject var wholeSecondState: AudioPlaybackWholeSecondState
+    let wholeSecondState: AudioPlaybackWholeSecondState
     let duration: Double
     let scrubPreviewSeconds: Double
     let isHighlighted: Bool
@@ -304,7 +307,7 @@ private struct AudioPlayerActiveTimeLeaf: View {
 }
 
 private struct ObservedTimeLeaf<Content: View>: View {
-    @ObservedObject var timeState: AudioPlaybackTimeState
+    let timeState: AudioPlaybackTimeState
     @ViewBuilder let content: (Double) -> Content
     var body: some View { content(timeState.currentTime) }
 }

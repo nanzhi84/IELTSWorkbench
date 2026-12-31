@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import IELTSData
+import Observation
 import SwiftUI
 
 private final class DrillBoundaryObserverBox: @unchecked Sendable {
@@ -16,22 +17,23 @@ private final class DrillBoundaryObserverBox: @unchecked Sendable {
     }
 }
 
+@Observable
 @MainActor
-public final class DrillClipAudioController: ObservableObject {
+public final class DrillClipAudioController {
     static let supportedRates: [Float] = [0.75, 1.0, 1.25]
 
     private let engine = LocalAudioPlaybackEngine()
     private let boundaryBox = DrillBoundaryObserverBox()
     public let telemetryTracker = AudioPlaybackTelemetryTracker()
-    private weak var observabilityRecorder: ObservabilityRecorder?
-    private var currentSkill: ReviewDrillSkill = .listening
-    private var currentDrillId: Int64 = 0
-    private var currentTrackKind: String = "listening_slice"
-    private var currentStimulus: ClozeStimulus?
-    private var loadStartNs: UInt64?
-    private var pendingAutoPlayAfterReady = false
-    private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
-    private var pendingSeekAfterReady: (
+    @ObservationIgnored private weak var observabilityRecorder: ObservabilityRecorder?
+    @ObservationIgnored private var currentSkill: ReviewDrillSkill = .listening
+    @ObservationIgnored private var currentDrillId: Int64 = 0
+    @ObservationIgnored private var currentTrackKind: String = "listening_slice"
+    @ObservationIgnored private var currentStimulus: ClozeStimulus?
+    @ObservationIgnored private var loadStartNs: UInt64?
+    @ObservationIgnored private var pendingAutoPlayAfterReady = false
+    @ObservationIgnored private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
+    @ObservationIgnored private var pendingSeekAfterReady: (
         seconds: Double,
         autoPlay: Bool,
         trigger: String,
@@ -39,16 +41,16 @@ public final class DrillClipAudioController: ObservableObject {
         fromRelSec: Double?
     )?
 
-    @Published private(set) var activeTrackKey: String?
-    @Published private(set) var loadedURL: URL?
-    @Published public private(set) var isPlaying = false
-    @Published public private(set) var isReady = false
-    @Published private(set) var isLoading = false
-    @Published private(set) var loadErrorMessage: String?
-    @Published private(set) var assetDuration: Double = 0
-    @Published public private(set) var windowStartSec: Double = 0
-    @Published private(set) var windowEndSec: Double?
-    @Published private(set) var playbackRate: Float = 1.0
+    private(set) var activeTrackKey: String?
+    private(set) var loadedURL: URL?
+    public private(set) var isPlaying = false
+    public private(set) var isReady = false
+    private(set) var isLoading = false
+    private(set) var loadErrorMessage: String?
+    private(set) var assetDuration: Double = 0
+    public private(set) var windowStartSec: Double = 0
+    private(set) var windowEndSec: Double?
+    private(set) var playbackRate: Float = 1.0
 
     var relativeTimeState: AudioPlaybackTimeState { engine.timeState }
     public var relativeWholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }

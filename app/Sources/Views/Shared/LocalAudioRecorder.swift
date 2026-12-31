@@ -1,8 +1,8 @@
 import AVFoundation
 import AppKit
-import Combine
 import Foundation
 import IELTSData
+import Observation
 import os
 
 public enum LocalAudioRecorderState: Equatable, Hashable, Sendable {
@@ -483,10 +483,11 @@ private final class RecorderSessionCleanupBox: @unchecked Sendable {
     }
 }
 
+@Observable
 @MainActor
-public final class LocalAudioRecorderMeterState: ObservableObject {
-    @Published public private(set) var inputLevel: Double = 0.0
-    @Published public private(set) var elapsedSeconds: Double = 0.0
+public final class LocalAudioRecorderMeterState {
+    public private(set) var inputLevel: Double = 0.0
+    public private(set) var elapsedSeconds: Double = 0.0
 
     func update(level: Double, elapsedSeconds nextElapsed: Double) {
         let clampedLevel = level.isFinite ? min(1.0, max(0.0, level)) : 0.0
@@ -505,17 +506,18 @@ public final class LocalAudioRecorderMeterState: ObservableObject {
     }
 }
 
+@Observable
 @MainActor
-public final class LocalAudioRecorder: ObservableObject {
+public final class LocalAudioRecorder {
     public nonisolated static let defaultMinValidDurationSec: TimeInterval = 0.6
     private nonisolated static let tapPublishIntervalNs: UInt64 = 50_000_000
 
-    @Published public private(set) var state: LocalAudioRecorderState = .idle
+    public private(set) var state: LocalAudioRecorderState = .idle
     public let meterState = LocalAudioRecorderMeterState()
 
-    public var onRecordingFinished: ((URL, Double, LocalAudioRecordingMetrics) -> Void)?
-    public var onRecordingTooShort: ((Double, LocalAudioRecordingMetrics) -> Void)?
-    public var onTelemetryEvent: ((LocalAudioRecordingTelemetryEvent) -> Void)?
+    @ObservationIgnored public var onRecordingFinished: ((URL, Double, LocalAudioRecordingMetrics) -> Void)?
+    @ObservationIgnored public var onRecordingTooShort: ((Double, LocalAudioRecordingMetrics) -> Void)?
+    @ObservationIgnored public var onTelemetryEvent: ((LocalAudioRecordingTelemetryEvent) -> Void)?
 
     public let minValidDurationSec: TimeInterval
     public var isRecording: Bool { state == .recording }
@@ -534,10 +536,10 @@ public final class LocalAudioRecorder: ObservableObject {
     private let tapThrottle = AudioRecorderTapThrottleGate()
     private let autoCancelOnLifecycleLoss: Bool
 
-    private var activeRun: ActiveRunContext?
-    private var runGeneration: UInt64 = 0
-    private var permissionGeneration: UInt64 = 0
-    private var permissionTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRun: ActiveRunContext?
+    @ObservationIgnored private var runGeneration: UInt64 = 0
+    @ObservationIgnored private var permissionGeneration: UInt64 = 0
+    @ObservationIgnored private var permissionTask: Task<Void, Never>?
 
     public init(
         minValidDurationSec: TimeInterval = LocalAudioRecorder.defaultMinValidDurationSec,
