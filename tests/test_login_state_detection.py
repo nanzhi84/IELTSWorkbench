@@ -597,7 +597,7 @@ class TestSwiftLoginStateContracts:
             '"保存诊断快照"',
             "controller.onAutoCaptureFailed =",
             "controller.retryAutoCapture()",
-            "controller.$currentURL",
+            ".onChange(of: controller.currentURL)",
             "controller.onExplicitReload =",
             "var dismissedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]",
             "clearAllDismissed()",
