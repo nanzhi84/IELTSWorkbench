@@ -958,8 +958,8 @@ struct Phase2PerfRuntimeRunner {
         assert host_match is not None
         host_body = extract_brace_block(practice_code, host_match.end() - 1)
         assert "self._hasObservedLoadStart = State(initialValue:" in host_body
-        assert ".onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates())" in host_body
-        assert ".onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates())" in host_body
+        assert ".onReceive(" not in host_body
+        assert ".onChange(of: loadProgress.isLoading)" in host_body
+        assert ".onChange(of: hasURL)" in host_body
         assert "if loading { hasObservedLoadStart = true }" not in host_body
         assert "if present { hasObservedLoadStart = false }" not in host_body

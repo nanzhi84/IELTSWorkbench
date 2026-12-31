@@ -1,4 +1,3 @@
-import Combine
 import IELTSData
 import IELTSWeb
 import SwiftUI
@@ -179,7 +178,7 @@ public struct PracticeStudioView: View {
                 }
             }
         }
-        .onReceive(controller.$currentURL.dropFirst().removeDuplicates()) { newURL in
+        .onChange(of: controller.currentURL) { _, newURL in
             guard let activeFailure = captureRecoveryEvent else { return }
             let failureKey = Self.normalizedRouteKey(URL(string: activeFailure.url))
             if failureKey.isEmpty || Self.normalizedRouteKey(newURL) != failureKey { captureRecoveryEvent = nil }
@@ -1811,7 +1810,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 }
 
 private struct PracticeLoadingProgressBar: View {
-    @ObservedObject var loadProgress: KoolearnLoadProgressState
+    let loadProgress: KoolearnLoadProgressState
     let isCapturing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1832,18 +1831,11 @@ private struct PracticeLoadingProgressBar: View {
 private struct PracticeLoginNoticeBar: View {
     let controller: KoolearnWebController
     @Binding var isDismissed: Bool
-    @State private var shouldShowLogin: Bool
     @Environment(\.observabilityRecorder) private var observabilityRecorder
-
-    init(controller: KoolearnWebController, isDismissed: Binding<Bool>) {
-        self.controller = controller
-        self._isDismissed = isDismissed
-        self._shouldShowLogin = State(initialValue: controller.shouldShowLoginButton)
-    }
 
     var body: some View {
         Group {
-            if shouldShowLogin && !isDismissed {
+            if controller.shouldShowLoginButton && !isDismissed {
                 DSInlineBanner("未登录新东方账号，登录后即可做题并自动收录练习记录", icon: .infoCircle3) {
                     DSTextButton("去登录", tooltip: "打开新东方登录页") {
                         observabilityRecorder?.recordErrorAndRecovery(
@@ -1865,20 +1857,16 @@ private struct PracticeLoginNoticeBar: View {
             }
         }
         .onAppear {
-            let next = controller.hasResolvedLoginState && !controller.isLoggedIn
-            if shouldShowLogin != next { shouldShowLogin = next }
             if controller.isLoggedIn && isDismissed { isDismissed = false }
         }
-        .onReceive(controller.$isLoggedIn.combineLatest(controller.$hasResolvedLoginState).dropFirst().removeDuplicates(by: ==)) { loggedIn, resolved in
-            let next = resolved && !loggedIn
-            if shouldShowLogin != next {
-                shouldShowLogin = next
-                if next {
-                    observabilityRecorder?.recordEdgeState(
-                        kind: .authRequired, screen: "practice", detail: "koolearn_logged_out"
-                    )
-                }
+        .onChange(of: controller.shouldShowLoginButton) { _, shouldShow in
+            if shouldShow {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .authRequired, screen: "practice", detail: "koolearn_logged_out"
+                )
             }
+        }
+        .onChange(of: controller.isLoggedIn) { _, loggedIn in
             if loggedIn && isDismissed { isDismissed = false }
         }
     }
@@ -1889,25 +1877,23 @@ private struct PracticeOfflineFallbackHost: View {
     let loadProgress: KoolearnLoadProgressState
     let isActive: Bool
     @State private var hasObservedLoadStart: Bool
-    @State private var isLoading: Bool
-    @State private var hasURL: Bool
-    @State private var needsManualReload: Bool
     @Environment(\.observabilityRecorder) private var observabilityRecorder
 
     init(controller: KoolearnWebController, loadProgress: KoolearnLoadProgressState, isActive: Bool) {
         self.controller = controller
         self.loadProgress = loadProgress
         self.isActive = isActive
-        let initialLoading = loadProgress.isLoading
-        let initialHasURL = controller.currentURL != nil
-        self._hasObservedLoadStart = State(initialValue: initialLoading && !initialHasURL)
-        self._isLoading = State(initialValue: initialLoading)
-        self._hasURL = State(initialValue: initialHasURL)
-        self._needsManualReload = State(initialValue: controller.webProcessTerminatedNeedsManualReload)
+        self._hasObservedLoadStart = State(initialValue: loadProgress.isLoading && controller.currentURL == nil)
     }
 
+    private var hasURL: Bool { controller.currentURL != nil }
+
     private var showsOfflineFallback: Bool {
-        isActive && hasObservedLoadStart && !isLoading && !hasURL && !needsManualReload
+        isActive
+            && hasObservedLoadStart
+            && !loadProgress.isLoading
+            && !hasURL
+            && !controller.webProcessTerminatedNeedsManualReload
     }
 
     var body: some View {
@@ -1929,15 +1915,9 @@ private struct PracticeOfflineFallbackHost: View {
             }
         }
         .onAppear {
-            let loading = loadProgress.isLoading
-            let present = controller.currentURL != nil
-            let reloadNeeded = controller.webProcessTerminatedNeedsManualReload
-            if isLoading != loading { isLoading = loading }
-            if hasURL != present { hasURL = present }
-            if needsManualReload != reloadNeeded { needsManualReload = reloadNeeded }
-            if loading && !present && !hasObservedLoadStart {
+            if loadProgress.isLoading && !hasURL && !hasObservedLoadStart {
                 hasObservedLoadStart = true
-            } else if present && hasObservedLoadStart {
+            } else if hasURL && hasObservedLoadStart {
                 hasObservedLoadStart = false
             }
         }
@@ -1948,20 +1928,11 @@ private struct PracticeOfflineFallbackHost: View {
                 )
             }
         }
-        .onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates()) { loading in
-            if isLoading != loading {
-                isLoading = loading
-                if loading && !hasURL && !hasObservedLoadStart { hasObservedLoadStart = true }
-            }
+        .onChange(of: loadProgress.isLoading) { _, loading in
+            if loading && !hasURL && !hasObservedLoadStart { hasObservedLoadStart = true }
         }
-        .onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates()) { present in
-            if hasURL != present {
-                hasURL = present
-                if present && hasObservedLoadStart { hasObservedLoadStart = false }
-            }
-        }
-        .onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates()) { needed in
-            if needsManualReload != needed { needsManualReload = needed }
+        .onChange(of: hasURL) { _, present in
+            if present && hasObservedLoadStart { hasObservedLoadStart = false }
         }
     }
 }
@@ -2004,18 +1975,12 @@ private struct PracticeCaptureRecoveryBar: View {
 
 private struct PracticeWebProcessRecoveryBar: View {
     let controller: KoolearnWebController
-    @State private var needsManualReload: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.observabilityRecorder) private var observabilityRecorder
 
-    init(controller: KoolearnWebController) {
-        self.controller = controller
-        self._needsManualReload = State(initialValue: controller.webProcessTerminatedNeedsManualReload)
-    }
-
     var body: some View {
         Group {
-            if needsManualReload {
+            if controller.webProcessTerminatedNeedsManualReload {
                 DSInlineBanner("页面进程已重置：网页渲染进程多次中断，点击重新加载即可恢复当前练习页", icon: .warning) {
                     DSTextButton("重新加载", flushRail: .trailing) {
                         observabilityRecorder?.recordErrorAndRecovery(
@@ -2028,26 +1993,19 @@ private struct PracticeWebProcessRecoveryBar: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: needsManualReload)
-        .onAppear {
-            let needed = controller.webProcessTerminatedNeedsManualReload
-            if needsManualReload != needed { needsManualReload = needed }
-        }
-        .onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates()) {
-            if needsManualReload != $0 {
-                needsManualReload = $0
-                if $0 {
-                    observabilityRecorder?.recordEdgeState(
-                        kind: .offlineOrNetwork, screen: "practice", detail: "web_process_terminated"
-                    )
-                }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: controller.webProcessTerminatedNeedsManualReload)
+        .onChange(of: controller.webProcessTerminatedNeedsManualReload) { _, needed in
+            if needed {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .offlineOrNetwork, screen: "practice", detail: "web_process_terminated"
+                )
             }
         }
     }
 }
 
 private struct PracticeToolbarView: View {
-    @ObservedObject var controller: KoolearnWebController
+    let controller: KoolearnWebController
     let observabilityRecorder: ObservabilityRecorder?
     let isActive: Bool
     let isCapturing: Bool
@@ -2179,7 +2137,7 @@ private struct PracticeToolbarView: View {
 
 private struct PracticeSelectionClipHost: View {
     let controller: KoolearnWebController
-    @ObservedObject var selectionState: KoolearnSelectionState
+    let selectionState: KoolearnSelectionState
     let databaseManager: DatabaseManager
     let observabilityRecorder: ObservabilityRecorder?
     let isCaptureSheetPresented: Bool
