@@ -98,7 +98,8 @@ struct ListeningReviewView: View {
     @State private var renderModel = ListeningAttemptRenderModel.empty
     @State private var renderDataEpoch: UInt64 = 0
     @State private var state = ObjectiveReviewCoreState()
-    @State private var audioController = ListeningAudioController()
+    @StateObject private var audioControllerBox = UnobservedBox(ListeningAudioController())
+    private var audioController: ListeningAudioController { audioControllerBox.value }
     @StateObject private var hosts = ObjectiveReviewPaneControllers()
     @StateObject private var playbackSync = ListeningTranscriptPlaybackSync()
 
