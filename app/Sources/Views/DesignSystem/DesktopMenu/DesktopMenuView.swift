@@ -1,11 +1,13 @@
+import Observation
 import SwiftUI
 
+@Observable
 @MainActor
-internal final class DesktopMenuLevelViewState: ObservableObject {
-    @Published var highlightedRowId: String?
-    @Published var expandedSubmenuRowId: String?
-    @Published var scrollOffsetY: CGFloat = 0
-    @Published var isVisible = false
+internal final class DesktopMenuLevelViewState {
+    var highlightedRowId: String?
+    var expandedSubmenuRowId: String?
+    var scrollOffsetY: CGFloat = 0
+    var isVisible = false
     let model: DesktopMenuLevelModel
 
     init(model: DesktopMenuLevelModel) { self.model = model }
@@ -16,7 +18,7 @@ internal final class DesktopMenuLevelViewState: ObservableObject {
 }
 
 internal struct DesktopMenuLevelView: View {
-    @ObservedObject var state: DesktopMenuLevelViewState
+    let state: DesktopMenuLevelViewState
     let shadowPadding: CGFloat
     let reduceMotion: Bool
     let onRowClick: (DesktopMenuRowModel) -> Void

@@ -338,7 +338,7 @@ class TestStage3ViewsStaticContracts:
         assert "recorder.meterState" in spoken_code
 
         _, session_code = _read(VIEWS_DIR / "Review" / "Verification" / "ReviewVerificationSessionModel.swift")
-        assert "final class ClozeDraftInputStore: ObservableObject" in session_code
+        assert "final class ClozeDraftInputStore {" in session_code
         assert "let clozeInputStore = ClozeDraftInputStore()" in session_code
         assert "@Published var clozeInputs" not in session_code
         assert "let orderedClozeBlanks: [ClozeBlank]" in session_code
@@ -910,13 +910,31 @@ struct Phase2PerfRuntimeRunner {
 
         let lookupBox = DictionaryLookupHostBox()
         var boxPub = 0
-        var storePub = 0
+        let storePubLock = OSAllocatedUnfairLock(initialState: 0)
         let c1 = lookupBox.objectWillChange.sink { _ in boxPub += 1 }
-        let c2 = lookupBox.store.objectWillChange.sink { _ in storePub += 1 }
-        lookupBox.store.trigger(term: "ubiquitous", at: CGPoint(x: 40, y: 80))
-        lookupBox.store.clear()
-        lookupBox.store.clear()
-        _ = (c1, c2)
+        func observeLookupStoreChange(_ action: () -> Void) {
+            withObservationTracking {
+                _ = lookupBox.store.request
+            } onChange: {
+                storePubLock.withLock { $0 += 1 }
+            }
+            action()
+        }
+        observeLookupStoreChange {
+            lookupBox.store.trigger(term: "ubiquitous", at: CGPoint(x: 40, y: 80))
+        }
+        let afterTriggerPub = storePubLock.withLock { $0 }
+        guard afterTriggerPub == 1 && lookupBox.store.request?.term == "ubiquitous" else { exit(16) }
+        observeLookupStoreChange {
+            lookupBox.store.clear()
+        }
+        let afterFirstClearPub = storePubLock.withLock { $0 }
+        guard afterFirstClearPub == 2 && lookupBox.store.request == nil else { exit(16) }
+        observeLookupStoreChange {
+            lookupBox.store.clear()
+        }
+        let storePub = storePubLock.withLock { $0 }
+        _ = c1
         guard boxPub == 0 && storePub == 2 && lookupBox.store.request == nil else { exit(16) }
 
         let rec = LocalAudioRecorder(autoCancelOnLifecycleLoss: false)

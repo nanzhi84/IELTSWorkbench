@@ -8,7 +8,8 @@ struct ReviewVerificationSprintView: View {
     let isActive: Bool
     let onExit: () -> Void
 
-    @StateObject private var session: ReviewVerificationSessionModel
+    @StateObject private var sessionBox: UnobservedBox<ReviewVerificationSessionModel>
+    private var session: ReviewVerificationSessionModel { sessionBox.value }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedBlankIndex: Int?
     @State private var focusTask: Task<Void, Never>?
@@ -29,14 +30,16 @@ struct ReviewVerificationSprintView: View {
     ) {
         self.isActive = isActive
         self.onExit = onExit
-        _session = StateObject(
-            wrappedValue: ReviewVerificationSessionModel(
-                databaseManager: databaseManager,
-                request: request,
-                isActive: isActive,
-                observabilityRecorder: observabilityRecorder,
-                onProgressChanged: onProgressChanged,
-                onShowNotice: onShowNotice
+        _sessionBox = StateObject(
+            wrappedValue: UnobservedBox(
+                ReviewVerificationSessionModel(
+                    databaseManager: databaseManager,
+                    request: request,
+                    isActive: isActive,
+                    observabilityRecorder: observabilityRecorder,
+                    onProgressChanged: onProgressChanged,
+                    onShowNotice: onShowNotice
+                )
             )
         )
     }

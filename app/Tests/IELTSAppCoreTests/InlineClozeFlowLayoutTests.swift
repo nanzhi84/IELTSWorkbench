@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import IELTSData
 import IELTSViews
+import Observation
 import SwiftUI
 import XCTest
 
@@ -70,8 +71,9 @@ private struct InlineClozeLayoutDriver: Layout {
     }
 }
 
-private final class ClozeInputsHolder: ObservableObject {
-    @Published var inputs: [Int: String]
+@Observable
+private final class ClozeInputsHolder {
+    var inputs: [Int: String]
 
     init(_ inputs: [Int: String]) {
         self.inputs = inputs
@@ -80,7 +82,7 @@ private final class ClozeInputsHolder: ObservableObject {
 
 private struct ClozeEditorTestHostView: View {
     let payload: ClozeDrillPayload
-    @ObservedObject var holder: ClozeInputsHolder
+    @Bindable var holder: ClozeInputsHolder
     @FocusState private var focusedBlank: Int?
 
     var body: some View {

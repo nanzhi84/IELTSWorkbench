@@ -2145,7 +2145,7 @@ private struct PracticeSelectionClipHost: View {
     let onClipRemoved: () -> Void
     let onError: (String) -> Void
 
-    @StateObject private var clipHostController = SelectionClipHostController()
+    @State private var clipHostController = SelectionClipHostController()
     @State private var previewSelectionClip: SelectionClipDraft? = Self.makePreviewSelectionClip()
 
     private static func makePreviewSelectionClip() -> SelectionClipDraft? {

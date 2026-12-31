@@ -2000,7 +2000,7 @@ private struct ClipsEmptyStateView: View {
 
 private struct ClipDetailPlaybackHost: View {
     let clip: StudyClip
-    @ObservedObject var speechPlayer: ClipSpeechPlayer
+    let speechPlayer: ClipSpeechPlayer
     let isActive, forceHeaderReveal: Bool
     let detailCommands: ClipsDetailCommandBox
     let noteFlusher: ClipNoteFlushCoordinator
