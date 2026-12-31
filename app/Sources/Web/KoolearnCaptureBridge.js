@@ -4826,6 +4826,8 @@
   ];
   const RE_LAYOUT_STYLE_PROP = /(?:^|[;\s])(?:display|visibility)\s*:/i;
   let normalizedTextMapCache = null;
+  let highlightDomVersion = 0;
+  let lastRenderedHighlightState = null;
 
   function isLeafElement(el) {
     const kids = el?.childNodes;
@@ -4898,6 +4900,7 @@
   }
 
   function invalidateNormalizedTextMapCache() {
+    highlightDomVersion += 1;
     const hadCache = Boolean(normalizedTextMapCache);
     normalizedTextMapCache = null;
     if (hadCache || containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID)) {
@@ -4918,10 +4921,12 @@
     if (!cached) return false;
     const kids = body.childNodes;
     const childCount = kids?.length || 0;
-    return cached.root === root && cached.body === body && cached.childCount === childCount &&
+    const fresh = cached.root === root && cached.body === body && cached.childCount === childCount &&
       cached.firstChild === (childCount ? kids[0] : null) &&
       cached.lastChild === (childCount ? kids[childCount - 1] : null) &&
       containerObserverEntries.has(NORMALIZED_TEXT_MAP_OBSERVER_ID);
+    if (!fresh) invalidateNormalizedTextMapCache();
+    return fresh;
   }
 
   function buildNormalizedTextMap(elementStates) {
@@ -5357,6 +5362,7 @@
   const clearRenderedHighlights = () => {
     activeHighlightRanges = [];
     activeHighlightIntervalsCache = null;
+    lastRenderedHighlightState = null;
     return applyHighlightRangesToCSS([]);
   };
 
@@ -5364,6 +5370,7 @@
     const saved = Array.isArray(preloadedSaved) ? preloadedSaved : loadHighlightsFromStorage();
     if (!saved.length) return { savedCount: 0, renderedCount: 0, cssSupported: clearRenderedHighlights().supported, cssApplied: 0 };
     const textMap = precomputedTextMap || getNormalizedTextMap();
+    const renderDomVersion = highlightDomVersion;
     const { resolved } = resolveSavedHighlightsInMap(saved, textMap);
     if (hasCssHighlightApi() && resolved.length) wrapAnonBareTextNodesForIntervals(resolved, textMap);
     activeHighlightRanges = [];
@@ -5371,11 +5378,18 @@
       const range = createLiveRangeFromMap(textMap, e.start, e.end);
       if (range) activeHighlightRanges.push({ id: e.id, range, start: e.start, end: e.end });
     }
+    const storageKey = getHighlightStorageKey();
+    const signature = computeHighlightsSignature(saved);
     activeHighlightIntervalsCache = {
       textMap,
-      storageKey: getHighlightStorageKey(),
-      signature: computeHighlightsSignature(saved),
+      storageKey,
+      signature,
       merged: mergeIntervals(resolved),
+    };
+    lastRenderedHighlightState = {
+      domVersion: renderDomVersion,
+      storageKey,
+      signature,
     };
     const cssRes = applyHighlightRangesToCSS(activeHighlightRanges.map((e) => e.range));
     return {
@@ -5387,19 +5401,33 @@
   function ensureRenderedHighlightsConnected(precomputedTextMap, preloadedSaved) {
     const saved = Array.isArray(preloadedSaved) ? preloadedSaved : loadHighlightsFromStorage();
     if (!saved.length) {
-      if (activeHighlightRanges.length || activeHighlightIntervalsCache) clearRenderedHighlights();
+      if (activeHighlightRanges.length || activeHighlightIntervalsCache || lastRenderedHighlightState) clearRenderedHighlights();
       return false;
     }
-    let needsReRender = !activeHighlightRanges.length;
-    if (!needsReRender && hasCssHighlightApi()) {
-      tryRun(() => {
-        if (!CSS.highlights.has(HIGHLIGHT_NAME)) needsReRender = true;
-        else if (doc()?.getElementById && !doc().getElementById(HIGHLIGHT_STYLE_ID)) ensureHighlightStyleInjected();
-      });
-    }
-    if (!needsReRender && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) needsReRender = true;
-    if (!needsReRender && activeHighlightRanges.length < saved.length && !precomputedTextMap && !isNormalizedTextMapCacheFresh()) {
-      needsReRender = true;
+    const cacheFresh = !precomputedTextMap && isNormalizedTextMapCacheFresh();
+    const storageKey = getHighlightStorageKey();
+    const signature = computeHighlightsSignature(saved);
+    const last = lastRenderedHighlightState;
+    const renderStateChanged = !last ||
+      last.domVersion !== highlightDomVersion ||
+      last.storageKey !== storageKey ||
+      last.signature !== signature;
+    let needsReRender = false;
+    if (!activeHighlightRanges.length) {
+      needsReRender = renderStateChanged || (!cacheFresh && (!precomputedTextMap || !normalizedTextMapCache));
+    } else {
+      if (hasCssHighlightApi()) {
+        tryRun(() => {
+          if (!CSS.highlights.has(HIGHLIGHT_NAME)) needsReRender = true;
+          else if (doc()?.getElementById && !doc().getElementById(HIGHLIGHT_STYLE_ID)) ensureHighlightStyleInjected();
+        });
+      }
+      if (!needsReRender && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) needsReRender = true;
+      if (!needsReRender && (!last || last.storageKey !== storageKey || last.signature !== signature)) needsReRender = true;
+      if (!needsReRender && activeHighlightRanges.length < saved.length &&
+          (renderStateChanged || (!cacheFresh && (!precomputedTextMap || !normalizedTextMapCache)))) {
+        needsReRender = true;
+      }
     }
     if (!needsReRender) return false;
     renderHighlights(precomputedTextMap, saved);

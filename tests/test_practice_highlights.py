@@ -380,6 +380,12 @@ class Range {
     return r;
   }
   comparePoint(node, offset) {
+    const maxLen = node.nodeType === 3 ? String(node.nodeValue || "").length : node.childNodes.length;
+    if (offset < 0 || offset > maxLen) {
+      const err = new RangeError(`IndexSizeError: offset ${offset} exceeds ${maxLen}`);
+      err.name = "IndexSizeError";
+      throw err;
+    }
     if (compareBoundaryPointsExact(node, offset, this.startContainer, this.startOffset) < 0) return -1;
     if (compareBoundaryPointsExact(node, offset, this.endContainer, this.endOffset) > 0) return 1;
     return 0;
@@ -601,6 +607,18 @@ class HighlightMock {
   }
 }
 const cssHighlightRegistry = new Map();
+let cssHighlightSetCalls = 0;
+let cssHighlightDeleteCalls = 0;
+const origCssHighlightSet = cssHighlightRegistry.set.bind(cssHighlightRegistry);
+const origCssHighlightDelete = cssHighlightRegistry.delete.bind(cssHighlightRegistry);
+cssHighlightRegistry.set = (k, v) => {
+  cssHighlightSetCalls += 1;
+  return origCssHighlightSet(k, v);
+};
+cssHighlightRegistry.delete = (k) => {
+  cssHighlightDeleteCalls += 1;
+  return origCssHighlightDelete(k);
+};
 const storageMap = new Map();
 let throwOnStorageWrite = false;
 const localStorageObj = {
@@ -826,12 +844,16 @@ for (const step of config.steps || []) {
     computedStyleCalls = 0;
     observerObserveCalls = 0;
     observerDisconnectCalls = 0;
+    cssHighlightSetCalls = 0;
+    cssHighlightDeleteCalls = 0;
   } else if (step.op === "getComputedStyleCalls") {
     results[step.name] = {
       calls: computedStyleCalls,
       activeObservers: activeMutationObservers.size,
       observeCalls: observerObserveCalls,
       disconnectCalls: observerDisconnectCalls,
+      cssHighlightSetCalls,
+      cssHighlightDeleteCalls,
     };
   } else if (step.op === "subscribeBodySubtree") {
     sandbox.window.__ieltsWorkbenchDomObserver?.subscribeBodySubtree(step.id || "test_body_sub", () => {});
@@ -1936,6 +1958,245 @@ class TestNormalizedTextMapCachingAndStyleScoping:
         assert r["ext_after_style_reveal"]["selected_text"] == "Style toggled"
         assert r["c_after_leaf_hide"]["calls"] > 0
         assert r["ext_after_leaf_hide"]["selected_text"] == "Warming"
+
+    def test_off_tab_highlights_gate_steady_state_clicks_while_part_switch_and_no_observer_restore(self) -> None:
+        # Seeds off-tab highlights on Part 2 and asserts steady-state clicks trigger zero
+        # getComputedStyle calls, zero observer disconnects/observes, and zero redundant
+        # CSS.highlights updates — while a same-URL part switch (replaceBody + click) restores
+        # Part 1 highlights within 120ms, and missing MutationObserver never falsely skips re-render.
+        off_tab_seed = [
+            {"id": "hl_p1_1", "text": "transport booking", "occ": 0, "prefix": "Part 1 ", "suffix": " details."},
+            {"id": "hl_p1_2", "text": "airport shuttle", "occ": 0, "prefix": "Use the ", "suffix": " service."},
+            {"id": "hl_p1_3", "text": "departure lounge", "occ": 0, "prefix": "Meet at ", "suffix": " early."},
+        ]
+        part2_body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["59:59"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "part2_article",
+                "children": [
+                    _p("Part 2 campus library orientation map.", "p2_1"),
+                    _p("Opening hours start at 09:00 every weekday.", "p2_2"),
+                ],
+            },
+        ]
+        part1_body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["59:50"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "part1_article",
+                "children": [
+                    _p("Part 1 transport booking details.", "p1_1"),
+                    _p("Use the airport shuttle service.", "p1_2"),
+                    _p("Meet at departure lounge early.", "p1_3"),
+                ],
+            },
+        ]
+
+        # 1) 0 local highlights, 3 off-tab highlights across 5 steady-state clicks, then Part 1 switch.
+        steps_zero_local: list[dict[str, Any]] = [{"op": "resetComputedStyleCalls"}]
+        for _ in range(5):
+            steps_zero_local.extend(
+                [
+                    {"op": "click"},
+                    {"op": "advance", "ms": 150},
+                ]
+            )
+        steps_zero_local.extend(
+            [
+                {"op": "getComputedStyleCalls", "name": "c_after_steady_clicks"},
+                # Same-URL part switch back to Part 1 + click must restore Part 1 highlights in 120ms.
+                {"op": "replaceBody", "body": part1_body},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "state", "name": "after_part1_switch"},
+            ]
+        )
+        r0 = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=True,
+            seed_storage={"ielts_wb_hl_v1:read:4217": off_tab_seed},
+            steps=steps_zero_local,
+        )["results"]
+
+        assert r0["c_after_steady_clicks"]["calls"] == 0
+        assert r0["c_after_steady_clicks"]["disconnectCalls"] == 0
+        assert r0["c_after_steady_clicks"]["observeCalls"] == 0
+        assert r0["c_after_steady_clicks"]["cssHighlightSetCalls"] == 0
+        assert r0["c_after_steady_clicks"]["cssHighlightDeleteCalls"] == 0
+        assert sorted(_texts(r0["after_part1_switch"])) == [
+            "airport shuttle",
+            "departure lounge",
+            "transport booking",
+        ]
+
+        # 2) 1 local highlight + 3 off-tab highlights across 5 steady-state clicks.
+        mixed_seed = off_tab_seed + [
+            {"id": "hl_p2_local", "text": "campus library", "occ": 0, "prefix": "Part 2 ", "suffix": " orientation map."}
+        ]
+        steps_one_local: list[dict[str, Any]] = [{"op": "resetComputedStyleCalls"}]
+        for _ in range(5):
+            steps_one_local.extend(
+                [
+                    {"op": "click"},
+                    {"op": "advance", "ms": 150},
+                ]
+            )
+        steps_one_local.extend(
+            [
+                {"op": "getComputedStyleCalls", "name": "c_after_steady_clicks"},
+                {"op": "replaceBody", "body": part1_body},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "state", "name": "after_part1_switch"},
+            ]
+        )
+        r1 = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=True,
+            seed_storage={"ielts_wb_hl_v1:read:4217": mixed_seed},
+            steps=steps_one_local,
+        )["results"]
+
+        assert r1["c_after_steady_clicks"]["calls"] == 0
+        assert r1["c_after_steady_clicks"]["disconnectCalls"] == 0
+        assert r1["c_after_steady_clicks"]["observeCalls"] == 0
+        assert r1["c_after_steady_clicks"]["cssHighlightSetCalls"] == 0
+        assert r1["c_after_steady_clicks"]["cssHighlightDeleteCalls"] == 0
+        assert sorted(_texts(r1["after_part1_switch"])) == [
+            "airport shuttle",
+            "departure lounge",
+            "transport booking",
+        ]
+
+        # 3) Hardening: when MutationObserver is unavailable (!normalizedTextMapCache), even a call
+        #    passing a precomputedTextMap (via extract/state) must NOT falsely skip re-rendering.
+        r_no_obs = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=False,
+            seed_storage={"ielts_wb_hl_v1:read:4217": off_tab_seed},
+            steps=[
+                {"op": "replaceBody", "body": part1_body},
+                _sel(["p1_1", 0], 7, ["p1_1", 0], 24),
+                {"op": "extract", "name": "ext_no_obs"},
+                {"op": "state", "name": "state_no_obs"},
+            ],
+        )["results"]
+        assert r_no_obs["ext_no_obs"]["selected_text"] == "transport booking"
+        assert sorted(_texts(r_no_obs["state_no_obs"])) == [
+            "airport shuttle",
+            "departure lounge",
+            "transport booking",
+        ]
+
+    def test_character_data_mutations_including_shrinking_timer_and_lyric_invalidate_cleanly(self) -> None:
+        # All characterData mutations — including shrinking countdown timers ("10:00" -> "9:59")
+        # and listening transcript nodes (.lyric-item) — MUST invalidate normalizedTextMapCache
+        # and bump highlightDomVersion so projectDomRangeToTextMap never hits IndexSizeError
+        # on stale text offsets.
+        body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["10:00"]},
+                ],
+            },
+            {
+                "tag": "section",
+                "ref": "listening_wrap",
+                "attrs": {"class": "listening-transcript"},
+                "children": [
+                    {"tag": "div", "ref": "lyric", "attrs": {"class": "lyric-item"}, "children": ["09:59"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "article",
+                "children": [
+                    _p("Urban transit reforms reduce congestion quickly.", "p1"),
+                ],
+            },
+        ]
+        r = _run_dom_scenario(
+            body=body,
+            enable_mutation_observer=True,
+            steps=[
+                # Warm cache initially
+                _sel(["p1", 0], 0, ["p1", 0], 13),
+                {"op": "extract", "name": "ext_initial"},
+                # 1) Shrink timer text "10:00" -> "9:59": must invalidate cache so bsearch never
+                #    probes offset 4/5 on a 4-char Text node (IndexSizeError).
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setText", "ref": ["timer", 0], "value": "9:59"},
+                {"op": "flushMutations"},
+                _sel(["p1", 0], 0, ["p1", 0], 13),
+                {"op": "extract", "name": "ext_after_timer_shrink"},
+                {"op": "highlight", "name": "hl_after_timer_shrink"},
+                {"op": "getComputedStyleCalls", "name": "c_after_timer_shrink"},
+                {"op": "state", "name": "state_after_timer_shrink"},
+                # 2) Mutate .lyric-item transcript text (clock-like -> transcript text):
+                #    must invalidate cache and bump highlightDomVersion so click restores newly matching highlights.
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setText", "ref": ["lyric", 0], "value": "Transcript line ready."},
+                {"op": "flushMutations"},
+                _sel(["lyric", 0], 0, ["lyric", 0], 15),
+                {"op": "extract", "name": "ext_after_lyric_edit"},
+                {"op": "highlight", "name": "hl_after_lyric_edit"},
+                {"op": "getComputedStyleCalls", "name": "c_after_lyric_edit"},
+                {"op": "state", "name": "state_after_lyric_edit"},
+            ],
+        )["results"]
+
+        assert r["ext_initial"]["selected_text"] == "Urban transit"
+        assert r["c_after_timer_shrink"]["calls"] > 0
+        assert r["ext_after_timer_shrink"]["selected_text"] == "Urban transit"
+        assert r["hl_after_timer_shrink"]["res"]["ok"] is True
+        assert r["hl_after_timer_shrink"]["res"]["rendered_count"] == 1
+        assert _texts(r["state_after_timer_shrink"]) == ["Urban transit"]
+
+        assert r["c_after_lyric_edit"]["calls"] > 0
+        assert r["ext_after_lyric_edit"]["selected_text"] == "Transcript line"
+        assert r["hl_after_lyric_edit"]["res"]["ok"] is True
+        assert r["hl_after_lyric_edit"]["res"]["rendered_count"] == 2
+        assert sorted(_texts(r["state_after_lyric_edit"])) == ["Transcript line", "Urban transit"]
+
+        # 3) Verify characterData mutation bumps highlightDomVersion so an off-tab highlight whose
+        #    text appears via characterData in .lyric-item is restored on the next click.
+        r_dom_ver = _run_dom_scenario(
+            body=body,
+            enable_mutation_observer=True,
+            seed_storage={
+                "ielts_wb_hl_v1:read:4217": [
+                    {"id": "hl_lyric", "text": "Transcript line", "occ": 0, "prefix": "", "suffix": " ready."}
+                ]
+            },
+            steps=[
+                {"op": "state", "name": "before_lyric_mutation"},
+                {"op": "setText", "ref": ["lyric", 0], "value": "Transcript line ready."},
+                {"op": "flushMutations"},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "state", "name": "after_lyric_mutation_click"},
+            ],
+        )["results"]
+        assert _texts(r_dom_ver["before_lyric_mutation"]) == []
+        assert _texts(r_dom_ver["after_lyric_mutation_click"]) == ["Transcript line"]
 
 
 class TestWebKitAnonymousBlockAndSameRouteSelfHeal:
