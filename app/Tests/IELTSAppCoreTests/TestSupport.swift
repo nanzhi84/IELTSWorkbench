@@ -1,7 +1,9 @@
+import AppKit
 import Foundation
 import IELTSData
 import IELTSWeb
 import SQLite3
+import SwiftUI
 import XCTest
 
 struct SQLiteRowReader {
@@ -301,6 +303,27 @@ enum IELTSTestSupport {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return [:] }
         return obj
+    }
+
+    @MainActor
+    static func hostInOffscreenWindow<V: View>(
+        _ rootView: V,
+        size: CGSize
+    ) -> (NSWindow, NSHostingView<V>) {
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let window = NSWindow(
+            contentRect: NSRect(x: -2400, y: -2400, width: size.width, height: size.height),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.frame = NSRect(origin: .zero, size: size)
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        window.layoutIfNeeded()
+        return (window, hosting)
     }
 }
 

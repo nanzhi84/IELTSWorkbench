@@ -56,27 +56,6 @@ private struct LazyClippableTextHostView: View {
 
 final class ReviewHoverAndLayoutCacheTests: XCTestCase {
     @MainActor
-    private func hostInOffscreenWindow<V: View>(
-        _ rootView: V,
-        size: CGSize
-    ) -> (NSWindow, NSHostingView<V>) {
-        _ = NSApplication.shared.setActivationPolicy(.prohibited)
-        let window = NSWindow(
-            contentRect: NSRect(x: -2400, y: -2400, width: size.width, height: size.height),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        let hosting = NSHostingView(rootView: rootView)
-        hosting.frame = NSRect(origin: .zero, size: size)
-        window.contentView = hosting
-        window.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        window.layoutIfNeeded()
-        return (window, hosting)
-    }
-
-    @MainActor
     func testComparisonRowHoverStoreIsolatesRowNotificationsAndClearsOnDeactivation() {
         let store = ComparisonRowHoverStore()
         var notifications: [Int: Int] = [:]
@@ -240,7 +219,7 @@ final class ReviewHoverAndLayoutCacheTests: XCTestCase {
             }
         }
 
-        let (window, _) = hostInOffscreenWindow(driver, size: CGSize(width: 440, height: 320))
+        let (window, _) = IELTSTestSupport.hostInOffscreenWindow(driver, size: CGSize(width: 440, height: 320))
         withExtendedLifetime(window) {
             XCTAssertTrue(didRunAssertions)
             XCTAssertEqual(countAfterInitialAndRepeat, 1)
@@ -339,7 +318,7 @@ final class ReviewHoverAndLayoutCacheTests: XCTestCase {
             FixedSizeBox(width: 220, height: 36)
         }
 
-        let (window, _) = hostInOffscreenWindow(driver, size: CGSize(width: 440, height: 180))
+        let (window, _) = IELTSTestSupport.hostInOffscreenWindow(driver, size: CGSize(width: 440, height: 180))
         withExtendedLifetime(window) {
             XCTAssertTrue(didRunAssertions)
             XCTAssertEqual(countAfterInitial, 1)
@@ -375,7 +354,7 @@ final class ReviewHoverAndLayoutCacheTests: XCTestCase {
             counter: counter,
             onTap: {}
         )
-        let (window, hosting) = hostInOffscreenWindow(initialView, size: CGSize(width: 260, height: 48))
+        let (window, hosting) = IELTSTestSupport.hostInOffscreenWindow(initialView, size: CGSize(width: 260, height: 48))
         withExtendedLifetime(window) {
             let countAfterMount = counter.count
             XCTAssertEqual(countAfterMount, 1)
