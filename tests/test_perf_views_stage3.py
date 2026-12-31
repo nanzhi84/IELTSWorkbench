@@ -285,7 +285,7 @@ class TestStage3ViewsStaticContracts:
         _, key_code = _read(VIEWS_DIR / "Shared" / "WindowKeyDownMonitor.swift")
         assert "!hostView.isHiddenOrHasHiddenAncestor" in key_code and "isIntentRevealActive" in key_code
         _, overlay_code = _read(VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift")
-        assert all(t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onOptimisticSave", "onSaveRollback"))
+        assert all(t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onBeginOptimisticSave", "onSaveRollback"))
         _, host_code = _read(VIEWS_DIR / "Shared" / "ClipHostContainer.swift")
         assert all(
             t in host_code

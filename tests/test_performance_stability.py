@@ -541,106 +541,10 @@ process.stdout.write(JSON.stringify({
         assert ai_fn_body.index("AI_CORRECT_TEXT_RE") < ai_fn_body.index("isProtectedBy(el, AI_CORRECT_CONTENT_PROTECTED_SELECTOR)")
 
         probe_js = r"""
-const vm = require("vm");
 const observerSource = process.argv[1];
+const { createPurifierHarness } = require(process.argv[2]);
 
 let capturedSharedSelector = null;
-
-function matchCompound(el, compound) {
-  let rest = compound.trim();
-  if (!rest || !el || el.nodeType !== 1) return false;
-  const tag = rest.match(/^([a-zA-Z0-9]+)/);
-  if (tag) {
-    if (el.tagName !== tag[1].toUpperCase()) return false;
-    rest = rest.slice(tag[0].length);
-  }
-  while (rest.length > 0) {
-    let m;
-    if ((m = rest.match(/^#([a-zA-Z0-9_-]+)/))) {
-      if (el.id !== m[1]) return false;
-    } else if ((m = rest.match(/^\.([a-zA-Z0-9_-]+)/))) {
-      if (!(el.className || "").split(/\s+/).includes(m[1])) return false;
-    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\*=["']([^"']*)["']\]/))) {
-      if (!String(el.getAttribute(m[1]) || "").includes(m[2])) return false;
-    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\^=["']([^"']*)["']\]/))) {
-      if (!String(el.getAttribute(m[1]) || "").startsWith(m[2])) return false;
-    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)=["']([^"']*)["']\]/))) {
-      if (String(el.getAttribute(m[1]) || "") !== m[2]) return false;
-    } else if ((m = rest.match(/^:not\(([^)]+)\)/))) {
-      if (matchCompound(el, m[1])) return false;
-    } else {
-      return false;
-    }
-    rest = rest.slice(m[0].length);
-  }
-  return true;
-}
-
-function tokenizeComplex(sel) {
-  const tokens = [];
-  const s = sel.trim();
-  let i = 0;
-  while (i < s.length) {
-    if (/\s/.test(s[i])) {
-      while (i < s.length && /\s/.test(s[i])) i += 1;
-      if (i < s.length && ">~+".includes(s[i])) {
-        tokens.push(s[i++]);
-        while (i < s.length && /\s/.test(s[i])) i += 1;
-      } else if (tokens.length > 0) {
-        tokens.push(" ");
-      }
-      continue;
-    }
-    if (">~+".includes(s[i])) {
-      tokens.push(s[i++]);
-      while (i < s.length && /\s/.test(s[i])) i += 1;
-      continue;
-    }
-    const start = i;
-    let br = 0, pa = 0;
-    while (i < s.length) {
-      const ch = s[i];
-      if (ch === "[") br++;
-      else if (ch === "]") br = Math.max(0, br - 1);
-      else if (ch === "(") pa++;
-      else if (ch === ")") pa = Math.max(0, pa - 1);
-      else if (br === 0 && pa === 0 && (/\s/.test(ch) || ">~+".includes(ch))) break;
-      i++;
-    }
-    tokens.push(s.slice(start, i));
-  }
-  return tokens;
-}
-
-function matchComplex(el, sel) {
-  const tokens = tokenizeComplex(sel);
-  if (!tokens.length) return false;
-  function matchAt(node, idx) {
-    if (!node || !matchCompound(node, tokens[idx])) return false;
-    if (idx === 0) return true;
-    const comb = tokens[idx - 1];
-    if (comb === ">") return matchAt(node.parentElement, idx - 2);
-    if (comb === " ") {
-      for (let c = node.parentElement; c; c = c.parentElement) {
-        if (matchAt(c, idx - 2)) return true;
-      }
-      return false;
-    }
-    if (comb === "~") {
-      const p = node.parentElement;
-      if (!p) return false;
-      for (let k = p.children.indexOf(node) - 1; k >= 0; k--) {
-        if (matchAt(p.children[k], idx - 2)) return true;
-      }
-    }
-    return false;
-  }
-  return matchAt(el, tokens.length - 1);
-}
-
-function matchesSelectorList(el, list) {
-  return String(list).split(",").map((s) => s.trim()).filter(Boolean).some((s) => matchComplex(el, s));
-}
 
 const counters = {
   closestOnNormalBtns: 0,
@@ -648,84 +552,41 @@ const counters = {
   aiEntryMatchesOnNormalBtns: 0,
 };
 
-function makeEl(tagName, { id = "", className = "", text = "", attrs = {}, trackNormal = false } = {}) {
-  return {
-    nodeType: 1,
-    tagName: tagName.toUpperCase(),
-    id,
-    className,
-    _text: text,
-    children: [],
-    parentElement: null,
-    isConnected: true,
-    attributes: { ...attrs },
-    get childElementCount() { return this.children.length; },
-    get textContent() {
-      if (this.children.length === 0) return this._text;
-      return this._text + this.children.map((c) => c.textContent).join("");
-    },
-    getAttribute(k) {
-      if (k === "class") return this.className;
-      if (k === "id") return this.id;
-      return k in this.attributes ? this.attributes[k] : null;
-    },
-    setAttribute(k, v) { this.attributes[k] = String(v); },
-    removeAttribute(k) { delete this.attributes[k]; },
-    hasAttribute(k) { return k in this.attributes; },
-    appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
-    matches(sel) {
-      if (trackNormal) {
-        const s = String(sel);
-        if (s.includes("my-answer-list") && s.includes("write-main")) {
-          counters.aiContainerGuardOnNormalBtns += 1;
-        }
-        if (s.includes("WriteScoreTextView_") && s.includes("liuxue-button")) {
-          counters.aiEntryMatchesOnNormalBtns += 1;
-        }
-      }
-      return matchesSelectorList(this, sel);
-    },
-    closest(sel) {
-      if (trackNormal) counters.closestOnNormalBtns += 1;
-      for (let cur = this; cur; cur = cur.parentElement) {
-        if (matchesSelectorList(cur, sel)) return cur;
-      }
-      return null;
-    },
-    querySelectorAll(sel) {
-      const s = String(sel);
-      if (this === body && s.includes("style_warp__") && s.includes(".ant-popover")) {
-        capturedSharedSelector = s;
-      }
-      const out = [];
-      (function walk(node) {
-        for (const ch of node.children) {
-          if (matchesSelectorList(ch, sel)) out.push(ch);
-          walk(ch);
-        }
-      })(this);
-      return out;
-    },
-    querySelector(sel) {
-      const out = [];
-      (function walk(node) {
-        for (const ch of node.children) {
-          if (out.length) return;
-          if (matchesSelectorList(ch, sel)) { out.push(ch); return; }
-          walk(ch);
-        }
-      })(this);
-      return out[0] || null;
-    },
-  };
-}
+const { body, makeEl, sandbox, run } = createPurifierHarness({
+  pathname: "/ielts/practice/read/",
+  readyState: "complete",
+  syncTimers: true,
+  observerSource,
+  onBodyQuerySelectorAll(sel) {
+    const s = String(sel);
+    if (s.includes("style_warp__") && s.includes(".ant-popover")) {
+      capturedSharedSelector = s;
+    }
+  },
+});
 
-const body = makeEl("body");
 const nextRoot = body.appendChild(makeEl("div", { id: "__next" }));
+
+const trackNormalHooks = {
+  onMatches(sel) {
+    const s = String(sel);
+    if (s.includes("my-answer-list") && s.includes("write-main")) {
+      counters.aiContainerGuardOnNormalBtns += 1;
+    }
+    if (s.includes("WriteScoreTextView_") && s.includes("liuxue-button")) {
+      counters.aiEntryMatchesOnNormalBtns += 1;
+    }
+  },
+  onClosest() {
+    counters.closestOnNormalBtns += 1;
+  },
+};
 
 // Normal interactive buttons (should never trigger isProtectedBy or AI_CORRECT_CONTAINER_GUARD_SELECTOR)
 const normalBtns = Array.from({ length: 20 }, (_, i) =>
-  nextRoot.appendChild(makeEl("button", { className: `practice_btn_${i}`, text: `Question ${i + 1}`, trackNormal: true }))
+  nextRoot.appendChild(
+    makeEl("button", { className: `practice_btn_${i}`, text: `Question ${i + 1}`, ...trackNormalHooks })
+  )
 );
 
 // AI-correction entry inside question-item (marked via AI_CORRECT_ENTRY_SELECTOR)
@@ -751,36 +612,8 @@ const promoTip = nextRoot.appendChild(makeEl("span", { className: "style_nav-ite
 const freshTip = nextRoot.appendChild(makeEl("span", { className: "style_nav-item-tip__2", text: "更新至10月" }));
 freshTip.setAttribute("data-ielts-wb-clutter", "1");
 
-const docEl = {
-  classList: {
-    _s: new Set(["ielts-wb-pure"]),
-    toggle(c, f) { f ? this._s.add(c) : this._s.delete(c); },
-    contains(c) { return this._s.has(c); },
-  },
-};
-const sandbox = {
-  URL,
-  console,
-  performance: { now: () => 10 },
-  setTimeout(fn) { fn(); return 1; },
-  clearTimeout() {},
-  location: { href: "https://liuxue.koolearn.com/ielts/practice/read/", hostname: "liuxue.koolearn.com", pathname: "/ielts/practice/read/" },
-  document: {
-    readyState: "complete",
-    visibilityState: "visible",
-    documentElement: docEl,
-    body,
-    addEventListener() {},
-  },
-  __ieltsWorkbenchDomObserver: { subscribeBodySubtree() {}, unsubscribeBodySubtree() {} },
-  addEventListener() {},
-};
-sandbox.window = sandbox;
-sandbox.globalThis = sandbox;
-vm.createContext(sandbox);
-
 // Pass 1
-vm.runInContext(observerSource, sandbox);
+run();
 const pass1Counters = { ...counters };
 const modalClutterPass1 = modalWrap.getAttribute("data-ielts-wb-clutter");
 
@@ -819,7 +652,7 @@ process.stdout.write(JSON.stringify({
 }));
 """
         res = subprocess.run(
-            [node_bin, "-e", probe_js, observer_js],
+            [node_bin, "-e", probe_js, observer_js, str(PURIFIER_DOM_HARNESS_JS)],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
