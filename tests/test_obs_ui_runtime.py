@@ -274,12 +274,12 @@ class TestListeningAudioPlaySpans:
             (r"\bfunc\s+pause\b[^{]*\{", "flushActiveSpan()", "player?.pause()"),
             (r"\bfunc\s+seek\b[^{]*\{", "flushActiveSpan()", "setCurrentTime(clamped)"),
             (r"\bfunc\s+teardownPlayer\b[^{]*\{", "flushActiveSpan()", "cleanupBox.cleanupOnMain()"),
-            (r"@Published\s+public\s+var\s+playbackRate\s*:\s*Float\s*\{", "flushActiveSpan", "player?.rate = normalized"),
+            (r"\bpublic\s+var\s+playbackRate\s*:\s*Float\s*\{", "flushActiveSpan", "player?.rate = normalized"),
         ):
             body = extract_method_body(audio_code, pat)
             assert body.find(before_tok) < body.find(after_tok)
 
-        rate_block = extract_method_body(audio_code, r"@Published\s+public\s+var\s+playbackRate\s*:\s*Float\s*\{")
+        rate_block = extract_method_body(audio_code, r"\bpublic\s+var\s+playbackRate\s*:\s*Float\s*\{")
         assert "openActiveSpan" in rate_block and '"rate_change"' in audio_raw
 
         sync_body = extract_method_body(audio_code, r"\bfunc\s+syncActivePartForCurrentTime\b[^{]*\{")
@@ -767,7 +767,7 @@ struct HitchAndHangProbe {{
         )
         let sem = DispatchSemaphore(value: 0)
         let observer = MainThreadHangObserver(
-            hitchThresholdMs: 25.0, hangThresholdMs: 140.0, hitchCooldownSeconds: 0.0, recorder: recorder
+            hitchThresholdMs: 20.0, hangThresholdMs: 500.0, hitchCooldownSeconds: 0.0, recorder: recorder
         ) {{
             sem.signal()
             return ["tab": "clips"]
@@ -775,31 +775,32 @@ struct HitchAndHangProbe {{
         observer.start()
         let mainRL = CFRunLoopGetMain()
         CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
-            usleep(45_000)
+            usleep(40_000)
         }}
         CFRunLoopWakeUp(mainRL)
         _ = CFRunLoopRunInMode(.defaultMode, 0.12, false)
         precondition(sem.wait(timeout: .now() + 2.0) == .success, "Timed out waiting for fluidityQueue hitch callback")
 
         CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
-            usleep(165_000)
+            usleep(550_000)
         }}
         CFRunLoopWakeUp(mainRL)
-        _ = CFRunLoopRunInMode(.defaultMode, 0.25, false)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.70, false)
         precondition(sem.wait(timeout: .now() + 2.0) == .success, "Timed out waiting for fluidityQueue hang callback")
         observer.stop()
 
         let stats = observer.fluidityStats()
-        precondition(stats.hitch_count >= 1, "Expected hitch_count >= 1, got \\(stats.hitch_count)")
-        precondition(stats.hang_count >= 1, "Expected hang_count >= 1, got \\(stats.hang_count)")
-        precondition(stats.max_turn_ms >= 140.0, "Expected max_turn_ms >= 140.0, got \\(stats.max_turn_ms)")
+        let statsSummary = "hitch_count=\\(stats.hitch_count), hang_count=\\(stats.hang_count), max_turn_ms=\\(stats.max_turn_ms)"
+        precondition(stats.hitch_count >= 1, "Expected hitch_count >= 1 (\\(statsSummary))")
+        precondition(stats.hang_count >= 1, "Expected hang_count >= 1 (\\(statsSummary))")
+        precondition(stats.max_turn_ms >= 500.0, "Expected max_turn_ms >= 500.0 (\\(statsSummary))")
         var flushed = 0
         for _ in 0..<50 {{
             flushed += recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
             if flushed >= 2 {{ break }}
             usleep(10_000)
         }}
-        precondition(flushed >= 2, "Expected >= 2 flushed fluidity samples, got \\(flushed)")
+        precondition(flushed >= 2, "Expected >= 2 flushed fluidity samples, got \\(flushed) (\\(statsSummary))")
         print("OK")
     }}
 }}
@@ -823,8 +824,8 @@ struct HitchAndHangProbe {{
                 ).fetchall()
             }
         assert "hitch_ms" in metrics and "hang_ms" in metrics
-        assert float(metrics["hitch_ms"]["value"]) >= 25.0
-        assert float(metrics["hang_ms"]["value"]) >= 80.0
+        assert float(metrics["hitch_ms"]["value"]) >= 20.0
+        assert float(metrics["hang_ms"]["value"]) >= 500.0
         assert json.loads(metrics["hitch_ms"]["meta_json"])["tab"] == "clips"
 
     def test_data_observability_module_isolation_and_zero_koolearn_leak(self) -> None:

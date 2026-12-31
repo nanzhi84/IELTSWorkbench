@@ -1,15 +1,17 @@
 import AppKit
 import Foundation
 import IELTSData
+import Observation
 import SwiftUI
 
+@Observable
 @MainActor
-public final class WorkbenchPreferencesStore: ObservableObject {
+public final class WorkbenchPreferencesStore {
     public static let shared = WorkbenchPreferencesStore()
 
     private let userDefaults: UserDefaults
 
-    @Published public var speechAccent: ClipSpeechAccent {
+    public var speechAccent: ClipSpeechAccent {
         didSet {
             guard oldValue != speechAccent else { return }
             userDefaults.set(speechAccent.rawValue, forKey: WorkbenchPreferencesKeys.speechAccentDefaultsKey)

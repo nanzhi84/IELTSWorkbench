@@ -1,5 +1,6 @@
 import AppKit
 import IELTSData
+import Observation
 import SwiftUI
 
 internal struct SplitLayoutConfig {
@@ -80,12 +81,13 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
     }
 }
 
+@Observable
 @MainActor
-private final class SplitPaneActivityState: ObservableObject {
-    @Published private(set) var isActive: Bool
-    @Published private(set) var obsScreen: String
-    @Published private(set) var obsEntityContext: [String: String]
-    weak var observabilityRecorder: ObservabilityRecorder?
+private final class SplitPaneActivityState {
+    private(set) var isActive: Bool
+    private(set) var obsScreen: String
+    private(set) var obsEntityContext: [String: String]
+    @ObservationIgnored weak var observabilityRecorder: ObservabilityRecorder?
     init(
         isActive: Bool,
         observabilityRecorder: ObservabilityRecorder?,
@@ -105,7 +107,7 @@ private final class SplitPaneActivityState: ObservableObject {
 }
 
 private struct SplitPaneHostRoot<Content: View>: View {
-    @ObservedObject var activity: SplitPaneActivityState
+    let activity: SplitPaneActivityState
     let content: Content
     var body: some View {
         content

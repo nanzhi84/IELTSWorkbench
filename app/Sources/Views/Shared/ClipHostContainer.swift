@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import IELTSData
+import Observation
 import SwiftUI
 
 public struct DictionaryLookupRequest: Equatable, Identifiable, Sendable {
@@ -29,9 +30,10 @@ public struct DictionaryLookupRequest: Equatable, Identifiable, Sendable {
     }
 }
 
+@Observable
 @MainActor
-public final class DictionaryLookupStore: ObservableObject {
-    @Published public private(set) var request: DictionaryLookupRequest?
+public final class DictionaryLookupStore {
+    public private(set) var request: DictionaryLookupRequest?
     public init() {}
     public func trigger(term: String, at point: CGPoint) { request = DictionaryLookupRequest(term: term, point: point) }
     public func trigger(draft: SelectionClipDraft) { request = DictionaryLookupRequest(draft: draft) }
@@ -61,8 +63,6 @@ public struct ClipHostContainer<Content: View>: View {
     var onClipRemoved: () -> Void = {}
     var onError: ((String) -> Void)? = nil
     var onRemoveError: ((String) -> Void)? = nil
-    var onOptimisticSave: ((String) -> Void)? = nil
-    var onSaveRollback: ((String) -> Void)? = nil
     var onBeginOptimisticSave: ((String) -> SelectionClipOptimisticHooks)? = nil
     var onBeginOptimisticRemove: ((String) -> SelectionClipOptimisticHooks)? = nil
     @ViewBuilder var content: () -> Content
@@ -85,7 +85,6 @@ public struct ClipHostContainer<Content: View>: View {
                     onClearSelection?()
                 },
                 onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onError: onError, onRemoveError: onRemoveError,
-                onOptimisticSave: onOptimisticSave, onSaveRollback: onSaveRollback,
                 onBeginOptimisticSave: onBeginOptimisticSave, onBeginOptimisticRemove: onBeginOptimisticRemove
             )
         }
@@ -98,7 +97,7 @@ public struct ClipHostContainer<Content: View>: View {
 }
 
 private struct DictionaryLookupStoreAnchorHost: View {
-    @ObservedObject var store: DictionaryLookupStore
+    let store: DictionaryLookupStore
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
 
     var body: some View {

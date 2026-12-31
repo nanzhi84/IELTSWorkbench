@@ -123,7 +123,7 @@ struct ClipConsolidationSprintView: View {
     let isActive: Bool
     var captureAutoReveal: Bool = false
     var observabilityRecorder: ObservabilityRecorder? = nil
-    @ObservedObject var speechPlayer: ClipSpeechPlayer
+    let speechPlayer: ClipSpeechPlayer
     let onSyncMutations: () -> Void
     let onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
     let onExit: () -> Void

@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import IELTSData
 import IELTSViews
+import Observation
 import SwiftUI
 import XCTest
 
@@ -70,8 +71,9 @@ private struct InlineClozeLayoutDriver: Layout {
     }
 }
 
-private final class ClozeInputsHolder: ObservableObject {
-    @Published var inputs: [Int: String]
+@Observable
+private final class ClozeInputsHolder {
+    var inputs: [Int: String]
 
     init(_ inputs: [Int: String]) {
         self.inputs = inputs
@@ -80,7 +82,7 @@ private final class ClozeInputsHolder: ObservableObject {
 
 private struct ClozeEditorTestHostView: View {
     let payload: ClozeDrillPayload
-    @ObservedObject var holder: ClozeInputsHolder
+    @Bindable var holder: ClozeInputsHolder
     @FocusState private var focusedBlank: Int?
 
     var body: some View {
@@ -96,27 +98,6 @@ private struct ClozeEditorTestHostView: View {
 }
 
 final class InlineClozeFlowLayoutTests: XCTestCase {
-    @MainActor
-    private func hostInOffscreenWindow<V: View>(
-        _ rootView: V,
-        size: CGSize
-    ) -> (NSWindow, NSHostingView<V>) {
-        _ = NSApplication.shared.setActivationPolicy(.prohibited)
-        let window = NSWindow(
-            contentRect: NSRect(x: -2400, y: -2400, width: size.width, height: size.height),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        let hosting = NSHostingView(rootView: rootView)
-        hosting.frame = NSRect(origin: .zero, size: size)
-        window.contentView = hosting
-        window.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        window.layoutIfNeeded()
-        return (window, hosting)
-    }
-
     @MainActor
     private func collectTextFields(in view: NSView) -> [NSTextField] {
         var result: [NSTextField] = []
@@ -212,7 +193,7 @@ final class InlineClozeFlowLayoutTests: XCTestCase {
             }
         }
 
-        let (window, _) = hostInOffscreenWindow(driver, size: CGSize(width: 320, height: 300))
+        let (window, _) = IELTSTestSupport.hostInOffscreenWindow(driver, size: CGSize(width: 320, height: 300))
         withExtendedLifetime(window) {
             XCTAssertTrue(didRunAssertions, "Expected layout driver to execute during hosting")
             XCTAssertTrue(sizesEqual)
@@ -296,8 +277,8 @@ final class InlineClozeFlowLayoutTests: XCTestCase {
             }
         }
 
-        let (window1, _) = hostInOffscreenWindow(cachedDriver, size: CGSize(width: 260, height: 300))
-        let (window2, _) = hostInOffscreenWindow(uncachedDriver, size: CGSize(width: 260, height: 300))
+        let (window1, _) = IELTSTestSupport.hostInOffscreenWindow(cachedDriver, size: CGSize(width: 260, height: 300))
+        let (window2, _) = IELTSTestSupport.hostInOffscreenWindow(uncachedDriver, size: CGSize(width: 260, height: 300))
 
         withExtendedLifetime((window1, window2)) {
             XCTAssertEqual(cachedBuildRows, 1)
@@ -344,7 +325,7 @@ final class InlineClozeFlowLayoutTests: XCTestCase {
         )
         let holder = ClozeInputsHolder([1: "cat", 2: "dog"])
         let hostView = ClozeEditorTestHostView(payload: payload, holder: holder)
-        let (window, hosting) = hostInOffscreenWindow(hostView, size: CGSize(width: 400, height: 320))
+        let (window, hosting) = IELTSTestSupport.hostInOffscreenWindow(hostView, size: CGSize(width: 400, height: 320))
 
         withExtendedLifetime(window) {
             let initialFields = collectTextFields(in: hosting)

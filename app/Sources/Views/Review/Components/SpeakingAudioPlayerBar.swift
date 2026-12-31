@@ -1,5 +1,5 @@
-import Combine
 import IELTSData
+import Observation
 import SwiftUI
 
 enum SpeakingAudioTrackKind: String, Hashable, Sendable {
@@ -29,8 +29,9 @@ struct SpeakingAudioTrackID: Hashable, Sendable {
     let kind: SpeakingAudioTrackKind
 }
 
+@Observable
 @MainActor
-final class SpeakingAudioPlaybackController: ObservableObject {
+final class SpeakingAudioPlaybackController {
     static let supportedRates: [Float] = [0.75, 1.0, 1.25]
 
     let base = ListeningAudioController(
@@ -38,17 +39,12 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         rateDefaultsKey: "ielts.review.speakingPlaybackRate",
         missingFileError: "本地音频文件不存在"
     )
-    private var forwardCancellable: AnyCancellable?
-    private weak var observabilityRecorder: ObservabilityRecorder?
-    private var activeSessionId: Int64?
-    private var turnPartResolver: ((Int64) -> Int)?
-    private var audioPathResolver: ((SpeakingAudioTrackID) -> String?)?
-    private var audioTakeIdResolver: ((SpeakingAudioTrackID) -> Int64?)?
-    @Published private(set) var activeTrackId: SpeakingAudioTrackID?
-
-    init() {
-        forwardCancellable = base.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
-    }
+    @ObservationIgnored private weak var observabilityRecorder: ObservabilityRecorder?
+    @ObservationIgnored private var activeSessionId: Int64?
+    @ObservationIgnored private var turnPartResolver: ((Int64) -> Int)?
+    @ObservationIgnored private var audioPathResolver: ((SpeakingAudioTrackID) -> String?)?
+    @ObservationIgnored private var audioTakeIdResolver: ((SpeakingAudioTrackID) -> Int64?)?
+    private(set) var activeTrackId: SpeakingAudioTrackID?
 
     func configureObservability(
         sessionId: Int64?,
@@ -337,7 +333,7 @@ final class SpeakingAudioPlaybackController: ObservableObject {
 }
 
 struct SpeakingAudioPlayerBar: View {
-    @ObservedObject var controller: SpeakingAudioPlaybackController
+    let controller: SpeakingAudioPlaybackController
     let trackId: SpeakingAudioTrackID
     let localURL: URL
     let label: String

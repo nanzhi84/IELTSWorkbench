@@ -403,7 +403,7 @@ private struct SpeakingSentenceAnnotationsContent: View {
 }
 
 private struct SpeakingPromptInlineAudioTrigger: View {
-    @ObservedObject var controller: SpeakingAudioPlaybackController
+    let controller: SpeakingAudioPlaybackController
     let trackId: SpeakingAudioTrackID
     let localURL: URL
     let knownDuration: Double?

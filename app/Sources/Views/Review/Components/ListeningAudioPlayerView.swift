@@ -1,6 +1,6 @@
 import AVFoundation
-import Combine
 import IELTSData
+import Observation
 import SwiftUI
 
 public struct AudioPartSegment: Identifiable, Hashable, Equatable, Sendable {
@@ -32,8 +32,9 @@ struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
     }
 }
 
+@Observable
 @MainActor
-public final class ListeningAudioController: ObservableObject {
+public final class ListeningAudioController {
     public nonisolated static let supportedRates: [Float] = [0.75, 1.0, 1.25, 1.5]
     private let allowedRates: [Float]
     private let rateDefaultsKey: String
@@ -45,23 +46,23 @@ public final class ListeningAudioController: ObservableObject {
     var timeState: AudioPlaybackTimeState { engine.timeState }
     var wholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }
     var currentTime: Double { engine.currentTime }
-    var onCurrentTimeChanged: ((Double) -> Void)?
-    var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)? {
+    @ObservationIgnored var onCurrentTimeChanged: ((Double) -> Void)?
+    @ObservationIgnored var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)? {
         didSet { telemetryTracker.onPlaySpanCompleted = onAudioPlaySpanCompleted }
     }
-    var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
-    var onAudioError: ((_ code: String, _ message: String) -> Void)?
-    var onAudioLoaded: ((_ loadMs: Double, _ url: URL) -> Void)?
-    var onAudioRetry: ((_ previousError: String) -> Void)?
+    @ObservationIgnored var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
+    @ObservationIgnored var onAudioError: ((_ code: String, _ message: String) -> Void)?
+    @ObservationIgnored var onAudioLoaded: ((_ loadMs: Double, _ url: URL) -> Void)?
+    @ObservationIgnored var onAudioRetry: ((_ previousError: String) -> Void)?
 
-    @Published public private(set) var duration: Double = 0
-    @Published public private(set) var isPlaying = false
-    @Published public private(set) var isReady = false
-    @Published public private(set) var isLoading = false
-    @Published public private(set) var loadErrorMessage: String?
-    @Published public private(set) var activePart = 1
-    @Published public private(set) var loadedURL: URL?
-    @Published public var playbackRate: Float {
+    public private(set) var duration: Double = 0
+    public private(set) var isPlaying = false
+    public private(set) var isReady = false
+    public private(set) var isLoading = false
+    public private(set) var loadErrorMessage: String?
+    public private(set) var activePart = 1
+    public private(set) var loadedURL: URL?
+    public var playbackRate: Float {
         didSet {
             let normalized = LocalAudioPlaybackEngine.closestRate(playbackRate, in: allowedRates)
             if !playbackRate.isFinite || abs(normalized - playbackRate) > 0.001 {
@@ -97,15 +98,15 @@ public final class ListeningAudioController: ObservableObject {
 
     private var player: AVPlayer? { engine.player }
     private var cleanupBox: LocalAudioPlayerCleanupBox { engine.cleanupBox }
-    private var activeLogId: Int64?
-    private var isCustomTrackContext = false
-    private var loadStartNs: UInt64?
-    private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
-    private var pendingRateChangeTrigger = "speed_menu"
-    private var suppressNextRateTelemetry = false
-    private var nextSpanEndReason = "pause"
-    private var lastAppliedRate: Float = 1.0
-    private(set) var configuredParts: [AudioPartSegment] = [] {
+    @ObservationIgnored private var activeLogId: Int64?
+    @ObservationIgnored private var isCustomTrackContext = false
+    @ObservationIgnored private var loadStartNs: UInt64?
+    @ObservationIgnored private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
+    @ObservationIgnored private var pendingRateChangeTrigger = "speed_menu"
+    @ObservationIgnored private var suppressNextRateTelemetry = false
+    @ObservationIgnored private var nextSpanEndReason = "pause"
+    @ObservationIgnored private var lastAppliedRate: Float = 1.0
+    @ObservationIgnored private(set) var configuredParts: [AudioPartSegment] = [] {
         didSet {
             usesCombinedSingleFile = configuredParts.count > 1 && Set(configuredParts.compactMap(\.localAudioURL)).count <= 1
             cachedTimedParts = configuredParts.compactMap { seg in
@@ -113,10 +114,10 @@ public final class ListeningAudioController: ObservableObject {
             }
         }
     }
-    private(set) var usesCombinedSingleFile = false
-    private var cachedTimedParts: [(Int, Double)] = []
-    private var pendingSeekAfterReady: (seconds: Double, autoPlay: Bool?, trigger: String, emitSeekEvent: Bool)?
-    private var pendingPlayAfterReady = false
+    @ObservationIgnored private(set) var usesCombinedSingleFile = false
+    @ObservationIgnored private var cachedTimedParts: [(Int, Double)] = []
+    @ObservationIgnored private var pendingSeekAfterReady: (seconds: Double, autoPlay: Bool?, trigger: String, emitSeekEvent: Bool)?
+    @ObservationIgnored private var pendingPlayAfterReady = false
 
     public init(
         supportedRates: [Float] = ListeningAudioController.supportedRates,
@@ -800,7 +801,7 @@ public final class ListeningAudioController: ObservableObject {
 }
 
 struct ListeningAudioPlayerView: View {
-    @ObservedObject var controller: ListeningAudioController
+    let controller: ListeningAudioController
     var parts: [AudioPartSegment] = []
     var markers: [AudioQuestionMarker] = []
     var onSelectPart: ((Int) -> Void)? = nil
