@@ -5681,7 +5681,7 @@
   const ACTIVITY_OPTION_CLASS_RE = /(?:style_single-|style_multiple-|style_checkbox-|choice-item|option-item)/i;
   const ACTIVITY_OPTION_ROLES = new Set(["option", "radio", "checkbox"]);
   const ACTIVITY_OPTION_CHECKED_CLASS_RE = /(?:^|[\s_-])(?:checked|selected|active)(?:$|[\s_-]|__)/i;
-  const ACTIVITY_MEDIA_EVENTS = ["play", "pause", "seeking", "seeked", "ratechange", "ended", "timeupdate"];
+  const ACTIVITY_MEDIA_EVENTS = ["play", "pause", "seeking", "seeked", "ratechange", "ended", "timeupdate", "emptied", "loadstart"];
   const ACTIVITY_SEG_TO_SKILL = { listen: "listening", read: "reading", write: "writing", speak: "speaking" };
   const ACTIVITY_SUBMIT_ENDPOINTS = [
     ["startexam", "startexam"],
@@ -6617,8 +6617,81 @@
     const round3 = (n) => Math.round(n * 1000) / 1000;
     const rawCur = Number(el.currentTime);
     const curTime = Number.isFinite(rawCur) && rawCur >= 0 ? round3(rawCur) : 0;
-    const state = (mediaStateByEl && mediaStateByEl.get(el)) || { playing: false, spanStartSec: null, lastTimeSec: 0, lastRate: 1 };
+    const state = (mediaStateByEl && mediaStateByEl.get(el)) || {
+      playing: false,
+      spanStartSec: null,
+      lastTimeSec: 0,
+      lastRate: 1,
+      srcHash: "",
+      rawSrc: "",
+    };
+    const clearPendingSeek = () => {
+      delete state.seekFromSec;
+      delete state.seekSpanStartSec;
+      delete state.seekWasPlaying;
+      delete state.seekSpanRate;
+    };
+    const computeSrcHash = (rawSrc) => {
+      if (!rawSrc) return "";
+      if (rawSrc === state.rawSrc && state.srcHash) return state.srcHash;
+      return fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc);
+    };
+    const applySourceIfChanged = (rawSrc) => {
+      if (!rawSrc) return "";
+      if (rawSrc === state.rawSrc && state.srcHash) return state.srcHash;
+      const nextHash = fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc);
+      if (nextHash) {
+        if (state.srcHash && nextHash !== state.srcHash) {
+          state.playing = false;
+          state.spanStartSec = null;
+          state.lastTimeSec = 0;
+          clearPendingSeek();
+        }
+        state.srcHash = nextHash;
+        state.rawSrc = rawSrc;
+      }
+      return nextHash;
+    };
+    if (action === "emptied") {
+      const rawRate = Number(el.playbackRate);
+      const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
+      const rawSrc = strVal(el.currentSrc || el.src);
+      state.playing = false;
+      state.spanStartSec = null;
+      state.lastTimeSec = 0;
+      state.lastRate = rate;
+      state.srcHash = computeSrcHash(rawSrc);
+      state.rawSrc = rawSrc;
+      clearPendingSeek();
+      mediaStateByEl?.set(el, state);
+      return;
+    }
+    if (action === "loadstart") {
+      const rawRate = Number(el.playbackRate);
+      const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
+      const rawSrc = strVal(el.currentSrc || el.src);
+      const nextHash = computeSrcHash(rawSrc);
+      const isSourceChange = Boolean(nextHash && state.srcHash && nextHash !== state.srcHash);
+      if (!state.playing || el.paused !== false || isSourceChange) {
+        state.playing = false;
+        state.spanStartSec = null;
+        state.lastTimeSec = 0;
+        clearPendingSeek();
+        state.srcHash = nextHash;
+        state.rawSrc = rawSrc;
+      } else if (nextHash) {
+        state.srcHash = nextHash;
+        state.rawSrc = rawSrc;
+      }
+      state.lastRate = rate;
+      mediaStateByEl?.set(el, state);
+      return;
+    }
     if (action === "timeupdate") {
+      const fastRawSrc = strVal(el.currentSrc || el.src);
+      if (fastRawSrc && fastRawSrc !== state.rawSrc) {
+        applySourceIfChanged(fastRawSrc);
+      }
       if (Number.isFinite(rawCur) && rawCur >= 0 && state.seekFromSec === undefined) {
         state.lastTimeSec = curTime;
       }
@@ -6626,6 +6699,10 @@
       return;
     }
     if (action === "seeking") {
+      const fastRawSrc = strVal(el.currentSrc || el.src);
+      if (fastRawSrc && fastRawSrc !== state.rawSrc) {
+        applySourceIfChanged(fastRawSrc);
+      }
       if (state.seekFromSec === undefined) {
         state.seekFromSec = state.lastTimeSec;
         state.seekSpanStartSec = state.playing ? state.spanStartSec : null;
@@ -6635,14 +6712,22 @@
       mediaStateByEl?.set(el, state);
       return;
     }
-    if (isActivityBlockedNow()) return;
-    if (isEl(el) && isSensitiveElement(el)) return;
+    if (isActivityBlockedNow() || (isEl(el) && isSensitiveElement(el))) {
+      if (action === "seeked") {
+        clearPendingSeek();
+        state.lastTimeSec = curTime;
+        if (state.playing) state.spanStartSec = curTime;
+        mediaStateByEl?.set(el, state);
+      }
+      return;
+    }
     const rawDur = Number(el.duration);
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
     const rawRate = Number(el.playbackRate);
     const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
     const rawSrc = strVal(el.currentSrc || el.src || el.getAttribute?.("src"));
-    const srcHash = rawSrc ? fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc) : "";
+    const srcHash = applySourceIfChanged(rawSrc);
+    const hasPendingSeek = state.seekFromSec !== undefined;
     let startSec = curTime;
     let endSec = curTime;
     const payload = {
@@ -6653,38 +6738,57 @@
       playback_rate: rate,
       src_hash: srcHash,
     };
-    const clearPendingSeek = () => {
-      delete state.seekFromSec;
-      delete state.seekSpanStartSec;
-      delete state.seekWasPlaying;
-      delete state.seekSpanRate;
-    };
     if (action === "play") {
-      clearPendingSeek();
       payload.was_playing = false;
       state.playing = true;
       state.spanStartSec = curTime;
-      state.lastTimeSec = curTime;
+      if (!hasPendingSeek) state.lastTimeSec = curTime;
       state.lastRate = rate;
     } else if (action === "pause") {
-      clearPendingSeek();
       const wasPlaying = Boolean(state.playing);
       payload.was_playing = wasPlaying;
-      startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
-      endSec = curTime;
+      if (hasPendingSeek) {
+        const preSpanStart = state.seekSpanStartSec !== undefined ? state.seekSpanStartSec : null;
+        const preSpanRate = state.seekSpanRate !== undefined ? state.seekSpanRate : state.lastRate;
+        startSec = preSpanStart !== null ? preSpanStart : state.seekFromSec;
+        endSec = state.seekFromSec;
+        if (wasPlaying && preSpanStart !== null && endSec > preSpanStart) {
+          payload.span_start_sec = preSpanStart;
+          payload.span_end_sec = endSec;
+          payload.span_rate = preSpanRate;
+        }
+        state.seekSpanStartSec = null;
+        state.seekWasPlaying = false;
+      } else {
+        startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
+        endSec = curTime;
+        state.lastTimeSec = curTime;
+      }
       state.playing = false;
       state.spanStartSec = null;
-      state.lastTimeSec = curTime;
       state.lastRate = rate;
     } else if (action === "ended") {
-      clearPendingSeek();
       const wasPlaying = Boolean(state.playing);
       payload.was_playing = wasPlaying;
-      startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
-      endSec = curTime > 0 ? curTime : (duration ?? state.lastTimeSec);
+      if (hasPendingSeek) {
+        const preSpanStart = state.seekSpanStartSec !== undefined ? state.seekSpanStartSec : null;
+        const preSpanRate = state.seekSpanRate !== undefined ? state.seekSpanRate : state.lastRate;
+        startSec = preSpanStart !== null ? preSpanStart : state.seekFromSec;
+        endSec = state.seekFromSec;
+        if (wasPlaying && preSpanStart !== null && endSec > preSpanStart) {
+          payload.span_start_sec = preSpanStart;
+          payload.span_end_sec = endSec;
+          payload.span_rate = preSpanRate;
+        }
+        state.seekSpanStartSec = null;
+        state.seekWasPlaying = false;
+      } else {
+        startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
+        endSec = curTime > 0 ? curTime : (duration ?? state.lastTimeSec);
+        state.lastTimeSec = endSec;
+      }
       state.playing = false;
       state.spanStartSec = null;
-      state.lastTimeSec = endSec;
       state.lastRate = rate;
     } else if (action === "seeked") {
       const wasPlaying = state.seekWasPlaying !== undefined ? state.seekWasPlaying : Boolean(state.playing);
@@ -6704,16 +6808,29 @@
     } else if (action === "ratechange") {
       const prevRate = state.lastRate;
       const wasPlaying = Boolean(state.playing);
-      startSec = state.spanStartSec !== null ? state.spanStartSec : curTime;
-      endSec = curTime;
       payload.from_rate = prevRate;
       payload.was_playing = wasPlaying;
-      if (wasPlaying && endSec > startSec) {
-        payload.span_start_sec = startSec;
-        payload.span_end_sec = endSec;
-        payload.span_rate = prevRate;
+      if (hasPendingSeek) {
+        const preSpanStart = state.seekSpanStartSec !== undefined ? state.seekSpanStartSec : null;
+        const preSpanRate = state.seekSpanRate !== undefined ? state.seekSpanRate : prevRate;
+        startSec = preSpanStart !== null ? preSpanStart : state.seekFromSec;
+        endSec = state.seekFromSec;
+        if (wasPlaying && preSpanStart !== null && endSec > preSpanStart) {
+          payload.span_start_sec = preSpanStart;
+          payload.span_end_sec = endSec;
+          payload.span_rate = preSpanRate;
+        }
+        state.seekSpanStartSec = null;
+      } else {
+        startSec = state.spanStartSec !== null ? state.spanStartSec : curTime;
+        endSec = curTime;
+        if (wasPlaying && endSec > startSec) {
+          payload.span_start_sec = startSec;
+          payload.span_end_sec = endSec;
+          payload.span_rate = prevRate;
+        }
+        state.lastTimeSec = curTime;
       }
-      state.lastTimeSec = curTime;
       state.lastRate = rate;
       if (state.playing) state.spanStartSec = curTime;
     }
