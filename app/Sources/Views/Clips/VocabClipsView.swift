@@ -12,6 +12,9 @@ public struct VocabClipsView: View {
     private static let priorityEmptyTitles: [ClipPriorityFilter: String] = [
         .high: "暂无高频词句", .medium: "暂无中频词句", .low: "暂无低频词句", .unrated: "暂无待标词句",
     ]
+    private static let initialSprintMode = ClipsHelpers.parseSprintMode(
+        ProcessInfo.processInfo.environment["IELTS_INITIAL_CLIPS_SPRINT"] ?? ""
+    )
 
     private struct PendingDeleteClipRequest {
         let clip: StudyClip
@@ -96,13 +99,16 @@ public struct VocabClipsView: View {
     @State private var ignoreNextNavigationFilterChange: ClipNavigationFilter?
     @State private var priorityMutationGenerations: [Int64: UInt64] = [:]
     @State private var priorityInFlightBaseline: [Int64: StudyClipPriority] = [:]
-    @State private var detailCommandBox = ClipsDetailCommandBox()
-    @State private var searchRevealState = ClipsSearchRevealState()
-    @State private var callbackBoxHolder = UnobservedBox(ClipsBrowseCallbackBox())
-    @State private var obsBoxHolder = UnobservedBox(ClipsBrowseObsBox())
-    @State private var noteFlusher = ClipNoteFlushCoordinator()
-    @State private var speechHolder = UnobservedBox(ClipSpeechPlayer())
+    @StateObject private var detailCommandBoxHolder = UnobservedBox(ClipsDetailCommandBox())
+    @StateObject private var searchRevealStateHolder = UnobservedBox(ClipsSearchRevealState())
+    @StateObject private var callbackBoxHolder = UnobservedBox(ClipsBrowseCallbackBox())
+    @StateObject private var obsBoxHolder = UnobservedBox(ClipsBrowseObsBox())
+    @StateObject private var noteFlusherHolder = UnobservedBox(ClipNoteFlushCoordinator())
+    @StateObject private var speechHolder = UnobservedBox(ClipSpeechPlayer())
 
+    private var detailCommandBox: ClipsDetailCommandBox { detailCommandBoxHolder.value }
+    private var searchRevealState: ClipsSearchRevealState { searchRevealStateHolder.value }
+    private var noteFlusher: ClipNoteFlushCoordinator { noteFlusherHolder.value }
     private var speechPlayer: ClipSpeechPlayer { speechHolder.value }
     private var callbacks: ClipsBrowseCallbackBox { callbackBoxHolder.value }
     private var obsBox: ClipsBrowseObsBox { obsBoxHolder.value }
@@ -122,7 +128,7 @@ public struct VocabClipsView: View {
         self.observabilityRecorder = observabilityRecorder
         self.onClipsMutated = onClipsMutated
         self.onShowNotice = onShowNotice
-        let sprint = ClipsHelpers.parseSprintMode(ProcessInfo.processInfo.environment["IELTS_INITIAL_CLIPS_SPRINT"] ?? "")
+        let sprint = Self.initialSprintMode
         self._isConsolidating = State(initialValue: sprint.enter)
         self._captureAutoRevealSprint = State(initialValue: sprint.autoReveal)
     }

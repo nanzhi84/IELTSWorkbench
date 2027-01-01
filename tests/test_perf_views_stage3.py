@@ -148,7 +148,33 @@ class TestStage3ViewsStaticContracts:
         assert "SourceTextRegexCache.flexibleWhitespaceRegex(" in find_substr
 
     def test_clips_and_dashboard_optimizations(self) -> None:
-        _, clips_code = _read(VIEWS_DIR / "Clips" / "VocabClipsView.swift")
+        clips_raw, clips_code = _read(VIEWS_DIR / "Clips" / "VocabClipsView.swift")
+        for store_ctor in (
+            "ClipsDetailCommandBox()",
+            "ClipsSearchRevealState()",
+            "ClipsBrowseCallbackBox()",
+            "ClipsBrowseObsBox()",
+            "ClipNoteFlushCoordinator()",
+            "ClipSpeechPlayer()",
+        ):
+            assert re.search(
+                rf"@StateObject\s+private\s+var\s+\w+\s*=\s*UnobservedBox\({re.escape(store_ctor)}\)",
+                clips_code,
+            ), f"VocabClipsView must own {store_ctor} via @StateObject UnobservedBox"
+            assert not re.search(
+                rf"@State\s+private\s+var\s+\w+\s*=\s*(?:UnobservedBox\()?{re.escape(store_ctor)}",
+                clips_code,
+            ), f"VocabClipsView must not eagerly allocate {store_ctor} via @State"
+        assert re.search(
+            r"\bprivate\s+static\s+let\s+initialSprintMode\s*=\s*ClipsHelpers\.parseSprintMode\(\s*"
+            r"ProcessInfo\.processInfo\.environment\[",
+            clips_code,
+        ), "VocabClipsView must cache IELTS_INITIAL_CLIPS_SPRINT in a private static let"
+        assert '"IELTS_INITIAL_CLIPS_SPRINT"' in clips_raw
+        clips_init = extract_method_body(clips_code, r"\bpublic\s+init\s*\([\s\S]*?\n\s*\)\s*\{")
+        assert "ProcessInfo.processInfo.environment" not in clips_init
+        assert "Self.initialSprintMode" in clips_init
+
         resort_body = extract_method_body(clips_code, r"\bprivate\s+func\s+resortLoadedModels\b[^{]*\{")
         assert "isRowListSorted(" in resort_body and resort_body.count(".sorted") == 1
 
@@ -164,6 +190,8 @@ class TestStage3ViewsStaticContracts:
             assert token in detail_code
 
         _, dv_code = _read(VIEWS_DIR / "Dashboard" / "DashboardView.swift")
+        assert "@StateObject private var edgeStateBox = UnobservedBox(Set<String>())" in dv_code
+        assert "@State private var edgeStateBox" not in dv_code
         dc_raw, dc_code = _read(VIEWS_DIR / "Dashboard" / "DashboardCharts.swift")
         assert "struct DashboardTrendChartView: View, Equatable" in dc_code
         assert ".equatable()" in dv_code and ".equatable()" in dc_code
