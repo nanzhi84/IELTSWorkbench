@@ -359,7 +359,6 @@ public struct InlineClozeEditorView: View {
     @Binding var inputs: [Int: String]
     let evaluation: ClozeDrillEvaluation?
     @FocusState.Binding var focusedBlankIndex: Int?
-    let simulatedFocusedBlankIndex: Int?
     let orderedBlanks: [ClozeBlank]
     let tokens: [InlineClozeToken]
 
@@ -374,7 +373,6 @@ public struct InlineClozeEditorView: View {
         inputs: Binding<[Int: String]>,
         evaluation: ClozeDrillEvaluation?,
         focusedBlankIndex: FocusState<Int?>.Binding,
-        simulatedFocusedBlankIndex: Int? = nil,
         orderedBlanks: [ClozeBlank]? = nil,
         pretokenizedTokens: [InlineClozeToken]? = nil
     ) {
@@ -382,17 +380,12 @@ public struct InlineClozeEditorView: View {
         self._inputs = inputs
         self.evaluation = evaluation
         self._focusedBlankIndex = focusedBlankIndex
-        self.simulatedFocusedBlankIndex = simulatedFocusedBlankIndex
         self.orderedBlanks = orderedBlanks ?? payload.blanks.sorted { $0.index < $1.index }
         self.tokens = pretokenizedTokens ?? InlineClozeTokenizer.tokenize(payload.templateSegments())
     }
 
     private var isMultiBlank: Bool {
         orderedBlanks.count > 1
-    }
-
-    private var activeFocusedIndex: Int? {
-        simulatedFocusedBlankIndex ?? focusedBlankIndex
     }
 
     private var nonEmptyCueBlanks: [ClozeBlank] {
@@ -504,7 +497,7 @@ public struct InlineClozeEditorView: View {
                     leadingText: leadingText,
                     trailingText: trailingText,
                     text: bindingForBlank(index),
-                    isVisuallyFocused: activeFocusedIndex == index,
+                    isVisuallyFocused: focusedBlankIndex == index,
                     focusedBlankIndex: $focusedBlankIndex,
                     surface: resolvedSurface,
                     onWillTapBlank: { idx in
@@ -553,7 +546,7 @@ public struct InlineClozeEditorView: View {
             ForEach(nonEmptyCueBlanks) { blank in
                 if let cue = blank.cue.dsNonEmpty {
                     if isMultiBlank {
-                        let isFocused = activeFocusedIndex == blank.index
+                        let isFocused = focusedBlankIndex == blank.index
                         HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
                             Text("\(blank.index)")
                                 .font(DS.Font.bodyStrongTabular)
