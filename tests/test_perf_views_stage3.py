@@ -985,12 +985,41 @@ struct Phase2PerfRuntimeRunner {
         assert not violations, f"Inline @Published .onReceive without .dropFirst() risks re-subscription spin: {violations}"
 
         _, practice_code = _read(VIEWS_DIR / "Practice" / "PracticeStudioView.swift")
+        studio_match = re.search(r"\bstruct\s+PracticeStudioView\b[^{]*\{", practice_code)
+        assert studio_match is not None
+        studio_struct_body = extract_brace_block(practice_code, studio_match.end() - 1)
+        studio_view_body = extract_method_body(studio_struct_body, r"\bpublic\s+var\s+body\s*:\s*some\s+View\s*\{")
+        assert ".onChange(of: controller.currentURL)" not in studio_view_body
+        assert "controller.currentURL" not in studio_view_body
+        assert "loadProgress.isLoading" not in studio_view_body
+
         host_match = re.search(r"\bstruct\s+PracticeOfflineFallbackHost\b[^{]*\{", practice_code)
         assert host_match is not None
         host_body = extract_brace_block(practice_code, host_match.end() - 1)
-        assert "self._hasObservedLoadStart = State(initialValue:" in host_body
+        assert "init(" not in host_body
+        assert "self._hasObservedLoadStart = State(initialValue:" not in host_body
+        assert "@State private var hasObservedLoadStart = false" in host_body
         assert ".onReceive(" not in host_body
+        assert ".onAppear {" in host_body
         assert ".onChange(of: loadProgress.isLoading)" in host_body
         assert ".onChange(of: hasURL)" in host_body
         assert "if loading { hasObservedLoadStart = true }" not in host_body
         assert "if present { hasObservedLoadStart = false }" not in host_body
+
+        recovery_match = re.search(r"\bstruct\s+PracticeCaptureRecoveryBar\b[^{]*\{", practice_code)
+        assert recovery_match is not None
+        recovery_body = extract_brace_block(practice_code, recovery_match.end() - 1)
+        assert "let controller: KoolearnWebController" in recovery_body
+        assert "let onRouteChangedDismiss: () -> Void" in recovery_body
+        assert ".onChange(of: controller.currentURL)" in recovery_body
+        assert "PracticeStudioView.normalizedRouteKey(" in recovery_body
+
+        clip_host_match = re.search(r"\bstruct\s+PracticeSelectionClipHost\b[^{]*\{", practice_code)
+        assert clip_host_match is not None
+        clip_host_body = extract_brace_block(practice_code, clip_host_match.end() - 1)
+        assert "@StateObject private var clipHostBox = SelectionClipHostBox()" in clip_host_body
+        assert "@State private var clipHostController = SelectionClipHostController()" not in clip_host_body
+        assert "private static let initialPreviewSelectionClip: SelectionClipDraft? = makePreviewSelectionClip()" in clip_host_body
+        assert "@State private var previewSelectionClip: SelectionClipDraft? = Self.initialPreviewSelectionClip" in clip_host_body
+        assert "@State private var previewSelectionClip: SelectionClipDraft? = Self.makePreviewSelectionClip()" not in clip_host_body
+        assert "clipHostBox.controller" in clip_host_body
