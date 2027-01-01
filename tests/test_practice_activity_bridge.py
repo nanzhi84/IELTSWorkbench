@@ -5,7 +5,21 @@ import shutil
 import subprocess
 from typing import Any
 
-from conftest import BRIDGE_JS, run_bridge_harness
+from conftest import ACTIVITY_BRIDGE_VM_HARNESS_JS, BRIDGE_JS, run_bridge_harness
+
+
+def _run_vm_probe(probe_js: str, *, timeout: float = 15.0) -> Any:
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    res = subprocess.run(
+        [node_bin, "-e", probe_js, str(BRIDGE_JS), str(ACTIVITY_BRIDGE_VM_HARNESS_JS)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
 
 
 def _run_activity(
@@ -106,43 +120,21 @@ class TestActivityEnvelopeAndGating:
         }
 
     def test_subframe_foreign_and_auth_only_origins_never_emit_activity(self) -> None:
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 
 function runEnv({ href, isSubframe }) {
-  const activityPosts = [];
-  const winListeners = new Map();
+  const env = createActivityBridgeHarness({ bridgeSrc, href, isSubframe, realTimers: true });
   const btn = {
     nodeType: 1, tagName: "BUTTON", id: "go", className: "style_btn__abc",
     textContent: "Start", isConnected: true, parentElement: null,
     getAttribute: () => null, closest: () => btn,
   };
-  const win = {
-    location: { href },
-    fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
-    XMLHttpRequest: function XHR() {},
-    history: { pushState() {}, replaceState() {} },
-    webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
-    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
-    removeEventListener() {},
-    dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
-    document: { URL: href, readyState: "complete", title: "", querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
-  };
-  win.XMLHttpRequest.prototype.open = function() {};
-  win.XMLHttpRequest.prototype.send = function() {};
-  win.self = win;
-  win.top = isSubframe ? {} : win;
-  const ctx = vm.createContext({
-    window: win, document: win.document, URL, URLSearchParams, TextEncoder, setTimeout, clearTimeout, console,
-  });
-  vm.runInContext(bridgeSrc, ctx);
-  win.dispatchEvent({ type: "click", target: btn, isTrusted: true });
-  win.dispatchEvent({ type: "pagehide" });
-  return { mode: win.__ieltsWorkbenchBridge?.__mode || null, posts: activityPosts.length };
+  env.dispatchWin({ type: "click", target: btn, isTrusted: true });
+  env.dispatchWin({ type: "pagehide" });
+  return { mode: env.win.__ieltsWorkbenchBridge?.__mode || null, posts: env.activityPosts.length };
 }
 
 process.stdout.write(JSON.stringify({
@@ -152,9 +144,7 @@ process.stdout.write(JSON.stringify({
   iKoolearn: runEnv({ href: "https://i.koolearn.com/account/info", isSubframe: false }),
 }));
 """
-        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
-        assert res.returncode == 0, res.stderr
-        out = json.loads(res.stdout)
+        out = _run_vm_probe(probe)
         assert out["subframe"] == {"mode": None, "posts": 0}
         assert out["foreign"] == {"mode": "disabled", "posts": 0}
         assert out["authOnly"] == {"mode": "auth_only", "posts": 0}
@@ -234,31 +224,21 @@ class TestActivitySecurityDenyList:
         assert events[1]["payload"]["value"] == "polar"
 
     def test_dxlogin_overlay_cache_eliminates_per_event_qsa_scans_and_handles_css_hide_and_ttl(self) -> None:
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 
 function runScenario({ withMutationObserver }) {
   const href = "https://liuxue.koolearn.com/ielts/write/answer/?id=7001&taskType=2";
-  let nowMs = 1796700000000;
-  class FakeDate extends Date {
-    constructor(...args) { super(...(args.length === 0 ? [nowMs] : args)); }
-    static now() { return nowMs; }
-  }
-  const winListeners = new Map();
-  const docListeners = new Map();
-  const activityPosts = [];
-  const dxloginQsaCalls = [];
-  let mountedDxNodes = [];
-  const observerInstances = [];
+  const env = createActivityBridgeHarness({
+    bridgeSrc,
+    href,
+    title: "IELTS Writing Task 2",
+    withMutationObserver,
+  });
+  const { win, bodyEl, activityPosts, dxloginQsaCalls, observerInstances } = env;
 
-  const bodyEl = {
-    nodeType: 1, tagName: "BODY", isConnected: true, children: [], parentElement: null,
-    getAttribute: () => null,
-  };
   const textareaEl = {
     nodeType: 1, tagName: "TEXTAREA", id: "essayEditor", className: "style_editor__a1",
     value: "Initial essay sentence for writing practice.", isConnected: true, parentElement: bodyEl,
@@ -275,56 +255,8 @@ function runScenario({ withMutationObserver }) {
     getAttribute: (k) => (k === "id" ? "nextBtn" : k === "class" ? "style_btn__a1" : null),
   };
 
-  const doc = {
-    URL: href, readyState: "complete", title: "IELTS Writing Task 2",
-    body: bodyEl, documentElement: { nodeType: 1, tagName: "HTML", isConnected: true },
-    querySelectorAll(sel) {
-      if (String(sel || "").includes("dxlogin")) {
-        dxloginQsaCalls.push(sel);
-        return mountedDxNodes.slice();
-      }
-      return [];
-    },
-    querySelector: () => null,
-    addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
-    removeEventListener() {},
-  };
-
-  class MockMutationObserver {
-    constructor(cb) { this.cb = cb; this.targets = []; observerInstances.push(this); }
-    observe(target, opts) { this.targets.push({ target, opts }); }
-    disconnect() { this.targets = []; }
-  }
-
-  const win = {
-    location: { href },
-    fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
-    XMLHttpRequest: function XHR() {},
-    history: { pushState() {}, replaceState() {} },
-    webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
-    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
-    removeEventListener() {},
-    dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
-    getComputedStyle(el) { return { display: el?.style?.display || "block", visibility: el?.style?.visibility || "visible", opacity: "1" }; },
-    document: doc,
-  };
-  win.XMLHttpRequest.prototype.open = function() {};
-  win.XMLHttpRequest.prototype.send = function() {};
-  win.self = win; win.top = win;
-
-  const ctxObj = {
-    window: win, document: doc, Date: FakeDate, URL, URLSearchParams, TextEncoder,
-    setTimeout: () => 1, clearTimeout: () => {}, console,
-  };
-  if (withMutationObserver) {
-    ctxObj.MutationObserver = MockMutationObserver;
-    win.MutationObserver = MockMutationObserver;
-  }
-  const ctx = vm.createContext(ctxObj);
-  vm.runInContext(bridgeSrc, ctx);
-
   const countEvents = () => {
-    win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
+    env.flushActivity();
     return activityPosts.reduce((acc, m) => {
       const decoded = typeof m === "string" ? JSON.parse(m) : m;
       return acc + (decoded?.events?.length || 0);
@@ -337,18 +269,18 @@ function runScenario({ withMutationObserver }) {
   // 10 repeated keystrokes across textarea + input (200ms total, within 500ms TTL -> 0 QSA scans)
   // followed by 5 clicks spaced 200ms apart (1200ms total -> at most 2 bounded TTL refreshes).
   for (let i = 0; i < 10; i += 1) {
-    nowMs += 20;
+    env.advanceMs(20);
     textareaEl.value = `Essay text iteration ${i} with enough words.`;
-    win.dispatchEvent({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
+    env.dispatchWin({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
     inputEl.value = `word_${i}`;
-    win.dispatchEvent({ type: "input", target: inputEl, isTrusted: true, isComposing: false });
+    env.dispatchWin({ type: "input", target: inputEl, isTrusted: true, isComposing: false });
   }
-  win.dispatchEvent({ type: "change", target: inputEl, isTrusted: true });
-  win.dispatchEvent({ type: "blur", target: textareaEl, isTrusted: true });
+  env.dispatchWin({ type: "change", target: inputEl, isTrusted: true });
+  env.dispatchWin({ type: "blur", target: textareaEl, isTrusted: true });
   const burstHotpathScans = dxloginQsaCalls.length;
   for (let i = 0; i < 5; i += 1) {
-    nowMs += 200;
-    win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+    env.advanceMs(200);
+    env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   }
   const hotpathScans = dxloginQsaCalls.length;
   const eventsBeforeOverlay = countEvents();
@@ -359,7 +291,7 @@ function runScenario({ withMutationObserver }) {
     parentElement: bodyEl, style: { display: "block" }, hidden: false,
     getAttribute: (k) => (k === "class" ? "dxlogin-root" : null),
   };
-  mountedDxNodes = [dxNode];
+  env.setDxNodes([dxNode]);
   if (withMutationObserver) {
     for (const obs of observerInstances) {
       if (obs.targets.some((t) => t.target === bodyEl)) {
@@ -367,27 +299,27 @@ function runScenario({ withMutationObserver }) {
       }
     }
   } else {
-    nowMs += 600;
+    env.advanceMs(600);
   }
 
   dxloginQsaCalls.length = 0;
-  nowMs += 200;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.advanceMs(200);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const scansWhileOverlayMounted = dxloginQsaCalls.length;
   const eventsDuringOverlay = countEvents() - eventsBeforeOverlay;
 
   // Hide .dxlogin-root via CSS only (no DOM mutation) -> must unblock immediately with 0 QSA scans.
   dxNode.style.display = "none";
   dxloginQsaCalls.length = 0;
-  nowMs += 200;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.advanceMs(200);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const scansOnCssHide = dxloginQsaCalls.length;
   const eventsAfterCssHide = countEvents() - eventsBeforeOverlay - eventsDuringOverlay;
 
   // Unmount .dxlogin-root
   dxNode.isConnected = false;
-  mountedDxNodes = [];
+  env.setDxNodes([]);
   if (withMutationObserver) {
     for (const obs of observerInstances) {
       if (obs.targets.some((t) => t.target === bodyEl)) {
@@ -395,16 +327,16 @@ function runScenario({ withMutationObserver }) {
       }
     }
   } else {
-    nowMs += 600;
+    env.advanceMs(600);
   }
   dxloginQsaCalls.length = 0;
-  nowMs += 200;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.advanceMs(200);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const firstPostUnmountScans = dxloginQsaCalls.length;
   dxloginQsaCalls.length = 0;
-  nowMs += 200;
-  win.dispatchEvent({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.advanceMs(200);
+  env.dispatchWin({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const steadyPostUnmountScans = dxloginQsaCalls.length;
   const eventsBeforeNested = countEvents();
 
@@ -419,17 +351,17 @@ function runScenario({ withMutationObserver }) {
     parentElement: nextRoot, style: { display: "block" }, hidden: false,
     getAttribute: (k) => (k === "class" ? nestedDxNode.className : null),
   };
-  mountedDxNodes = [nestedDxNode];
-  nowMs += 600;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
-  win.dispatchEvent({ type: "input", target: inputEl, isTrusted: true, isComposing: false });
+  env.setDxNodes([nestedDxNode]);
+  env.advanceMs(600);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.dispatchWin({ type: "input", target: inputEl, isTrusted: true, isComposing: false });
   const eventsDuringNestedOverlay = countEvents() - eventsBeforeNested;
 
   // Unmount nested overlay and verify capture resumes after TTL.
   nestedDxNode.isConnected = false;
-  mountedDxNodes = [];
-  nowMs += 600;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.setDxNodes([]);
+  env.advanceMs(600);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const eventsAfterNestedUnmount = countEvents() - eventsBeforeNested - eventsDuringNestedOverlay;
 
   // Class attribute toggle on an existing element (no body childList mutation):
@@ -441,15 +373,15 @@ function runScenario({ withMutationObserver }) {
   };
   const eventsBeforeClassToggle = countEvents();
   toggleModal.className = "modal-shell dxlogin-modal";
-  mountedDxNodes = [toggleModal];
-  nowMs += 600;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.setDxNodes([toggleModal]);
+  env.advanceMs(600);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const eventsDuringClassToggle = countEvents() - eventsBeforeClassToggle;
 
   toggleModal.className = "modal-shell";
-  mountedDxNodes = [];
-  nowMs += 200;
-  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  env.setDxNodes([]);
+  env.advanceMs(200);
+  env.dispatchWin({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
   const eventsAfterClassUntoggle = countEvents() - eventsBeforeClassToggle - eventsDuringClassToggle;
 
   const stats = win.__ieltsWorkbenchDomObserver?.getStats?.() || null;
@@ -477,9 +409,7 @@ process.stdout.write(JSON.stringify({
   withoutObserver: runScenario({ withMutationObserver: false }),
 }));
 """
-        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
-        assert res.returncode == 0, res.stderr
-        out = json.loads(res.stdout)
+        out = _run_vm_probe(probe)
 
         with_obs = out["withObserver"]
         assert with_obs["installScans"] == 1
@@ -576,16 +506,12 @@ process.stdout.write(JSON.stringify({
         assert events[0]["payload"]["value"] == "glacier"
 
         # Explicitly verify .value / .textContent getters are NEVER even accessed on sensitive inputs.
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         getter_probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 let valueReads = 0;
 let textReads = 0;
-const posts = [];
-const winListeners = new Map();
 const pwdInput = {
   nodeType: 1, tagName: "INPUT", type: "password", id: "my_pwd", className: "field",
   isConnected: true, parentElement: null,
@@ -593,34 +519,18 @@ const pwdInput = {
   get value() { valueReads += 1; return "hunter2"; },
   get textContent() { textReads += 1; return "hunter2"; },
 };
-const href = "https://liuxue.koolearn.com/ielts/read/answer/?id=4220";
-const win = {
-  location: { href },
-  fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
-  XMLHttpRequest: function() {},
-  history: { pushState() {}, replaceState() {} },
-  webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => posts.push(m) } } },
-  addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
-  removeEventListener() {},
-  dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
-  document: { URL: href, readyState: "complete", title: "", querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
-};
-win.XMLHttpRequest.prototype.open = function() {};
-win.XMLHttpRequest.prototype.send = function() {};
-win.self = win; win.top = win;
-const ctx = vm.createContext({
-  window: win, document: win.document, URL, URLSearchParams, TextEncoder, setTimeout, clearTimeout, console,
+const env = createActivityBridgeHarness({
+  bridgeSrc,
+  href: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+  realTimers: true,
 });
-vm.runInContext(bridgeSrc, ctx);
 for (const type of ["click", "input", "change", "blur"]) {
-  win.dispatchEvent({ type, target: pwdInput, isTrusted: true, composedPath: () => [pwdInput] });
+  env.dispatchWin({ type, target: pwdInput, isTrusted: true, composedPath: () => [pwdInput] });
 }
-win.dispatchEvent({ type: "pagehide" });
-process.stdout.write(JSON.stringify({ valueReads, textReads, posts: posts.length }));
+env.dispatchWin({ type: "pagehide" });
+process.stdout.write(JSON.stringify({ valueReads, textReads, posts: env.activityPosts.length }));
 """
-        res = subprocess.run([node_bin, "-e", getter_probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
-        assert res.returncode == 0, res.stderr
-        assert json.loads(res.stdout) == {"valueReads": 0, "textReads": 0, "posts": 0}
+        assert _run_vm_probe(getter_probe) == {"valueReads": 0, "textReads": 0, "posts": 0}
 
 
 class TestWebClickAndOptionCollectors:
@@ -930,25 +840,52 @@ class TestWebSubmitShadowTapAudioAndRoutes:
         assert [s["payload"]["trigger"] for s in snaps] == ["save_user_note_draft", "save_user_note_submit"]
 
     def test_shared_parsed_json_across_fetch_and_xhr_consumers(self) -> None:
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 
 async function main() {
-  const activityPosts = [];
   const loginPosts = [];
-  const winListeners = new Map();
   let jsonParseCount = 0;
-
   let nextFetchSpec = null;
-  const win = {
-    location: { href: "https://liuxue.koolearn.com/ielts/write/answer/?id=12452" },
+
+  function MockXHR() {
+    this._listeners = {};
+    this.responseType = "";
+    this.status = 200;
+    this.responseURL = "";
+    this._respText = "";
+    this._respTextReads = 0;
+    this.response = null;
+    Object.defineProperty(this, "responseText", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        this._respTextReads += 1;
+        return this._respText;
+      },
+      set(v) {
+        this._respText = v;
+      },
+    });
+  }
+  MockXHR.prototype.open = function(method, url) { this.responseURL = url; };
+  MockXHR.prototype.send = function() {};
+  MockXHR.prototype.addEventListener = function(type, fn) {
+    (this._listeners[type] ||= []).push(fn);
+  };
+  MockXHR.prototype.getResponseHeader = (k) =>
+    String(k || "").toLowerCase() === "content-type" ? "application/json" : null;
+
+  const env = createActivityBridgeHarness({
+    bridgeSrc,
+    href: "https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
+    title: "Bridge Parse Dedup Test",
+    realTimers: true,
     fetch: async (url) => {
       const spec = nextFetchSpec;
-      const resp = {
+      return {
         url: String(url),
         status: spec.status ?? 200,
         headers: {
@@ -971,75 +908,25 @@ async function main() {
           };
         },
       };
-      return resp;
     },
-    XMLHttpRequest: function MockXHR() {
-      this._listeners = {};
-      this.responseType = "";
-      this.status = 200;
-      this.responseURL = "";
-      this._respText = "";
-      this._respTextReads = 0;
-      this.response = null;
-      Object.defineProperty(this, "responseText", {
-        configurable: true,
-        enumerable: true,
-        get() {
-          this._respTextReads += 1;
-          return this._respText;
-        },
-        set(v) {
-          this._respText = v;
-        },
-      });
+    XMLHttpRequest: MockXHR,
+    messageHandlers: {
+      ieltsWorkbenchLoginState: { postMessage: (m) => loginPosts.push(m) },
     },
-    history: { pushState() {}, replaceState() {} },
-    webkit: {
-      messageHandlers: {
-        ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) },
-        ieltsWorkbenchLoginState: { postMessage: (m) => loginPosts.push(m) },
-      },
+    contextGlobals: {
+      __onJsonParse: () => { jsonParseCount += 1; },
     },
-    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
-    removeEventListener() {},
-    document: {
-      URL: "https://liuxue.koolearn.com/ielts/write/answer/?id=12452",
-      readyState: "complete",
-      title: "Bridge Parse Dedup Test",
-      querySelectorAll: () => [],
-      querySelector: () => null,
-      addEventListener() {},
+    beforeRun: (ctx, vm) => {
+      vm.runInContext(`
+        const __origParse = JSON.parse;
+        JSON.parse = function(...args) {
+          __onJsonParse();
+          return __origParse.apply(this, args);
+        };
+      `, ctx);
     },
-  };
-  win.XMLHttpRequest.prototype.open = function(method, url) { this.responseURL = url; };
-  win.XMLHttpRequest.prototype.send = function() {};
-  win.XMLHttpRequest.prototype.addEventListener = function(type, fn) {
-    (this._listeners[type] ||= []).push(fn);
-  };
-  win.XMLHttpRequest.prototype.getResponseHeader = (k) =>
-    String(k || "").toLowerCase() === "content-type" ? "application/json" : null;
-  win.self = win;
-  win.top = win;
-
-  const ctx = vm.createContext({
-    window: win,
-    document: win.document,
-    URL,
-    URLSearchParams,
-    TextEncoder,
-    setTimeout,
-    clearTimeout,
-    console,
-    __onJsonParse: () => { jsonParseCount += 1; },
   });
-  vm.runInContext(`
-    const __origParse = JSON.parse;
-    JSON.parse = function(...args) {
-      __onJsonParse();
-      return __origParse.apply(this, args);
-    };
-  `, ctx);
-  vm.runInContext(bridgeSrc, ctx);
+  const { win, activityPosts } = env;
 
   const flushMicrotasks = async () => {
     for (let i = 0; i < 6; i += 1) await new Promise((r) => setImmediate(r));
@@ -1204,9 +1091,7 @@ main().catch((err) => {
   process.exit(1);
 });
 """
-        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=20.0)
-        assert res.returncode == 0, res.stderr
-        out = json.loads(res.stdout)
+        out = _run_vm_probe(probe, timeout=20.0)
 
         # Overlapping fetch and XHR endpoints clone/read/parse at most once per response
         for ep in ("saveUserNote", "getTestResultInfoByResultId", "getMockReport"):
@@ -1710,42 +1595,35 @@ main().catch((err) => {
             assert t3_final_pause["start_sec"] == 0.0 and t3_final_pause["end_sec"] == 10.0, mode
 
     def test_web_audio_timeupdate_and_seeking_skip_dom_scans_while_emitting_events_keep_guards(self) -> None:
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 
 function runEnv({ href, withHiddenDxlogin = false, withVisibleDxlogin = false }) {
-  let nowMs = 1796700000000;
-  class FakeDate extends Date {
-    constructor(...args) { super(...(args.length === 0 ? [nowMs] : args)); }
-    static now() { return nowMs; }
-  }
   const counts = { qsa: 0, computedStyle: 0, getAttribute: 0 };
-  const activityPosts = [];
-  const docListeners = new Map();
+  const env = createActivityBridgeHarness({
+    bridgeSrc,
+    href,
+    title: "IELTS Listening",
+    counts,
+    dxNodes: (bodyEl, FakeElement) => {
+      const nodes = [];
+      if (withHiddenDxlogin) {
+        const hiddenDx = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
+        hiddenDx.__computedDisplay = "none";
+        nodes.push(hiddenDx);
+      }
+      if (withVisibleDxlogin) {
+        const visibleDx = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
+        visibleDx.__computedDisplay = "block";
+        nodes.push(visibleDx);
+      }
+      return nodes;
+    },
+  });
+  const { bodyEl, FakeElement, resetCounts, drainEvents } = env;
 
-  class FakeElement {
-    constructor(tagName, attrs = {}, parentElement = null) {
-      this.nodeType = 1;
-      this.tagName = tagName;
-      this.id = attrs.id || "";
-      this.className = attrs.class || "";
-      this.style = attrs.style || {};
-      this.isConnected = true;
-      this.parentElement = parentElement;
-      this._attrs = attrs;
-    }
-    getAttribute(k) {
-      counts.getAttribute += 1;
-      return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
-    }
-  }
-
-  const htmlEl = new FakeElement("HTML", {});
-  const bodyEl = new FakeElement("BODY", {}, htmlEl);
   const wrapEl = new FakeElement("DIV", { class: "style_listen_wrap__abc" }, bodyEl);
   const audioEl = new FakeElement("AUDIO", {
     id: "listenAudio",
@@ -1775,80 +1653,11 @@ function runEnv({ href, withHiddenDxlogin = false, withVisibleDxlogin = false })
   sensitiveAudio.duration = 60;
   sensitiveAudio.playbackRate = 1.0;
 
-  const dxNodes = [];
-  if (withHiddenDxlogin) {
-    const hiddenDx = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
-    hiddenDx.__computedDisplay = "none";
-    dxNodes.push(hiddenDx);
-  }
-  if (withVisibleDxlogin) {
-    const visibleDx = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
-    visibleDx.__computedDisplay = "block";
-    dxNodes.push(visibleDx);
-  }
-
-  const doc = {
-    URL: href,
-    readyState: "complete",
-    title: "IELTS Listening",
-    body: bodyEl,
-    documentElement: htmlEl,
-    querySelectorAll(sel) {
-      counts.qsa += 1;
-      if (String(sel || "").includes("dxlogin")) return dxNodes.slice();
-      return [];
-    },
-    querySelector: () => null,
-    addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
-    removeEventListener() {},
-  };
-
-  const win = {
-    location: { href },
-    fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
-    XMLHttpRequest: function XHR() {},
-    history: { pushState() {}, replaceState() {} },
-    webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
-    addEventListener() {},
-    removeEventListener() {},
-    getComputedStyle(el) {
-      counts.computedStyle += 1;
-      return {
-        display: el?.__computedDisplay || el?.style?.display || "block",
-        visibility: el?.style?.visibility || "visible",
-        opacity: "1",
-      };
-    },
-    Element: FakeElement,
-    document: doc,
-  };
-  win.XMLHttpRequest.prototype.open = function() {};
-  win.XMLHttpRequest.prototype.send = function() {};
-  win.self = win; win.top = win;
-
-  const ctx = vm.createContext({
-    window: win, document: doc, Date: FakeDate, URL, URLSearchParams, TextEncoder,
-    Element: FakeElement, setTimeout: () => 1, clearTimeout: () => {}, console,
-  });
-  vm.runInContext(bridgeSrc, ctx);
-
-  const resetCounts = () => { counts.qsa = 0; counts.computedStyle = 0; counts.getAttribute = 0; };
   const dispatchMedia = (target, type, currentTime, playbackRate = 1.0, stepMs = 250) => {
-    nowMs += stepMs;
+    env.advanceMs(stepMs);
     target.currentTime = currentTime;
     target.playbackRate = playbackRate;
-    for (const fn of docListeners.get(type) || []) {
-      fn({ type, target, isTrusted: true });
-    }
-  };
-  const drainEvents = () => {
-    win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
-    const out = [];
-    for (const m of activityPosts.splice(0)) {
-      const decoded = typeof m === "string" ? JSON.parse(m) : m;
-      out.push(...(decoded?.events || []));
-    }
-    return out;
+    env.dispatchDoc({ type, target, isTrusted: true });
   };
 
   return { counts, resetCounts, dispatchMedia, drainEvents, audioEl, videoEl, sensitiveAudio };
@@ -1905,9 +1714,7 @@ process.stdout.write(JSON.stringify({
   allowedAudioActions: emitAllActions(normalEnv, normalEnv.audioEl),
 }));
 """
-        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
-        assert res.returncode == 0, res.stderr
-        out = json.loads(res.stdout)
+        out = _run_vm_probe(probe)
         for label in ("no_dxlogin", "hidden_dxlogin"):
             sc = out["scanResults"][label]
             assert sc["countsAfterNonEmitting"] == {"qsa": 0, "computedStyle": 0, "getAttribute": 0}, (label, sc)
@@ -1922,22 +1729,12 @@ process.stdout.write(JSON.stringify({
         assert out["allowedAudioActions"] == ["play", "seeked", "ratechange", "pause", "ended"]
 
     def test_web_audio_play_loadstart_delayed_source_hot_path_url_cache_and_blocked_seeked_unwedge(self) -> None:
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 
-let nowMs = 1796700000000;
-class FakeDate extends Date {
-  constructor(...args) { super(...(args.length === 0 ? [nowMs] : args)); }
-  static now() { return nowMs; }
-}
 const counts = { qsa: 0, computedStyle: 0, getAttribute: 0, urlParse: 0 };
-const activityPosts = [];
-const docListeners = new Map();
-
 class CountingURL extends URL {
   constructor(...args) {
     counts.urlParse += 1;
@@ -1945,98 +1742,29 @@ class CountingURL extends URL {
   }
 }
 
-class FakeElement {
-  constructor(tagName, attrs = {}, parentElement = null) {
-    this.nodeType = 1;
-    this.tagName = tagName;
-    this.id = attrs.id || "";
-    this.className = attrs.class || "";
-    this.style = attrs.style || {};
-    this.isConnected = true;
-    this.parentElement = parentElement;
-    this._attrs = attrs;
-    this.currentTime = 0;
-    this.duration = 240;
-    this.playbackRate = 1.0;
-    this.paused = true;
-    this.src = attrs.src || "";
-    this.currentSrc = attrs.currentSrc !== undefined ? attrs.currentSrc : (attrs.src || "");
-  }
-  getAttribute(k) {
-    counts.getAttribute += 1;
-    return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
-  }
-}
-
-const href = "https://liuxue.koolearn.com/ielts/listen/answer/?id=9005";
-const htmlEl = new FakeElement("HTML", {});
-const bodyEl = new FakeElement("BODY", {}, htmlEl);
-const dxEl = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
-dxEl.__computedDisplay = "none";
-
-const doc = {
-  URL: href,
-  readyState: "complete",
+let dxEl = null;
+const env = createActivityBridgeHarness({
+  bridgeSrc,
+  href: "https://liuxue.koolearn.com/ielts/listen/answer/?id=9005",
   title: "IELTS Listening",
-  body: bodyEl,
-  documentElement: htmlEl,
-  querySelectorAll(sel) {
-    counts.qsa += 1;
-    if (String(sel || "").includes("dxlogin")) return [dxEl];
-    return [];
+  counts,
+  contextGlobals: { URL: CountingURL },
+  dxNodes: (bodyEl, FakeElement) => {
+    dxEl = new FakeElement("DIV", { class: "dxlogin-root" }, bodyEl);
+    dxEl.__computedDisplay = "none";
+    return [dxEl];
   },
-  querySelector: () => null,
-  addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
-  removeEventListener() {},
-};
-
-const win = {
-  location: { href },
-  fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
-  XMLHttpRequest: function XHR() {},
-  history: { pushState() {}, replaceState() {} },
-  webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
-  addEventListener() {},
-  removeEventListener() {},
-  getComputedStyle(el) {
-    counts.computedStyle += 1;
-    return {
-      display: el?.__computedDisplay || el?.style?.display || "block",
-      visibility: "visible",
-      opacity: "1",
-    };
-  },
-  Element: FakeElement,
-  document: doc,
-};
-win.XMLHttpRequest.prototype.open = function() {};
-win.XMLHttpRequest.prototype.send = function() {};
-win.self = win; win.top = win;
-
-const ctx = vm.createContext({
-  window: win, document: doc, Date: FakeDate, URL: CountingURL, URLSearchParams, TextEncoder,
-  Element: FakeElement, setTimeout: () => 1, clearTimeout: () => {}, console,
 });
-vm.runInContext(bridgeSrc, ctx);
+const { bodyEl, FakeElement, resetCounts, drainEvents: drain } = env;
 
-const resetCounts = () => { counts.qsa = 0; counts.computedStyle = 0; counts.getAttribute = 0; counts.urlParse = 0; };
 const dispatch = (target, type, opts = {}) => {
-  nowMs += opts.stepMs ?? 250;
+  env.advanceMs(opts.stepMs ?? 250);
   if (opts.currentTime !== undefined) target.currentTime = opts.currentTime;
   if (opts.playbackRate !== undefined) target.playbackRate = opts.playbackRate;
   if (opts.paused !== undefined) target.paused = opts.paused;
   if (opts.src !== undefined) target.src = opts.src;
   if (opts.currentSrc !== undefined) target.currentSrc = opts.currentSrc;
-  for (const fn of docListeners.get(type) || []) fn({ type, target, isTrusted: true });
-};
-const drain = () => {
-  win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
-  const out = [];
-  for (const m of activityPosts.splice(0)) {
-    const decoded = typeof m === "string" ? JSON.parse(m) : m;
-    out.push(...(decoded?.events || []));
-  }
-  return out;
+  env.dispatchDoc({ type, target, isTrusted: true });
 };
 
 // 1) play -> loadstart (WHATWG/WebKit task order with paused=false) preserves active playback span;
@@ -2109,13 +1837,13 @@ dispatch(a4, "timeupdate", { currentTime: 15, paused: false });
 drain();
 // Show dxlogin overlay and advance past dxlogin cache TTL so isActivityBlockedNow() sees it
 dxEl.__computedDisplay = "block";
-nowMs += 3000;
+env.advanceMs(3000);
 dispatch(a4, "seeking", { currentTime: 120, paused: false });
 dispatch(a4, "seeked", { currentTime: 120, paused: false });
 const blockedEvents = drain();
 // Hide dxlogin overlay and advance past TTL
 dxEl.__computedDisplay = "none";
-nowMs += 3000;
+env.advanceMs(3000);
 dispatch(a4, "timeupdate", { currentTime: 125, paused: false });
 dispatch(a4, "pause", { currentTime: 130, paused: true });
 // Paused scrub after overlay close should start from 125/130 (proving timeupdate was NOT wedged at 15)
@@ -2133,9 +1861,7 @@ process.stdout.write(JSON.stringify({
   postUnblockEvents: postUnblockEvents.map((e) => e.payload),
 }));
 """
-        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
-        assert res.returncode == 0, res.stderr
-        out = json.loads(res.stdout)
+        out = _run_vm_probe(probe)
 
         # 1) play -> loadstart preserved active span; paused loadstart and src-change loadstart reset cleanly
         s1 = out["s1Events"]
@@ -2327,11 +2053,9 @@ class TestActivityBatchingFlushAndZeroRegression:
         assert "web_click" in kinds and "web_submit" in kinds
 
     def test_single_pass_flush_reuses_text_encoder_posts_json_strings_and_handles_post_errors(self) -> None:
-        node_bin = shutil.which("node")
-        assert node_bin is not None
         probe = r"""
 const fs = require("fs");
-const vm = require("vm");
+const { createActivityBridgeHarness } = require(process.argv[2]);
 const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
 
 let textEncoderConstructs = 0;
@@ -2339,7 +2063,6 @@ let textEncoderEncodes = 0;
 let stringifyCalls = 0;
 let shouldThrowOnPost = false;
 const rawPosts = [];
-const winListeners = new Map();
 
 class CountingTextEncoder extends TextEncoder {
   constructor(...args) {
@@ -2352,8 +2075,34 @@ class CountingTextEncoder extends TextEncoder {
   }
 }
 
-const href = "https://liuxue.koolearn.com/ielts/write/answer/?id=7001&taskType=2";
-const bodyEl = { nodeType: 1, tagName: "BODY", isConnected: true, children: [], parentElement: null, getAttribute: () => null };
+const env = createActivityBridgeHarness({
+  bridgeSrc,
+  href: "https://liuxue.koolearn.com/ielts/write/answer/?id=7001&taskType=2",
+  title: "Writing Task 2",
+  messageHandlers: {
+    ieltsWorkbenchPracticeActivity: {
+      postMessage(msg) {
+        if (shouldThrowOnPost) throw new Error("post_boom");
+        rawPosts.push(msg);
+      },
+    },
+  },
+  contextGlobals: {
+    TextEncoder: CountingTextEncoder,
+    __onStringify: () => { stringifyCalls += 1; },
+  },
+  beforeRun: (ctx, vm) => {
+    vm.runInContext(`
+      const __origStringify = JSON.stringify;
+      JSON.stringify = function(...args) {
+        __onStringify();
+        return __origStringify.apply(this, args);
+      };
+    `, ctx);
+  },
+});
+const { win, bodyEl } = env;
+
 const btns = Array.from({ length: 5 }, (_, i) => ({
   nodeType: 1, tagName: "BUTTON", id: `b${i}`, className: "style_btn__a1",
   textContent: `Btn ${i}`, isConnected: true, parentElement: bodyEl,
@@ -2365,60 +2114,18 @@ const textarea = {
   isConnected: true, parentElement: bodyEl,
   getAttribute: (k) => (k === "id" ? "essayArea" : k === "class" ? "style_editor__a1" : null),
 };
-const doc = {
-  URL: href, readyState: "complete", title: "Writing Task 2",
-  body: bodyEl, documentElement: { nodeType: 1, tagName: "HTML", isConnected: true },
-  querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, removeEventListener() {},
-};
-const win = {
-  location: { href },
-  fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
-  XMLHttpRequest: function() {},
-  history: { pushState() {}, replaceState() {} },
-  webkit: {
-    messageHandlers: {
-      ieltsWorkbenchPracticeActivity: {
-        postMessage(msg) {
-          if (shouldThrowOnPost) throw new Error("post_boom");
-          rawPosts.push(msg);
-        },
-      },
-    },
-  },
-  addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
-  removeEventListener() {},
-  dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
-  document: doc,
-};
-win.XMLHttpRequest.prototype.open = function() {};
-win.XMLHttpRequest.prototype.send = function() {};
-win.self = win; win.top = win;
-
-const ctx = vm.createContext({
-  window: win, document: doc, URL, URLSearchParams, TextEncoder: CountingTextEncoder,
-  setTimeout: () => 1, clearTimeout: () => {}, console,
-  __onStringify: () => { stringifyCalls += 1; },
-});
-vm.runInContext(`
-  const __origStringify = JSON.stringify;
-  JSON.stringify = function(...args) {
-    __onStringify();
-    return __origStringify.apply(this, args);
-  };
-`, ctx);
-vm.runInContext(bridgeSrc, ctx);
 
 const initEncoders = textEncoderConstructs;
 for (const btn of btns) {
-  win.dispatchEvent({ type: "click", target: btn, isTrusted: true, composedPath: () => [btn] });
+  env.dispatchWin({ type: "click", target: btn, isTrusted: true, composedPath: () => [btn] });
 }
-win.dispatchEvent({ type: "input", target: textarea, isTrusted: true, isComposing: false });
-win.dispatchEvent({ type: "blur", target: textarea, isTrusted: true });
+env.dispatchWin({ type: "input", target: textarea, isTrusted: true, isComposing: false });
+env.dispatchWin({ type: "blur", target: textarea, isTrusted: true });
 
 textEncoderConstructs = 0;
 textEncoderEncodes = 0;
 stringifyCalls = 0;
-const sentCount = win.__ieltsWorkbenchBridge.flushPracticeActivity();
+const sentCount = env.flushActivity();
 const flushEncoderConstructs = textEncoderConstructs;
 const flushEncoderEncodes = textEncoderEncodes;
 const flushStringifyCalls = stringifyCalls;
@@ -2429,8 +2136,8 @@ const canonicalRoundTrip = parsed ? JSON.stringify(parsed) : null;
 
 // Verify postMessage failure still records ipc_practice_activity bridge error
 shouldThrowOnPost = true;
-win.dispatchEvent({ type: "click", target: btns[0], isTrusted: true, composedPath: () => [btns[0]] });
-win.__ieltsWorkbenchBridge.flushPracticeActivity();
+env.dispatchWin({ type: "click", target: btns[0], isTrusted: true, composedPath: () => [btns[0]] });
+env.flushActivity();
 const diag = win.__ieltsWorkbenchBridge.capture();
 
 process.stdout.write(JSON.stringify({
@@ -2445,9 +2152,7 @@ process.stdout.write(JSON.stringify({
   errorStages: (diag.bridge_telemetry?.recent_errors || []).map((e) => e.stage),
 }));
 """
-        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
-        assert res.returncode == 0, res.stderr
-        out = json.loads(res.stdout)
+        out = _run_vm_probe(probe)
         assert out["initEncoders"] == 1
         assert out["flushEncoderConstructs"] == 0
         assert out["sentCount"] == 1
