@@ -14,6 +14,7 @@ struct ClozeDrillStageView: View {
     let onSubmit: () -> Void
     let onAdvance: () -> Void
     let onReplayAudio: () -> Void
+    var onSeekAudio: (Double) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -79,8 +80,12 @@ struct ClozeDrillStageView: View {
         case .audioClip:
             ClozeAudioStimulusView(
                 drillId: drill.id,
+                stimulus: payload.stimulus,
+                transcriptCues: drill.listeningTranscriptCues,
+                showTranscript: evaluation != nil,
                 audioController: audioController,
-                onReplayAudio: onReplayAudio
+                onReplayAudio: onReplayAudio,
+                onSeekAudio: onSeekAudio
             )
 
         case .passageBlock:
@@ -147,7 +152,7 @@ struct ClozeDrillStageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let explanation = drill.record.explanation.dsNonEmpty {
+            if payload.stimulus.kind != .audioClip, let explanation = drill.record.explanation.dsNonEmpty {
                 Text(explanation)
                     .font(DS.Font.body)
                     .foregroundStyle(DS.Color.inkSecondary)
@@ -280,8 +285,15 @@ private struct ClozePassageStimulusView: View, Equatable {
 
 private struct ClozeAudioStimulusView: View {
     let drillId: Int64
+    let stimulus: ClozeStimulus
+    let transcriptCues: [ReviewVerificationTranscriptCue]
+    let showTranscript: Bool
     let audioController: DrillClipAudioController
     let onReplayAudio: () -> Void
+    let onSeekAudio: (Double) -> Void
+
+    @State private var isTranscriptHidden = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let trackKey = "listening-drill:\(drillId)"
@@ -293,39 +305,172 @@ private struct ClozeAudioStimulusView: View {
         let clipDuration = isActive ? audioController.clipDurationSec : 0
         let canInteract = isReady || isLoading
 
-        AudioPlayerBar(
-            timeState: audioController.relativeTimeState,
-            wholeSecondState: audioController.relativeWholeSecondState,
-            isActiveTrack: isActive,
-            isPlaying: isPlaying,
-            isLoading: isLoading,
-            isPlayEnabled: canInteract,
-            isScrubEnabled: isReady && clipDuration > 0,
-            isSkipEnabled: isReady && clipDuration > 0,
-            isSpeedMenuEnabled: canInteract,
-            isTimeHighlighted: isReady,
-            duration: clipDuration,
-            playbackRate: audioController.playbackRate,
-            supportedRates: DrillClipAudioController.supportedRates,
-            errorMessage: errorMessage,
-            secondaryControls: .persistent,
-            accessibilityLabel: "听力切片音频",
-            playLabel: "播放切片音频",
-            pauseLabel: "暂停切片音频",
-            playTooltip: "播放",
-            pauseTooltip: "暂停",
-            speedMenuDebugId: "drill-slice-speed-menu",
-            onTogglePlayPause: {
-                if isActive { audioController.togglePlayPause() } else { onReplayAudio() }
-            },
-            onSkip: { audioController.skip(by: $0) },
-            onSelectPlaybackRate: { audioController.setPlaybackRate($0) },
-            onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
-            onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
-            onCancelScrub: { audioController.cancelScrub() },
-            onRetry: onReplayAudio
-        ) { EmptyView() }
+        VStack(alignment: .leading, spacing: DS.Space.s4) {
+            AudioPlayerBar(
+                timeState: audioController.relativeTimeState,
+                wholeSecondState: audioController.relativeWholeSecondState,
+                isActiveTrack: isActive,
+                isPlaying: isPlaying,
+                isLoading: isLoading,
+                isPlayEnabled: canInteract,
+                isScrubEnabled: isReady && clipDuration > 0,
+                isSkipEnabled: isReady && clipDuration > 0,
+                isSpeedMenuEnabled: canInteract,
+                isTimeHighlighted: isReady,
+                duration: clipDuration,
+                playbackRate: audioController.playbackRate,
+                supportedRates: DrillClipAudioController.supportedRates,
+                errorMessage: errorMessage,
+                secondaryControls: .persistent,
+                accessibilityLabel: "听力切片音频",
+                playLabel: "播放切片音频",
+                pauseLabel: "暂停切片音频",
+                playTooltip: "播放",
+                pauseTooltip: "暂停",
+                speedMenuDebugId: "drill-slice-speed-menu",
+                onTogglePlayPause: {
+                    if isActive { audioController.togglePlayPause() } else { onReplayAudio() }
+                },
+                onSkip: { audioController.skip(by: $0) },
+                onSelectPlaybackRate: { audioController.setPlaybackRate($0) },
+                onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
+                onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
+                onCancelScrub: { audioController.cancelScrub() },
+                onRetry: onReplayAudio
+            ) { EmptyView() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if showTranscript && !transcriptCues.isEmpty {
+                VerificationLabeledSection("音频字幕", spacing: DS.Space.s2) {
+                    DSTextButton(
+                        isTranscriptHidden ? "显示字幕" : "隐藏字幕",
+                        muted: true,
+                        flushRail: .trailing,
+                        slotHeight: DS.Font.lh20,
+                        tooltip: isTranscriptHidden ? "显示音频字幕" : "隐藏音频字幕"
+                    ) {
+                        dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.select) {
+                            isTranscriptHidden.toggle()
+                        }
+                    }
+                    .obsControlId("cloze_drill_toggle_subtitle")
+                } content: {
+                    if !isTranscriptHidden {
+                        ClozeListeningSubtitleLeaf(
+                            trackKey: trackKey,
+                            fallbackWindowStartSec: stimulus.bufferedAudioWindow()?.startSec ?? 0,
+                            cues: transcriptCues,
+                            audioController: audioController,
+                            onSeekAudio: onSeekAudio
+                        )
+                        .transition(reduceMotion ? .identity : .opacity)
+                    }
+                }
+                .transition(reduceMotion ? .identity : .opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: showTranscript)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ClozeListeningSubtitleLeaf: View {
+    let trackKey: String
+    let fallbackWindowStartSec: Double
+    let cues: [ReviewVerificationTranscriptCue]
+    let audioController: DrillClipAudioController
+    let onSeekAudio: (Double) -> Void
+
+    var body: some View {
+        let isActiveTrack = audioController.activeTrackKey == trackKey
+        let windowStartSec = isActiveTrack ? audioController.windowStartSec : fallbackWindowStartSec
+        let relTime = isActiveTrack ? audioController.relativeTimeState.currentTime : 0
+        let isTrackingPlayback = isActiveTrack && audioController.isReady && (audioController.isPlaying || relTime > 0.05)
+        let activeCueId = isTrackingPlayback
+            ? ReviewVerificationSessionModel.activeTranscriptCueId(
+                in: cues,
+                atAbsoluteSeconds: windowStartSec + relTime
+            )
+            : nil
+
+        VStack(alignment: .leading, spacing: DS.Space.s1) {
+            ForEach(cues) { cue in
+                let relStart = max(0, cue.startSec - windowStartSec)
+                ClozeListeningSubtitleRow(
+                    cue: cue,
+                    timestampText: AudioPlayerFormatting.formatTime(relStart),
+                    isCurrentCue: activeCueId == cue.id,
+                    onTap: { onSeekAudio(cue.startSec) }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ClozeListeningSubtitleRow: View {
+    let cue: ReviewVerificationTranscriptCue
+    let timestampText: String
+    let isCurrentCue: Bool
+    let onTap: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var formattedCueText: AttributedString {
+        var out = AttributedString()
+        if !cue.speaker.isEmpty {
+            var spk = AttributedString("\(cue.speaker)  ")
+            spk.font = DS.Font.bodyStrong
+            spk.foregroundColor = DS.Color.inkSecondary
+            out += spk
+        }
+        var body = AttributedString(cue.text)
+        body.font = DS.Font.body
+        body.foregroundColor = DS.Color.ink
+        out += body
+        return out
+    }
+
+    var body: some View {
+        DSPressableButton(action: onTap) { isPressed in
+            let rowFill: Color = if isPressed {
+                DS.Color.fillPressed
+            } else if isCurrentCue {
+                DS.Color.accentTint
+            } else if isHovered {
+                DS.Color.fillHover
+            } else {
+                .clear
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s3) {
+                Text(timestampText)
+                    .font(isCurrentCue ? DS.Font.bodyStrongTabular : DS.Font.bodyTabular)
+                    .foregroundStyle(isCurrentCue ? DS.Color.accent : DS.Color.inkSecondary)
+                    .frame(width: DS.Space.hangingGutter, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Text(formattedCueText)
+                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, DS.Space.s2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dsFlushRailPill(
+                fill: rowFill,
+                leadingOutset: DS.Space.s3,
+                trailingOutset: DS.Space.s3,
+                cornerRadius: DS.Radius.r8
+            )
+            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: isCurrentCue)
+        }
+        .dsTrackHover($isHovered)
+        .help("点击从 \(timestampText) 处播放")
+        .accessibilityLabel(cue.speaker.isEmpty ? "\(timestampText) \(cue.text)" : "\(timestampText) \(cue.speaker) \(cue.text)")
+        .obsControlId("cloze_drill_subtitle_cue")
     }
 }
 

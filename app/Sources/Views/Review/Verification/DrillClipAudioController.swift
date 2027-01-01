@@ -281,6 +281,38 @@ public final class DrillClipAudioController {
         }
     }
 
+    public func seekToSliceTime(
+        absoluteSeconds: Double,
+        autoPlay: Bool = true,
+        trigger: String = "transcript_timestamp"
+    ) {
+        engine.cancelPendingScrub()
+        guard loadedURL != nil, absoluteSeconds.isFinite else { return }
+        let clampedAbs = clampAbsoluteTime(absoluteSeconds)
+        let targetRel = max(0, clampedAbs - windowStartSec)
+        let fromPos = currentRelativePlaybackPosition()
+        let wasPlaying = isPlaying
+        if isLoading && !isReady {
+            pendingSeekAfterReady = (
+                seconds: clampedAbs, autoPlay: autoPlay, trigger: trigger,
+                playActionOverride: autoPlay ? .play : nil, fromRelSec: fromPos
+            )
+            if autoPlay {
+                pendingAutoPlayAfterReady = true
+                pendingPlayTrigger = trigger
+            }
+            return
+        }
+        guard isReady else { return }
+        telemetryTracker.recordSeek(fromSec: fromPos, toSec: targetRel, wasPlaying: wasPlaying, trigger: trigger)
+        seekAbsolute(
+            to: clampedAbs,
+            autoPlay: autoPlay || wasPlaying,
+            trigger: trigger,
+            reopenSpanOnly: true
+        )
+    }
+
     func recordRetry(previousError: String?, trigger: String = "retry_button") {
         telemetryTracker.recordRetry(
             at: currentRelativePlaybackPosition(),

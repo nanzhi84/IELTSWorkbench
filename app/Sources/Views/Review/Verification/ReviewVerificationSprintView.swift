@@ -244,7 +244,8 @@ struct ReviewVerificationSprintView: View {
                             focusedBlankIndex: $focusedBlankIndex,
                             onSubmit: { submitCloze(trigger: "button") },
                             onAdvance: { session.advanceToNext() },
-                            onReplayAudio: { session.replayListeningSlice(trigger: "retry_button") }
+                            onReplayAudio: { session.replayListeningSlice(trigger: "retry_button") },
+                            onSeekAudio: { session.seekListeningSlice(toAbsoluteSeconds: $0, trigger: "transcript_timestamp") }
                         )
                     } else if let spokenPayload = entry.drill.spokenPayload,
                               let recorder = session.audioRecorder {

@@ -3051,3 +3051,43 @@ struct ClozeCaretCenteringProbe {
         assert "SpokenLiveRecordingMeterLeaf(meterState: recorder.meterState)" in spoken_code
         assert "SpokenInputLevelMeter(level: meterState.inputLevel)" in spoken_code
         assert "SpokenDrillStageView.formatRecordingClock(meterState.elapsedSeconds)" in spoken_code
+
+    def test_listening_cloze_drill_replaces_explanation_with_post_grade_synced_subtitles(self) -> None:
+        ver_dir = VIEWS_DIR / "Review" / "Verification"
+        cloze_raw = (ver_dir / "ClozeDrillStageView.swift").read_text(encoding="utf-8")
+        cloze_code = strip_swift_comments_and_strings(cloze_raw)
+        session_code = strip_swift_comments_and_strings((ver_dir / "ReviewVerificationSessionModel.swift").read_text(encoding="utf-8"))
+        audio_code = strip_swift_comments_and_strings((ver_dir / "DrillClipAudioController.swift").read_text(encoding="utf-8"))
+
+        # Listening drills suppress verbose explanation prose while reading/writing keep it.
+        eval_feedback_body = extract_method_body(cloze_code, r"\bfunc\s+evaluationFeedbackSection\b[^{]*\{")
+        assert "payload.stimulus.kind != .audioClip" in eval_feedback_body
+        assert "drill.record.explanation.dsNonEmpty" in eval_feedback_body
+
+        # Audio subtitles sit inside ClozeAudioStimulusView right below AudioPlayerBar and ONLY reveal post-grading.
+        stimulus_section_body = extract_method_body(cloze_code, r"\bvar\s+stimulusSection\b[^{]*\{")
+        assert "showTranscript: evaluation != nil" in stimulus_section_body
+        assert "transcriptCues: drill.listeningTranscriptCues" in stimulus_section_body
+
+        audio_stimulus_body = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeAudioStimulusView\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert audio_stimulus_body.index("AudioPlayerBar(") < audio_stimulus_body.index("ClozeListeningSubtitleLeaf(")
+        assert "if showTranscript && !transcriptCues.isEmpty" in audio_stimulus_body
+        assert "relativeTimeState.currentTime" not in audio_stimulus_body, (
+            "ClozeAudioStimulusView must isolate high-frequency playback time reads inside ClozeListeningSubtitleLeaf"
+        )
+
+        # Subtitle leaf tracks playback time and supports clicking cues to seek/play the slice.
+        subtitle_leaf_body = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleLeaf\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert "audioController.relativeTimeState.currentTime" in subtitle_leaf_body
+        assert "activeTranscriptCueId(" in subtitle_leaf_body
+        assert "onSeekAudio(cue.startSec)" in subtitle_leaf_body
+        assert '"音频字幕"' in cloze_raw and '"隐藏字幕"' in cloze_raw and '"显示字幕"' in cloze_raw
+
+        assert "func extractListeningTranscriptCues(" in session_code
+        assert "func activeTranscriptCueId(" in session_code
+        assert "func seekListeningSlice(" in session_code
+        assert "func seekToSliceTime(" in audio_code

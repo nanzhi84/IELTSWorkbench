@@ -36,6 +36,22 @@ struct ReviewVerificationPassageBlock: Identifiable, Hashable, Sendable {
     let id, label, text: String
 }
 
+public struct ReviewVerificationTranscriptCue: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let speaker: String
+    public let text: String
+    public let startSec: Double
+    public let endSec: Double?
+
+    public init(id: String, speaker: String = "", text: String, startSec: Double, endSec: Double? = nil) {
+        self.id = id
+        self.speaker = speaker
+        self.text = text
+        self.startSec = startSec
+        self.endSec = endSec
+    }
+}
+
 struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
     var id: Int64 { record.id }
     let record: ReviewDrillRecord
@@ -44,6 +60,7 @@ struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
     let pretokenizedClozeTokens: [InlineClozeToken]
     let spokenPayload: SpokenRetellPayload?
     let listeningAudioURL: URL?
+    let listeningTranscriptCues: [ReviewVerificationTranscriptCue]
     let readingPassageBlocks: [ReviewVerificationPassageBlock]
     let speakingTurnPart: Int
     let examinerQuestion: String
@@ -54,7 +71,8 @@ struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
 
     init(
         record: ReviewDrillRecord, clozePayload: ClozeDrillPayload? = nil, spokenPayload: SpokenRetellPayload? = nil,
-        listeningAudioURL: URL? = nil, readingPassageBlocks: [ReviewVerificationPassageBlock] = [],
+        listeningAudioURL: URL? = nil, listeningTranscriptCues: [ReviewVerificationTranscriptCue] = [],
+        readingPassageBlocks: [ReviewVerificationPassageBlock] = [],
         speakingTurnPart: Int = 1, examinerQuestion: String = "",
         questionAudioURL: URL? = nil, previousUserAudioURL: URL? = nil,
         listeningAudioLocalPath: String = "", questionAudioLocalPath: String = "",
@@ -66,6 +84,7 @@ struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
         self.pretokenizedClozeTokens = clozePayload.map { InlineClozeTokenizer.tokenize($0.templateSegments()) } ?? []
         self.spokenPayload = spokenPayload
         self.listeningAudioURL = listeningAudioURL
+        self.listeningTranscriptCues = listeningTranscriptCues
         self.readingPassageBlocks = readingPassageBlocks
         self.speakingTurnPart = speakingTurnPart
         self.examinerQuestion = examinerQuestion
@@ -755,6 +774,30 @@ public final class ReviewVerificationSessionModel {
                 audioLocalPath: drill.listeningAudioLocalPath,
                 trigger: trigger
             )
+        }
+    }
+
+    func seekListeningSlice(toAbsoluteSeconds seconds: Double, trigger: String = "transcript_timestamp") {
+        guard phase == .active, let drill = currentDrill, drill.record.skill == .listening, let cloze = drill.clozePayload else { return }
+        let key = "listening-drill:\(drill.id)"
+        if audioController.activeTrackKey == key
+            && (audioController.isReady || audioController.isLoading)
+            && audioController.loadErrorMessage == nil
+        {
+            audioController.seekToSliceTime(absoluteSeconds: seconds, autoPlay: true, trigger: trigger)
+        } else {
+            audioController.configureSlice(
+                trackKey: key,
+                url: drill.listeningAudioURL,
+                stimulus: cloze.stimulus,
+                drillId: drill.id,
+                autoPlay: false,
+                logId: drill.record.logId ?? request.target.recordId,
+                partIndex: cloze.stimulus.part ?? 1,
+                audioLocalPath: drill.listeningAudioLocalPath,
+                trigger: trigger
+            )
+            audioController.seekToSliceTime(absoluteSeconds: seconds, autoPlay: true, trigger: trigger)
         }
     }
 
@@ -1770,6 +1813,7 @@ public final class ReviewVerificationSessionModel {
         case .listening:
             let materials = try db.fetchPracticeMaterials(logId: target.recordId).sortedByKeyIfNeeded(\.part)
             for material in materials {
+                blocksByPart[material.part] = material.contentBlocks
                 if let rel = material.audioLocalPath.dsNonEmpty,
                    let url = store.existingFileURL(forRelativePath: rel) {
                     audioURLByPart[material.part] = url
@@ -1821,14 +1865,20 @@ public final class ReviewVerificationSessionModel {
                 }
                 let audioURL: URL?
                 let audioPath: String
+                let listeningCues: [ReviewVerificationTranscriptCue]
                 let passageBlocks: [ReviewVerificationPassageBlock]
                 if record.skill == .listening {
                     audioURL = payload.stimulus.part.flatMap { audioURLByPart[$0] } ?? fallbackListeningAudioURL
                     audioPath = payload.stimulus.part.flatMap { audioPathByPart[$0] } ?? fallbackListeningAudioPath
+                    let partBlocks = payload.stimulus.part.flatMap { blocksByPart[$0] }
+                        ?? blocksByPart.values.first
+                        ?? []
+                    listeningCues = Self.extractListeningTranscriptCues(from: partBlocks, stimulus: payload.stimulus)
                     passageBlocks = []
                 } else if record.skill == .reading {
                     audioURL = nil
                     audioPath = ""
+                    listeningCues = []
                     let partBlocks = payload.stimulus.part.flatMap { blocksByPart[$0] } ?? []
                     let partBlockMap = Dictionary(uniqueKeysWithValues: partBlocks.map { ($0.id, $0) })
                     passageBlocks = payload.stimulus.blockIds.compactMap { rawId in
@@ -1843,10 +1893,12 @@ public final class ReviewVerificationSessionModel {
                 } else {
                     audioURL = nil
                     audioPath = ""
+                    listeningCues = []
                     passageBlocks = []
                 }
                 prepared.append(PreparedReviewDrill(
                     record: record, clozePayload: payload, listeningAudioURL: audioURL,
+                    listeningTranscriptCues: listeningCues,
                     readingPassageBlocks: passageBlocks, listeningAudioLocalPath: audioPath
                 ))
 
@@ -1873,6 +1925,119 @@ public final class ReviewVerificationSessionModel {
             preparedDrills: prepared,
             invalidDrillErrors: invalidErrors
         )
+    }
+
+    public nonisolated static func extractListeningTranscriptCues(
+        from blocks: [ContentBlock],
+        stimulus: ClozeStimulus
+    ) -> [ReviewVerificationTranscriptCue] {
+        guard stimulus.kind == .audioClip,
+              let window = stimulus.bufferedAudioWindow(),
+              !blocks.isEmpty
+        else { return [] }
+
+        let windowStart = window.startSec
+        let windowEnd = window.endSec
+        let rawStart = stimulus.audioStartSec ?? windowStart
+
+        struct TimedBlock {
+            let index: Int
+            let block: ContentBlock
+            let text: String
+            let speaker: String
+            let startSec: Double
+            let endSec: Double?
+            let isSectionHeading: Bool
+        }
+
+        var rawTimed: [(index: Int, block: ContentBlock, text: String, speaker: String, startSec: Double, endSec: Double?)] = []
+        rawTimed.reserveCapacity(blocks.count)
+        for (idx, block) in blocks.enumerated() {
+            guard let start = block.startSec, start.isFinite, start >= 0 else { continue }
+            let text = block.text.dsTrimmed
+            guard !text.isEmpty else { continue }
+            let speaker = (block.speaker ?? "").dsTrimmed
+            let end = block.endSec.flatMap { ($0.isFinite && $0 > start) ? $0 : nil }
+            rawTimed.append((idx, block, text, speaker, start, end))
+        }
+        guard !rawTimed.isEmpty else { return [] }
+
+        let timed: [TimedBlock] = rawTimed.enumerated().map { pos, item in
+            let inferredEnd: Double?
+            if let explicit = item.endSec {
+                inferredEnd = explicit
+            } else if pos + 1 < rawTimed.count, rawTimed[pos + 1].startSec > item.startSec {
+                inferredEnd = rawTimed[pos + 1].startSec
+            } else {
+                inferredEnd = nil
+            }
+            return TimedBlock(
+                index: item.index,
+                block: item.block,
+                text: item.text,
+                speaker: item.speaker,
+                startSec: item.startSec,
+                endSec: inferredEnd,
+                isSectionHeading: isBareSectionHeading(item.text)
+            )
+        }
+
+        let candidates = timed.filter { !$0.isSectionHeading }
+        let pool = candidates.isEmpty ? timed : candidates
+
+        func matches(_ item: TimedBlock, epsilon: Double) -> Bool {
+            let effEnd = item.endSec ?? (item.startSec + 0.01)
+            if let windowEnd {
+                return effEnd > windowStart + epsilon && item.startSec < windowEnd - epsilon
+            }
+            return effEnd > windowStart + epsilon && item.startSec <= rawStart + 20.0
+        }
+
+        var matched = pool.filter { matches($0, epsilon: 0.15) }
+        if matched.isEmpty {
+            matched = pool.filter { matches($0, epsilon: -0.05) }
+        }
+        if matched.isEmpty,
+           let nearest = pool.min(by: { abs($0.startSec - rawStart) < abs($1.startSec - rawStart) })
+        {
+            matched = [nearest]
+        }
+
+        let sorted = matched.sorted { lhs, rhs in
+            if abs(lhs.startSec - rhs.startSec) > 0.0001 { return lhs.startSec < rhs.startSec }
+            return lhs.index < rhs.index
+        }
+
+        var seenIds = Set<String>()
+        return sorted.enumerated().map { offset, item in
+            let baseId = item.block.id.dsTrimmed.isEmpty ? "cue-\(offset)" : item.block.id.dsTrimmed
+            let uniqueId = seenIds.insert(baseId).inserted ? baseId : "\(baseId)-\(offset)"
+            return ReviewVerificationTranscriptCue(
+                id: uniqueId,
+                speaker: item.speaker,
+                text: item.text,
+                startSec: item.startSec,
+                endSec: item.endSec
+            )
+        }
+    }
+
+    public nonisolated static func activeTranscriptCueId(
+        in cues: [ReviewVerificationTranscriptCue],
+        atAbsoluteSeconds seconds: Double
+    ) -> String? {
+        guard !cues.isEmpty, seconds.isFinite else { return nil }
+        let threshold = seconds + 0.15
+        return cues.last { $0.startSec <= threshold }?.id
+    }
+
+    private nonisolated static func isBareSectionHeading(_ trimmedText: String) -> Bool {
+        let upper = trimmedText.uppercased()
+        for prefix in ["PART ", "SECTION "] where upper.hasPrefix(prefix) {
+            let suffix = upper.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            if !suffix.isEmpty && suffix.allSatisfy(\.isNumber) { return true }
+        }
+        return false
     }
 
     static func formatDurationLabel(milliseconds: Int) -> String {
