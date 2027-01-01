@@ -687,6 +687,78 @@ process.stdout.write(JSON.stringify({
             "freshTip": None,
         }
 
+    @pytest.mark.linux_fast
+    def test_koolearn_purifier_lyric_default_text_masks_stay_opaque(self) -> None:
+        src = PURIFIER_SWIFT.read_text(encoding="utf-8")
+        css_marker = 'public static let focusCSS: String = #"""\n'
+        css_start = src.index(css_marker) + len(css_marker)
+        focus_css = src[css_start : src.index('\n"""#', css_start)]
+
+        custom_props: dict[str, str] = {}
+        root_match = re.search(r"html\.ielts-wb-pure\s*\{([^}]+)\}", focus_css)
+        assert root_match is not None, "Missing html.ielts-wb-pure custom property block"
+        for prop_match in re.finditer(r"(--[A-Za-z0-9_-]+)\s*:\s*([^;]+);", root_match.group(1)):
+            custom_props[prop_match.group(1)] = prop_match.group(2).strip()
+
+        def resolve_vars(expr: str, depth: int = 0) -> str:
+            assert depth < 8, f"Cyclic CSS var() in {expr!r}"
+            return re.sub(
+                r"var\(\s*(--[A-Za-z0-9_-]+)\s*\)",
+                lambda m: resolve_vars(custom_props[m.group(1)], depth + 1),
+                expr,
+            )
+
+        def assert_opaque_color(raw_val: str, rule_ctx: str) -> None:
+            cleaned = re.sub(r"\s*!important\s*$", "", raw_val.strip(), flags=re.IGNORECASE)
+            resolved = resolve_vars(cleaned)
+            lower = resolved.lower()
+            assert "transparent" not in lower, f"Mask rule uses transparent ({raw_val} -> {resolved}): {rule_ctx}"
+            for fn_match in re.finditer(r"(?:rgba|hsla)\s*\(([^)]+)\)", lower):
+                parts = [p.strip() for p in re.split(r"[,/]", fn_match.group(1)) if p.strip()]
+                assert len(parts) == 4, f"Unexpected {fn_match.group(0)} in {rule_ctx}"
+                alpha_str = parts[-1]
+                alpha = float(alpha_str[:-1]) / 100.0 if alpha_str.endswith("%") else float(alpha_str)
+                assert alpha >= 1.0 - 1e-6, f"Translucent mask color ({raw_val} -> {resolved}): {rule_ctx}"
+            for hex_match in re.finditer(r"#([0-9a-f]{4}|[0-9a-f]{8})\b", lower):
+                hx = hex_match.group(1)
+                alpha_hex = hx[3] * 2 if len(hx) == 4 else hx[6:8]
+                assert int(alpha_hex, 16) == 255, f"Translucent hex mask color ({raw_val} -> {resolved}): {rule_ctx}"
+
+        def split_top_level_commas(raw: str) -> list[str]:
+            parts, buf, depth = [], [], 0
+            for ch in raw:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth = max(0, depth - 1)
+                if ch == "," and depth == 0:
+                    parts.append("".join(buf).strip())
+                    buf = []
+                else:
+                    buf.append(ch)
+            if buf:
+                parts.append("".join(buf).strip())
+            return parts
+
+        matched_active_pause_rule = False
+        for rule_match in re.finditer(r"([^{}]+)\{([^}]+)\}", focus_css):
+            selectors_raw, body = rule_match.group(1).strip(), rule_match.group(2)
+            bg_decls = [
+                m.group(1).strip()
+                for m in re.finditer(r"\bbackground(?:-color)?\s*:\s*([^;]+);", body, flags=re.IGNORECASE)
+            ]
+            if not bg_decls:
+                continue
+            for sel_clean in split_top_level_commas(selectors_raw):
+                # Check rules that directly target style_defaultText__ (not descendants like `... defaultText__ p`)
+                if re.search(r'style_defaultText__[^\s>+~]*$', sel_clean):
+                    for bg_val in bg_decls:
+                        assert_opaque_color(bg_val, f"{sel_clean} {{ background: {bg_val} }}")
+                    if "style_active__" in sel_clean and "style_pause__" in sel_clean:
+                        matched_active_pause_rule = True
+
+        assert matched_active_pause_rule, "Expected an opaque background rule for active/paused style_defaultText__ masks"
+
 class TestPhase2QuantitativeBenchmarks:
     @pytest.mark.requires_macos
     def test_cli_bench_achieves_target_speedups_and_zero_concurrency_errors(self, tmp_path: Path) -> None:

@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 import IELTSData
 import IELTSWeb
@@ -214,5 +215,165 @@ final class PurifierAndRuntimeTelemetryTests: XCTestCase {
 
     func testFocusCSSContainsNoHasSelectors() {
         XCTAssertFalse(KoolearnPurifier.focusCSS.contains(":has("))
+    }
+
+    @MainActor
+    func testFocusCSSKeepsListeningLyricMaskOpaqueInActiveAndPausedStates() async throws {
+        final class FinishNavigationDelegate: NSObject, WKNavigationDelegate {
+            var continuation: CheckedContinuation<Void, Error>?
+
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                continuation?.resume()
+                continuation = nil
+            }
+
+            func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+                continuation?.resume(throwing: error)
+                continuation = nil
+            }
+
+            func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+                continuation?.resume(throwing: error)
+                continuation = nil
+            }
+        }
+
+        func parsedAlpha(from cssColor: String) -> Double? {
+            let trimmed = cssColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "transparent" { return 0.0 }
+            if trimmed.hasPrefix("rgb("), trimmed.hasSuffix(")") {
+                return 1.0
+            }
+            if trimmed.hasPrefix("rgba("), trimmed.hasSuffix(")") {
+                let body = trimmed.dropFirst(5).dropLast()
+                let parts = body.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard parts.count == 4 else { return nil }
+                return Double(parts[3])
+            }
+            for prefix in ["color(", "oklab(", "lab(", "oklch(", "lch("] {
+                if trimmed.hasPrefix(prefix), trimmed.hasSuffix(")") {
+                    let body = trimmed.dropFirst(prefix.count).dropLast()
+                    if let slashIdx = body.firstIndex(of: "/") {
+                        let alphaStr = body[body.index(after: slashIdx)...].trimmingCharacters(in: .whitespaces)
+                        if alphaStr.hasSuffix("%"), let pct = Double(alphaStr.dropLast()) {
+                            return pct / 100.0
+                        }
+                        return Double(alphaStr)
+                    }
+                    return 1.0
+                }
+            }
+            return nil
+        }
+
+        let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(KoolearnPurifier.makeStyleUserScript(initiallyEnabled: true))
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600), configuration: config)
+        let navDelegate = FinishNavigationDelegate()
+        webView.navigationDelegate = navDelegate
+
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+          <style>
+            .style_full-lyric-wrap__e2rzu .style_paragraph__v64bT .style_item__nwAlD { position: relative; display: flex; }
+            .style_full-lyric-wrap__e2rzu .style_paragraph__v64bT .style_item__nwAlD .style_defaultText__8JJoe {
+              width: 100%; height: 100%; background: #f7f9fc; color: #777; position: absolute; left: 0; top: 0;
+            }
+            .style_full-lyric-wrap__e2rzu .style_paragraph__v64bT .style_item__nwAlD.style_active__fo_vd .style_defaultText__8JJoe {
+              background: #e5e7f7;
+            }
+            .style_full-lyric-wrap__e2rzu .style_paragraph__v64bT .style_item__nwAlD.style_pause__iDRQW .style_defaultText__8JJoe {
+              background: #e5e7f7;
+            }
+            .style_simple-lyric-wrap__Zyifu .style_lyric-warp__q4Q7r .style_lyric-text__ewz2c .style_defaultText__nAC5s {
+              width: 100%; height: 100%; background: #f5f8fc; color: #6766dd; position: absolute; left: 0; top: 0;
+            }
+          </style>
+        </head>
+        <body>
+          <div id="__next">
+            <div class="style_full-lyric-wrap__e2rzu">
+              <ul class="style_paragraph__v64bT">
+                <li class="style_item__nwAlD">
+                  <div class="style_text__qVj1L"><p class="style_english__Xx7hw">Sentence 1</p></div>
+                  <div id="idle-mask" class="style_defaultText__8JJoe"><p>点击显示原文</p></div>
+                </li>
+                <li class="style_item__nwAlD style_isPlayed__eqshM style_active__fo_vd">
+                  <div class="style_text__qVj1L"><p class="style_english__Xx7hw">Sentence 2</p></div>
+                  <div id="active-mask" class="style_defaultText__8JJoe"><p>点击显示原文</p></div>
+                </li>
+                <li class="style_item__nwAlD style_isPlayed__eqshM style_pause__iDRQW">
+                  <div class="style_text__qVj1L"><p class="style_english__Xx7hw">Sentence 3</p></div>
+                  <div id="pause-mask" class="style_defaultText__8JJoe"><p>点击显示原文</p></div>
+                </li>
+              </ul>
+            </div>
+            <div class="style_simple-lyric-wrap__Zyifu">
+              <div class="style_lyric-warp__q4Q7r">
+                <div class="style_lyric-text__ewz2c">
+                  <p class="style_english__WYLEm">Sentence 1</p>
+                  <div id="simple-mask" class="style_defaultText__nAC5s"><p>点击显示原文</p></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </body>
+        </html>
+        """
+
+        let baseURL = try XCTUnwrap(URL(string: "https://liuxue.koolearn.com/ielts/listen/lyric/?id=12153"))
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            navDelegate.continuation = cont
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+
+        let probeJS = """
+        (() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 1;
+          canvas.height = 1;
+          const ctx = canvas.getContext("2d");
+          const read = (id) => {
+            const el = document.getElementById(id);
+            const cs = el ? getComputedStyle(el) : null;
+            if (!cs) return null;
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.fillStyle = cs.backgroundColor;
+            ctx.fillRect(0, 0, 1, 1);
+            const px = Array.from(ctx.getImageData(0, 0, 1, 1).data);
+            return { bg: cs.backgroundColor, opacity: cs.opacity, display: cs.display, pixelAlpha: px[3] };
+          };
+          return {
+            pure: document.documentElement.classList.contains("ielts-wb-pure"),
+            idle: read("idle-mask"),
+            active: read("active-mask"),
+            pause: read("pause-mask"),
+            simple: read("simple-mask")
+          };
+        })();
+        """
+        let raw = try await webView.evaluateJavaScript(probeJS)
+        let dict = try XCTUnwrap(raw as? [String: Any])
+        XCTAssertEqual(dict["pure"] as? Bool, true)
+
+        var resolvedBGs: [String: String] = [:]
+        for key in ["idle", "active", "pause", "simple"] {
+            let entry = try XCTUnwrap(dict[key] as? [String: Any], "Missing \(key) mask style")
+            let bg = try XCTUnwrap(entry["bg"] as? String)
+            let opacity = try XCTUnwrap(entry["opacity"] as? String)
+            let display = try XCTUnwrap(entry["display"] as? String)
+            let pixelAlpha = try XCTUnwrap(entry["pixelAlpha"] as? Int)
+            let alpha = try XCTUnwrap(parsedAlpha(from: bg), "Unparseable backgroundColor for \(key): \(bg)")
+            XCTAssertEqual(alpha, 1.0, accuracy: 1e-6, "\(key) lyric mask must be 100% opaque, got \(bg)")
+            XCTAssertEqual(pixelAlpha, 255, "\(key) lyric mask rasterized alpha must be 255, got \(pixelAlpha) for \(bg)")
+            XCTAssertEqual(Double(opacity) ?? -1, 1.0, accuracy: 1e-6, "\(key) lyric mask opacity must be 1")
+            XCTAssertNotEqual(display, "none", "\(key) lyric mask must remain visible")
+            resolvedBGs[key] = bg
+        }
+
+        XCTAssertEqual(resolvedBGs["active"], resolvedBGs["pause"])
+        XCTAssertNotEqual(resolvedBGs["active"], resolvedBGs["idle"])
     }
 }
