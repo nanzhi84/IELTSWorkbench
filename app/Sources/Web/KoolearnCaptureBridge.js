@@ -4860,43 +4860,137 @@
     return isBlock === cachedState.isBlock;
   }
 
-  function shouldInvalidateNormalizedTextMap(records) {
+  function doesNodeIntersectActiveHighlights(node) {
+    if (!node || !activeHighlightRanges.length) return false;
+    const isTextNode = node.nodeType === 3;
+    const nodeLen = isTextNode ? String(node.nodeValue || "").length : (node.childNodes?.length || 0);
+    for (let i = 0; i < activeHighlightRanges.length; i += 1) {
+      const range = activeHighlightRanges[i]?.range;
+      if (!range) continue;
+      if (range.startContainer === node || range.endContainer === node || range.commonAncestorContainer === node) return true;
+      if (isTextNode && range.startContainer === range.endContainer && range.startContainer?.nodeType === 3) continue;
+      if (typeof range.intersectsNode === "function") {
+        if (tryRun(() => range.intersectsNode(node), true)) return true;
+        continue;
+      }
+      const c0 = comparePointToRange(range, node, 0);
+      const c1 = nodeLen > 0 ? comparePointToRange(range, node, nodeLen) : c0;
+      if (c0 === 0 || c1 === 0 || (c0 !== null && c1 !== null && c0 < 0 && c1 > 0)) return true;
+      if ((c0 === null || c1 === null) && !isRangeUsable(range)) return true;
+    }
+    return false;
+  }
+
+  function findNearestCachedBlockContainer(tn, cached, body) {
+    let cur = tn?.parentElement || tn?.parentNode;
+    while (cur && cur !== body && cur.nodeType === 1) {
+      const st = cached?.elementStates?.get(cur);
+      if (st ? st.isBlock : HIGHLIGHT_BLOCK_TAGS.has(upperTag(cur))) return cur;
+      cur = cur.parentElement || cur.parentNode;
+    }
+    return null;
+  }
+
+  function canTextNodeOrBlockMatchNeedles(tn, needles, cached, body) {
+    const nodeText = cleanHighlightText(tn?.nodeValue || "");
+    const blockEl = findNearestCachedBlockContainer(tn, cached, body);
+    const blockText = blockEl ? cleanHighlightText(blockEl.textContent || "") : nodeText;
+    if (!nodeText && !blockText) return false;
+    for (let i = 0; i < needles.length; i += 1) {
+      const needle = needles[i];
+      if (blockText && indexOfExactOrCI(blockText, needle) >= 0) return true;
+      if (nodeText.length >= 2 && indexOfExactOrCI(needle, nodeText) >= 0) return true;
+    }
+    return false;
+  }
+
+  function processNormalizedTextMapMutations(records) {
     const cached = normalizedTextMapCache;
-    if (!cached || !Array.isArray(records) || !records.length) return true;
+    if (!cached || !Array.isArray(records) || !records.length) return "invalidate";
     const d = doc();
     const docEl = d?.documentElement;
     const body = d?.body;
+    let charDataNodes = null;
     for (let i = 0; i < records.length; i += 1) {
       const r = records[i];
       if (!r) continue;
-      if (r.type !== "attributes") return true;
+      if (r.type === "characterData") {
+        if (r.target?.nodeType === 3) {
+          if (!charDataNodes) charDataNodes = [];
+          charDataNodes.push(r.target);
+        }
+        continue;
+      }
+      if (r.type !== "attributes") return "invalidate";
       const attr = r.attributeName;
-      if (!attr) return true;
+      if (!attr) return "invalidate";
       if (attr === "style") {
         const target = r.target;
         const curStyle = typeof target?.getAttribute === "function" ? target.getAttribute("style") : null;
-        if (curStyle && RE_LAYOUT_STYLE_PROP.test(curStyle)) return true;
+        if (curStyle && RE_LAYOUT_STYLE_PROP.test(curStyle)) return "invalidate";
         if (typeof r.oldValue === "string") {
-          if (RE_LAYOUT_STYLE_PROP.test(r.oldValue)) return true;
+          if (RE_LAYOUT_STYLE_PROP.test(r.oldValue)) return "invalidate";
           continue;
         }
         const snap = cached.elementStates?.get(target);
-        if (!snap || !matchesCachedElementLayoutState(target, snap)) return true;
+        if (!snap || !matchesCachedElementLayoutState(target, snap)) return "invalidate";
         continue;
       }
       if (attr === "class") {
         const target = r.target;
         if (!target || target === docEl || target === body || target === cached.root || target === cached.body) {
-          return true;
+          return "invalidate";
         }
-        if (!isLeafElement(target)) return true;
+        if (!isLeafElement(target)) return "invalidate";
         const snap = cached.elementStates?.get(target);
-        if (!snap || !matchesCachedElementLayoutState(target, snap)) return true;
+        if (!snap || !matchesCachedElementLayoutState(target, snap)) return "invalidate";
         continue;
       }
-      return true;
+      return "invalidate";
     }
-    return false;
+    if (!charDataNodes || !charDataNodes.length) return "noop";
+    const segmentByNode = cached.segmentByNode;
+    if (!segmentByNode) return "invalidate";
+    let visibleDirty = null;
+    for (let i = 0; i < charDataNodes.length; i += 1) {
+      const tn = charDataNodes[i];
+      if (!segmentByNode.has(tn)) continue;
+      cached.dirtyTextNodes.add(tn);
+      if (!visibleDirty) visibleDirty = new Set();
+      visibleDirty.add(tn);
+    }
+    if (!visibleDirty || !visibleDirty.size) return "noop";
+    for (const tn of visibleDirty) {
+      if (doesNodeIntersectActiveHighlights(tn)) {
+        highlightDomVersion += 1;
+        lastRenderedHighlightState = null;
+        return "active_changed";
+      }
+    }
+    if (hasSavedHighlightsForCurrentPage()) {
+      const saved = loadHighlightsFromStorage();
+      if (saved.length) {
+        const activeIds = activeHighlightRanges.length
+          ? new Set(activeHighlightRanges.map((e) => e?.id).filter(Boolean))
+          : null;
+        const needles = [];
+        for (let i = 0; i < saved.length; i += 1) {
+          const it = saved[i];
+          if (!it || (activeIds && activeIds.has(it.id))) continue;
+          const cleanNeedle = typeof it.text === "string" ? cleanHighlightText(it.text) : "";
+          if (cleanNeedle) needles.push(cleanNeedle);
+        }
+        if (needles.length) {
+          for (const tn of visibleDirty) {
+            if (canTextNodeOrBlockMatchNeedles(tn, needles, cached, body)) {
+              highlightDomVersion += 1;
+              break;
+            }
+          }
+        }
+      }
+    }
+    return "dirty";
   }
 
   function invalidateNormalizedTextMapCache() {
@@ -4929,27 +5023,134 @@
     return fresh;
   }
 
-  function buildNormalizedTextMap(elementStates) {
+  function normalizeTextNodeSegment(tn) {
+    const val = String(tn?.nodeValue || "");
+    const chars = [];
+    const offsets = [];
+    let prevWs = false;
+    for (let i = 0; i < val.length; i += 1) {
+      const c = val.charCodeAt(i);
+      if (c === 0x200b || c === 0x200c || c === 0x200d || c === 0xfeff || c === 0x00ad) continue;
+      const isWs = c <= 32 || c === 160 || (c >= 0x1680 && RE_WS_CHAR.test(val[i]));
+      if (!isWs || !prevWs) {
+        chars.push(isWs ? " " : val[i]);
+        offsets.push(i);
+        prevWs = isWs;
+      }
+    }
+    return {
+      text: chars.join(""),
+      offsets,
+      startsWithSpace: chars.length > 0 && chars[0] === " ",
+      endsWithSpace: chars.length > 0 && chars[chars.length - 1] === " ",
+    };
+  }
+
+  function materializeNormalizedTextMap(segments, mixedBlockParents) {
+    const textParts = [];
+    const nodes = [];
+    const offsets = [];
+    const realIndices = [];
+    let prevWasSpace = true;
+    let cursor = 0;
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i];
+      if (!seg.node) {
+        if (!prevWasSpace) {
+          textParts.push(" ");
+          nodes.push(null);
+          offsets.push(-1);
+          cursor += 1;
+          prevWasSpace = true;
+        }
+        continue;
+      }
+      const len = seg.offsets.length;
+      if (!len) continue;
+      const startOff = prevWasSpace && seg.startsWithSpace ? 1 : 0;
+      if (startOff >= len) continue;
+      textParts.push(startOff ? seg.text.slice(1) : seg.text);
+      const node = seg.node;
+      const segOffsets = seg.offsets;
+      for (let k = startOff; k < len; k += 1) {
+        realIndices.push(cursor);
+        nodes.push(node);
+        offsets.push(segOffsets[k]);
+        cursor += 1;
+      }
+      prevWasSpace = seg.endsWithSpace;
+    }
+    let text = textParts.join("");
+    while (text.length && text.charCodeAt(text.length - 1) === 32) {
+      const lastIdx = text.length - 1;
+      if (realIndices.length && realIndices[realIndices.length - 1] === lastIdx) realIndices.pop();
+      nodes.pop();
+      offsets.pop();
+      text = text.slice(0, lastIdx);
+    }
+    return { text, nodes, offsets, realIndices, mixedBlockParents };
+  }
+
+  function patchNormalizedTextMapCache(cached) {
+    if (!cached?.dirtyTextNodes?.size) return cached?.map;
+    let changed = false;
+    for (const tn of cached.dirtyTextNodes) {
+      const seg = cached.segmentByNode?.get(tn);
+      if (!seg) continue;
+      const next = normalizeTextNodeSegment(tn);
+      let segChanged = next.text !== seg.text || next.offsets.length !== seg.offsets.length;
+      if (!segChanged) {
+        for (let i = 0; i < next.offsets.length; i += 1) {
+          if (next.offsets[i] !== seg.offsets[i]) {
+            segChanged = true;
+            break;
+          }
+        }
+      }
+      if (segChanged) {
+        seg.text = next.text;
+        seg.offsets = next.offsets;
+        seg.startsWithSpace = next.startsWithSpace;
+        seg.endsWithSpace = next.endsWithSpace;
+        changed = true;
+      }
+    }
+    cached.dirtyTextNodes.clear();
+    if (changed) {
+      cached.map = materializeNormalizedTextMap(cached.segments, cached.mixedBlockParents);
+    }
+    return cached.map;
+  }
+
+  function buildNormalizedTextMap(elementStates, segmentOut) {
     const empty = { text: "", nodes: [], offsets: [], realIndices: [], mixedBlockParents: null };
     return tryRun(() => {
       const body = doc()?.body;
       if (!body?.childNodes?.length) return empty;
-      const chars = [], nodes = [], offsets = [], realIndices = [];
+      const segments = [];
+      const segmentByNode = segmentOut ? new Map() : null;
       const mixedBlockParents = new Set();
       let prevWasSpace = true;
-      const pushChar = (ch, node, off, isWs) => {
-        if (node) realIndices.push(chars.length);
-        chars.push(ch); nodes.push(node); offsets.push(off); prevWasSpace = isWs;
+      const recordVirtualSpace = () => {
+        if (segments.length && segments[segments.length - 1].node !== null) {
+          segments.push({ node: null });
+        }
+        prevWasSpace = true;
       };
-      const emitVirtualSpace = () => { if (chars.length && !prevWasSpace) pushChar(" ", null, -1, true); };
-      const emitTextNode = (tn, hiddenVis) => {
+      const recordTextNode = (tn, hiddenVis) => {
         if (hiddenVis) return;
-        const val = String(tn.nodeValue || "");
-        for (let i = 0; i < val.length; i += 1) {
-          const c = val.charCodeAt(i);
-          if (c === 0x200b || c === 0x200c || c === 0x200d || c === 0xfeff || c === 0x00ad) continue;
-          const isWs = c <= 32 || c === 160 || (c >= 0x1680 && RE_WS_CHAR.test(val[i]));
-          if (!isWs || !prevWasSpace) pushChar(isWs ? " " : val[i], tn, i, isWs);
+        const norm = normalizeTextNodeSegment(tn);
+        const seg = {
+          node: tn,
+          text: norm.text,
+          offsets: norm.offsets,
+          startsWithSpace: norm.startsWithSpace,
+          endsWithSpace: norm.endsWithSpace,
+        };
+        segments.push(seg);
+        segmentByNode?.set(tn, seg);
+        if (norm.offsets.length && !(prevWasSpace && norm.offsets.length === 1 && norm.startsWithSpace)) {
+          prevWasSpace = norm.endsWithSpace;
         }
       };
       const stack = [{ node: body, childIdx: 0, isBlock: false, hiddenVis: false, hasBlockChild: false }];
@@ -4958,7 +5159,7 @@
         if (frame.childIdx === 0 && cur !== body) {
           const tag = upperTag(cur);
           if (!tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) || hasHiddenDomAttr(cur, true)) {
-            if (tag === "BR") emitVirtualSpace();
+            if (tag === "BR") recordVirtualSpace();
             stack.pop();
             continue;
           }
@@ -4974,6 +5175,7 @@
             }
           } else {
             if (!cur.childNodes?.length && prevWasSpace) {
+              if (HIGHLIGHT_BLOCK_TAGS.has(tag)) recordVirtualSpace();
               stack.pop();
               continue;
             }
@@ -4990,7 +5192,7 @@
             elementStates?.set(cur, { displayNone: false, vis, isBlock: frame.isBlock });
             const createsBlockBox = cs?.display ? HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display) : HIGHLIGHT_BLOCK_TAGS.has(tag);
             if (createsBlockBox && stack.length >= 2) stack[stack.length - 2].hasBlockChild = true;
-            if (frame.isBlock) emitVirtualSpace();
+            if (frame.isBlock) recordVirtualSpace();
           }
         }
         const kids = cur.childNodes;
@@ -4998,22 +5200,23 @@
         while (kids && frame.childIdx < kids.length) {
           const nextChild = kids[frame.childIdx++];
           if (!nextChild) continue;
-          if (nextChild.nodeType === 3) { emitTextNode(nextChild, frame.hiddenVis); continue; }
+          if (nextChild.nodeType === 3) { recordTextNode(nextChild, frame.hiddenVis); continue; }
           if (nextChild.nodeType !== 1) continue;
           stack.push({ node: nextChild, childIdx: 0, isBlock: false, hiddenVis: frame.hiddenVis, hasBlockChild: false });
           pushed = true; break;
         }
         if (!pushed) {
           if (frame.hasBlockChild) mixedBlockParents.add(cur);
-          if (frame.isBlock) emitVirtualSpace();
+          if (frame.isBlock) recordVirtualSpace();
           stack.pop();
         }
       }
-      while (chars.length && chars[chars.length - 1] === " ") {
-        if (realIndices[realIndices.length - 1] === chars.length - 1) realIndices.pop();
-        chars.pop(); nodes.pop(); offsets.pop();
+      if (segmentOut) {
+        segmentOut.segments = segments;
+        segmentOut.segmentByNode = segmentByNode;
+        segmentOut.mixedBlockParents = mixedBlockParents;
       }
-      return { text: chars.join(""), nodes, offsets, realIndices, mixedBlockParents };
+      return materializeNormalizedTextMap(segments, mixedBlockParents);
     }, empty, "highlight_text_map");
   }
 
@@ -5025,10 +5228,15 @@
       if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
       return buildNormalizedTextMap();
     }
-    if (isNormalizedTextMapCacheFresh()) return normalizedTextMapCache.map;
+    if (isNormalizedTextMapCacheFresh()) {
+      return normalizedTextMapCache.dirtyTextNodes?.size
+        ? patchNormalizedTextMapCache(normalizedTextMapCache)
+        : normalizedTextMapCache.map;
+    }
     if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
     const elementStates = typeof WeakMap === "function" ? new WeakMap() : null;
-    const map = buildNormalizedTextMap(elementStates);
+    const segmentOut = { segments: [], segmentByNode: new Map(), mixedBlockParents: null };
+    const map = buildNormalizedTextMap(elementStates, segmentOut);
     const targets = new Set([root]);
     if (root !== body && (typeof root.contains !== "function" || !root.contains(body))) {
       targets.add(body);
@@ -5045,8 +5253,9 @@
       },
       callback: (records) => {
         if (isApplyingInternalAnonWrap) return;
-        if (shouldInvalidateNormalizedTextMap(records)) invalidateNormalizedTextMapCache();
-        if (activeHighlightRanges.length && activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) {
+        const outcome = processNormalizedTextMapMutations(records);
+        if (outcome === "invalidate") invalidateNormalizedTextMapCache();
+        if (activeHighlightRanges.length && (outcome === "active_changed" || activeHighlightRanges.some((e) => !isRangeUsable(e?.range)))) {
           schedulePostActionHighlightVerify(60);
         }
       },
@@ -5062,6 +5271,10 @@
         firstChild: childCount ? kids[0] : null,
         lastChild: childCount ? kids[childCount - 1] : null,
         elementStates,
+        segments: segmentOut.segments,
+        segmentByNode: segmentOut.segmentByNode,
+        mixedBlockParents: segmentOut.mixedBlockParents,
+        dirtyTextNodes: new Set(),
       };
     } else {
       containerObserverEntries.delete(NORMALIZED_TEXT_MAP_OBSERVER_ID);

@@ -1568,9 +1568,11 @@ class TestNormalizedTextMapCachingAndStyleScoping:
         # Repeated extract, state, and Cmd+E all reuse the cached map with zero getComputedStyle calls.
         assert r["c_after_cached_ops"]["calls"] == 0
         assert _texts(r["cmd_e_apply"]) == ["thick insulation"]
-        # Synchronous text change invalidated cache via takeRecords().
+        # Synchronous text change patched cache incrementally via takeRecords() with 0 getComputedStyle calls.
         assert r["ext_after_sync_text"]["selected_text"] == "dense blubber"
-        assert r["c_after_sync_text"]["calls"] == 9
+        assert r["c_after_sync_text"]["calls"] == 0
+        assert r["c_after_sync_text"]["disconnectCalls"] == 0
+        assert r["c_after_sync_text"]["observeCalls"] == 0
         # One-shot observer disconnected on flush, then rebuilt cleanly on next extract (+1 for p4 => 10).
         assert r["c_after_flush"]["activeObservers"] < r["c_after_ext1"]["activeObservers"]
         assert r["ext_p4"]["selected_text"] == "Migratory seals"
@@ -2164,13 +2166,17 @@ class TestNormalizedTextMapCachingAndStyleScoping:
         )["results"]
 
         assert r["ext_initial"]["selected_text"] == "Urban transit"
-        assert r["c_after_timer_shrink"]["calls"] > 0
+        assert r["c_after_timer_shrink"]["calls"] == 0
+        assert r["c_after_timer_shrink"]["disconnectCalls"] == 0
+        assert r["c_after_timer_shrink"]["observeCalls"] == 0
         assert r["ext_after_timer_shrink"]["selected_text"] == "Urban transit"
         assert r["hl_after_timer_shrink"]["res"]["ok"] is True
         assert r["hl_after_timer_shrink"]["res"]["rendered_count"] == 1
         assert _texts(r["state_after_timer_shrink"]) == ["Urban transit"]
 
-        assert r["c_after_lyric_edit"]["calls"] > 0
+        assert r["c_after_lyric_edit"]["calls"] == 0
+        assert r["c_after_lyric_edit"]["disconnectCalls"] == 0
+        assert r["c_after_lyric_edit"]["observeCalls"] == 0
         assert r["ext_after_lyric_edit"]["selected_text"] == "Transcript line"
         assert r["hl_after_lyric_edit"]["res"]["ok"] is True
         assert r["hl_after_lyric_edit"]["res"]["rendered_count"] == 2
@@ -2188,15 +2194,252 @@ class TestNormalizedTextMapCachingAndStyleScoping:
             },
             steps=[
                 {"op": "state", "name": "before_lyric_mutation"},
+                {"op": "resetComputedStyleCalls"},
                 {"op": "setText", "ref": ["lyric", 0], "value": "Transcript line ready."},
                 {"op": "flushMutations"},
                 {"op": "click"},
                 {"op": "advance", "ms": 150},
+                {"op": "getComputedStyleCalls", "name": "c_after_lyric_restore"},
                 {"op": "state", "name": "after_lyric_mutation_click"},
             ],
         )["results"]
         assert _texts(r_dom_ver["before_lyric_mutation"]) == []
+        assert r_dom_ver["c_after_lyric_restore"]["calls"] == 0
+        assert r_dom_ver["c_after_lyric_restore"]["disconnectCalls"] == 0
+        assert r_dom_ver["c_after_lyric_restore"]["observeCalls"] == 0
         assert _texts(r_dom_ver["after_lyric_mutation_click"]) == ["Transcript line"]
+
+    def test_timed_practice_character_data_ticks_keep_clicks_and_selections_zero_style_zero_churn(self) -> None:
+        off_tab_seed = [
+            {"id": "hl_p1_1", "text": "transport booking", "occ": 0, "prefix": "Part 1 ", "suffix": " details."},
+            {"id": "hl_p1_2", "text": "airport shuttle", "occ": 0, "prefix": "Use the ", "suffix": " service."},
+            {"id": "hl_p1_3", "text": "departure lounge", "occ": 0, "prefix": "Meet at ", "suffix": " early."},
+        ]
+        mixed_seed = off_tab_seed + [
+            {"id": "hl_p2_local", "text": "campus library", "occ": 0, "prefix": "Part 2 ", "suffix": " orientation map."}
+        ]
+        part2_body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["10:00"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "part2_article",
+                "children": [
+                    _p("Part 2 campus library orientation map.", "p2_1"),
+                    _p("Opening hours start at 09:00 every weekday.", "p2_2"),
+                ],
+            },
+        ]
+        part1_body = [
+            {
+                "tag": "header",
+                "ref": "hdr",
+                "attrs": {"class": "exam-header"},
+                "children": [
+                    {"tag": "span", "ref": "timer", "attrs": {"class": "exam-timer"}, "children": ["09:50"]},
+                ],
+            },
+            {
+                "tag": "article",
+                "ref": "part1_article",
+                "children": [
+                    _p("Part 1 transport booking details.", "p1_1"),
+                    _p("Use the airport shuttle service.", "p1_2"),
+                    _p("Meet at departure lounge early.", "p1_3"),
+                ],
+            },
+        ]
+        ticks = ["9:59", "9:58", "9:57", "9:56", "9:55", "9:54", "9:53", "9:52", "9:51", "9:50"]
+
+        # 1) 10 steady-state clicks under 1 Hz ticks with 0 local + 3 off-tab highlights, then part switch.
+        steps_clicks_zero: list[dict[str, Any]] = [{"op": "resetComputedStyleCalls"}]
+        for t in ticks:
+            steps_clicks_zero.extend(
+                [
+                    {"op": "setText", "ref": ["timer", 0], "value": t},
+                    {"op": "flushMutations"},
+                    {"op": "click"},
+                    {"op": "advance", "ms": 150},
+                ]
+            )
+        steps_clicks_zero.extend(
+            [
+                {"op": "getComputedStyleCalls", "name": "c_clicks"},
+                {"op": "replaceBody", "body": part1_body},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "state", "name": "after_part1"},
+            ]
+        )
+        r_zero = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=True,
+            seed_storage={"ielts_wb_hl_v1:read:4217": off_tab_seed},
+            steps=steps_clicks_zero,
+        )["results"]
+        assert r_zero["c_clicks"]["calls"] == 0
+        assert r_zero["c_clicks"]["disconnectCalls"] == 0
+        assert r_zero["c_clicks"]["observeCalls"] == 0
+        assert r_zero["c_clicks"]["cssHighlightSetCalls"] == 0
+        assert r_zero["c_clicks"]["cssHighlightDeleteCalls"] == 0
+        assert sorted(_texts(r_zero["after_part1"])) == [
+            "airport shuttle",
+            "departure lounge",
+            "transport booking",
+        ]
+
+        # 2) 10 steady-state clicks + 10 selections under 1 Hz ticks with 1 local + 3 off-tab highlights.
+        steps_mixed: list[dict[str, Any]] = [{"op": "resetComputedStyleCalls"}]
+        for t in ticks:
+            steps_mixed.extend(
+                [
+                    {"op": "setText", "ref": ["timer", 0], "value": t},
+                    {"op": "flushMutations"},
+                    {"op": "click"},
+                    {"op": "advance", "ms": 150},
+                ]
+            )
+        steps_mixed.append({"op": "getComputedStyleCalls", "name": "c_clicks"})
+        for idx, t in enumerate(["9:49", "9:48", "9:47", "9:46", "9:45", "9:44", "9:43", "9:42", "9:41", "9:40"]):
+            steps_mixed.extend(
+                [
+                    {"op": "setText", "ref": ["timer", 0], "value": t},
+                    {"op": "flushMutations"},
+                    _sel(["p2_1", 0], 7, ["p2_1", 0], 21) if idx % 2 == 0 else _sel(["p2_2", 0], 0, ["p2_2", 0], 13),
+                    {"op": "extract", "name": f"ext_{idx}"},
+                ]
+            )
+        steps_mixed.append({"op": "getComputedStyleCalls", "name": "c_selections"})
+        r_mixed = _run_dom_scenario(
+            body=part2_body,
+            enable_mutation_observer=True,
+            seed_storage={"ielts_wb_hl_v1:read:4217": mixed_seed},
+            steps=steps_mixed,
+        )["results"]
+        assert r_mixed["c_clicks"]["calls"] == 0
+        assert r_mixed["c_clicks"]["disconnectCalls"] == 0
+        assert r_mixed["c_clicks"]["observeCalls"] == 0
+        assert r_mixed["c_clicks"]["cssHighlightSetCalls"] == 0
+        assert r_mixed["c_clicks"]["cssHighlightDeleteCalls"] == 0
+        assert r_mixed["c_selections"]["calls"] == 0
+        assert r_mixed["c_selections"]["disconnectCalls"] == 0
+        assert r_mixed["c_selections"]["observeCalls"] == 0
+        for idx in range(10):
+            ext = r_mixed[f"ext_{idx}"]
+            if idx % 2 == 0:
+                assert ext["selected_text"] == "campus library"
+                assert ext["is_fully_highlighted"] is True
+            else:
+                assert ext["selected_text"] == "Opening hours"
+                assert ext["is_fully_highlighted"] is False
+
+    def test_character_data_in_hidden_or_skipped_subtrees_never_enters_text_map(self) -> None:
+        body = [
+            {"tag": "div", "ref": "disp_none", "style": {"display": "none"}, "children": ["hidden alpha"]},
+            {
+                "tag": "div",
+                "ref": "vis_hidden",
+                "style": {"visibility": "hidden"},
+                "children": [
+                    "hidden beta",
+                    {"tag": "span", "ref": "vis_child", "style": {"visibility": "visible"}, "children": ["visible gamma"]},
+                ],
+            },
+            {"tag": "div", "ref": "attr_hidden", "attrs": {"hidden": ""}, "children": ["hidden delta"]},
+            {"tag": "script", "ref": "scr", "children": ["var x = 1;"]},
+            _p("Visible passage content stays clean.", "p1"),
+        ]
+        r = _run_dom_scenario(
+            body=body,
+            enable_mutation_observer=True,
+            seed_storage={
+                "ielts_wb_hl_v1:read:4217": [
+                    {"id": "hl_secret", "text": "secret match", "occ": 0, "prefix": "", "suffix": ""},
+                ]
+            },
+            steps=[
+                {"op": "state", "name": "initial_state"},
+                {"op": "resetComputedStyleCalls"},
+                {"op": "setText", "ref": ["disp_none", 0], "value": "secret match"},
+                {"op": "setText", "ref": ["vis_hidden", 0], "value": "secret match"},
+                {"op": "setText", "ref": ["attr_hidden", 0], "value": "secret match"},
+                {"op": "setText", "ref": ["scr", 0], "value": "secret match"},
+                {"op": "flushMutations"},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "getComputedStyleCalls", "name": "c_after_hidden_mutations"},
+                {"op": "state", "name": "state_after_hidden_mutations"},
+                # Mutating the visibility:visible child inside visibility:hidden DOES patch incrementally and restore.
+                {"op": "setText", "ref": ["vis_child", 0], "value": "secret match"},
+                {"op": "flushMutations"},
+                {"op": "click"},
+                {"op": "advance", "ms": 150},
+                {"op": "getComputedStyleCalls", "name": "c_after_visible_child"},
+                {"op": "state", "name": "state_after_visible_child"},
+            ],
+        )["results"]
+        assert _texts(r["initial_state"]) == []
+        assert r["c_after_hidden_mutations"]["calls"] == 0
+        assert r["c_after_hidden_mutations"]["disconnectCalls"] == 0
+        assert r["c_after_hidden_mutations"]["observeCalls"] == 0
+        assert r["c_after_hidden_mutations"]["cssHighlightSetCalls"] == 0
+        assert _texts(r["state_after_hidden_mutations"]) == []
+        assert r["c_after_visible_child"]["calls"] == 0
+        assert r["c_after_visible_child"]["disconnectCalls"] == 0
+        assert r["c_after_visible_child"]["observeCalls"] == 0
+        assert _texts(r["state_after_visible_child"]) == ["secret match"]
+
+    def test_incremental_character_data_patch_preserves_whitespace_boundaries_and_active_highlight_resync(self) -> None:
+        body = [
+            {
+                "tag": "div",
+                "ref": "wrap",
+                "children": [
+                    {"tag": "span", "ref": "a", "children": [""]},
+                    {"tag": "br"},
+                    {"tag": "span", "ref": "b", "children": ["  \u00a0world\u200b  "]},
+                    {"tag": "p", "ref": "p1", "children": ["Active highlight target stays tracked."]},
+                ],
+            }
+        ]
+        r = _run_dom_scenario(
+            body=body,
+            enable_mutation_observer=True,
+            steps=[
+                _sel(["p1", 0], 7, ["p1", 0], 23),
+                {"op": "highlight", "name": "hl_active"},
+                {"op": "resetComputedStyleCalls"},
+                # Transition empty -> non-empty before <br>, ensuring virtual space separates "hello" and "world".
+                {"op": "setText", "ref": ["a", 0], "value": " \u200bhello "},
+                {"op": "flushMutations"},
+                _sel(["a", 0], 2, ["b", 0], 8),
+                {"op": "extract", "name": "ext_cross_br"},
+                {"op": "highlight", "name": "hl_cross_br"},
+                {"op": "getComputedStyleCalls", "name": "c_after_ws_patch"},
+                # Mutate the Text node that contains an active highlight in place.
+                {"op": "setText", "ref": ["p1", 0], "value": "Updated Active highlight target here."},
+                {"op": "flushMutations"},
+                {"op": "advance", "ms": 120},
+                {"op": "getComputedStyleCalls", "name": "c_after_active_resync"},
+                {"op": "state", "name": "state_after_active_resync"},
+            ],
+        )["results"]
+        assert r["hl_active"]["res"]["ok"] is True
+        assert r["c_after_ws_patch"]["calls"] == 0
+        assert r["c_after_ws_patch"]["disconnectCalls"] == 0
+        assert r["c_after_ws_patch"]["observeCalls"] == 0
+        assert r["ext_cross_br"]["selected_text"] == "hello world"
+        assert r["hl_cross_br"]["res"]["ok"] is True
+        assert r["c_after_active_resync"]["calls"] == 0
+        assert r["c_after_active_resync"]["disconnectCalls"] == 0
+        assert r["c_after_active_resync"]["observeCalls"] == 0
+        assert sorted(_texts(r["state_after_active_resync"])) == ["hello \n  \u00a0world", "highlight target"]
 
 
 class TestWebKitAnonymousBlockAndSameRouteSelfHeal:
