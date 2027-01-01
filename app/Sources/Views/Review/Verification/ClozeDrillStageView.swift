@@ -10,7 +10,6 @@ struct ClozeDrillStageView: View {
     let isLastQueueItem: Bool
     let audioController: DrillClipAudioController
     @FocusState.Binding var focusedBlankIndex: Int?
-    var simulatedFocusedBlankIndex: Int? = nil
     let onSubmit: () -> Void
     let onAdvance: () -> Void
     let onReplayAudio: () -> Void
@@ -113,8 +112,7 @@ struct ClozeDrillStageView: View {
                 pretokenizedTokens: drill.pretokenizedClozeTokens,
                 clozeInputStore: clozeInputStore,
                 evaluation: evaluation,
-                focusedBlankIndex: $focusedBlankIndex,
-                simulatedFocusedBlankIndex: simulatedFocusedBlankIndex
+                focusedBlankIndex: $focusedBlankIndex
             )
         }
     }
@@ -481,7 +479,6 @@ private struct ClozeEditorInputLeaf: View {
     @Bindable var clozeInputStore: ClozeDraftInputStore
     let evaluation: ClozeDrillEvaluation?
     @FocusState.Binding var focusedBlankIndex: Int?
-    let simulatedFocusedBlankIndex: Int?
 
     var body: some View {
         InlineClozeEditorView(
@@ -489,7 +486,6 @@ private struct ClozeEditorInputLeaf: View {
             inputs: $clozeInputStore.inputs,
             evaluation: evaluation,
             focusedBlankIndex: $focusedBlankIndex,
-            simulatedFocusedBlankIndex: simulatedFocusedBlankIndex,
             orderedBlanks: orderedBlanks,
             pretokenizedTokens: pretokenizedTokens
         )
