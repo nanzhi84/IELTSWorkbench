@@ -30,6 +30,7 @@ WEBVIEW_SWIFT = APP_SOURCES / "Web" / "KoolearnWebView.swift"
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 BRIDGE_HARNESS_JS = FIXTURES_DIR / "capture_regression" / "bridge_harness.js"
 PURIFIER_DOM_HARNESS_JS = FIXTURES_DIR / "purifier_dom_harness.js"
+ACTIVITY_BRIDGE_VM_HARNESS_JS = FIXTURES_DIR / "activity_bridge_vm_harness.js"
 
 MACOS_ONLY_TEST_FILES: tuple[str, ...] = (
     "test_band_calculator.py",
