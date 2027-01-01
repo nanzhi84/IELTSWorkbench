@@ -88,6 +88,7 @@ public struct PracticeStudioView: View {
             )
             if let failureEvent = captureRecoveryEvent {
                 PracticeCaptureRecoveryBar(
+                    controller: controller,
                     event: failureEvent, isSavingSnapshot: isSavingDiagnosticSnapshot,
                     onRetry: { handleRetryFailedAutoCapture(failureEvent) },
                     onSaveDiagnosticSnapshot: { Task { await saveDiagnosticSnapshotFromRecoveryBar(for: failureEvent) } },
@@ -103,7 +104,8 @@ public struct PracticeStudioView: View {
                             message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason, recovery: .dismiss
                         )
                         captureRecoveryEvent = nil
-                    }
+                    },
+                    onRouteChangedDismiss: { captureRecoveryEvent = nil }
                 )
             }
             ZStack(alignment: .topLeading) {
@@ -177,11 +179,6 @@ public struct PracticeStudioView: View {
                     controller.trimTransientMemoryOnLeave()
                 }
             }
-        }
-        .onChange(of: controller.currentURL) { _, newURL in
-            guard let activeFailure = captureRecoveryEvent else { return }
-            let failureKey = Self.normalizedRouteKey(URL(string: activeFailure.url))
-            if failureKey.isEmpty || Self.normalizedRouteKey(newURL) != failureKey { captureRecoveryEvent = nil }
         }
         .onChange(of: presentedDraft) { _, newDraft in
             syncPresentedSheetFromExternalDraft(newDraft)
@@ -560,7 +557,7 @@ public struct PracticeStudioView: View {
         }
     }
 
-    private static func normalizedRouteKey(_ url: URL?) -> String {
+    fileprivate static func normalizedRouteKey(_ url: URL?) -> String {
         guard let url else { return "" }
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString.dsTrimmed }
         comps.fragment = nil
@@ -1876,15 +1873,8 @@ private struct PracticeOfflineFallbackHost: View {
     let controller: KoolearnWebController
     let loadProgress: KoolearnLoadProgressState
     let isActive: Bool
-    @State private var hasObservedLoadStart: Bool
+    @State private var hasObservedLoadStart = false
     @Environment(\.observabilityRecorder) private var observabilityRecorder
-
-    init(controller: KoolearnWebController, loadProgress: KoolearnLoadProgressState, isActive: Bool) {
-        self.controller = controller
-        self.loadProgress = loadProgress
-        self.isActive = isActive
-        self._hasObservedLoadStart = State(initialValue: loadProgress.isLoading && controller.currentURL == nil)
-    }
 
     private var hasURL: Bool { controller.currentURL != nil }
 
@@ -1938,11 +1928,13 @@ private struct PracticeOfflineFallbackHost: View {
 }
 
 private struct PracticeCaptureRecoveryBar: View {
+    let controller: KoolearnWebController
     let event: AutoCaptureFailureEvent
     let isSavingSnapshot: Bool
     let onRetry: () -> Void
     let onSaveDiagnosticSnapshot: () -> Void
     let onDismiss: () -> Void
+    let onRouteChangedDismiss: () -> Void
 
     private var message: String {
         switch event.reason {
@@ -1969,6 +1961,12 @@ private struct PracticeCaptureRecoveryBar: View {
             .obsControlId("capture_recovery_snapshot")
             DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .flushSlot, action: onDismiss)
                 .obsSkipAutoClick(true)
+        }
+        .onChange(of: controller.currentURL) { _, newURL in
+            let failureKey = PracticeStudioView.normalizedRouteKey(URL(string: event.url))
+            if failureKey.isEmpty || PracticeStudioView.normalizedRouteKey(newURL) != failureKey {
+                onRouteChangedDismiss()
+            }
         }
     }
 }
@@ -2145,8 +2143,10 @@ private struct PracticeSelectionClipHost: View {
     let onClipRemoved: () -> Void
     let onError: (String) -> Void
 
-    @State private var clipHostController = SelectionClipHostController()
-    @State private var previewSelectionClip: SelectionClipDraft? = Self.makePreviewSelectionClip()
+    private static let initialPreviewSelectionClip: SelectionClipDraft? = makePreviewSelectionClip()
+
+    @StateObject private var clipHostBox = SelectionClipHostBox()
+    @State private var previewSelectionClip: SelectionClipDraft? = Self.initialPreviewSelectionClip
 
     private static func makePreviewSelectionClip() -> SelectionClipDraft? {
         let raw = (ProcessInfo.processInfo.environment["IELTS_PREVIEW_CLIP_POPOVER"] ?? "").dsTrimmed.lowercased()
@@ -2169,7 +2169,7 @@ private struct PracticeSelectionClipHost: View {
         let reportClipError: (String) -> Void = { onError("保存词句失败：\($0)") }
         let reportRemoveError: (String) -> Void = { onError("取消收录失败：\($0)") }
         SelectionClipHostOverlay(
-            controller: clipHostController, databaseManager: databaseManager,
+            controller: clipHostBox.controller, databaseManager: databaseManager,
             observabilityRecorder: observabilityRecorder,
             isSuppressed: !selectionState.isPureModeEnabled || isCaptureSheetPresented,
             deleteScope: .exactContext,
@@ -2186,19 +2186,19 @@ private struct PracticeSelectionClipHost: View {
             onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onError: reportClipError, onRemoveError: reportRemoveError
         )
         .onAppear {
-            clipHostController.observabilityRecorder = observabilityRecorder
-            clipHostController.present(displayedSelectionClip)
+            clipHostBox.controller.observabilityRecorder = observabilityRecorder
+            clipHostBox.controller.present(displayedSelectionClip)
             controller.onQuickSaveSelection = { draft in
                 previewSelectionClip = nil
-                clipHostController.observabilityRecorder = observabilityRecorder
-                if clipHostController.save(
+                clipHostBox.controller.observabilityRecorder = observabilityRecorder
+                if clipHostBox.controller.save(
                     draft, databaseManager: databaseManager, trigger: "quick", onSaved: onClipSaved, onError: reportClipError
                 ) {
                     controller.clearWebSelection()
                 }
             }
-            controller.onHighlightStatusChanged = { clipHostController.showStatus($0) }
-            controller.onHighlightActionFailed = { clipHostController.showError($0) }
+            controller.onHighlightStatusChanged = { clipHostBox.controller.showStatus($0) }
+            controller.onHighlightActionFailed = { clipHostBox.controller.showError($0) }
         }
         .onDisappear {
             controller.onQuickSaveSelection = nil
@@ -2208,10 +2208,10 @@ private struct PracticeSelectionClipHost: View {
         .onChange(of: isCaptureSheetPresented) { _, presented in
             if presented {
                 previewSelectionClip = nil
-                clipHostController.dismiss()
+                clipHostBox.controller.dismiss()
             }
         }
-        .onChange(of: displayedSelectionClip) { _, current in clipHostController.present(current) }
+        .onChange(of: displayedSelectionClip) { _, current in clipHostBox.controller.present(current) }
     }
 }
 
