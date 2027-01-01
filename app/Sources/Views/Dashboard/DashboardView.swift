@@ -18,7 +18,7 @@ public struct DashboardView: View {
     @State private var hasManualSkillSelection = false
     @State private var localPreparedModel: DashboardPreparedModel?
     @State private var showDelayedSkeleton = false
-    @State private var edgeStateBox = UnobservedBox(Set<String>())
+    @StateObject private var edgeStateBox = UnobservedBox(Set<String>())
     @Namespace private var skillIndicatorNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
