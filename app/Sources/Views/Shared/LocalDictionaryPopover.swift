@@ -36,8 +36,6 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
 
     deinit { WindowKeyDownMonitor.removeMonitorSafely(escapeKeyMonitor) }
 
-    public func clearCache() { cache.removeAll() }
-
     public func dismiss() {
         requestGeneration &+= 1
         closeActivePopover(reason: "programmatic")
