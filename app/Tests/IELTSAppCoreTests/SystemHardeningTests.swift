@@ -65,6 +65,187 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(preV15Verification.manifest_valid)
     }
 
+    func testV12ToV15MigrationBackfillsCanonicalIdentityAndArchivesDuplicateActiveRows() throws {
+        let dbURL = tempDir.appending(component: "v12_duplicate_archive.db", directoryHint: .notDirectory)
+        do {
+            let db = try DatabaseManager(path: dbURL.path)
+            db.close()
+        }
+
+        // Simulate a v12 database before v13 active canonical unique indexes existed,
+        // and seed duplicate active rows plus already-archived and empty-testKey edge cases.
+        IELTSTestSupport.executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            DROP INDEX IF EXISTS idx_logs_active_canonical;
+            DROP INDEX IF EXISTS idx_writing_active_canonical;
+            DROP INDEX IF EXISTS idx_speaking_active_canonical;
+            PRAGMA user_version = 1200;
+
+            -- practice_logs:
+            --   101 vs 102 share reading|cambridge:18:test:1|passage1; 101 wins on hasReview despite lower totalQ/matCount/date/id.
+            --   103 is already archived and should still receive canonical key backfill.
+            --   104 and 105 resolve to empty canonical_test_key and must both stay active.
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score, source_url, attempt_status)
+            VALUES
+              (101, '2026-12-01', 'reading', '剑18 Test 1 Passage 1', 10, 6.5, 'https://ielts.koolearn.com/ielts/read/99101.html', 'active'),
+              (102, '2026-12-05', 'reading', 'Cambridge 18 Test 1 Passage 1', 12, 7.0, '', 'active'),
+              (103, '2026-12-06', 'reading', '剑18 Test 1 Passage 1', 9, 6.0, '', 'archived'),
+              (104, '2026-12-02', 'reading', 'Untitled Reading Note', 8, 5.5, '', 'active'),
+              (105, '2026-12-03', 'reading', 'Untitled Reading Note', 9, 6.0, '', 'active');
+
+            INSERT INTO question_items (id, log_id, q_num, part, correct_answer, is_correct, agy_diagnosis)
+            VALUES
+              (1001, 101, 1, 1, 'A', 1, 'Reviewed diagnosis'),
+              (1002, 102, 1, 1, 'A', 1, ''),
+              (1003, 102, 2, 1, 'B', 1, '');
+
+            INSERT INTO practice_materials (log_id, part, title)
+            VALUES (102, 1, 'Passage 1');
+
+            -- writing_submissions:
+            --   201, 202, 203 share task2|cambridge:18:test:1|task2; 203 wins on hasReview.
+            --   204 vs 205 share task1|cambridge:18:test:2|task1 (both unreviewed); 204 wins on essayLen despite older date/lower id.
+            INSERT INTO writing_submissions (
+                id, practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec,
+                status, band_overall, review_json, attempt_status
+            ) VALUES
+              (201, '2026-12-01', 'task2', '剑18 Test 1 Task 2', 'Prompt', 'Short.', 1, 300, 'submitted', NULL, '{}', 'active'),
+              (202, '2026-12-02', 'task2', 'Cambridge 18 Test 1 Task 2', 'Prompt', 'A much longer unreviewed essay body for tie-breaking.', 8, 600, 'submitted', NULL, '{}', 'active'),
+              (203, '2026-12-03', 'task2', '剑18 Test 1 Task 2', 'Prompt', 'Brief.', 1, 300, 'graded', 7.0, '{}', 'active'),
+              (204, '2026-12-01', 'task1', '剑18 Test 2 Task 1', 'Prompt', 'Longer unreviewed task 1 essay body.', 6, 400, 'submitted', NULL, '{}', 'active'),
+              (205, '2026-12-09', 'task1', 'Cambridge 18 Test 2 Task 1', 'Prompt', 'Short.', 1, 200, 'submitted', NULL, '{}', 'active');
+
+            -- speaking_sessions:
+            --   301 vs 302 share cambridge:18:test:1|part2_3 (both unreviewed); 301 wins on turnCount despite older date/lower id.
+            --   303 and 304 have generic title resolving to empty canonical_test_key and must both stay active.
+            INSERT INTO speaking_sessions (
+                id, practiced_date, topic_title, part_scope, status, review_json, attempt_status
+            ) VALUES
+              (301, '2026-12-01', '剑18 Test 1', 'part2_3', 'recorded', '{}', 'active'),
+              (302, '2026-12-05', 'Cambridge 18 Test 1', 'part2_3', 'recorded', '{}', 'active'),
+              (303, '2026-12-02', '口语练习', '', 'recorded', '{}', 'active'),
+              (304, '2026-12-03', '口语练习', '', 'recorded', '{}', 'active');
+
+            INSERT INTO speaking_turns (id, session_id, part, turn_order, examiner_question, user_transcript)
+            VALUES
+              (3001, 301, 2, 1, 'Describe a city.', 'I visited Kyoto.'),
+              (3002, 301, 3, 2, 'Why do cities grow?', 'Better jobs.'),
+              (3003, 302, 2, 1, 'Describe a city.', 'I visited Osaka.');
+            """
+        )
+
+        let migrated = try DatabaseManager(path: dbURL.path)
+        defer { migrated.close() }
+
+        let health = try migrated.fetchDatabaseHealth()
+        XCTAssertEqual(health.user_version, 1500)
+
+        struct CanonicalRowState: Equatable {
+            let id: Int64
+            let testKey: String
+            let unitKey: String
+            let entityId: String
+            let status: String
+        }
+
+        func fetchStates(table: String) -> [Int64: CanonicalRowState] {
+            let rows = IELTSTestSupport.querySQL(
+                at: dbURL.path,
+                sql: "SELECT id, canonical_test_key, canonical_unit_key, source_entity_id, attempt_status FROM \(table) ORDER BY id ASC;"
+            ) { r in
+                CanonicalRowState(
+                    id: r.int64(0),
+                    testKey: r.string(1),
+                    unitKey: r.string(2),
+                    entityId: r.string(3),
+                    status: r.string(4)
+                )
+            }
+            return Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        }
+
+        let logStates = fetchStates(table: "practice_logs")
+        XCTAssertEqual(
+            logStates[101],
+            CanonicalRowState(id: 101, testKey: "cambridge:18:test:1", unitKey: "passage1", entityId: "99101", status: "active")
+        )
+        XCTAssertEqual(
+            logStates[102],
+            CanonicalRowState(id: 102, testKey: "cambridge:18:test:1", unitKey: "passage1", entityId: "", status: "archived")
+        )
+        XCTAssertEqual(
+            logStates[103],
+            CanonicalRowState(id: 103, testKey: "cambridge:18:test:1", unitKey: "passage1", entityId: "", status: "archived")
+        )
+        XCTAssertEqual(
+            logStates[104],
+            CanonicalRowState(id: 104, testKey: "", unitKey: "", entityId: "", status: "active")
+        )
+        XCTAssertEqual(
+            logStates[105],
+            CanonicalRowState(id: 105, testKey: "", unitKey: "", entityId: "", status: "active")
+        )
+
+        let writingStates = fetchStates(table: "writing_submissions")
+        XCTAssertEqual(
+            writingStates[201],
+            CanonicalRowState(id: 201, testKey: "cambridge:18:test:1", unitKey: "task2", entityId: "", status: "archived")
+        )
+        XCTAssertEqual(
+            writingStates[202],
+            CanonicalRowState(id: 202, testKey: "cambridge:18:test:1", unitKey: "task2", entityId: "", status: "archived")
+        )
+        XCTAssertEqual(
+            writingStates[203],
+            CanonicalRowState(id: 203, testKey: "cambridge:18:test:1", unitKey: "task2", entityId: "", status: "active")
+        )
+        XCTAssertEqual(
+            writingStates[204],
+            CanonicalRowState(id: 204, testKey: "cambridge:18:test:2", unitKey: "task1", entityId: "", status: "active")
+        )
+        XCTAssertEqual(
+            writingStates[205],
+            CanonicalRowState(id: 205, testKey: "cambridge:18:test:2", unitKey: "task1", entityId: "", status: "archived")
+        )
+
+        let speakingStates = fetchStates(table: "speaking_sessions")
+        XCTAssertEqual(
+            speakingStates[301],
+            CanonicalRowState(id: 301, testKey: "cambridge:18:test:1", unitKey: "part2_3", entityId: "", status: "active")
+        )
+        XCTAssertEqual(
+            speakingStates[302],
+            CanonicalRowState(id: 302, testKey: "cambridge:18:test:1", unitKey: "part2_3", entityId: "", status: "archived")
+        )
+        XCTAssertEqual(
+            speakingStates[303],
+            CanonicalRowState(id: 303, testKey: "", unitKey: "", entityId: "", status: "active")
+        )
+        XCTAssertEqual(
+            speakingStates[304],
+            CanonicalRowState(id: 304, testKey: "", unitKey: "", entityId: "", status: "active")
+        )
+
+        let recreatedIndexes = Set(
+            IELTSTestSupport.querySQL(
+                at: dbURL.path,
+                sql: """
+                SELECT name FROM sqlite_master
+                WHERE type = 'index' AND name IN (
+                    'idx_logs_active_canonical',
+                    'idx_writing_active_canonical',
+                    'idx_speaking_active_canonical'
+                );
+                """
+            ) { $0.string(0) }
+        )
+        XCTAssertEqual(
+            recreatedIndexes,
+            ["idx_logs_active_canonical", "idx_writing_active_canonical", "idx_speaking_active_canonical"]
+        )
+    }
+
     func testAgyLintValidVsInvalidJSONAndScoreBounds() throws {
         let dbURL = tempDir.appending(component: "agy_lint_test.db", directoryHint: .notDirectory)
         let db = try DatabaseManager(path: dbURL.path)

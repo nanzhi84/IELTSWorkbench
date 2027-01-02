@@ -427,28 +427,20 @@ extension DatabaseManager {
                 testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
             ))
         }
-        var activeLogsByCanon: [String: [LogMigRow]] = [:]
-        for row in logRows {
-            try conn.exec(
-                "UPDATE practice_logs SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
-                row.testKey, row.unitKey, row.entityId, row.id
-            )
-            if row.status == "active" && !row.testKey.isEmpty {
-                activeLogsByCanon["\(row.skill.rawValue)|\(row.testKey)|\(row.unitKey)", default: []].append(row)
-            }
-        }
-        for group in activeLogsByCanon.values where group.count > 1 {
-            let sorted = group.sorted { a, b in
+        try backfillCanonicalIdentityAndArchiveDuplicates(
+            table: "practice_logs",
+            rows: logRows,
+            on: conn,
+            identity: { (id: $0.id, status: $0.status, testKey: $0.testKey, unitKey: $0.unitKey, entityId: $0.entityId) },
+            groupKey: { "\($0.skill.rawValue)|\($0.testKey)|\($0.unitKey)" },
+            isPreferredWinner: { a, b in
                 if a.hasReview != b.hasReview { return a.hasReview }
                 if a.totalQ != b.totalQ { return a.totalQ > b.totalQ }
                 if a.matCount != b.matCount { return a.matCount > b.matCount }
                 if a.practicedDate != b.practicedDate { return a.practicedDate > b.practicedDate }
                 return a.id > b.id
             }
-            for dup in sorted.dropFirst() {
-                try conn.exec("UPDATE practice_logs SET attempt_status = 'archived' WHERE id = ?;", dup.id)
-            }
-        }
+        )
 
         // 3. Backfill writing_submissions canonical identity & auto-archive duplicates
         struct WritingMigRow {
@@ -479,28 +471,20 @@ extension DatabaseManager {
                 testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
             ))
         }
-        var activeWritingByCanon: [String: [WritingMigRow]] = [:]
-        for row in writingRows {
-            try conn.exec(
-                "UPDATE writing_submissions SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
-                row.testKey, row.unitKey, row.entityId, row.id
-            )
-            if row.status == "active" && !row.testKey.isEmpty {
-                activeWritingByCanon["\(row.taskType.rawValue)|\(row.testKey)|\(row.unitKey)", default: []].append(row)
-            }
-        }
-        for group in activeWritingByCanon.values where group.count > 1 {
-            let sorted = group.sorted { a, b in
+        try backfillCanonicalIdentityAndArchiveDuplicates(
+            table: "writing_submissions",
+            rows: writingRows,
+            on: conn,
+            identity: { (id: $0.id, status: $0.status, testKey: $0.testKey, unitKey: $0.unitKey, entityId: $0.entityId) },
+            groupKey: { "\($0.taskType.rawValue)|\($0.testKey)|\($0.unitKey)" },
+            isPreferredWinner: { a, b in
                 if a.hasReview != b.hasReview { return a.hasReview }
                 if a.essayLen != b.essayLen { return a.essayLen > b.essayLen }
                 if a.wordCount != b.wordCount { return a.wordCount > b.wordCount }
                 if a.practicedDate != b.practicedDate { return a.practicedDate > b.practicedDate }
                 return a.id > b.id
             }
-            for dup in sorted.dropFirst() {
-                try conn.exec("UPDATE writing_submissions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
-            }
-        }
+        )
 
         // 4. Backfill speaking_sessions canonical identity & auto-archive duplicates
         struct SpeakingMigRow {
@@ -533,25 +517,44 @@ extension DatabaseManager {
                 testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
             ))
         }
-        var activeSpeakingByCanon: [String: [SpeakingMigRow]] = [:]
-        for row in speakingRows {
-            try conn.exec(
-                "UPDATE speaking_sessions SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
-                row.testKey, row.unitKey, row.entityId, row.id
-            )
-            if row.status == "active" && !row.testKey.isEmpty {
-                activeSpeakingByCanon["\(row.testKey)|\(row.unitKey)", default: []].append(row)
-            }
-        }
-        for group in activeSpeakingByCanon.values where group.count > 1 {
-            let sorted = group.sorted { a, b in
+        try backfillCanonicalIdentityAndArchiveDuplicates(
+            table: "speaking_sessions",
+            rows: speakingRows,
+            on: conn,
+            identity: { (id: $0.id, status: $0.status, testKey: $0.testKey, unitKey: $0.unitKey, entityId: $0.entityId) },
+            groupKey: { "\($0.testKey)|\($0.unitKey)" },
+            isPreferredWinner: { a, b in
                 if a.hasReview != b.hasReview { return a.hasReview }
                 if a.turnCount != b.turnCount { return a.turnCount > b.turnCount }
                 if a.practicedDate != b.practicedDate { return a.practicedDate > b.practicedDate }
                 return a.id > b.id
             }
+        )
+    }
+
+    private func backfillCanonicalIdentityAndArchiveDuplicates<Row>(
+        table: String,
+        rows: [Row],
+        on conn: SQLiteConnection,
+        identity: (Row) -> (id: Int64, status: String, testKey: String, unitKey: String, entityId: String),
+        groupKey: (Row) -> String,
+        isPreferredWinner: (Row, Row) -> Bool
+    ) throws {
+        var activeByCanon: [String: [Row]] = [:]
+        for row in rows {
+            let info = identity(row)
+            try conn.exec(
+                "UPDATE \(table) SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
+                info.testKey, info.unitKey, info.entityId, info.id
+            )
+            if info.status == "active" && !info.testKey.isEmpty {
+                activeByCanon[groupKey(row), default: []].append(row)
+            }
+        }
+        for group in activeByCanon.values where group.count > 1 {
+            let sorted = group.sorted(by: isPreferredWinner)
             for dup in sorted.dropFirst() {
-                try conn.exec("UPDATE speaking_sessions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+                try conn.exec("UPDATE \(table) SET attempt_status = 'archived' WHERE id = ?;", identity(dup).id)
             }
         }
     }
