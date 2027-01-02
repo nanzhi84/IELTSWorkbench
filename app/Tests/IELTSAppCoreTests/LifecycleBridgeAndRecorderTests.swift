@@ -346,6 +346,328 @@ final class LifecycleBridgeAndRecorderTests: XCTestCase {
         XCTAssertEqual(details.filter { $0 == "recording_interrupted_lifecycle_background" }.count, 2)
     }
 
+    @MainActor
+    func testSpokenRecordingPermissionGrantWithoutAutoStartDoesNotPersistSpan() async throws {
+        let tempDir = try makeTempDirectory(prefix: "ielts-spoken-perm-no-autostart")
+        let sessionId = "sess-spoken-perm-\(UUID().uuidString)"
+        let (db, dbURL, obsRecorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "spoken_perm",
+            sessionId: sessionId
+        )
+        seedSpeakingVerificationDrill(dbPath: dbURL.path)
+
+        let model = ReviewVerificationSessionModel(
+            databaseManager: db,
+            request: ReviewVerificationRequest(
+                segment: .speaking,
+                target: .speakingSession(1),
+                recordTitle: "Daily Routine",
+                isRetest: false
+            ),
+            isActive: true,
+            observabilityRecorder: obsRecorder,
+            onProgressChanged: {},
+            onShowNotice: nil
+        )
+        defer { model.teardown(exitReason: "test_cleanup") }
+
+        model.attachAndStart()
+        let loaded = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            model.phase == .active
+        }
+        XCTAssertTrue(loaded)
+
+        let audioRecorder = try XCTUnwrap(model.audioRecorder)
+
+        // Simulate hold-to-speak permission flow with autoStartAfterPermission: false:
+        // .authRequest("microphone") -> user grants access -> state becomes .ready ->
+        // .authRequest("microphone_granted") without starting audio capture.
+        audioRecorder.setStateForTesting(.requestingPermission)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-perm-1",
+            stage: .authRequest,
+            reason: "microphone"
+        ))
+        // Duplicate hold-to-speak call during .requestingPermission must be ignored.
+        model.beginSpokenRecording(autoStartAfterPermission: false, trigger: "space_hold")
+
+        audioRecorder.setStateForTesting(.ready)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-perm-1",
+            stage: .authRequest,
+            reason: "microphone_granted"
+        ))
+
+        // Teardown after idle period must not flush a leaked spoken_drill_recording span.
+        model.teardown(exitReason: "test_cleanup")
+        _ = obsRecorder.flushSynchronouslyForTermination()
+
+        let authEvents = try db.fetchObservabilityAudioEvents(sessionID: sessionId, action: "record_auth")
+            .sorted { $0.id < $1.id }
+        XCTAssertEqual(authEvents.map(\.end_reason), ["microphone", "microphone_granted"])
+        XCTAssertEqual(authEvents.map(\.trigger), ["button", "button"])
+
+        let recentRecordingSpans = obsRecorder.recentSpans(limit: 50).filter { $0.name == "spoken_drill_recording" }
+        XCTAssertTrue(recentRecordingSpans.isEmpty, "Expected no spoken_drill_recording spans when capture never started")
+
+        let persistedRecordingSpans = fetchSpokenRecordingSpanSamples(at: dbURL.path, sessionId: sessionId)
+        XCTAssertTrue(persistedRecordingSpans.isEmpty, "Expected no obs_perf_samples rows for spoken_drill_recording")
+    }
+
+    @MainActor
+    func testBeginSpokenRecordingGuardsBusyRecorderStates() async throws {
+        let tempDir = try makeTempDirectory(prefix: "ielts-spoken-busy-guard")
+        let sessionId = "sess-spoken-busy-\(UUID().uuidString)"
+        let (db, dbURL, obsRecorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "spoken_busy",
+            sessionId: sessionId
+        )
+        seedSpeakingVerificationDrill(dbPath: dbURL.path)
+
+        let model = ReviewVerificationSessionModel(
+            databaseManager: db,
+            request: ReviewVerificationRequest(
+                segment: .speaking,
+                target: .speakingSession(1),
+                recordTitle: "Daily Routine",
+                isRetest: false
+            ),
+            isActive: true,
+            observabilityRecorder: obsRecorder,
+            onProgressChanged: {},
+            onShowNotice: nil
+        )
+        defer { model.teardown(exitReason: "test_cleanup") }
+
+        model.attachAndStart()
+        let loaded = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            model.phase == .active
+        }
+        XCTAssertTrue(loaded)
+
+        let audioRecorder = try XCTUnwrap(model.audioRecorder)
+
+        // Create a pending draft and a too-short notice so we can verify busy calls leave them intact.
+        let draftURL = tempDir.appending(component: "existing-draft.m4a", directoryHint: .notDirectory)
+        try Data("existing-draft".utf8).write(to: draftURL)
+        let draftMetrics = LocalAudioRecordingMetrics(
+            runId: "run-existing-draft",
+            startMs: 10.0,
+            stopMs: 5.0,
+            audioDurationMs: 1800.0,
+            fileBytes: 14,
+            sampleRate: 48_000,
+            channelCount: 1
+        )
+        audioRecorder.onRecordingFinished?(draftURL, 1.8, draftMetrics)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draftURL.path))
+
+        audioRecorder.onRecordingTooShort?(
+            0.2,
+            LocalAudioRecordingMetrics(runId: "run-short-notice", audioDurationMs: 200.0, fileBytes: 128)
+        )
+        let priorNotice = try XCTUnwrap(model.spokenTooShortMessage)
+
+        // 1) Busy during .requestingPermission: must return early before mutating trigger, notice, or draft.
+        audioRecorder.setStateForTesting(.requestingPermission)
+        model.beginSpokenRecording(autoStartAfterPermission: true, trigger: "space_hold")
+        XCTAssertEqual(model.spokenTooShortMessage, priorNotice)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draftURL.path))
+
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-perm-busy",
+            stage: .authRequest,
+            reason: "microphone"
+        ))
+
+        // 2) Busy during .recording: must not cancel the live spoken_drill_recording span or overwrite trigger.
+        let activeURL = tempDir.appending(component: "live-recording.m4a", directoryHint: .notDirectory)
+        try Data("live-audio".utf8).write(to: activeURL)
+        audioRecorder.activateSimulatedRecordingForTesting(runId: "run-live-1", tempFileURL: activeURL)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-live-1",
+            stage: .recordingStart,
+            startMs: 15.0,
+            sampleRate: 48_000,
+            channelCount: 1
+        ))
+
+        model.beginSpokenRecording(autoStartAfterPermission: false, trigger: "space_hold")
+        XCTAssertTrue(
+            obsRecorder.recentSpans(limit: 50).filter { $0.name == "spoken_drill_recording" }.isEmpty,
+            "Duplicate beginSpokenRecording while .recording must not cancel the live span"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draftURL.path))
+
+        let liveMetrics = LocalAudioRecordingMetrics(
+            runId: "run-live-1",
+            startMs: 15.0,
+            stopMs: 6.0,
+            audioDurationMs: 2400.0,
+            fileBytes: 10,
+            sampleRate: 48_000,
+            channelCount: 1
+        )
+        audioRecorder.setStateForTesting(.ready)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(stage: .recorded, metrics: liveMetrics))
+        audioRecorder.onRecordingFinished?(activeURL, 2.4, liveMetrics)
+
+        _ = obsRecorder.flushSynchronouslyForTermination()
+
+        let authEvents = try db.fetchObservabilityAudioEvents(sessionID: sessionId, action: "record_auth")
+        XCTAssertEqual(authEvents.count, 1)
+        XCTAssertEqual(authEvents.first?.trigger, "button")
+
+        let cancelEvents = try db.fetchObservabilityAudioEvents(sessionID: sessionId, action: "record_cancel")
+        XCTAssertTrue(
+            cancelEvents.filter { $0.end_reason == "restart_recording" }.isEmpty,
+            "Busy calls must not discard pendingSpokenDraft with restart_recording"
+        )
+
+        let recordingSpans = fetchSpokenRecordingSpanSamples(at: dbURL.path, sessionId: sessionId)
+        XCTAssertEqual(recordingSpans.count, 1)
+        let meta = IELTSTestSupport.decodeMetaDict(recordingSpans[0].metaJSON)
+        XCTAssertEqual(meta["span_name"] as? String, "spoken_drill_recording")
+        XCTAssertEqual(meta["drill_id"] as? String, "1")
+        XCTAssertEqual(meta["trigger"] as? String, "button")
+        XCTAssertEqual(meta["run_id"] as? String, "run-live-1")
+        XCTAssertNil(meta["status"], "Completed .ok span should not carry error/cancelled status")
+        XCTAssertNil(meta["reason"])
+    }
+
+    @MainActor
+    func testSpokenRecordingSpanStartsOnCaptureAndPersistsOnFinishAndCancel() async throws {
+        let tempDir = try makeTempDirectory(prefix: "ielts-spoken-span-lifecycle")
+        let sessionId = "sess-spoken-span-\(UUID().uuidString)"
+        let (db, dbURL, obsRecorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "spoken_span_lifecycle",
+            sessionId: sessionId
+        )
+        seedSpeakingVerificationDrill(dbPath: dbURL.path)
+
+        let model = ReviewVerificationSessionModel(
+            databaseManager: db,
+            request: ReviewVerificationRequest(
+                segment: .speaking,
+                target: .speakingSession(1),
+                recordTitle: "Daily Routine",
+                isRetest: false
+            ),
+            isActive: true,
+            observabilityRecorder: obsRecorder,
+            onProgressChanged: {},
+            onShowNotice: nil
+        )
+        defer { model.teardown(exitReason: "test_cleanup") }
+
+        model.attachAndStart()
+        let loaded = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            model.phase == .active
+        }
+        XCTAssertTrue(loaded)
+
+        let audioRecorder = try XCTUnwrap(model.audioRecorder)
+
+        // 1) Normal .recordingStart -> finish persists one .ok spoken_drill_recording span.
+        let finishURL = tempDir.appending(component: "finish-take.m4a", directoryHint: .notDirectory)
+        try Data("finish-audio".utf8).write(to: finishURL)
+        audioRecorder.activateSimulatedRecordingForTesting(runId: "run-finish-1", tempFileURL: finishURL)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-finish-1",
+            stage: .recordingStart,
+            startMs: 11.0,
+            sampleRate: 48_000,
+            channelCount: 1
+        ))
+        let finishMetrics = LocalAudioRecordingMetrics(
+            runId: "run-finish-1",
+            startMs: 11.0,
+            stopMs: 5.0,
+            audioDurationMs: 1650.0,
+            fileBytes: 12,
+            sampleRate: 48_000,
+            channelCount: 1
+        )
+        audioRecorder.setStateForTesting(.ready)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(stage: .recorded, metrics: finishMetrics))
+        audioRecorder.onRecordingFinished?(finishURL, 1.65, finishMetrics)
+
+        // 2) .recordingStart -> stale restart -> .cancelled persists both cancelled spans.
+        let cancelURL = tempDir.appending(component: "cancel-take.m4a", directoryHint: .notDirectory)
+        try Data("cancel-audio".utf8).write(to: cancelURL)
+        audioRecorder.activateSimulatedRecordingForTesting(runId: "run-stale-2", tempFileURL: cancelURL)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-stale-2",
+            stage: .recordingStart,
+            startMs: 9.0,
+            sampleRate: 48_000,
+            channelCount: 1
+        ))
+        audioRecorder.activateSimulatedRecordingForTesting(runId: "run-cancel-3", tempFileURL: cancelURL)
+        audioRecorder.onTelemetryEvent?(LocalAudioRecordingTelemetryEvent(
+            runId: "run-cancel-3",
+            stage: .recordingStart,
+            startMs: 10.0,
+            sampleRate: 48_000,
+            channelCount: 1
+        ))
+        audioRecorder.cancelRecording(reason: "user_cancelled")
+
+        _ = obsRecorder.flushSynchronouslyForTermination()
+
+        let recordingSpans = fetchSpokenRecordingSpanSamples(at: dbURL.path, sessionId: sessionId)
+        XCTAssertEqual(recordingSpans.count, 3)
+
+        let metaByRunId: [String: [String: Any]] = Dictionary(uniqueKeysWithValues: recordingSpans.compactMap { row in
+            let meta = IELTSTestSupport.decodeMetaDict(row.metaJSON)
+            guard let runId = meta["run_id"] as? String else { return nil }
+            return (runId, meta)
+        })
+
+        let finishedMeta = try XCTUnwrap(metaByRunId["run-finish-1"])
+        XCTAssertEqual(finishedMeta["drill_id"] as? String, "1")
+        XCTAssertEqual(finishedMeta["trigger"] as? String, "button")
+        XCTAssertEqual(finishedMeta["duration_ms"] as? String, "1650")
+        XCTAssertNil(finishedMeta["status"])
+
+        let staleMeta = try XCTUnwrap(metaByRunId["run-stale-2"])
+        XCTAssertEqual(staleMeta["drill_id"] as? String, "1")
+        XCTAssertEqual(staleMeta["trigger"] as? String, "button")
+        XCTAssertEqual(staleMeta["status"] as? String, ObsSpanStatus.cancelled.rawValue)
+        XCTAssertEqual(staleMeta["reason"] as? String, "restarted")
+
+        let cancelledMeta = try XCTUnwrap(metaByRunId["run-cancel-3"])
+        XCTAssertEqual(cancelledMeta["drill_id"] as? String, "1")
+        XCTAssertEqual(cancelledMeta["trigger"] as? String, "button")
+        XCTAssertEqual(cancelledMeta["status"] as? String, ObsSpanStatus.cancelled.rawValue)
+        XCTAssertEqual(cancelledMeta["reason"] as? String, "user_cancelled")
+    }
+
+    private func fetchSpokenRecordingSpanSamples(
+        at dbPath: String,
+        sessionId: String
+    ) -> [(metricName: String, value: Double, metaJSON: String?)] {
+        let sql = """
+        SELECT metric_name, value, meta_json
+        FROM obs_perf_samples
+        WHERE session_id = ?
+          AND metric_name = ?
+        ORDER BY id ASC;
+        """
+        return IELTSTestSupport.querySQL(
+            at: dbPath,
+            sql: sql,
+            parameters: [sessionId, ObsPerfMetricName.spanDurationMs]
+        ) { row in
+            (metricName: row.string(0), value: row.double(1), metaJSON: row.optionalString(2))
+        }.filter { row in
+            (IELTSTestSupport.decodeMetaDict(row.metaJSON)["span_name"] as? String) == "spoken_drill_recording"
+        }
+    }
+
     private func seedSpeakingVerificationDrill(dbPath: String) {
         IELTSTestSupport.executeRawSQL(at: dbPath, sql: """
             INSERT INTO speaking_sessions (
