@@ -881,19 +881,18 @@ public final class ReviewVerificationSessionModel {
         )
     }
 
-    func beginSpokenRecording(autoStartAfterPermission: Bool, trigger: String = "button") {
-        guard phase == .active, !isSavingSpokenDraft, let recorder = audioRecorder else { return }
+    public func beginSpokenRecording(autoStartAfterPermission: Bool, trigger: String = "button") {
+        guard phase == .active,
+              !isSavingSpokenDraft,
+              let recorder = audioRecorder,
+              recorder.state != .recording,
+              recorder.state != .requestingPermission
+        else { return }
         spokenTooShortMessage = nil
         persistenceErrorMessage = nil
         activeRecordingTrigger = trigger
         discardPendingSpokenDraft(stopAudio: true, discardReason: "restart_recording")
         audioController.stop(endReason: "recording_start")
-        activeRecordingSpan?.end(status: .cancelled, attributes: ["reason": "restarted"])
-        activeRecordingSpan = observabilityRecorder?.startSpan(
-            name: "spoken_drill_recording", kind: .audio, parent: sessionTraceSpan?.context,
-            attributes: ["skill": "speaking", "drill_id": "\(currentEntry?.drill.id ?? 0)", "trigger": trigger],
-            persistPerfSample: true, minPersistMs: 0
-        )
         recorder.startRecording(autoStartAfterPermission: autoStartAfterPermission)
     }
 
@@ -1652,6 +1651,17 @@ public final class ReviewVerificationSessionModel {
 
         switch event.stage {
         case .recordingStart:
+            activeRecordingSpan?.end(status: .cancelled, attributes: ["reason": "restarted"])
+            activeRecordingSpan = observabilityRecorder?.startSpan(
+                name: "spoken_drill_recording", kind: .audio, parent: sessionTraceSpan?.context,
+                attributes: [
+                    "skill": "speaking",
+                    "drill_id": "\(drillId)",
+                    "trigger": activeRecordingTrigger,
+                    "run_id": event.runId,
+                ],
+                persistPerfSample: true, minPersistMs: 0
+            )
             recordRecordingPerfIfFinite(metricName: ObsPerfMetricName.recordingStartMs, ms: event.startMs, meta: baseMeta)
             recordSpokenAudioEvent(
                 rawAction: "record_start",
