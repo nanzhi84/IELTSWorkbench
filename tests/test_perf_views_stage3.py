@@ -376,6 +376,9 @@ class TestStage3ViewsStaticContracts:
         for token in (
             "struct ClozePassageStimulusView: View, Equatable",
             "struct ClozeAudioStimulusView: View",
+            "struct ClozeListeningSubtitleDisplayRow: Identifiable, Equatable",
+            "struct ClozeListeningSubtitleList: View, Equatable",
+            "struct ClozeListeningSubtitleRow: View, Equatable",
             "struct ClozeEditorInputLeaf: View",
             "struct ClozeSubmitActionLeaf: View",
             "drill.orderedClozeBlanks",
@@ -385,6 +388,22 @@ class TestStage3ViewsStaticContracts:
         assert "@ObservedObject var audioController" not in extract_brace_block(
             cloze_code, re.search(r"\bstruct\s+ClozeDrillStageView\b[^{]*\{", cloze_code).end() - 1
         )
+        subtitle_leaf = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleLeaf\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert "ClozeListeningSubtitleList(" in subtitle_leaf and ".equatable()" in subtitle_leaf
+        assert "AudioPlayerFormatting.formatTime(" not in subtitle_leaf
+        subtitle_list = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleList\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert "UnobservedBox(ClozeListeningSubtitleRowCache())" in subtitle_list
+        assert "ClozeListeningSubtitleRow(" in subtitle_list and ".equatable()" in subtitle_list
+        subtitle_row = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleRow\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert "AttributedString(" not in subtitle_row and "AudioPlayerFormatting.formatTime(" not in subtitle_row
+        active_cue_fn = extract_method_body(session_code, r"\bfunc\s+activeTranscriptCueId\b[^{]*\{")
+        assert "partitionPoint" in active_cue_fn and "cues.last" in active_cue_fn
 
         _, table_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewComparisonTable.swift")
         for token in ("class TextKitStack", "reusableStack", "widthCache = BoundedValueCache<"):

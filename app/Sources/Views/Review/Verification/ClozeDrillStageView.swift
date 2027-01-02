@@ -391,43 +391,111 @@ private struct ClozeListeningSubtitleLeaf: View {
             )
             : nil
 
+        ClozeListeningSubtitleList(
+            cues: cues,
+            windowStartSec: windowStartSec,
+            activeCueId: activeCueId,
+            onSelectCue: { cue in onSeekAudio(cue.startSec) }
+        )
+        .equatable()
+    }
+}
+
+private struct ClozeListeningSubtitleDisplayRow: Identifiable, Equatable {
+    let cue: ReviewVerificationTranscriptCue
+    let timestampText: String
+    let formattedCueText: AttributedString
+    let helpText: String
+    let accessibilityLabel: String
+
+    var id: String { cue.id }
+
+    init(cue: ReviewVerificationTranscriptCue, windowStartSec: Double) {
+        let relStart = max(0, cue.startSec - windowStartSec)
+        let timestampText = AudioPlayerFormatting.formatTime(relStart)
+
+        var formatted = AttributedString()
+        if !cue.speaker.isEmpty {
+            var spk = AttributedString("\(cue.speaker)  ")
+            spk.font = DS.Font.bodyStrong
+            spk.foregroundColor = DS.Color.inkSecondary
+            formatted += spk
+        }
+        var body = AttributedString(cue.text)
+        body.font = DS.Font.body
+        body.foregroundColor = DS.Color.ink
+        formatted += body
+
+        self.cue = cue
+        self.timestampText = timestampText
+        self.formattedCueText = formatted
+        self.helpText = "点击从 \(timestampText) 处播放"
+        self.accessibilityLabel = cue.speaker.isEmpty
+            ? "\(timestampText) \(cue.text)"
+            : "\(timestampText) \(cue.speaker) \(cue.text)"
+    }
+}
+
+private struct ClozeListeningSubtitleRowCache {
+    private var cachedCues: [ReviewVerificationTranscriptCue] = []
+    private var cachedWindowStartSec: Double?
+    private var cachedRows: [ClozeListeningSubtitleDisplayRow] = []
+
+    mutating func rows(
+        for cues: [ReviewVerificationTranscriptCue],
+        windowStartSec: Double
+    ) -> [ClozeListeningSubtitleDisplayRow] {
+        if cachedWindowStartSec == windowStartSec && cachedCues == cues {
+            return cachedRows
+        }
+        let rebuilt = cues.map { ClozeListeningSubtitleDisplayRow(cue: $0, windowStartSec: windowStartSec) }
+        cachedCues = cues
+        cachedWindowStartSec = windowStartSec
+        cachedRows = rebuilt
+        return rebuilt
+    }
+}
+
+private struct ClozeListeningSubtitleList: View, Equatable {
+    let cues: [ReviewVerificationTranscriptCue]
+    let windowStartSec: Double
+    let activeCueId: String?
+    let onSelectCue: (ReviewVerificationTranscriptCue) -> Void
+
+    @StateObject private var rowCacheBox = UnobservedBox(ClozeListeningSubtitleRowCache())
+
+    static func == (lhs: ClozeListeningSubtitleList, rhs: ClozeListeningSubtitleList) -> Bool {
+        lhs.cues == rhs.cues
+            && lhs.windowStartSec == rhs.windowStartSec
+            && lhs.activeCueId == rhs.activeCueId
+    }
+
+    var body: some View {
+        let rows = rowCacheBox.value.rows(for: cues, windowStartSec: windowStartSec)
         VStack(alignment: .leading, spacing: DS.Space.s1) {
-            ForEach(cues) { cue in
-                let relStart = max(0, cue.startSec - windowStartSec)
+            ForEach(rows) { row in
                 ClozeListeningSubtitleRow(
-                    cue: cue,
-                    timestampText: AudioPlayerFormatting.formatTime(relStart),
-                    isCurrentCue: activeCueId == cue.id,
-                    onTap: { onSeekAudio(cue.startSec) }
+                    row: row,
+                    isCurrentCue: activeCueId == row.id,
+                    onTap: { onSelectCue(row.cue) }
                 )
+                .equatable()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct ClozeListeningSubtitleRow: View {
-    let cue: ReviewVerificationTranscriptCue
-    let timestampText: String
+private struct ClozeListeningSubtitleRow: View, Equatable {
+    let row: ClozeListeningSubtitleDisplayRow
     let isCurrentCue: Bool
     let onTap: () -> Void
 
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var formattedCueText: AttributedString {
-        var out = AttributedString()
-        if !cue.speaker.isEmpty {
-            var spk = AttributedString("\(cue.speaker)  ")
-            spk.font = DS.Font.bodyStrong
-            spk.foregroundColor = DS.Color.inkSecondary
-            out += spk
-        }
-        var body = AttributedString(cue.text)
-        body.font = DS.Font.body
-        body.foregroundColor = DS.Color.ink
-        out += body
-        return out
+    static func == (lhs: ClozeListeningSubtitleRow, rhs: ClozeListeningSubtitleRow) -> Bool {
+        lhs.row == rhs.row && lhs.isCurrentCue == rhs.isCurrentCue
     }
 
     var body: some View {
@@ -443,13 +511,13 @@ private struct ClozeListeningSubtitleRow: View {
             }
 
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s3) {
-                Text(timestampText)
+                Text(row.timestampText)
                     .font(isCurrentCue ? DS.Font.bodyStrongTabular : DS.Font.bodyTabular)
                     .foregroundStyle(isCurrentCue ? DS.Color.accent : DS.Color.inkSecondary)
                     .frame(width: DS.Space.hangingGutter, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
 
-                Text(formattedCueText)
+                Text(row.formattedCueText)
                     .lineSpacing(DS.Font.lineSpacingBodyMultiline)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -466,8 +534,8 @@ private struct ClozeListeningSubtitleRow: View {
             .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: isCurrentCue)
         }
         .dsTrackHover($isHovered)
-        .help("点击从 \(timestampText) 处播放")
-        .accessibilityLabel(cue.speaker.isEmpty ? "\(timestampText) \(cue.text)" : "\(timestampText) \(cue.speaker) \(cue.text)")
+        .help(row.helpText)
+        .accessibilityLabel(row.accessibilityLabel)
         .obsControlId("cloze_drill_subtitle_cue")
     }
 }

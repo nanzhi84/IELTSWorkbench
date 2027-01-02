@@ -3085,9 +3085,44 @@ struct ClozeCaretCenteringProbe {
         assert "audioController.relativeTimeState.currentTime" in subtitle_leaf_body
         assert "activeTranscriptCueId(" in subtitle_leaf_body
         assert "onSeekAudio(cue.startSec)" in subtitle_leaf_body
+        assert "ClozeListeningSubtitleList(" in subtitle_leaf_body
+        assert ".equatable()" in subtitle_leaf_body
+        assert "ForEach(" not in subtitle_leaf_body
+        assert "AudioPlayerFormatting.formatTime(" not in subtitle_leaf_body
         assert '"音频字幕"' in cloze_raw and '"隐藏字幕"' in cloze_raw and '"显示字幕"' in cloze_raw
+
+        # Precomputed display row model + Equatable list/row isolation prevent per-tick allocations.
+        assert "private struct ClozeListeningSubtitleDisplayRow: Identifiable, Equatable" in cloze_code
+        display_row_body = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleDisplayRow\b[^{]*\{", cloze_code).end() - 1
+        )
+        for field in ("timestampText", "formattedCueText", "helpText", "accessibilityLabel"):
+            assert field in display_row_body
+
+        assert "private struct ClozeListeningSubtitleList: View, Equatable" in cloze_code
+        subtitle_list_body = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleList\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert "ClozeListeningSubtitleRowCache()" in subtitle_list_body
+        assert "lhs.cues == rhs.cues" in subtitle_list_body
+        assert "lhs.windowStartSec == rhs.windowStartSec" in subtitle_list_body
+        assert "lhs.activeCueId == rhs.activeCueId" in subtitle_list_body
+        assert "ClozeListeningSubtitleRow(" in subtitle_list_body
+        assert ".equatable()" in subtitle_list_body
+
+        assert "private struct ClozeListeningSubtitleRow: View, Equatable" in cloze_code
+        subtitle_row_body = extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeListeningSubtitleRow\b[^{]*\{", cloze_code).end() - 1
+        )
+        assert "let row: ClozeListeningSubtitleDisplayRow" in subtitle_row_body
+        assert "lhs.row == rhs.row && lhs.isCurrentCue == rhs.isCurrentCue" in subtitle_row_body
+        assert "AttributedString(" not in subtitle_row_body
+        assert "AudioPlayerFormatting.formatTime(" not in subtitle_row_body
 
         assert "func extractListeningTranscriptCues(" in session_code
         assert "func activeTranscriptCueId(" in session_code
+        active_cue_body = extract_method_body(session_code, r"\bfunc\s+activeTranscriptCueId\b[^{]*\{")
+        assert "partitionPoint" in active_cue_body
+        assert "cues.last" in active_cue_body
         assert "func seekListeningSlice(" in session_code
         assert "func seekToSliceTime(" in audio_code
