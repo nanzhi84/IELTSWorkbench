@@ -2028,7 +2028,13 @@ public final class ReviewVerificationSessionModel {
     ) -> String? {
         guard !cues.isEmpty, seconds.isFinite else { return nil }
         let threshold = seconds + 0.15
-        return cues.last { $0.startSec <= threshold }?.id
+        let isSorted = cues[0].startSec.isFinite
+            && zip(cues, cues.dropFirst()).allSatisfy { $0.startSec <= $1.startSec }
+        if !isSorted {
+            return cues.last { $0.startSec <= threshold }?.id
+        }
+        let lo = cues.partitionPoint { $0.startSec > threshold }
+        return lo > 0 ? cues[lo - 1].id : nil
     }
 
     private nonisolated static func isBareSectionHeading(_ trimmedText: String) -> Bool {

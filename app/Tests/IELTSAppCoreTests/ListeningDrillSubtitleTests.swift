@@ -61,4 +61,31 @@ final class ListeningDrillSubtitleTests: XCTestCase {
         XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: cues, atAbsoluteSeconds: 263.50), "s3")
         XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: cues, atAbsoluteSeconds: 270.00), "s3")
     }
+
+    func testActiveTranscriptCueIdHandlesDuplicateStartsUnsortedFallbackAndInvalidInputs() {
+        // Duplicate startSec picks the last matching cue at or before seconds + 0.15.
+        let duplicateCues = [
+            ReviewVerificationTranscriptCue(id: "d1", text: "First", startSec: 10.0),
+            ReviewVerificationTranscriptCue(id: "d2", text: "Second", startSec: 10.0),
+            ReviewVerificationTranscriptCue(id: "d3", text: "Third", startSec: 15.0),
+        ]
+        XCTAssertNil(ReviewVerificationSessionModel.activeTranscriptCueId(in: duplicateCues, atAbsoluteSeconds: 9.80))
+        XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: duplicateCues, atAbsoluteSeconds: 9.85), "d2")
+        XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: duplicateCues, atAbsoluteSeconds: 14.85), "d3")
+
+        // Unsorted cues fall back to linear cues.last scan.
+        let unsortedCues = [
+            ReviewVerificationTranscriptCue(id: "u1", text: "Late", startSec: 20.0),
+            ReviewVerificationTranscriptCue(id: "u2", text: "Early", startSec: 10.0),
+            ReviewVerificationTranscriptCue(id: "u3", text: "Mid", startSec: 15.0),
+        ]
+        XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: unsortedCues, atAbsoluteSeconds: 12.0), "u2")
+        XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: unsortedCues, atAbsoluteSeconds: 16.0), "u3")
+        XCTAssertEqual(ReviewVerificationSessionModel.activeTranscriptCueId(in: unsortedCues, atAbsoluteSeconds: 21.0), "u3")
+
+        // Empty or non-finite seconds return nil.
+        XCTAssertNil(ReviewVerificationSessionModel.activeTranscriptCueId(in: [], atAbsoluteSeconds: 10.0))
+        XCTAssertNil(ReviewVerificationSessionModel.activeTranscriptCueId(in: duplicateCues, atAbsoluteSeconds: .nan))
+        XCTAssertNil(ReviewVerificationSessionModel.activeTranscriptCueId(in: duplicateCues, atAbsoluteSeconds: .infinity))
+    }
 }
