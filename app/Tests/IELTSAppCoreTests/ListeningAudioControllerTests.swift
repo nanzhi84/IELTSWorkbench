@@ -460,4 +460,174 @@ final class ListeningAudioControllerTests: XCTestCase {
         XCTAssertGreaterThan(spanB.endSec, spanB.startSec + 0.05)
         XCTAssertLessThanOrEqual(spanB.endSec, 12.0 + 0.01)
     }
+
+    @MainActor
+    func testDrillClipAudioControllerSeekToSliceTimeFromStoppedEmitsSeekAndPlayWithSharedSessionId() async throws {
+        let sessionId = "sess-drill-seek-from-stopped"
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "drill_seek_from_stopped",
+            sessionId: sessionId
+        )
+        let wavURL = try makeListeningAudioFile(named: "drill_seek_stopped.wav", durationSeconds: 12.0)
+
+        let drillAudio = DrillClipAudioController()
+        defer { drillAudio.cleanup() }
+        drillAudio.telemetryTracker.attachRecorder(recorder)
+
+        // Buffered window: [1.0, 8.5], clipDurationSec = 7.5
+        let stim = ClozeStimulus(kind: .audioClip, part: 1, audioStartSec: 4.5, audioEndSec: 6.5)
+        drillAudio.configureSlice(
+            trackKey: "drill:seek-stopped",
+            url: wavURL,
+            stimulus: stim,
+            drillId: 801,
+            autoPlay: false,
+            logId: 51,
+            partIndex: 1,
+            trigger: "autoplay"
+        )
+
+        let ready = await IELTSTestSupport.waitUntil(timeout: 5.0) { drillAudio.isReady && !drillAudio.isPlaying }
+        XCTAssertTrue(ready, "Slice should become ready in stopped state")
+
+        // Seek near the end of the slice (rel = 7.05s >= 7.5 - 0.5) to verify playActionOverride prevents .replayFromEnd.
+        drillAudio.seekToSliceTime(absoluteSeconds: 8.05, autoPlay: true, trigger: "transcript_timestamp")
+        let startedFromInitialStopped = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isPlaying && drillAudio.telemetryTracker.hasActiveSpan
+        }
+        XCTAssertTrue(startedFromInitialStopped, "seekToSliceTime from stopped state with autoPlay should start playback")
+
+        // Stop playback explicitly, then seek again with autoPlay: true.
+        drillAudio.stop(endReason: "test_stop")
+        XCTAssertFalse(drillAudio.isPlaying)
+
+        drillAudio.seekToSliceTime(absoluteSeconds: 3.0, autoPlay: true, trigger: "transcript_timestamp")
+        let startedAfterStop = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isPlaying && drillAudio.telemetryTracker.hasActiveSpan
+        }
+        XCTAssertTrue(startedAfterStop, "seekToSliceTime after stop() with autoPlay should start playback")
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(
+            events.map(\.action),
+            [
+                ObsAudioEventAction.seek.rawValue,
+                ObsAudioEventAction.play.rawValue,
+                ObsAudioEventAction.stop.rawValue,
+                ObsAudioEventAction.seek.rawValue,
+                ObsAudioEventAction.play.rawValue,
+            ]
+        )
+
+        let firstSeek = events[0]
+        let firstPlay = events[1]
+        XCTAssertFalse(firstSeek.play_session_id.isEmpty)
+        XCTAssertEqual(firstSeek.play_session_id, firstPlay.play_session_id)
+        XCTAssertEqual(firstSeek.was_playing, false)
+        XCTAssertEqual(firstSeek.trigger, "transcript_timestamp")
+        XCTAssertEqual(firstPlay.trigger, "transcript_timestamp")
+        XCTAssertEqual(firstPlay.was_playing, false)
+        XCTAssertEqual(firstPlay.from_sec ?? -1, 7.05, accuracy: 0.01)
+        XCTAssertEqual(firstPlay.to_sec ?? -1, 7.05, accuracy: 0.01)
+
+        let secondSeek = events[3]
+        let secondPlay = events[4]
+        XCTAssertFalse(secondSeek.play_session_id.isEmpty)
+        XCTAssertEqual(secondSeek.play_session_id, secondPlay.play_session_id)
+        XCTAssertNotEqual(secondSeek.play_session_id, firstSeek.play_session_id)
+        XCTAssertEqual(secondSeek.was_playing, false)
+        XCTAssertEqual(secondPlay.was_playing, false)
+        XCTAssertEqual(secondPlay.from_sec ?? -1, 2.0, accuracy: 0.01)
+        XCTAssertEqual(secondPlay.to_sec ?? -1, 2.0, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testDrillClipAudioControllerSeekToSliceTimeFromPausedAndActivePlayback() async throws {
+        let sessionId = "sess-drill-seek-paused-and-playing"
+        let (db, _, recorder) = try IELTSTestSupport.makeTestDBAndRecorder(
+            in: tempDir,
+            name: "drill_seek_paused_playing",
+            sessionId: sessionId
+        )
+        let wavURL = try makeListeningAudioFile(named: "drill_seek_paused_playing.wav", durationSeconds: 12.0)
+
+        let drillAudio = DrillClipAudioController()
+        defer { drillAudio.cleanup() }
+        drillAudio.telemetryTracker.attachRecorder(recorder)
+
+        // Buffered window: [1.0, 8.5], clipDurationSec = 7.5
+        let stim = ClozeStimulus(kind: .audioClip, part: 2, audioStartSec: 4.5, audioEndSec: 6.5)
+        drillAudio.configureSlice(
+            trackKey: "drill:seek-paused-playing",
+            url: wavURL,
+            stimulus: stim,
+            drillId: 802,
+            autoPlay: true,
+            logId: 52,
+            partIndex: 2,
+            trigger: "autoplay"
+        )
+
+        let initiallyPlaying = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isReady && drillAudio.isPlaying && drillAudio.telemetryTracker.hasActiveSpan
+        }
+        XCTAssertTrue(initiallyPlaying, "Slice should become ready and start playing")
+
+        // Active-playback seek: should emit only .seek (no duplicate .play) and reopen the span.
+        drillAudio.seekToSliceTime(absoluteSeconds: 3.5, autoPlay: true, trigger: "transcript_timestamp")
+        let resumedActiveSeek = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isPlaying && drillAudio.telemetryTracker.hasActiveSpan
+        }
+        XCTAssertTrue(resumedActiveSeek, "Active-playback seek should keep playing and reopen span")
+
+        // Pause, then seek with autoPlay: false (should emit only .seek and remain paused).
+        drillAudio.pause(trigger: "play_button", endReason: "pause")
+        XCTAssertFalse(drillAudio.isPlaying)
+
+        drillAudio.seekToSliceTime(absoluteSeconds: 4.0, autoPlay: false, trigger: "transcript_timestamp")
+        try await Task.sleep(for: .milliseconds(50), clock: .suspending)
+        XCTAssertFalse(drillAudio.isPlaying)
+        XCTAssertFalse(drillAudio.telemetryTracker.hasActiveSpan)
+
+        // While paused, seek with autoPlay: true (should emit .seek followed by .play with the same play_session_id).
+        drillAudio.seekToSliceTime(absoluteSeconds: 5.0, autoPlay: true, trigger: "transcript_timestamp")
+        let startedFromPaused = await IELTSTestSupport.waitUntil(timeout: 5.0) {
+            drillAudio.isPlaying && drillAudio.telemetryTracker.hasActiveSpan
+        }
+        XCTAssertTrue(startedFromPaused, "Paused seek with autoPlay should start playback and emit .play")
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(
+            events.map(\.action),
+            [
+                ObsAudioEventAction.play.rawValue,
+                ObsAudioEventAction.seek.rawValue,
+                ObsAudioEventAction.pause.rawValue,
+                ObsAudioEventAction.seek.rawValue,
+                ObsAudioEventAction.seek.rawValue,
+                ObsAudioEventAction.play.rawValue,
+            ]
+        )
+
+        let activeSeek = events[1]
+        XCTAssertEqual(activeSeek.was_playing, true)
+        XCTAssertEqual(activeSeek.play_session_id, events[0].play_session_id)
+
+        let pausedNoAutoPlaySeek = events[3]
+        XCTAssertEqual(pausedNoAutoPlaySeek.was_playing, false)
+        XCTAssertEqual(pausedNoAutoPlaySeek.play_session_id, events[0].play_session_id)
+
+        let pausedAutoPlaySeek = events[4]
+        let pausedAutoPlayPlay = events[5]
+        XCTAssertEqual(pausedAutoPlaySeek.was_playing, false)
+        XCTAssertEqual(pausedAutoPlaySeek.play_session_id, pausedAutoPlayPlay.play_session_id)
+        XCTAssertEqual(pausedAutoPlayPlay.play_session_id, events[0].play_session_id)
+        XCTAssertEqual(pausedAutoPlayPlay.trigger, "transcript_timestamp")
+        XCTAssertEqual(pausedAutoPlayPlay.was_playing, false)
+        XCTAssertEqual(pausedAutoPlayPlay.from_sec ?? -1, 4.0, accuracy: 0.01)
+        XCTAssertEqual(pausedAutoPlayPlay.to_sec ?? -1, 4.0, accuracy: 0.01)
+    }
 }

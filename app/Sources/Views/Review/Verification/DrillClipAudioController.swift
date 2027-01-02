@@ -309,7 +309,8 @@ public final class DrillClipAudioController {
             to: clampedAbs,
             autoPlay: autoPlay || wasPlaying,
             trigger: trigger,
-            reopenSpanOnly: true
+            reopenSpanOnly: wasPlaying,
+            playActionOverride: wasPlaying ? nil : .play
         )
     }
 
@@ -321,7 +322,7 @@ public final class DrillClipAudioController {
         )
     }
 
-    func pause(trigger: String = ObsAudioTrigger.playButton.rawValue, endReason: String = "pause") {
+    public func pause(trigger: String = ObsAudioTrigger.playButton.rawValue, endReason: String = "pause") {
         haltPlayback(recordStop: false, trigger: trigger, endReason: endReason)
     }
 
@@ -389,7 +390,7 @@ public final class DrillClipAudioController {
         engine.cancelPendingScrub()
     }
 
-    func stop(endReason: String = "stop") {
+    public func stop(endReason: String = "stop") {
         haltPlayback(recordStop: true, trigger: "lifecycle", endReason: endReason)
     }
 
